@@ -1264,7 +1264,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "id | device, lease_token?; iOS: set?",
         "A recording's state, time on the recording clock, bytes and segments written, frames the shared encoder dropped for it, and the \
          lease left, with files_cursor (higher than the cursor you have from recording_files: there is more to copy; null when it can't be read), \
-         `holds` while programs hold it (recording_hold) and `holds_expired`, the holds that ran out. With id and its lease_token it renews the lease; by device (it answers {ring, takes}) or with an id and no token it only \
+         `holds` ({label, ttl_s, until_unix_ms}) while programs hold it (recording_hold) and `holds_expired` ({label, ended_unix_ms}), the holds that ran out. With id and its lease_token it renews the lease; by device (it answers {ring, takes}) or with an id and no token it only \
          reads, so a poller can't keep an abandoned recording alive. A finished recording answers from its manifest",
     ),
     (
@@ -1362,7 +1362,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Answers {id, state, cursor, final, files, superseded, unreadable, skipped}. Each file is {path (in the recording's directory), kind, bytes, version, promise, sha256?}, where promise says what a copy of its first \
          `bytes` is worth: `sealed` files are written, have a sha256 and won't change (sound segments and attachments while it records, the tracks and logs after the stop, the video once in its final form, the manifest last); \
          `growing` ones (tracks and logs while it records) only get longer, so add what is new; `provisional` ones (the manifest, `perf/samples.jsonl`) may be replaced, so copy them again. \
-         Unsealed files are in every answer, whatever since is. Another `version` than you had for a path means that the file was replaced: drop your copy of it. The video isn't listed before its final form: \
+         Unsealed files are in every answer without `more`, whatever since is. Another `version` than you had for a path means that the file was replaced: drop your copy of it. The video isn't listed before its final form: \
          `video.webm` when the transcode is done, or the segments where none will come. superseded ({path, by}) are files, or directories with a `/` at the end, that are no longer part of it: delete your copies. unreadable are files the host can't read, \
          which `final` doesn't wait for; skipped are links and names it never lists. wait_ms (at most 30000) waits for something after since. more: true says that the answer is full (1000 files): call again with its cursor at once. \
          reset: true says that since is past the end, so this is a whole listing again. The first listing of a finished recording whose files aren't sealed yet reads them all, which takes longer the longer it is; seal_error says why that failed, and the recording isn't final \
@@ -1374,7 +1374,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Hold a recording while you copy it: until recording_release, or the end of the hold, simee doesn't prune it, `reclaim` and recording_delete refuse it, and a transcode leaves the segments it replaced. ttl_s is 1 to 604800 (7 days) and counts from now, \
          or from the end of a recording that is still running. It isn't a way to keep a recording (`recording {keep: true}` is). label (at most 128 bytes) says whose it is, for whoever finds it held. \
          hold renews that hold instead, ttl_s from now; one that ran out or was released is an error: take a new one and list the files again, since some may have gone. At most 16 holds a recording. \
-         Answers {id, hold (its id, for recording_release), label, ttl_s, until_unix_ms (null until a running recording ends)}. record_start {hold_s} takes one with the recording",
+         Only this answer has the hold's id, which recording_release and a renewal need: without it, wait for the end. Answers {id, hold (its id), label, ttl_s, until_unix_ms (null until a running recording ends)}. record_start {hold_s} takes one with the recording",
     ),
     (
         "recording_release",
@@ -1385,7 +1385,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "recording_delete",
         "id, force?",
-        "Delete a recording and its files; one that is still running is refused (stop it first), and one that a program holds for a copy (recording_hold) is too, naming the hold, unless force is true",
+        "Delete a recording and its files; one that is still running is refused (stop it first), and one that a program holds for a copy (recording_hold) is too, saying whose hold it is and until when, unless force is true",
     ),
     (
         "contrast_check",

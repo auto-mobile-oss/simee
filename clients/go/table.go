@@ -112,7 +112,7 @@ var methodHashes = [...]uint64{
 	0x5cd8550fe4f2b46c, // streams
 	0xbaeab0ce6d6be808, // record_start
 	0x0714c82a88eef8aa, // record_stop
-	0x3862f44f7c0cd8f0, // record_status
+	0xf7165baf60643bd7, // record_status
 	0xc2f05cc7e75205af, // record_mark
 	0x1d816824bda89b40, // record_track_append
 	0x6bb14809e4487545, // record_ring
@@ -124,7 +124,7 @@ var methodHashes = [...]uint64{
 	0xea3d6cc973511937, // recording_attach
 	0xa476c1d19bf78b62, // recording_track_import
 	0x62bf5be566aca4c7, // recording_export
-	0x41c58c2872c0a6e9, // recording_files
+	0x7160e70e811842e7, // recording_files
 	0x875213d4977c8f12, // recording_hold
 	0x9000e84835f279bf, // recording_release
 	0xa13f6f7295d8a48c, // recording_delete

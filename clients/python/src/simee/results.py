@@ -6642,7 +6642,7 @@ class RecordStatusResult(_RecordStatusResult, total=False):
     dir: str
     elsewhere: bool
     error: str
-    holds: List[Hold]
+    holds: List[RecordStatusResultHoldsItem]
     holds_error: str
     holds_expired: List[RecordStatusResultHoldsExpiredItem]
     lease_expires_in_s: float
@@ -6673,7 +6673,7 @@ class RecordStatusResult2TakesItem(_RecordStatusResult2TakesItem, total=False):
     dir: str
     elsewhere: bool
     error: str
-    holds: List[Hold]
+    holds: List[RecordStatusResult2TakesItemHoldsItem]
     holds_error: str
     holds_expired: List[RecordStatusResult2TakesItemHoldsExpiredItem]
     lease_expires_in_s: float
@@ -6682,8 +6682,13 @@ class RecordStatusResult2TakesItem(_RecordStatusResult2TakesItem, total=False):
 
 class RecordStatusResult2TakesItemHoldsExpiredItem(TypedDict):
     ended_unix_ms: int
-    hold: str
     label: Optional[str]
+
+
+class RecordStatusResult2TakesItemHoldsItem(TypedDict):
+    label: Optional[str]
+    ttl_s: int
+    until_unix_ms: Optional[int]
 
 
 class RecordStatusResult2TakesItemSpan(TypedDict):
@@ -6693,8 +6698,13 @@ class RecordStatusResult2TakesItemSpan(TypedDict):
 
 class RecordStatusResultHoldsExpiredItem(TypedDict):
     ended_unix_ms: int
-    hold: str
     label: Optional[str]
+
+
+class RecordStatusResultHoldsItem(TypedDict):
+    label: Optional[str]
+    ttl_s: int
+    until_unix_ms: Optional[int]
 
 
 class RecordStatusResultSpan(TypedDict):
@@ -6793,7 +6803,7 @@ class _RecordingFilesResult(TypedDict):
 
 
 class RecordingFilesResult(_RecordingFilesResult, total=False):
-    holds: List[Hold]
+    holds: List[RecordingFilesResultHoldsItem]
     holds_error: str
     holds_expired: List[RecordingFilesResultHoldsExpiredItem]
     more: bool
@@ -6815,8 +6825,13 @@ class RecordingFilesResultFilesItem(_RecordingFilesResultFilesItem, total=False)
 
 class RecordingFilesResultHoldsExpiredItem(TypedDict):
     ended_unix_ms: int
-    hold: str
     label: Optional[str]
+
+
+class RecordingFilesResultHoldsItem(TypedDict):
+    label: Optional[str]
+    ttl_s: int
+    until_unix_ms: Optional[int]
 
 
 class RecordingFilesResultSupersededItem(TypedDict):

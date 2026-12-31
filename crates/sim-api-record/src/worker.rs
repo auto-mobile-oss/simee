@@ -2,13 +2,15 @@
 //! loop, the host's ffmpeg and a job are [`crate::transcode`]'s (#1048); the host lock is
 //! `recordings/transcode.lock` ([`sim_recording::recording::queue`]), one job at a time per host.
 //!
-//! Three things start a worker: the startup scan of a long-lived front end ([`startup_scan`]),
-//! a take that ends in one (`take.rs`, through `transcode::kick`) and the foreground `simee record
+//! Four things start a worker: the startup scan of a long-lived front end ([`startup_scan`]),
+//! a take that ends in one (`take.rs`, through `transcode::kick`), the foreground `simee record
 //! start` on its way out ([`spawn_detached`]: a short-lived process can't finish a job, so a
-//! detached child does). The child is [`run_foreground`].
+//! detached child does) and a `recording_files` that finds a video nobody transcodes ([`start`]). The child
+//! is [`run_foreground`].
 
 use std::io;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use sim_recording::recording::RecordingStore;
 use sim_recording::recording::queue;
@@ -30,12 +32,30 @@ pub fn startup_scan() {
 }
 
 /// `simee transcode-worker`: drains the queue here, in the foreground; 0 when it ran or another
-/// worker holds the lock.
+/// worker holds the lock. Without a usable ffmpeg what waits stays H.264, and the error says why.
 pub fn run_foreground() -> Result<i32, String> {
-    let store = store()?;
-    let env = crate::transcode::Env::host()?;
-    crate::transcode::drain(&store, &env)?;
+    crate::transcode::drain_on(&store()?, crate::transcode::Env::host())?;
     Ok(0)
+}
+
+static OFFERED: AtomicBool = AtomicBool::new(false);
+
+/// This program answers `transcode-worker` with [`run_foreground`], so a call may start it again as one.
+pub fn offer() {
+    OFFERED.store(true, Ordering::Relaxed);
+}
+
+/// Starts a worker for `store`, whose recordings wait: here in a process that is `long_lived`, else
+/// detached. Never waits; with a worker at it already, that one does the work.
+pub(crate) fn start(store: &RecordingStore, long_lived: bool) {
+    if long_lived {
+        crate::transcode::kick(store.root().to_owned());
+    } else if OFFERED.load(Ordering::Relaxed)
+        && let Ok(exe) = std::env::current_exe()
+    {
+        // The next call, or the next start of a server, makes up for a failure.
+        let _ = spawn_detached(&exe);
+    }
 }
 
 /// Starts `exe transcode-worker` in the background (its own process group, at background

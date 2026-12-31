@@ -7,4 +7,4 @@
 - **MCP toolsets:** `record`
 - **Parameters:** `id, force?`
 
-Delete a recording and its files; one that is still running is refused (stop it first), and one that a program holds for a copy (recording_hold) is too, naming the hold, unless force is true
+Delete a recording and its files; one that is still running is refused (stop it first), and one that a program holds for a copy (recording_hold) is too, saying whose hold it is and until when, unless force is true

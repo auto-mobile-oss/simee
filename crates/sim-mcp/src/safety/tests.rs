@@ -776,6 +776,24 @@ fn copying_a_recording_is_a_read_and_a_forced_delete_says_that_it_may_be_held() 
     let (plain, forced) = (asked(json!({"id": id})), asked(json!({"id": id, "force": true})));
     assert!(plain.contains(id) && !plain.contains("holds it"), "{plain}");
     assert!(forced.contains(id) && forced.contains("even if a program holds it"), "{forced}");
+
+    // Held now: the question says by whom, and until when.
+    let holds = json!([{"label": "web player", "ttl_s": 60, "until_unix_ms": 1_700_000_000_000_u64}, {"label": null, "ttl_s": 90, "until_unix_ms": null}]);
+    let asked = |answer: Result<Value, String>, args: Value| {
+        let fake = crate::backend::fake::Fake::default();
+        fake.answer("record_status", answer);
+        let Verdict::Confirm(c, _) = safety.check(&fake, "agent", "recording_delete", &args) else { panic!("a delete must be confirmed") };
+        assert_eq!(fake.called("record_status"), [json!({"id": id})]);
+        c.message
+    };
+    let held = "it is held now by `web player` until 2023-11-14 22:13:20 UTC, a program that gave no label until 90 s after it ends";
+    let plain = asked(Ok(json!({"holds": holds})), json!({"id": id}));
+    assert!(plain.contains(&format!("{held}, so without `force` it is refused")), "{plain}");
+    let forced = asked(Ok(json!({"holds": holds})), json!({"id": id, "force": true}));
+    assert!(forced.contains(held) && !forced.contains("refused"), "{forced}");
+    for unread in [Err("no".to_owned()), Ok(json!({"holds_error": "damaged"}))] {
+        assert!(asked(unread, json!({"id": id})).contains("couldn't be read"));
+    }
 }
 
 /// HTTPS inspection (#182): turning it on (or off) is confirmed for every client, a read-only

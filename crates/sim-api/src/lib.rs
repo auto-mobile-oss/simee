@@ -823,10 +823,10 @@ fn serve_connection(stream: Stream, make: &(dyn Fn() -> methods::Session + Send 
     serve_waiting(stream, |m, p| mcp_front::run(mcp_front::front(), m, p, &mut |m, p| methods::call(&mut session, m, p)));
 }
 
-/// Whether a client that goes takes its call with it: one that boots devices (#6042), or one that stores a
-/// runtime in a shared cache (#6104, #6183).
+/// Whether a client that goes takes its call with it: one that boots devices (#6042), one that stores a
+/// runtime in a shared cache (#6104, #6183), or one that waits for a recording's files (#6298).
 fn ends_with_its_client(method: &str, p: &Value) -> bool {
-    matches!(method, "boot" | "boot_many" | "golden_ensure" | "session_open") || stores_runtime(method, p)
+    matches!(method, "boot" | "boot_many" | "golden_ensure" | "session_open" | "recording_files") || stores_runtime(method, p)
 }
 
 /// [`serve_stream`] for the API's connections: a client that goes while a call runs that
@@ -986,6 +986,12 @@ pub fn feed_recording(device: &str, track: &str, mono_ns: u64, line: Value) -> b
 /// `simee transcode-worker` (hidden): drains the host's transcode queue in this process.
 pub fn run_transcode_worker() -> Result<i32, String> {
     record::run_transcode_worker()
+}
+
+/// This program answers `transcode-worker` with [`run_transcode_worker`]: a call in it that finds a
+/// recording waiting for its transcode may start it again as that worker.
+pub fn offer_transcode_worker() {
+    record::offer_transcode_worker();
 }
 
 /// Starts `exe transcode-worker` detached, at background priority, when recordings wait and no
@@ -1415,14 +1421,16 @@ mod tests {
     /// `simee tooling stage --cache-write` that a Ctrl-C ends must not leave its upload running on the server.
     #[cfg(unix)]
     #[test]
-    fn a_client_that_hangs_up_cancels_a_stage_that_stores_and_no_other() {
-        for (params, cancels) in [
-            (json!({"cache_write": true}), true),
-            (json!({"source": "installed"}), true),
-            (json!({"platform": "ios", "cache": "/srv/runtimes"}), true),
-            (json!({"platform": "ios", "cache": "s3://farm/rt"}), false),
-            (json!({"cache_write": false}), false),
-            (json!({}), false),
+    fn a_client_that_hangs_up_cancels_a_stage_that_stores_or_a_wait_for_files_and_no_other() {
+        for (called, params, cancels) in [
+            ("recording_files", json!({"id": "rec-1", "wait_ms": 30_000}), true),
+            ("recording", json!({"id": "rec-1"}), false),
+            ("tooling_stage", json!({"cache_write": true}), true),
+            ("tooling_stage", json!({"source": "installed"}), true),
+            ("tooling_stage", json!({"platform": "ios", "cache": "/srv/runtimes"}), true),
+            ("tooling_stage", json!({"platform": "ios", "cache": "s3://farm/rt"}), false),
+            ("tooling_stage", json!({"cache_write": false}), false),
+            ("tooling_stage", json!({}), false),
         ] {
             let (mut client, server) = std::os::unix::net::UnixStream::pair().expect("a pair");
             let (runs, running) = std::sync::mpsc::channel();
@@ -1430,7 +1438,7 @@ mod tests {
             let served = std::thread::spawn(move || {
                 let mut canceled = None;
                 serve_waiting(server, |method, _| {
-                    assert_eq!(method, "tooling_stage");
+                    assert_eq!(method, called);
                     let before = call_canceled();
                     runs.send(()).expect("the test listens");
                     gone.recv().expect("the client goes");
@@ -1439,11 +1447,11 @@ mod tests {
                 });
                 canceled
             });
-            writeln!(client, "{}", json!({"id": 1, "method": "tooling_stage", "params": params})).expect("sends");
+            writeln!(client, "{}", json!({"id": 1, "method": called, "params": params})).expect("sends");
             running.recv().expect("it runs");
             drop(client);
             hang_up.send(()).expect("the call waits");
-            assert_eq!(served.join().expect("no panic"), Some((false, cancels)), "{params}");
+            assert_eq!(served.join().expect("no panic"), Some((false, cancels)), "{called} {params}");
         }
     }
 

@@ -6527,7 +6527,7 @@ type RecordStatusResult struct {
 	Elsewhere       *bool                                `json:"elsewhere,omitzero"`
 	Error           *string                              `json:"error,omitzero"`
 	FilesCursor     *int64                               `json:"files_cursor"`
-	Holds           []Hold                               `json:"holds,omitzero"`
+	Holds           []RecordStatusResultHoldsItem        `json:"holds,omitzero"`
 	HoldsError      *string                              `json:"holds_error,omitzero"`
 	HoldsExpired    []RecordStatusResultHoldsExpiredItem `json:"holds_expired,omitzero"`
 	ID              string                               `json:"id"`
@@ -6558,7 +6558,7 @@ type RecordStatusResult2TakesItem struct {
 	Elsewhere       *bool                                          `json:"elsewhere,omitzero"`
 	Error           *string                                        `json:"error,omitzero"`
 	FilesCursor     *int64                                         `json:"files_cursor"`
-	Holds           []Hold                                         `json:"holds,omitzero"`
+	Holds           []RecordStatusResult2TakesItemHoldsItem        `json:"holds,omitzero"`
 	HoldsError      *string                                        `json:"holds_error,omitzero"`
 	HoldsExpired    []RecordStatusResult2TakesItemHoldsExpiredItem `json:"holds_expired,omitzero"`
 	ID              string                                         `json:"id"`
@@ -6579,8 +6579,14 @@ type RecordStatusResult2TakesItem struct {
 // RecordStatusResult2TakesItemHoldsExpiredItem is part of a result.
 type RecordStatusResult2TakesItemHoldsExpiredItem struct {
 	EndedUnixMs int64   `json:"ended_unix_ms"`
-	Hold        string  `json:"hold"`
 	Label       *string `json:"label"`
+}
+
+// RecordStatusResult2TakesItemHoldsItem is part of a result.
+type RecordStatusResult2TakesItemHoldsItem struct {
+	Label       *string `json:"label"`
+	TtlS        int64   `json:"ttl_s"`
+	UntilUnixMs *int64  `json:"until_unix_ms"`
 }
 
 // RecordStatusResult2TakesItemSpan is part of a result.
@@ -6592,8 +6598,14 @@ type RecordStatusResult2TakesItemSpan struct {
 // RecordStatusResultHoldsExpiredItem is part of a result.
 type RecordStatusResultHoldsExpiredItem struct {
 	EndedUnixMs int64   `json:"ended_unix_ms"`
-	Hold        string  `json:"hold"`
 	Label       *string `json:"label"`
+}
+
+// RecordStatusResultHoldsItem is part of a result.
+type RecordStatusResultHoldsItem struct {
+	Label       *string `json:"label"`
+	TtlS        int64   `json:"ttl_s"`
+	UntilUnixMs *int64  `json:"until_unix_ms"`
 }
 
 // RecordStatusResultSpan is part of a result.
@@ -6681,7 +6693,7 @@ type RecordingFilesResult struct {
 	Cursor       int64                                  `json:"cursor"`
 	Files        []RecordingFilesResultFilesItem        `json:"files"`
 	Final        bool                                   `json:"final"`
-	Holds        []Hold                                 `json:"holds,omitzero"`
+	Holds        []RecordingFilesResultHoldsItem        `json:"holds,omitzero"`
 	HoldsError   *string                                `json:"holds_error,omitzero"`
 	HoldsExpired []RecordingFilesResultHoldsExpiredItem `json:"holds_expired,omitzero"`
 	ID           string                                 `json:"id"`
@@ -6707,8 +6719,14 @@ type RecordingFilesResultFilesItem struct {
 // RecordingFilesResultHoldsExpiredItem is part of a result.
 type RecordingFilesResultHoldsExpiredItem struct {
 	EndedUnixMs int64   `json:"ended_unix_ms"`
-	Hold        string  `json:"hold"`
 	Label       *string `json:"label"`
+}
+
+// RecordingFilesResultHoldsItem is part of a result.
+type RecordingFilesResultHoldsItem struct {
+	Label       *string `json:"label"`
+	TtlS        int64   `json:"ttl_s"`
+	UntilUnixMs *int64  `json:"until_unix_ms"`
 }
 
 // RecordingFilesResultSupersededItem is part of a result.

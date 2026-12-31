@@ -3,12 +3,13 @@
 //! ([`sim_recording::recording::files`], [`sim_recording::recording::hold`]).
 
 use std::io;
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
 use sim_recording::recording::files::{JOURNAL, Listed, Listing, Promise, Superseded};
 use sim_recording::recording::hold::{DEFAULT_TTL_S, Ended, Hold, MAX_TTL_S};
-use sim_recording::recording::{RecordingStore, valid_id};
+use sim_recording::recording::{Manifest, RecordingStore, valid_id};
 
 use super::{Recorders, need_id, opt_int, str_param};
 use crate::params::need_str;
@@ -19,6 +20,12 @@ const MAX_WAIT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(250);
 /// The most seals one answer tells of; a full answer says `more`.
 const MAX_FILES: usize = 1000;
+/// How long after a transcode worker was started for a recording another may be. One that found the queue
+/// locked, or that a signal ended, leaves the video waiting.
+const WORKER_AGAIN: Duration = Duration::from_secs(60);
+
+/// Starts a transcode worker for a store, in this process when it is long-lived.
+pub(super) type StartWorker = Arc<dyn Fn(&RecordingStore, bool) + Send + Sync>;
 
 /// Seals what the recording `id` of `device` has left, on a thread of its own: the time grows with the
 /// recording's length, and the answer to `record_stop` doesn't wait for it. A process that exits first
@@ -45,9 +52,16 @@ pub fn hold_ttl_s(p: &Value) -> Result<u64, String> {
     Ok(opt_int(p, "ttl_s")?.unwrap_or(DEFAULT_TTL_S))
 }
 
-/// A hold as the methods answer it.
+/// A hold as whoever took it is told of it: with its id, which is what lets go of it.
 pub(super) fn hold_json(h: &Hold) -> Value {
-    json!({"hold": h.id, "label": h.label, "ttl_s": h.ttl_ms / 1000, "until_unix_ms": h.until_unix_ms()})
+    let mut out = holder_json(h);
+    out["hold"] = json!(h.id);
+    out
+}
+
+/// A hold as anyone is told of it.
+fn holder_json(h: &Hold) -> Value {
+    json!({"label": h.label, "ttl_s": h.ttl_ms / 1000, "until_unix_ms": h.until_unix_ms()})
 }
 
 /// Whether the journal or the manifest was written since another look. Both are looked at, since a
@@ -127,13 +141,18 @@ impl Recorders {
         let deadline = Instant::now() + Duration::from_millis(opt_int(p, "wait_ms")?.unwrap_or(0)).min(MAX_WAIT);
         let mut looked = None;
         loop {
-            let last = Instant::now() >= deadline || crate::progress::call_canceled();
+            // Nobody hears the answer, and sealing can take a while.
+            if crate::progress::call_canceled() {
+                return Err("`recording_files` was canceled".into());
+            }
+            let last = Instant::now() >= deadline;
             // Before the files: what changes while they are read is read again.
             let now = self.store.locate(id).ok().flatten().and_then(|d| self.store.dir(&d, id).ok()).map(|dir| stamp(&dir));
             if last || looked != Some(now) {
                 looked = Some(now);
                 // One whose owner died is marked so first, or it would never be sealed.
-                let (device, _) = self.read(id)?;
+                let (device, manifest) = self.read(id)?;
+                self.start_worker_for(&manifest);
                 let settled = self.store.settle(&device, id);
                 let listing = self.store.files(&device, id).map_err(|e| unlisted(id, &e))?;
                 if last || listing.cursor != since || listing.complete {
@@ -149,6 +168,31 @@ impl Recorders {
             }
             std::thread::sleep(POLL.min(deadline.saturating_duration_since(Instant::now())));
         }
+    }
+
+    /// Starts a transcode worker when the recording's video waits for one: the take's process may have died, and
+    /// then nobody started one, or the last one was ended. Not at every look ([`WORKER_AGAIN`]).
+    fn start_worker_for(&self, m: &Manifest) {
+        // A take that is ending starts its own.
+        if !crate::transcode::is_pending(m) || super::has_live_owner(&self.store, &m.device.id, &m.id) {
+            return;
+        }
+        {
+            let mut started = self.worker_started.lock().unwrap_or_else(PoisonError::into_inner);
+            started.retain(|_, at| at.elapsed() < WORKER_AGAIN);
+            if started.contains_key(&m.id) {
+                return;
+            }
+            started.insert(m.id.clone(), Instant::now());
+        }
+        let start = Arc::clone(&self.start_worker.read().unwrap_or_else(PoisonError::into_inner));
+        start(&self.store, self.host.holds_across_calls());
+    }
+
+    /// What starts a transcode worker, for a test.
+    #[cfg(test)]
+    pub(super) fn set_start_worker(&self, start: StartWorker) {
+        *self.start_worker.write().unwrap_or_else(PoisonError::into_inner) = start;
     }
 
     /// `recording_hold`: a new hold, or with `hold` that one again from now.
@@ -181,15 +225,16 @@ impl Recorders {
         Ok(out)
     }
 
-    /// Adds who holds the recording, and whose hold ran out: nothing when nobody ever did.
+    /// Adds who holds the recording, and whose hold ran out: nothing when nobody ever did. No id: with it
+    /// anyone could let go of another's hold.
     fn add_holds(&self, out: &mut Value, device: &str, id: &str) {
         match self.store.holds(device, id) {
             Ok(holds) => {
                 if !holds.active.is_empty() {
-                    out["holds"] = holds.active.iter().map(hold_json).collect();
+                    out["holds"] = holds.active.iter().map(holder_json).collect();
                 }
                 if !holds.ended.is_empty() {
-                    let ended = |e: &Ended| json!({"hold": e.id, "label": e.label, "ended_unix_ms": e.ended_unix_ms});
+                    let ended = |e: &Ended| json!({"label": e.label, "ended_unix_ms": e.ended_unix_ms});
                     out["holds_expired"] = holds.ended.iter().map(ended).collect();
                 }
             }

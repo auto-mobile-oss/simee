@@ -374,7 +374,9 @@ fn a_hold_from_the_start_counts_from_the_end_and_goes_with_its_release() {
     let hold = started["hold"]["hold"].as_str().unwrap().to_owned();
     assert_eq!(started["hold"], json!({"hold": hold, "label": null, "ttl_s": 600, "until_unix_ms": null}));
     let live = rig.call("record_status", json!({"id": id})).unwrap();
-    assert_eq!(live["holds"], json!([started["hold"]]));
+    // Everyone sees that it is held; the id, which lets go of it, is for whoever took it.
+    assert_eq!(live["holds"], json!([{"label": null, "ttl_s": 600, "until_unix_ms": null}]));
+    assert!(!live.to_string().contains(&hold) && !rig.files(&id, 0).to_string().contains(&hold));
     assert_eq!(rig.call("record_status", json!({"device": "pixel"})).unwrap()["takes"][0]["holds"], live["holds"]);
     rig.call("record_stop", json!({"id": id})).unwrap();
     let ended = rig.call("record_status", json!({"id": id})).unwrap();
@@ -382,7 +384,10 @@ fn a_hold_from_the_start_counts_from_the_end_and_goes_with_its_release() {
     assert_eq!(rig.files(&id, 0)["holds"], ended["holds"]);
 
     let refused = rig.call("recording_delete", json!({"id": id})).unwrap_err();
-    assert!(refused.contains(&hold) && refused.contains("`force: true`"), "{refused}");
+    assert!(
+        !refused.contains(&hold) && refused.contains("a program that gave no label until 20") && refused.contains("`force: true`"),
+        "{refused}"
+    );
     assert!(rig.call("recording_delete", json!({"id": id, "force": false})).is_err() && dir.exists());
     let released = rig.call("recording_release", json!({"id": id, "hold": hold})).unwrap();
     assert_eq!(released, json!({"id": id, "hold": hold, "released": true}));
@@ -424,7 +429,7 @@ fn a_client_whose_hold_ran_out_is_told() {
     let ran_out = json!({"active": [{"id": "hold-1", "label": "slow", "ttl_ms": 1_000, "start_unix_ms": 1_700_000_000_000_u64}]});
     fs::write(dir.join("hold.json"), ran_out.to_string()).unwrap();
     let listed = rig.files(&id, 0);
-    let expired = json!([{"hold": "hold-1", "label": "slow", "ended_unix_ms": 1_700_000_001_000_u64}]);
+    let expired = json!([{"label": "slow", "ended_unix_ms": 1_700_000_001_000_u64}]);
     assert_eq!((&listed["holds_expired"], listed.get("holds")), (&expired, None));
     assert_eq!(rig.call("record_status", json!({"id": id})).unwrap()["holds_expired"], expired);
     let released = rig.call("recording_release", json!({"id": id, "hold": "hold-1"})).unwrap();
@@ -458,13 +463,13 @@ fn another_process_starts_lists_holds_and_deletes_through_the_same_calls() {
     let started = call("record_start", json!({"device": "pixel", "backend": "native", "logs": false, "hold_s": 60})).unwrap();
     let id = started["id"].as_str().unwrap();
     assert!(rig.rec.take(id).is_some() && other.take(id).is_none(), "it records in the owner");
-    let mine = call("recording_hold", json!({"id": id, "label": "other"})).unwrap();
+    call("recording_hold", json!({"id": id, "label": "other"})).unwrap();
     assert_eq!(call("recording_files", json!({"id": id})).unwrap()["holds"].as_array().unwrap().len(), 2);
-    assert_eq!(rig.call("record_status", json!({"id": id})).unwrap()["holds"][1]["hold"], mine["hold"]);
+    assert_eq!(rig.call("record_status", json!({"id": id})).unwrap()["holds"][1]["label"], json!("other"));
     let running = call("recording_delete", json!({"id": id, "force": true})).unwrap_err();
     assert!(running.contains("stop it (record_stop)"), "force is for a held one, not a running one: {running}");
     call("record_stop", json!({"id": id})).unwrap();
-    assert!(call("recording_delete", json!({"id": id})).unwrap_err().contains("(other)"));
+    assert!(call("recording_delete", json!({"id": id})).unwrap_err().contains("`other` until"));
     call("recording_delete", json!({"id": id, "force": true})).unwrap();
     assert!(rig.call("recording_files", json!({"id": id})).unwrap_err().contains("no recording"));
     assert!(rig.rec.take(&first).is_some());
@@ -477,8 +482,85 @@ fn the_stock_path_takes_a_hold_too() {
     let (started, id, _) = rig.start(json!({"backend": "stock", "hold_s": 60}));
     assert_eq!(started["hold"]["ttl_s"], json!(60));
     let status = rig.call("record_status", json!({"id": id})).unwrap();
-    assert_eq!((&status["holds"][0], status["files_cursor"].is_u64()), (&started["hold"], true), "{status}");
-    // It leaves no video, and stays for whoever holds it.
-    assert!(rig.call("record_stop", json!({"id": id})).is_err());
+    assert_eq!((&status["holds"][0]["ttl_s"], status["files_cursor"].is_u64()), (&json!(60), true), "{status}");
+    // It leaves no video, and stays for whoever holds it, but not for good.
+    assert!(rig.rec.read(&id).unwrap().1.keep);
+    let failed = rig.call("record_stop", json!({"id": id})).unwrap_err();
+    assert!(failed.contains("nothing to pull") && failed.contains("It still exists, without a video"), "{failed}");
     assert_eq!(rig.files(&id, 0)["state"], json!("partial"));
+    assert!(!rig.rec.read(&id).unwrap().1.keep, "nothing would ever prune it");
+}
+
+/// A recording that a dead process left, with a segment of video. Without a worker its video waits
+/// for ever, and `final` with it.
+fn left_with_video(rig: &Rig) -> String {
+    let (id, dir) = rig.made(State::Recording);
+    fs::create_dir(dir.join("video")).unwrap();
+    fs::write(dir.join("video/seg-000000.m4s"), b"segment").unwrap();
+    rig.rec
+        .store
+        .update("pixel", &id, |m| m.video = Some(Video { state: VideoState::Segments, codec: "h264".into(), ..Video::default() }))
+        .unwrap();
+    id
+}
+
+#[test]
+fn a_dead_owners_video_gets_a_transcode_worker_and_becomes_final() {
+    let rig = Rig::new();
+    let id = left_with_video(&rig);
+    let started = Arc::new(Mutex::new(Vec::new()));
+    let told = Arc::clone(&started);
+    // As a worker on a host without ffmpeg.
+    rig.rec.set_start_worker(Arc::new(move |store, long_lived| {
+        told.lock().unwrap().push(long_lived);
+        assert_eq!(crate::transcode::drain_on(store, Err("no ffmpeg".into())).unwrap_err(), "no ffmpeg");
+    }));
+    let answer = rig.files(&id, 0);
+    assert_eq!((&answer["state"], &answer["final"]), (&json!("partial"), &json!(true)), "{answer}");
+    assert_eq!(paths(&answer), ["video/seg-000000.m4s", "manifest.json"]);
+    let (_, m) = rig.rec.read(&id).unwrap();
+    assert!(m.transcode_off && m.warnings.contains(&"transcode_off:no ffmpeg".to_owned()), "{:?}", m.warnings);
+    assert_eq!(*started.lock().unwrap(), [true]);
+}
+
+#[test]
+fn a_waiting_video_starts_one_worker_not_one_at_every_look() {
+    let rig = Rig::new();
+    let (id, second) = (left_with_video(&rig), left_with_video(&rig));
+    let started = Arc::new(Mutex::new(0));
+    let told = Arc::clone(&started);
+    // One that finds the queue locked: the video goes on waiting.
+    rig.rec.set_start_worker(Arc::new(move |_, _| *told.lock().unwrap() += 1));
+    for _ in 0..3 {
+        assert_eq!(rig.files(&id, 0)["final"], json!(false));
+    }
+    assert_eq!(*started.lock().unwrap(), 1);
+    rig.files(&second, 0);
+    assert_eq!(*started.lock().unwrap(), 2, "each recording has its own");
+    // Much later the first may have been in vain.
+    if let Some(before) = Instant::now().checked_sub(Duration::from_secs(61)) {
+        rig.rec.worker_started.lock().unwrap().insert(id.clone(), before);
+        rig.files(&id, 0);
+        assert_eq!(*started.lock().unwrap(), 3);
+    }
+    // One that is recorded, or whose video is final, needs none.
+    let (_, live, _) = rig.start(json!({}));
+    rig.files(&live, 0);
+    rig.rec.store.update("pixel", &id, |m| m.transcode_off = true).unwrap();
+    rig.rec.worker_started.lock().unwrap().clear();
+    assert_eq!(rig.files(&id, 0)["final"], json!(true));
+    assert!(rig.rec.worker_started.lock().unwrap().is_empty());
+    rig.rec.stop_all();
+}
+
+#[test]
+fn a_call_whose_client_left_seals_nothing_more() {
+    let rig = Rig::new();
+    let (id, dir) = rig.made(State::Complete);
+    fs::write(dir.join("events.jsonl"), b"{\"t\":1}\n").unwrap();
+    let hooks = crate::progress::CallHooks { canceled: Box::new(|| true), progress: Box::new(|_| {}) };
+    let p = json!({"id": id, "wait_ms": 30_000});
+    let err = crate::progress::with_call_hooks(hooks, || rig.call("recording_files", p)).unwrap_err();
+    assert!(err.contains("canceled"), "{err}");
+    assert!(!dir.join("files.jsonl").exists(), "it was sealed for nobody");
 }

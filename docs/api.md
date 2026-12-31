@@ -3182,7 +3182,9 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   it. Pass its `cursor` back as `since` for what is new; `wait_ms` (at most 30000) waits for that, whichever process
   writes it. An answer has at most 1000 files (`more: true`). `record_status` and `recording` have the same number as
   `files_cursor`. `recording_hold {id, ttl_s?, label?}` keeps the files there meanwhile and `recording_release {id, hold}`
-  lets go; `record_start {hold_s}` takes the hold with the recording. What each promise means and a worked copy loop are in
+  lets go; `record_start {hold_s}` takes the hold with the recording. Only the answer that takes a hold has its id: `holds`
+  in `record_status` and `recording_files` has labels and ends. A listing that finds a video nobody transcodes, as after the
+  recorder died, starts the transcode worker. What each promise means and a worked copy loop are in
   [recording-format.md](recording-format.md#copying-a-recording). The three read and write files, so they run in any
   process, not in the device's recorder owner, and need no device.
 

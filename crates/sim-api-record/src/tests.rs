@@ -1637,7 +1637,7 @@ mod owners {
         let err = rec.call("record_start", &json!({}), &mut devices).unwrap_err();
         assert!(err.starts_with("quota: ") && err.contains("because 1 recording is held for a copy"), "{err}");
         let err = rec.call("recording_delete", &json!({"id": id}), &mut devices).unwrap_err();
-        assert!(err.contains(&hold.id) && err.contains("(web player)") && err.contains("release the hold"), "{err}");
+        assert!(!err.contains(&hold.id) && err.contains("`web player` until 20") && err.contains("release the hold"), "{err}");
         assert!(exists(&rig, &id));
         rig.rec.store.release("pixel", &id, &hold.id).unwrap();
         rec.call("recording_delete", &json!({"id": id}), &mut devices).unwrap();

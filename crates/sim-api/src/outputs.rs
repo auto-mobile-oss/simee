@@ -257,7 +257,7 @@ const DEFS: &[(&str, &str)] = &[
     // Who holds a recording for a copy (#6298): nothing when nobody ever did.
     (
         "holding",
-        "holds?: [@hold], holds_expired?: [{hold: string, label: string|null, ended_unix_ms: integer}], holds_error?: string",
+        "holds?: [{label: string|null, ttl_s: integer, until_unix_ms: integer|null}], holds_expired?: [{label: string|null, ended_unix_ms: integer}], holds_error?: string",
     ),
     (
         "visual_profile",

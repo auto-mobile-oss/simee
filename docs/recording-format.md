@@ -79,11 +79,15 @@ Each file has a `promise`:
 - What `superseded` names is no longer part of the recording: delete your copy. A `/` at the end means a directory.
 - `unreadable` names files the host can't read. `final` doesn't wait for them, so a copy without them is all there is.
 - `seal_error` says why the rest can't be sealed, such as a full disk. The recording isn't final until that is put right.
-- A label, a `keep` or an attachment can still be added after the end. The manifest is then sealed again, with a higher
-  cursor. `files_cursor` in `record_status` and `recording` says so without a listing.
+- A recording can still change after `final: true`: a label, a `keep`, an attachment, a late `record_mark` or a client's
+  track (`recording_track_import`) is added, or another try gets the sound into `video.webm` and replaces it. The files it
+  changed and the manifest are then sealed again, with a higher cursor. `files_cursor` in `record_status` and `recording`
+  says so without a listing.
 
 Hold the recording while you copy it, with `record_start {hold_s}` or `recording_hold`. Until `recording_release` or the
-end of the hold (1 hour unless you say otherwise, 7 days at most) nothing of it is pruned or deleted.
+end of the hold (1 hour unless you say otherwise, 7 days at most) nothing of it is pruned or deleted. Only the answer that
+takes the hold has its id. `record_status` and `recording_files` show everyone its label and its end, so nobody can let go
+of another program's hold by mistake. If you lose the id, wait for the end, or delete the recording with `force: true`.
 
 A copy loop in Python, with [simee's client](clients.md). `source` is the recording's directory: `dir` in
 `record_start`'s answer, or `recordings/<device>/<id>/` under the performance store's directory.
@@ -94,34 +98,40 @@ import hashlib, pathlib, shutil
 def copy_recording(client, id, source, to):
     source, to = pathlib.Path(source), pathlib.Path(to)
     hold = client.recording_hold(id=id, ttl_s=3600, label="my copy")["hold"]
-    cursor, versions = 0, {}
-    while True:
-        answer = client.recording_files(id=id, since=cursor, wait_ms=30000)
-        for gone in answer["superseded"]:
-            path = to / gone["path"]
-            shutil.rmtree(path) if path.is_dir() else path.unlink(missing_ok=True)
-        whole = True
-        for file in answer["files"]:
-            path = to / file["path"]
-            path.parent.mkdir(parents=True, exist_ok=True)
-            if versions.get(file["path"], file["version"]) != file["version"]:
-                path.unlink(missing_ok=True)
-            versions[file["path"]] = file["version"]
-            # Only a growing file goes on from what is here already.
-            start = path.stat().st_size if file["promise"] == "growing" and path.exists() else 0
-            with open(source / file["path"], "rb") as f, open(path, "ab" if start else "wb") as out:
-                f.seek(start)
-                left = file["bytes"] - start
-                while left > 0 and (data := f.read(min(left, 1 << 20))):
-                    out.write(data)
-                    left -= len(data)
-            if "sha256" in file:
-                whole &= hashlib.sha256(path.read_bytes()).hexdigest() == file["sha256"]
-        if answer["final"] and whole:
-            break
-        # A checksum that doesn't fit: the manifest was edited after the answer. Ask for everything again.
-        cursor = answer["cursor"] if whole else 0
-    client.recording_release(id=id, hold=hold)
+    try:
+        cursor, versions = 0, {}
+        while True:
+            answer = client.recording_files(id=id, since=cursor, wait_ms=30000)
+            for gone in answer["superseded"]:
+                path = to / gone["path"]
+                shutil.rmtree(path) if path.is_dir() else path.unlink(missing_ok=True)
+            whole = True
+            for file in answer["files"]:
+                path = to / file["path"]
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if versions.get(file["path"], file["version"]) != file["version"]:
+                    path.unlink(missing_ok=True)
+                versions[file["path"]] = file["version"]
+                # Only a growing file goes on from what is here already.
+                start = path.stat().st_size if file["promise"] == "growing" and path.exists() else 0
+                try:
+                    with open(source / file["path"], "rb") as f, open(path, "ab" if start else "wb") as out:
+                        f.seek(start)
+                        left = file["bytes"] - start
+                        while left > 0 and (data := f.read(min(left, 1 << 20))):
+                            out.write(data)
+                            left -= len(data)
+                except FileNotFoundError:
+                    whole = False
+                    continue
+                if "sha256" in file:
+                    whole &= hashlib.sha256(path.read_bytes()).hexdigest() == file["sha256"]
+            if answer["final"] and whole:
+                break
+            # A checksum that doesn't fit, or a file that is gone: it changed after the answer. Ask for everything again.
+            cursor = answer["cursor"] if whole else 0
+    finally:
+        client.recording_release(id=id, hold=hold)
 ```
 
 A transcode can take longer than an hour: a loop that waits for it calls `recording_hold {id, hold}` now and then, which

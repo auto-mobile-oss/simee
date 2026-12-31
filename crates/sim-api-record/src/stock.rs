@@ -887,11 +887,19 @@ impl Recorders {
             Ok(written) => written,
             Err(e) => {
                 let why = failed.map_or(e.clone(), |f| format!("{f}; {e}"));
-                // One that somebody holds stays, without a video.
-                if !files.is_empty() || self.store.delete(device, id).is_err() {
+                if !files.is_empty() {
                     warn(&why);
+                    return Err(format!("recording `{id}`: {why}"));
                 }
-                return Err(format!("recording `{id}`: {why}"));
+                // One that somebody holds stays, without a video, until simee makes room.
+                return match self.store.delete(device, id) {
+                    Err(stays) if take.dir.exists() => {
+                        warn(&why);
+                        let _ = self.store.update(device, id, |m| m.keep = false);
+                        Err(format!("recording `{id}`: {why}. It still exists, without a video: {stays}"))
+                    }
+                    _ => Err(format!("recording `{id}`: {why}")),
+                };
             }
         };
         let (width, height) = (written.width, written.height);
@@ -912,6 +920,7 @@ impl Recorders {
                 ..Video::default()
             };
             video.extra.insert(MARK.into(), json!("stock"));
+            m.transcode_off = take.preset == Preset::Off;
             m.video = Some(video);
             name_pictures(&take.dir, m);
             common(m);

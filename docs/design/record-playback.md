@@ -133,9 +133,10 @@ it is not requeued.
 - **Holds** (#6298, `sim_recording::recording::hold`; `recording_hold`, `recording_release`, `record_start {hold_s}`). simee promises no retention: whoever
   wants a recording for longer copies it. A hold is what lets the copy finish. It is a random id with a label, lasts
   1 hour unless the client says otherwise and 7 days at most, and can be renewed. On a take that still runs its time
-  counts from the end of the take. Several clients can hold one recording.
+  counts from the end of the take. Several clients can hold one recording. Only who takes a hold is told its id, which
+  is what releases it: everyone else sees its label and end.
   - Under a hold the recording isn't pruned, `reclaim` passes it over, and `recording_delete` is refused with the
-    hold's id, label and end, unless `force` is true. A transcode runs and commits, but `video/` and `audio/` stay. They go with the last
+    hold's label and end, unless `force` is true. A transcode runs and commits, but `video/` and `audio/` stay. They go with the last
     release, or once the hold has ended at the next prune or the next start of a transcode worker, which also
     remove what a crash between the commit and the removal left.
   - A hold keeps files from being removed, not from being replaced by a newer version: the WebM when a retry gets its

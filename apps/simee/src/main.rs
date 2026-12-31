@@ -3844,6 +3844,7 @@ fn real_main() -> Result<()> {
         return Ok(sim_api::host_codecs::serve()?);
     }
     sim_api::host_codecs::offer();
+    sim_api::offer_transcode_worker();
     let args = help_for_method(help_for_exec(std::env::args_os()));
     let argv: Vec<_> = args.clone().into_iter().collect();
     let namespace = namespace::requested(&argv, std::env::var_os(sim_core::namespace::ENV));

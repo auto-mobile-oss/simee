@@ -830,6 +830,9 @@ inside a device's boot (settled), bytes for `install`, `export` and `import`, an
 - At most 8 task calls run at once; a ninth is refused with a tool error until one ends. A
   canceled task's call counts until it has stopped (an install until it ends), so cancelling
   makes room only as calls stop. Finished tasks are kept for an hour.
+- A server runs 8 calls at once. So that waiting for a recording's files doesn't take them all, 4 `recording_files`
+  calls at a time wait as long as their `wait_ms` says and others at most 500 ms. Such an answer may have nothing
+  new: call again.
 - `tasks/update` only acknowledges: nothing a simee task does needs the client's input.
 
 `create {install: true}` (#2374) installs a missing Android system image through `tooling_install`: with no `confirm` it answers `needs_confirmation` and creates nothing; `confirm: true` (after asking a person) installs and creates, and `boot: true` boots the result, so one task call goes from nothing to a booted device. `emu -provision` (SDK downloads) and recording are not API methods, so they are not tools or tasks yet;

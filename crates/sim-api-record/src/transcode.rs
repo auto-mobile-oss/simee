@@ -583,14 +583,18 @@ fn drain_jobs(
 
 /// What a worker thread of [`Kicker`] does for one recordings root.
 fn work(root: &Path) {
-    let store = RecordingStore::new(root.to_owned());
-    match Env::host() {
-        Ok(env) => {
-            let _ = drain(&store, &env);
-        }
-        Err(why) => {
-            let _ = mark_unavailable(&store, &why);
-        }
+    let _ = drain_on(&RecordingStore::new(root.to_owned()), Env::host());
+}
+
+/// [`drain`] on a host that has what `env` says; where it can't transcode, what waits is marked so
+/// ([`mark_unavailable`]) and the reason is the error.
+pub(crate) fn drain_on(store: &RecordingStore, env: Result<Env, String>) -> Result<usize, String> {
+    match env {
+        Ok(env) => drain(store, &env),
+        Err(why) => match mark_unavailable(store, &why) {
+            Ok(_) => Err(why),
+            Err(e) => Err(format!("{why}; the recordings that wait couldn't be marked: {e}")),
+        },
     }
 }
 

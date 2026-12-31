@@ -190,7 +190,9 @@ pub use logs::{Format as LogFormat, LogSource, LogSources};
 pub use ring::RingUsage;
 pub use sim_recording::recording::client::rows_of as client_rows;
 pub use stock::SHUTDOWN_WAIT;
-pub use worker::{run_foreground as run_transcode_worker, spawn_detached as spawn_transcode_worker, startup_scan};
+pub use worker::{
+    offer as offer_transcode_worker, run_foreground as run_transcode_worker, spawn_detached as spawn_transcode_worker, startup_scan,
+};
 
 /// Hands a line this process saw (an event, a flow) to whoever records `device`: this process's
 /// recorders, or the owner's in another process through `record_feed`. Never waits for the owner;
@@ -468,6 +470,10 @@ pub(crate) struct Recorders {
     screens: std::sync::RwLock<Arc<stock::Opener>>,
     /// Whether a finished take starts the transcode worker (off under test).
     transcode_worker: bool,
+    /// What starts one for a recording that `recording_files` finds waiting: [`worker::start`]; a test's own.
+    start_worker: std::sync::RwLock<files::StartWorker>,
+    /// When it last did, by recording.
+    worker_started: Mutex<HashMap<String, Instant>>,
     lookup: Arc<ServeLookup>,
     /// The quota, or why `SIMEE_RECORDINGS_QUOTA` can't be read.
     limits: Result<Limits, String>,
@@ -621,6 +627,8 @@ impl Recorders {
             stopping: Mutex::default(),
             screens: std::sync::RwLock::new(Arc::new(stock::host_screen)),
             transcode_worker: !hermetic,
+            start_worker: std::sync::RwLock::new(Arc::new(if hermetic { |_: &RecordingStore, _| {} } else { worker::start })),
+            worker_started: Mutex::default(),
             lookup,
             limits,
             owned: Mutex::default(),

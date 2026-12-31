@@ -647,7 +647,11 @@ impl Safety {
             }
             reclaim_what(args, Some(preview))
         } else {
-            what_it_does(tool, args, &resolved, sometimes, &pair)
+            let mut what = what_it_does(tool, args, &resolved, sometimes, &pair);
+            if tool == "recording_delete" {
+                what.push_str(&who_holds(backend, args));
+            }
+            what
         };
         let sent = prepared.args.as_ref().unwrap_or(args);
         let state = self.seal_state(client, tool, sent);
@@ -1087,6 +1091,32 @@ fn linked_members(backend: &dyn Backend, method: &str, params: &Value) -> Result
             Some((Resolved { udid, name, running: m["running"] == true }, role))
         })
         .collect())
+}
+
+/// Who holds the recording a `recording_delete` names to copy it, now, for its confirmation; empty when nobody does.
+fn who_holds(backend: &dyn Backend, args: &Value) -> String {
+    let unread = "; whether a program holds it to copy it couldn't be read";
+    let Ok(status) = backend.call("record_status", &json!({"id": args["id"]})) else { return unread.to_owned() };
+    if !status["holds_error"].is_null() {
+        return unread.to_owned();
+    }
+    let holds: Vec<String> = status["holds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|h| {
+            let who = h["label"].as_str().map_or_else(|| "a program that gave no label".to_owned(), |l| format!("`{l}`"));
+            match h["until_unix_ms"].as_i64() {
+                Some(ms) => format!("{who} until {} UTC", sim_core::cert::datetime_ms(ms)),
+                None => format!("{who} until {} s after it ends", h["ttl_s"]),
+            }
+        })
+        .collect();
+    if holds.is_empty() {
+        return String::new();
+    }
+    let refused = if args.get("force") == Some(&Value::Bool(true)) { "" } else { ", so without `force` it is refused" };
+    format!("; it is held now by {}{refused}", holds.join(", "))
 }
 
 /// How many of a reclaim's items a confirmation names before "and N more".
