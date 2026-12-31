@@ -63,10 +63,10 @@ function ThemeButton() {
 
 export function App() {
   const [name, setName] = useState(params.get("run") ?? RUNS[0].name)
-  const run = RUNS.find((r) => r.name === name) ?? { name, test: name, suite: "–", passed: true }
+  const run = RUNS.find((r) => r.name === name)
   const manifest = useManifest(name)
   const facts = [
-    ["Suite", run.suite],
+    ["Suite", run?.suite],
     ["Device", manifest?.device.name],
     ["System", manifest?.device.runtime],
     ["Started", manifest && `${DATE.format(manifest.clock.origin_unix_ns / 1e6)} UTC`],
@@ -96,8 +96,8 @@ export function App() {
       </header>
       <main className="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-6 sm:px-6 sm:py-8">
         <div className="flex flex-wrap items-center gap-3">
-          <h1 className="text-2xl font-semibold tracking-tight text-balance">{run.test}</h1>
-          <Badge variant={run.passed ? "secondary" : "destructive"}>{run.passed ? "Passed" : "Failed"}</Badge>
+          <h1 className="text-2xl font-semibold tracking-tight text-balance">{run?.test ?? "Unknown run"}</h1>
+          {run && <Badge variant={run.passed ? "secondary" : "destructive"}>{run.passed ? "Passed" : "Failed"}</Badge>}
         </div>
         <dl className="grid grid-cols-2 gap-4 text-sm sm:grid-cols-5">
           {facts.map(([what, value]) => (
@@ -115,7 +115,7 @@ export function App() {
             <CardDescription>What the device showed and did during the run</CardDescription>
           </CardHeader>
           <CardContent className="px-4 sm:px-6">
-            <RecordingPlayer src={`v1/${name}`} sound={run.sound} onPlayer={(p) => (window.recording = p)} />
+            <RecordingPlayer src={`v1/${name}`} sound={run?.sound} onPlayer={(p) => (window.recording = p)} />
           </CardContent>
         </Card>
       </main>

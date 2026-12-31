@@ -298,6 +298,13 @@ test("the page's dark theme reaches the parts and the timeline's canvases", asyn
   });
 });
 
+test("the example says nothing about a run it doesn't know", async () => {
+  await inPage("?run=unknown-fields", async (page) => {
+    assert.equal(await page.text("h1"), "Unknown run");
+    assert.equal(await page.read("document.querySelector('main [data-slot=badge]') === null"), true);
+  });
+});
+
 test("every control has a name, and every row of the recordings can be put in words", { timeout: 120_000 }, async () => {
   for (const run of ["fold-duo", "webm", "unknown-fields", "audio-pcm"]) {
     await inPage(`?run=${run}`, async (page) => {
