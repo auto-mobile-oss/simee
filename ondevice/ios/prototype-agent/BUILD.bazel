@@ -30,7 +30,11 @@ swift_library(
 mac_swift_test(
     name = "AutoMobilePrototypeAgentCoreTests",
     srcs = glob(["Tests/AutoMobilePrototypeAgentCoreTests/**/*.swift"]),
-    data = ["//:ondevice_test_data"],
+    # ProtoViewer's tests read its sources, catalogs and Info.plist.
+    data = ["//:ondevice_test_data"] + glob([
+        "ProtoViewer/**",
+        "Viewer/**",
+    ]),
     deps = [":AutoMobilePrototypeAgentCore"],
 )
 

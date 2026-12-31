@@ -127,13 +127,13 @@ pub const MANIFEST: &[(&str, &str)] = &[
     ("tracks.device_state.file", "Its file"),
     ("tracks.device_state.count", "Its lines"),
     ("tracks.device_state.source", "What the device was read with: `console` or `pose_log`; each row's `src` says it field by field"),
-    ("tracks.client", "(reserved) Lines from the program that drove the device, one entry a track"),
-    ("tracks.client[].name", "(reserved) The track's name"),
-    ("tracks.client[].label", "(reserved) A title for it"),
-    ("tracks.client[].color", "(reserved) `#rrggbb`"),
-    ("tracks.client[].file", "(reserved) Its file"),
-    ("tracks.client[].count", "(reserved) Its lines"),
-    ("tracks.client[].redacted_fields", "(reserved) How many secret values were left out"),
+    ("tracks.client", "Lines from the program that drove the device, one entry a track"),
+    ("tracks.client[].name", "The track's name: lowercase letters, digits, `_` and `-`"),
+    ("tracks.client[].label", "A title for it"),
+    ("tracks.client[].color", "`#rrggbb`"),
+    ("tracks.client[].file", "Its file"),
+    ("tracks.client[].count", "Its lines; while the recording runs it may be behind the file"),
+    ("tracks.client[].redacted_fields", "How many secret values were left out; it may be behind as `count` may"),
     ("attachments", "Traces and other captures"),
     ("attachments[].name", "Its name"),
     ("attachments[].path", "`attachments/<name>`, a file or a directory"),
@@ -145,7 +145,7 @@ pub const MANIFEST: &[(&str, &str)] = &[
     ("redaction.state", "`raw`, or `redacted` in a bundle"),
     ("redaction.rules", "The version of the redaction rules"),
     ("redaction.tracks", "The tracks that were redacted"),
-    ("redaction.omitted", "What the bundle left out"),
+    ("redaction.omitted", "What of the recording isn't in the bundle: paths, a directory for all that is in it"),
 ];
 
 pub const EVENT: &[(&str, &str)] = &[
@@ -198,6 +198,27 @@ pub const STATE: &[(&str, &str)] = &[
     ("unknown", "`true`: the device couldn't be read from here to the next row. The row has nothing else"),
 ];
 
+pub const CLIENT: &[(&str, &str)] = &[
+    ("t", "When; for a `span` or `call`, when it began"),
+    ("kind", "`point`, `span`, `text`, `call` (of a tool), `log`, or `end`, which closes an open `span` or `call`"),
+    ("id", "The `span`'s or `call`'s own name in this track; in an `end`, the one it closes"),
+    ("parent", "The `id` of the `span` or `call` it is inside"),
+    ("d", "How long it took, as the program said: it may pass the recording's end"),
+    ("open", "`true` when its end wasn't known: a later `end` with its `id` says it, or nothing does"),
+    ("title", "A short name for it, such as the tool's"),
+    ("role", "Who said a `text`, in the program's own word"),
+    ("level", "A `log`'s: `trace`, `debug`, `info`, `warn`, `error` or `fatal`"),
+    ("source", "What a `log` came from"),
+    ("body", "The text"),
+    ("ok", "Whether it went well"),
+    ("args", "What a `call` was given"),
+    ("result", "What a `call` gave back"),
+    ("error", "Why it failed"),
+    ("data", "Anything else the program sent"),
+    ("at", "The program's own time, when `t` had to be another"),
+    ("redacted", "JSON pointers to the values of this line that the program marked secret: `[redacted]` is there instead"),
+];
+
 pub const SAMPLE: &[(&str, &str)] = &[("t", "When"), ("m", "The metric"), ("v", "Its value, in the metric's unit")];
 
 pub const METRICS: &[(&str, &str)] = &[
@@ -244,6 +265,7 @@ pub const ELSEWHERE: &[Elsewhere] = &[
         "string",
         "`signposts` when the capture holds the app's signposts; absent otherwise",
     ),
+    elsewhere("manifest.json", "redaction.omitted_why", "map of strings", "Why, for each path in `omitted`: see [The bundle](#the-bundle)"),
     required(elsewhere(SEGMENT, "seq", "u32", "The segment `video/seg-<seq, six digits>.m4s`")),
     required(elsewhere(SEGMENT, "t_ns", "u64", "Its first frame's time")),
     required(elsewhere(SEGMENT, "end_ns", "u64", "Where the next would start")),

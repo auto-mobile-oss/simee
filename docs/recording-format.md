@@ -5,8 +5,9 @@ How simee makes recordings and the methods that read them are in [api.md](api.md
 [design/record-playback.md](design/record-playback.md).
 
 > **A recording copied as it is holds secrets.** `events.jsonl` has the text that was typed, `network/flows.jsonl` the
-> full URLs and the request headers (cookies and tokens among them), and `logs/` whatever the apps logged. The video
-> shows what was on the screen, and `audio/` what was heard. To give a recording to somebody else, export it with
+> full URLs and the request headers (cookies and tokens among them), and `logs/` whatever the apps logged. `client/` has what
+> the program that drove the device sent, less the values it marked secret. The video shows what was on the screen, and
+> `audio/` what was heard. To give a recording to somebody else, export it with
 > `recording_export {format: "bundle"}`: that is the [redacted form](#the-bundle). Its video and sound can't be redacted.
 
 A recording is yours to keep: copy its directory, or export it, to where you want it and for as long as you want it.
@@ -35,6 +36,7 @@ logs/<source>.jsonl        the device's logs
 network/flows.jsonl        network flows
 perf/samples.jsonl         performance samples
 device_state.jsonl         how the device was held
+client/<name>.jsonl        lines of the program that drove the device
 <track>.idx                beside a track: an index of its times
 attachments/<name>         traces and other captures, files or directories
 ```
@@ -49,6 +51,9 @@ and any other name this page doesn't have. Skip them. They aren't part of the fo
 sizes and checksums, to tell a program that copies a recording what it can take (#6298). Don't parse it, change it or
 copy it: its lines are simee's own, and a line counts only with the checks simee makes of the files as they are now. A
 recording without it, or with a damaged one, is as good as any. A copy needs neither file.
+
+`hold.json` says which programs are copying the recording now, and a directory called `.gone-` and more is about to be
+deleted. Both are simee's own too.
 
 ## Time
 
@@ -174,7 +179,8 @@ These tables are generated from the types (`cargo xtask docs`), and the same fac
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
-| `omitted` | list of strings |  | What the bundle left out |
+| `omitted` | list of strings |  | What of the recording isn't in the bundle: paths, a directory for all that is in it |
+| `omitted_why` | map of strings |  | Why, for each path in `omitted`: see [The bundle](#the-bundle) |
 | `rules` | u32 |  | The version of the redaction rules |
 | `state` | string | yes | `raw`, or `redacted` in a bundle |
 | `tracks` | list of strings |  | The tracks that were redacted |
@@ -190,13 +196,13 @@ These tables are generated from the types (`cargo xtask docs`), and the same fac
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
-| `client` | list of objects |  | *Reserved.* Lines from the program that drove the device, one entry a track |
-| `client[].color` | string, or `null` |  | *Reserved.* `#rrggbb` |
-| `client[].count` | u64 |  | *Reserved.* Its lines |
-| `client[].file` | string | yes | *Reserved.* Its file |
-| `client[].label` | string, or `null` |  | *Reserved.* A title for it |
-| `client[].name` | string | yes | *Reserved.* The track's name |
-| `client[].redacted_fields` | u64 |  | *Reserved.* How many secret values were left out |
+| `client` | list of objects |  | Lines from the program that drove the device, one entry a track |
+| `client[].color` | string, or `null` |  | `#rrggbb` |
+| `client[].count` | u64 |  | Its lines; while the recording runs it may be behind the file |
+| `client[].file` | string | yes | Its file |
+| `client[].label` | string, or `null` |  | A title for it |
+| `client[].name` | string | yes | The track's name: lowercase letters, digits, `_` and `-` |
+| `client[].redacted_fields` | u64 |  | How many secret values were left out; it may be behind as `count` may |
 | `device_state` | object, or `null` |  | The hinge, posture and screen over time |
 | `device_state.count` | u64 |  | Its lines |
 | `device_state.file` | string | yes | Its file |
@@ -367,6 +373,29 @@ A track is a text file in UTF-8 with a JSON object on each line and `t` as its f
 | `seq` | u64 | yes | The segment `audio/seg-<seq, six digits>.pcm` |
 | `t_ns` | u64 | yes | Its first sample's time |
 
+### `client/<name>.jsonl`
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `args` | any |  | What a `call` was given |
+| `at` | i64, or `null` |  | The program's own time, when `t` had to be another |
+| `body` | string, or `null` |  | The text |
+| `d` | i64, or `null` |  | How long it took, as the program said: it may pass the recording's end |
+| `data` | any |  | Anything else the program sent |
+| `error` | string, or `null` |  | Why it failed |
+| `id` | string, or `null` |  | The `span`'s or `call`'s own name in this track; in an `end`, the one it closes |
+| `kind` | string |  | `point`, `span`, `text`, `call` (of a tool), `log`, or `end`, which closes an open `span` or `call` |
+| `level` | string, or `null` |  | A `log`'s: `trace`, `debug`, `info`, `warn`, `error` or `fatal` |
+| `ok` | bool, or `null` |  | Whether it went well |
+| `open` | bool |  | `true` when its end wasn't known: a later `end` with its `id` says it, or nothing does |
+| `parent` | string, or `null` |  | The `id` of the `span` or `call` it is inside |
+| `redacted` | list of strings |  | JSON pointers to the values of this line that the program marked secret: `[redacted]` is there instead |
+| `result` | any |  | What a `call` gave back |
+| `role` | string, or `null` |  | Who said a `text`, in the program's own word |
+| `source` | string, or `null` |  | What a `log` came from |
+| `t` | i64 | yes | When; for a `span` or `call`, when it began |
+| `title` | string, or `null` |  | A short name for it, such as the tool's |
+
 ### `device_state.jsonl`
 
 | Field | Type | Required | What it is |
@@ -490,8 +519,20 @@ gives it readings yet: the Android and iOS sources are in work. The fold recordi
 
 ### Lines of the program that drove the device
 
-`client/<name>.jsonl` has no table yet, and nothing writes it: its lines come with
-[#6296](https://github.com/auto-mobile-oss/simee/issues/6296).
+An agent's messages and tool calls, a test's steps or an app's own log, which a program adds with `record_track_append`
+and `recording_track_import` ([api.md](api.md)). Each entry of `tracks.client` is one track, with the fields of
+[`client/<name>.jsonl`](#clientnamejsonl).
+
+- A `span` or `call` with `open` ends at the later `end` line with its `id`. That line's `ok`, `result`, `error`, `data`
+  and `redacted` belong to it too. Without an `end` it was never closed: draw it to the recording's end. An `id` may be
+  used again once it is closed.
+- The lines are in the order of `t`. When a line has `at`, that is when it happened: the program sent it late, or its time
+  was a little after the recording's now or end.
+- A value the program marked secret was never written. The same text elsewhere in the line, unmarked, was.
+- Skip a `kind` you don't know, or show its line as it is.
+
+While a recording runs, `count` and `redacted_fields` may be behind the file. `client/.*.jsonl`, `.idx` and `.lock` are an
+import's work files: ignore them.
 
 ### The index files
 
@@ -529,16 +570,49 @@ How simee handles its versions today, which is no promise for later ones:
 described here, with these differences:
 
 - In `events.jsonl`, `logs/` and `network/flows.jsonl`, typed text, tokens, passwords, cookies and secret URL parameters
-  are replaced, and `redaction` says so: `state` `redacted`, the version of the `rules`, the `tracks`, and in `omitted`
-  what was left out. With `reveal: true` nothing is replaced and `state` stays `raw`.
+  are replaced, and `redaction` says so: `state` `redacted`, the version of the `rules`, and the `tracks`. With
+  `reveal: true` nothing is replaced and `state` stays `raw`.
 - Home folders are `~`, unless `reveal: true`.
-- Attachments are left out, unless `reveal: true`.
-- There are no `.idx` files.
-- `audio/` is left out, also with `reveal: true`, though `audio` in the manifest still says `segments`. So a bundle has
-  sound only when `audio.state` is `webm`: a recording with `audio_kept:` in its `warnings` loses its sound here.
-- When the recording has both forms of the video, only the WebM is in it.
-- Only `events.jsonl`, `logs/`, `network/flows.jsonl` and `perf/samples.jsonl` are in it. `device_state.jsonl` and
-  `client/` are named in `redaction.omitted`, and not in `tracks`; a track that simee doesn't know is still in the
-  manifest, without its file.
-- A range or a very long track leaves lines out, and `count` is what the bundle holds. That lines were cut, and that the
-  video isn't redacted, is in the `warnings` of the export's answer, not in the bundle.
+- It has one form of the video, the one `video.state` says. The sound is in the WebM or in `audio/`, as `audio.state`
+  says. Neither can be redacted.
+- `video`, `audio` and `tracks` in its manifest say what it holds, also where the recording's own manifest didn't: a
+  recording that was cut off, or whose manifest was rebuilt, may have a track, a video or sound that its manifest doesn't
+  name.
+- `network.bodies` is `false`.
+- There are no `.idx` files, and none of simee's own files. Of `video/` and `audio/` it has the index, `init*.mp4`,
+  `seg-*.m4s` and `seg-*.pcm`.
+- A range or a very long track leaves lines out (`device_state.jsonl` keeps the last line from before the range),
+  and `count` is what the bundle holds. That lines were cut, and that the video and the sound aren't redacted, is in the
+  `warnings` of the export's answer, not in the bundle.
+
+### Left out, or missing
+
+What the manifest of a bundle names is in the bundle. A path in `redaction.omitted` isn't, and nothing else in the
+manifest names it. The one exception is a segment that was lost: `video/index.jsonl` or `audio/index.jsonl` still has its
+line, and an index that was lost is in `omitted` while its segments are in the bundle. `redaction.omitted_why` has the
+reason for each path:
+
+| Reason | What it means |
+|---|---|
+| `not_redactable` | An attachment, which may hold secrets. With `reveal: true` it is in |
+| `not_storable` | A part of an attachment that is a link or a pipe, or has too long a name or too many bytes for the tar file |
+| `duplicate` | The same video or sound is in the bundle in its other form. Nothing is lost |
+| `unsupported` | A track that simee doesn't put in a bundle yet: `client/` and `network/bodies/` |
+| `unknown` | A track of a newer simee, or a file that the manifest doesn't name |
+| `missing` | The recording's manifest, or the index of its video or sound, named it, but the recording hadn't got it either: it was lost before the export |
+
+So, for a file you look for:
+
+- **In `omitted` with any reason but `missing`: left out.** The recording has it. Ask whoever made the bundle.
+- **In `omitted` as `missing`: lost.** The recording hasn't got it.
+- **Not in `omitted`, and nothing in the manifest names it:** the recording never had it.
+- **Named in the manifest and not in the tar file:** the tar file is damaged or was changed. Don't take it for a gap in the
+  recording.
+
+A file or directory that is there and can't be read is not `missing`: the export fails.
+
+A bundle that was unpacked and exported again keeps what the first one left out in `omitted`, with its reasons, but for
+what is in the new bundle.
+
+A directory in `omitted` stands for all that is in it. A bundle that has `omitted` and no `omitted_why` was written by an
+older simee: it names attachments, `client/` and `device_state.jsonl` that were left out, but not a missing `audio/`. Exported again by this simee, those paths still have no reason.

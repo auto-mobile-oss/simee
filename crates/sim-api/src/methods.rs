@@ -1272,6 +1272,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Append a marker with label to a running recording's events at the recording clock's now (the device's newest running recording with \
          `device`, which also marks the device's ring, so a clip saved later carries it); returns its t_ns",
     ),
+    crate::record::CLIENT_TRACK_METHODS[0],
     (
         "record_ring",
         "device, seconds?, bytes?, logs?; iOS: set?",
@@ -1331,6 +1332,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          is one attachment. Works on a running recording too, and the perf store's own data is never changed. Records the perf store commits while a recording of the same device is \
          running (Perfetto traces, xctrace, `ui_updates`, heap dumps, memgraphs, budget breaches) are attached the same way, without a call. A `path` copy stops at 256 MiB and 10000 files and directories and is refused past them, and isn't offered over MCP (a record is). A range's end past the recording is cut to it, and a start past it is refused. Answers {id, attached, attachments}",
     ),
+    crate::record::CLIENT_TRACK_METHODS[1],
     (
         "recording_export",
         "id, format(har|perfetto|automobile_plan|webm|mp4|bundle), path?, range?, redact?, reveal?, replace?",
@@ -1345,11 +1347,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          so a plan with a `redacted_text` warning doesn't run as is; a recording with no such event is refused. `webm` is the video (and audio) the transcode kept, as a WebM: no range copies the file byte for byte, a range is a stream copy by the host's ffmpeg at low priority (never a re-encode) from the keyframe at or before range's start, so the answer's start_ns says where it begins on the recording clock, and duration_ns how long it runs; a recording whose video is still H.264 segments (or whose transcode failed) answers `unsupported: transcode pending` with its state; the video is never redacted: reveal and redact do nothing to it and warnings has video_unredacted. \
          `mp4` is the same video as one H.264 file that QuickTime, browsers and pull request comments play, its index in front: while the recording holds its H.264 segments they are copied as they are, without ffmpeg (copied: true), and its sound is encoded as AAC by the host's ffmpeg (without one the file is silent and warnings has audio_dropped); once the transcode has made the WebM, or when the picture changed size, ffmpeg encodes the video again (copied: false). A range starts at the keyframe at or before its start, as webm's. \
          `bundle` is a redacted copy of the whole recording as one tar archive under `<id>/`: its manifest (redaction {state: redacted, rules, tracks, omitted} and the rows it holds counted), \
-         every track (events, logs, network flows, perf samples) bounded by range, redacted, the video as it is (video_unredacted is always in warnings) and the attachments only with reveal, \
-         else named in redaction.omitted; written beside path and renamed over it when whole, so a failed or canceled export leaves nothing there. A recording still being recorded is refused (stop it first); at most 100000 rows of a track inside the range are exported, \
+         the tracks (events, logs, network flows, perf samples, how the device was held) bounded by range, redacted, the video and the sound as they are (video_unredacted is always in warnings, audio_unredacted when there is sound) and the attachments only with reveal; \
+         what isn't in it (client tracks aren't yet) is named in redaction.omitted, with the reason in redaction.omitted_why; a part that can't be read fails the export; written beside path and renamed over it when whole, so a failed or canceled export leaves nothing there. A recording still being recorded is refused (stop it first); at most 100000 rows of a track inside the range are exported, \
          and a warning says when more were cut. Secrets (credential headers and secret query values, typed text, tokens in arguments and log messages) read [redacted] and home directories ~ \
          unless reveal is true (redact: false is refused: ask with reveal), which a read-only client can't ask for and everyone else confirms. Answers {id, format, \
-         path, bytes, redacted, warnings} and the format's counts (har: entries, clipped, skipped; perfetto: rows; automobile_plan: steps, skipped; webm and mp4: start_ns, duration_ns, copied; mp4: audio; bundle: files, rows per track, omitted)",
+         path, bytes, redacted, warnings} and the format's counts (har: entries, clipped, skipped; perfetto: rows; automobile_plan: steps, skipped; webm and mp4: start_ns, duration_ns, copied; mp4: audio; bundle: files, rows per track, omitted, omitted_why)",
     ),
     ("recording_delete", "id", "Delete a recording and its files; one that is still running is refused (stop it first)"),
     (
@@ -1576,7 +1578,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (absolute), by default the smallest that can show the spec, `map` (#4684) for one with a map and `base` for any other, beside simee or in the \
          checkout's ondevice/out/android; it isn't downloaded yet (#2459), and which one it is, is read from it (`template.name` in the result). Signed (v2 and v3) with a key \
          simee makes on first use in its own state directory; signer is the certificate's SHA-256. Refused, with nothing written: a spec that needs what the \
-         template can't do (named), and background work. A file at path with other contents is kept unless overwrite: true. \
+         template can't do (named), and background work. A spec whose auth block has provider oauth signs in for real (OAuth 2.0 with PKCE, #4094) in the Android app alone, which then makes request actions to tokenAudience origins only; register `<link scheme>://oauth/callback` as the redirect URI. A file at path with other contents is kept unless overwrite: true. \
          platform: ios (#4052, on a Mac) makes a simulator .app at path instead, from the viewer `scripts/ondevice-build.sh ios:prototype-viewer` builds \
          (template, else SIMEE_PROTOTYPE_VIEWER, else beside simee or in the checkout's ondevice/out/ios), signed ad hoc: bundle_id comes from the spec's id, \
          permissions are the Info.plist usage descriptions with the spec's own purposes, and assets are images and fonts. `prototype_launch` starts it and \
@@ -1610,7 +1612,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "host_app",
-        "apk | app, steps?, timeout_s?(120), backend?(auto|native|stock); Android: activity?, grant?, animations?(true), strict?, sandbox?(true), network?(true without the sandbox), dns?({hosts?, servers?}, on a network), install?, system_image?; iOS: runtime?, force?, network?",
+        "apk | app, steps?, timeout_s?(120), backend?(auto|native|stock); Android: activity?, grant?, animations?(true), strict?, sandbox?(true), network?(true without the sandbox), dns?({hosts?, servers?}, on a network), install?, system_image?; iOS: runtime?, force?, sandbox?(true), network?(true without the sandbox), dns?({hosts?, servers?}, on a network)",
         "Experimental: starts an APK's activity on host ART, Android's runtime as a process on this host (Linux x86_64 or an Apple silicon Mac), with no emulator and no KVM, does `steps` in that one process, answers and ends it (#4487, docs/host-app.md). `apk` may also be a bundle of an app's base and splits (.apkm, .xapk, .apks, or a directory), of which the parts that fit this screen are used. \
          `steps` are strings: `observe` (the window's `elements`), `screenshot [PATH]` (a PNG, inline without a path), `tap TEXT` or `tap X,Y`, `hold TEXT` or `hold X,Y`, `swipe X,Y X,Y [MS]`, `text TEXT` (into the focused field), `back`; TEXT is an element's whole text or description, \
          and the default is one `observe`. A step that can't be done ends the run. `activity` is a class name (default: the launcher's). `grant` lists permissions of its manifest the app starts with, as if the user had given them before (android.permission.MANAGE_EXTERNAL_STORAGE); any other it gets when it asks. `animations: false` turns the phone's animations off, as its developer options do: each is at its end at once, so a step doesn't wait for it. Answers {status: done|step_failed|crashed|not_started|refused|timeout|exit|crash, ok, package, activity, start_ms, \
@@ -1618,7 +1620,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          No system runs behind the app: a system call or framework function with only a default answer, another app, a dialog and the network are listed in `stood_in` ({kind: service|native|library|outside, name, from?: the app's line, harmless?: why it changes nothing}) by the start or the step that first used one. \
          `exact` is false while any of them isn't on the reviewed list of harmless ones. `strict: true` ends the run at the first such one (`refused`), and refuses an APK whose native libraries aren't on that list. The app's own native libraries load (arm64-v8a on a Mac, x86_64 on Linux; OpenGL ES on both, with simee's Android renderer installed, and on Linux not yet in the sandbox); one that can't is listed in `stood_in` as a `library`. Not done yet: an on-screen keyboard, other apps. \
          The app's code is confined: it reads and writes only its run's folder, reads the runtime, its own APK and the system's files, and has no network. Where that can't be set up the app isn't run (sandbox-exec on a Mac; Landlock and seccomp on Linux x86-64, which needs Linux 6.2). `sandbox: false` runs it as this user, with their files and network: only for an app of your own. The phone is then on Wi-Fi, with this host's sockets and name lookups (127.0.0.1 is this host; HTTPS trusts the system image's certificates and what the app's own network rules say), unless `network: false` keeps it in flight mode, as it is in the sandbox, where `network: true` is refused. On that network `dns: {hosts: {NAME: ADDRESS}, servers: [ADDRESS:PORT]}` gives names their own addresses, or servers to ask in place of the host's resolver. On macOS a confined app can still read the start commands and environment of the user's other programs, with no network to send them out. Needs the runtime, layoutlib and system image `host_test`'s `framework` takes (`install: true` fetches the first two, checked against their pins, and makes the boot image that later runs start faster from, once, in about 8 s; `simee serve` makes it after a run that had none) and, the first time, a C compiler. `boot_image` says whether the run had one, `no_boot_image` why not; `compiled` whether the app is a prototype whose template's code was compiled before (made when the boot image is there, the same way). \
-         iOS (`app`, a .app built for the simulator, on an Apple silicon Mac): runs your own app as one process on the installed iOS runtime's libraries with no simulator booted, for many small UI and screenshot tests beside the simulator (docs/host-app.md). The same `steps` and answer as above, but for `back`, which iOS hasn't got; X,Y are the screenshot's pixels. It always runs in a sandbox: of your files it reads and writes only its run's folder, and has no network unless `network: true` (plain HTTP and sockets, to this Mac's own servers too, and it may listen; HTTPS certificates are checked as on a simulator, by the runtime's own `trustd`); `sandbox: false` is refused. It can read the start commands and environment of your other programs, which macOS has no rule against: with `network: true` run only apps you trust. \
+         iOS (`app`, a .app built for the simulator, on an Apple silicon Mac): runs your own app as one process on the installed iOS runtime's libraries with no simulator booted, for many small UI and screenshot tests beside the simulator (docs/host-app.md). The same `steps` and answer as above, but for `back`, which iOS hasn't got; X,Y are the screenshot's pixels. It runs in a sandbox: of your files it reads and writes only its run's folder, and has no network unless `network: true` (sockets and names, to this Mac's own servers too, and it may listen; HTTPS certificates are checked as on a simulator, by the runtime's own `trustd`). It can read the start commands and environment of your other programs, which macOS has no rule against: with `network: true` run only apps you trust. On a network `dns` means what it does for Android: an app's lookups of those names get those addresses, and `servers` are asked over UDP for any name but `localhost` and `.local`. `sandbox: false` runs it as you, with your files and your network (unless `network: false`): only for an app of your own. \
          The shader compiler and the GPU service it uses are confined too. Untested with System Integrity Protection on. `runtime` is the iOS version, one that host_app was walked on (docs/host-app.md lists them); `force: true` lifts that check and nothing else. \
          Web views, the on-screen keyboard, share sheets, pickers, notifications, biometrics and StoreKit answer \"not available here\" (`stood_in`). `exact` is always false. The answer has `bundle_id` in place of `package` and `activity`, and each step `settled`. Needs Xcode. \
          Native only: the stock path, the same steps on a booted device, doesn't exist yet. Names no device. Long-running",
@@ -4640,6 +4642,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "record_stop",
     "record_status",
     "record_mark",
+    "record_track_append",
     "record_ring",
     "record_save",
     "recordings",
@@ -4647,6 +4650,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "recording_events",
     "recording_frame",
     "recording_attach",
+    "recording_track_import",
     "recording_export",
     "recording_delete",
     "contrast_check",

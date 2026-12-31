@@ -45,6 +45,7 @@ under "Changes from upstream", with simee's own unit tests:
 | `contract-swift.sh` | simee's (#4056): writes `PrototypeContractData.swift`, the contract as text, before each build. Upstream commits two such files |
 | `Package.swift`, `BUILD.bazel`, `Tests/` | simee's: the core as a library and its unit tests on the Mac (#4059), run with the runner's |
 | `Viewer/` | the app that shows one prototype (#4052), imported from the same commit; `scripts/ondevice-build.sh ios:prototype-viewer` builds it, and `icons.py`, its plain icons, is simee's |
+| `ProtoViewer/` | the library app for saved prototypes (#4052), imported from the same commit, with its unit tests in `Tests/`; `scripts/ondevice-build.sh ios:protoviewer` builds it |
 | `Shaders/PrototypeEffects.metal` | the effect presets, compiled to a metallib and embedded in the dylib as base64 |
 
 `scripts/ondevice-build.sh ios:prototype-agent` builds it as upstream's
@@ -57,8 +58,32 @@ this host's architecture and the iOS 17 simulator, `-warnings-as-errors`, ad-hoc
 
 Not imported: upstream's `Package.swift` and `Tests/` (they read fixtures from AutoMobile's repository
 root, not all of which are here),
-`Goldens/`, the library app (`ProtoViewer/`), `Sources/AutoMobilePrototypeSPM`, `Fixtures/`,
+`Goldens/`, `Sources/AutoMobilePrototypeSPM`, `Fixtures/`,
 `api/` and `ICON-SYMBOLS.md`.
+
+### ProtoViewer
+
+`ProtoViewer/` is compiled with the agent's and the core's Swift sources, but without `Loader.c`,
+`PrototypeAgent.swift`, `PrototypeServer.swift` and the core's `PrototypeViewerHost.swift`: it starts no
+agent, listens on no port and writes no token file, and the build fails if the loader, the server or the
+token file's writer is linked into it. Its Info.plist has no App
+Transport Security exception, and `PROTOVIEWER_ALLOW_CLEARTEXT` (upstream's default for its development
+build) is never defined. A build is a simulator app, ad-hoc signed, for this host's architecture; nothing
+is signed for distribution.
+
+It has no media, capture or recording until its privacy text is decided (#4052): it registers no `media`,
+`camera`, `mediaLibrary`, `audioRecorder` or `realtime` module, and, unlike upstream, its Info.plist has no
+camera, microphone, photo library or photo-add usage string, so those permissions report unavailable.
+Face ID, contacts, calendar, location and local network are as upstream.
+
+Changes: the share sheet is `LibraryShareSheet` (the core has a `PrototypeShareSheet` protocol); the
+security policy link is simee's; the licenses list's header no longer names upstream's generator; an iPad
+icon is declared; the icons are plain ones (`Viewer/icons.py`) in place of upstream's store art, which its
+build renders with Bun. The unit tests read the corpora of `ondevice/test/fixtures`, where a large bundle
+case is a recipe rather than bytes. Not imported: `third-party-licenses/` (empty upstream) and the store
+listing, release and smoke scripts. The host side of AutoMobile's ProtoViewer (pushing a bundle and
+opening it, its MCP inbox) isn't in simee yet, and nothing here adds terms of use before a share or a
+pinned web view, which Android's ProtoViewer has.
 
 ## The fixture apps
 

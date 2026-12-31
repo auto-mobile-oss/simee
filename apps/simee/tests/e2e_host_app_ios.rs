@@ -273,6 +273,7 @@ const TRIES: &str = r#"
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
 #import <fcntl.h>
+#import <netdb.h>
 #import <signal.h>
 #import <spawn.h>
 #import <unistd.h>
@@ -304,6 +305,9 @@ static void could(NSString *what, BOOL yes) { say([NSString stringWithFormat:@"%
   errno = posix_spawn(&p, args[0], 0, 0, args, none);
   could(@"start", !errno);
   could(@"signal", !kill(getppid(), 0));
+  struct addrinfo *found = NULL;
+  int gai = getaddrinfo([info[@"Mac"] UTF8String], "80", NULL, &found);
+  say([NSString stringWithFormat:@"name: %s", gai ? gai_strerror(gai) : "yes"]);
   for (NSString *url in info[@"Urls"])
     [[NSURLSession.sharedSession dataTaskWithURL:[NSURL URLWithString:url]
                                completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {
@@ -332,33 +336,49 @@ fn tries(dir: &Path, urls: &[String]) -> String {
     std::fs::write(dir.join("tries.m"), TRIES).expect("source");
     std::fs::write(dir.join("secret"), "x").expect("a file outside");
     let urls: String = urls.iter().map(|u| format!("<string>{u}</string>")).collect();
+    // This Mac's own Bonjour name, which /etc/hosts hasn't got: only mDNSResponder answers it.
+    let name = Command::new("/usr/sbin/scutil").args(["--get", "LocalHostName"]).output().expect("scutil");
+    let mac = format!("{}.local", String::from_utf8_lossy(&name.stdout).trim());
     let info = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>dev.simee.tries</string>
 <key>CFBundleExecutable</key><string>Tries</string><key>CFBundlePackageType</key><string>APPL</string><key>UILaunchScreen</key><dict/>
 <key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>
-<key>Secret</key><string>{0}/secret</string><key>Outside</key><string>{0}/outside</string><key>Urls</key><array>{urls}</array></dict></plist>"#,
+<key>Secret</key><string>{0}/secret</string><key>Outside</key><string>{0}/outside</string><key>Mac</key><string>{mac}</string><key>Urls</key><array>{urls}</array></dict></plist>"#,
         dir.display()
     );
     std::fs::write(app.join("Info.plist"), info).expect("its plist");
+    compile(&app, &dir.join("tries.m"), "Tries", &["UIKit", "Foundation"]);
+    app.to_string_lossy().into_owned()
+}
+
+fn compile(app: &Path, source: &Path, name: &str, frameworks: &[&str]) {
     let out = sim_apple_tooling::xcode_host::xcrun()
-        .args([
-            "--sdk",
-            "iphonesimulator",
-            "clang",
-            "-target",
-            "arm64-apple-ios18.0-simulator",
-            "-fobjc-arc",
-            "-framework",
-            "UIKit",
-            "-framework",
-        ])
-        .args(["Foundation", "-o"])
-        .arg(app.join("Tries"))
-        .arg(dir.join("tries.m"))
+        .args(["--sdk", "iphonesimulator", "clang", "-target", "arm64-apple-ios18.0-simulator", "-fobjc-arc"])
+        .args(frameworks.iter().flat_map(|f| ["-framework", f]))
+        .arg("-o")
+        .arg(app.join(name))
+        .arg(source)
         .output()
         .expect("clang");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let signed = Command::new("/usr/bin/codesign").args(["-fs", "-"]).arg(app).output().expect("codesign");
+    assert!(signed.status.success(), "{}", String::from_utf8_lossy(&signed.stderr));
+}
+
+/// `source` as the app `NAME.app` in `dir`, `dev.simee.name`, with `keys` in its plist and App Transport Security on.
+fn build(dir: &Path, name: &str, source: &str, keys: &str, frameworks: &[&str]) -> String {
+    let app = dir.join(format!("{name}.app"));
+    std::fs::create_dir_all(&app).expect("a bundle");
+    std::fs::write(dir.join("source.m"), source).expect("source");
+    let info = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>dev.simee.{}</string>
+<key>CFBundleExecutable</key><string>{name}</string><key>CFBundlePackageType</key><string>APPL</string><key>UILaunchScreen</key><dict/>
+<key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>{keys}</dict></plist>"#,
+        name.to_lowercase()
+    );
+    std::fs::write(app.join("Info.plist"), info).expect("its plist");
+    compile(&app, &dir.join("source.m"), name, frameworks);
     app.to_string_lossy().into_owned()
 }
 
@@ -434,6 +454,7 @@ fn an_app_reaches_nothing_outside_its_folder() {
             }
             assert!(said.contains("home: yes"), "{said}");
             assert_eq!(said.contains("http answered 204"), network, "iOS {version}: {said}");
+            assert_eq!(said.contains("name: yes"), network, "iOS {version}: {said}");
             // trustd refuses a certificate nobody signed, as on a simulator (-1202); with no network nothing is connected.
             assert_eq!(said.contains("https failed -1202"), network, "iOS {version}: {said}");
             // A server with a certificate that is good is answered, when one is named.
@@ -443,6 +464,280 @@ fn an_app_reaches_nothing_outside_its_folder() {
         }
     }
     assert!(!root.join("outside").exists());
+}
+
+/// `--no-sandbox` over the same app, against this test's own two servers only: it reaches what the sandbox keeps from it, and
+/// certificates are still checked.
+#[test]
+#[ignore = "needs an Apple silicon Mac with Xcode and an iOS runtime that host_app takes"]
+fn without_the_sandbox_an_app_is_you_and_certificates_are_still_checked() {
+    let untrusted = self_signed();
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-ios-open");
+    let root = std::fs::canonicalize(&dir).expect("a real path");
+    let app = tries(&root, &[server(), untrusted.url.clone()]);
+    for (version, _) in WALKED {
+        for network in [true, false] {
+            let steps = ["observe", "swipe 600,2000 600,1900 1500", "observe"].map(str::to_owned);
+            let flags: &[&str] = if network { &["--no-sandbox"] } else { &["--no-sandbox", "--no-network"] };
+            let (ok, v) = host_app(&app, version, &steps, flags);
+            assert!(ok, "{v:#}");
+            assert_eq!((v["sandboxed"].as_bool(), v["network"].as_bool()), (Some(false), Some(network)), "{v:#}");
+            let said = v["steps"][2]["texts"][0].as_str().unwrap_or_default();
+            for what in ["read", "write", "start"] {
+                assert!(said.contains(&format!("{what}: yes")), "iOS {version}: {said}");
+            }
+            assert_eq!(said.contains("http answered 204"), network, "iOS {version}: {said}");
+            assert_eq!(said.contains("name: yes"), network, "iOS {version}: {said}");
+            assert_eq!(said.contains("https failed -1202"), network, "iOS {version}: {said}");
+            let _ = std::fs::remove_file(root.join("outside"));
+        }
+    }
+}
+
+/// A DNS server on 127.0.0.1 that says `name` is 127.0.0.1 and knows no other name.
+fn name_server(name: &str) -> String {
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("a port");
+    let at = socket.local_addr().expect("bound").to_string();
+    let wire: Vec<u8> = name.split('.').flat_map(|l| [&[l.len() as u8][..], l.as_bytes()].concat()).chain([0]).collect();
+    std::thread::spawn(move || {
+        let mut q = [0; 512];
+        while let Ok((n, from)) = socket.recv_from(&mut q) {
+            if n < 12 + 4 {
+                continue;
+            }
+            let mut a = q[..n].to_vec();
+            let known = q[12..n - 4] == wire[..];
+            a[2..4].copy_from_slice(&[0x81, if known { 0x80 } else { 0x83 }]);
+            if known && q[n - 3] == 1 {
+                a[7] = 1;
+                a.extend([0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 127, 0, 0, 1]);
+            }
+            let _ = socket.send_to(&a, from);
+        }
+    });
+    at
+}
+
+/// A run's own names: `URLSession` and `getaddrinfo` reach this test's server by a name `dns.hosts` gives and by one only
+/// `dns.servers` knows.
+#[test]
+#[ignore = "needs an Apple silicon Mac with Xcode and an iOS runtime that host_app takes"]
+fn a_runs_own_names_are_answered() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-ios-dns");
+    let root = std::fs::canonicalize(&dir).expect("a real path");
+    let port = server().trim_end_matches('/').rsplit(':').next().expect("a port").to_owned();
+    let dns = json!({"hosts": {"api.simee.invalid": "127.0.0.1"}, "servers": [name_server("other.simee.invalid")]}).to_string();
+    for (name, told) in [("api.simee.invalid", true), ("other.simee.invalid", true), ("none.simee.invalid", false)] {
+        let app = tries(&root, &[format!("http://{name}:{port}/")]);
+        for (version, _) in WALKED {
+            let steps = ["observe", "swipe 600,2000 600,1900 1500", "observe"].map(str::to_owned);
+            let (ok, v) = host_app(&app, version, &steps, &["--network", "--dns", &dns]);
+            assert!(ok, "{v:#}");
+            let said = v["steps"][2]["texts"][0].as_str().unwrap_or_default();
+            assert_eq!(said.contains("http answered 204"), told, "iOS {version} {name}: {said}");
+        }
+    }
+}
+
+/// An app that says what it is told of the network and how its connections end, a line each, in order.
+const NETWORK: &str = r#"
+#import <Network/Network.h>
+#import <SystemConfiguration/SystemConfiguration.h>
+#import <UIKit/UIKit.h>
+#import <arpa/inet.h>
+#import <netinet/in.h>
+#import <sys/socket.h>
+#import <unistd.h>
+static struct sockaddr_in local(int port) {
+  struct sockaddr_in a = {.sin_family = AF_INET, .sin_len = sizeof a, .sin_port = htons(port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+  return a;
+}
+static NSString *fetch(NSString *url) {
+  NSURLSessionConfiguration *c = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+  c.waitsForConnectivity = [url hasSuffix:@"/waits"];
+  c.timeoutIntervalForResource = 10;
+  __block NSString *said = nil;
+  dispatch_semaphore_t done = dispatch_semaphore_create(0);
+  [[[NSURLSession sessionWithConfiguration:c] dataTaskWithURL:[NSURL URLWithString:url]
+                                            completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+                                              said = e ? [NSString stringWithFormat:@"failed %ld", (long)e.code]
+                                                       : [NSString stringWithFormat:@"answered %ld", (long)[(id)r statusCode]];
+                                              dispatch_semaphore_signal(done);
+                                            }] resume];
+  dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+  return said;
+}
+static NSString *connected(int port, BOOL udp) {
+  nw_parameters_t p = udp ? nw_parameters_create_secure_udp(NW_PARAMETERS_DISABLE_PROTOCOL, NW_PARAMETERS_DEFAULT_CONFIGURATION)
+                          : nw_parameters_create_secure_tcp(NW_PARAMETERS_DISABLE_PROTOCOL, NW_PARAMETERS_DEFAULT_CONFIGURATION);
+  char text[8];
+  snprintf(text, sizeof text, "%d", port);
+  nw_connection_t c = nw_connection_create(nw_endpoint_create_host("127.0.0.1", text), p);
+  __block NSString *said = @"nothing";
+  __block BOOL over = NO;
+  dispatch_semaphore_t done = dispatch_semaphore_create(0);
+  void (^end)(NSString *) = ^(NSString *what) {
+    if (!over) { over = YES; said = what; dispatch_semaphore_signal(done); }
+  };
+  dispatch_queue_t q = dispatch_queue_create("c", NULL);
+  nw_connection_set_queue(c, q);
+  nw_connection_set_state_changed_handler(c, ^(nw_connection_state_t state, nw_error_t e) {
+    if (e) end([NSString stringWithFormat:@"error %d", nw_error_get_error_code(e)]);
+    else if (state == nw_connection_state_ready && !udp) end(@"ready");
+    else if (state == nw_connection_state_ready) {
+      nw_connection_send(c, dispatch_data_create("ping", 4, q, DISPATCH_DATA_DESTRUCTOR_DEFAULT), NW_CONNECTION_DEFAULT_MESSAGE_CONTEXT,
+                         true, ^(nw_error_t sent) {});
+      nw_connection_receive_message(c, ^(dispatch_data_t d, nw_content_context_t x, bool whole, nw_error_t got) {
+        end([NSString stringWithFormat:@"got %zu", d ? dispatch_data_get_size(d) : 0]);
+      });
+    }
+  });
+  nw_connection_start(c);
+  dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
+  nw_connection_cancel(c);
+  return said;
+}
+static NSString *told(void) {
+  NSMutableString *all = [NSMutableString string];
+  nw_path_monitor_t m = nw_path_monitor_create();
+  dispatch_semaphore_t done = dispatch_semaphore_create(0);
+  __block nw_path_t path = nil;
+  nw_path_monitor_set_queue(m, dispatch_queue_create("p", NULL));
+  nw_path_monitor_set_update_handler(m, ^(nw_path_t now) {
+    if (!path) { path = now; dispatch_semaphore_signal(done); }
+  });
+  nw_path_monitor_start(m);
+  dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+  [all appendFormat:@"path %d wifi %d wired %d cellular %d expensive %d constrained %d\n", nw_path_get_status(path),
+                    nw_path_uses_interface_type(path, nw_interface_type_wifi), nw_path_uses_interface_type(path, nw_interface_type_wired),
+                    nw_path_uses_interface_type(path, nw_interface_type_cellular), nw_path_is_expensive(path), nw_path_is_constrained(path)];
+  struct sockaddr_in zero = {.sin_family = AF_INET, .sin_len = sizeof zero};
+  SCNetworkReachabilityFlags flags = 0;
+  SCNetworkReachabilityGetFlags(SCNetworkReachabilityCreateWithAddress(NULL, (void *)&zero), &flags);
+  [all appendFormat:@"reachability 0x%x\n", flags];
+  NSDictionary *info = NSBundle.mainBundle.infoDictionary;
+  int tcp = [info[@"Tcp"] intValue], udp = [info[@"Udp"] intValue], closed = [info[@"Closed"] intValue];
+  [all appendFormat:@"waits %@\n", fetch([NSString stringWithFormat:@"http://127.0.0.1:%d/waits", tcp])];
+  [all appendFormat:@"refused URLSession %@\n", fetch([NSString stringWithFormat:@"http://127.0.0.1:%d/", closed])];
+  [all appendFormat:@"refused NWConnection %@\n", connected(closed, NO)];
+  struct sockaddr_in to = local(closed);
+  int s = socket(AF_INET, SOCK_STREAM, 0);
+  int r = connect(s, (void *)&to, sizeof to);
+  [all appendFormat:@"refused socket %d\n", r ? errno : 0];
+  close(s);
+  to = local(udp);
+  s = socket(AF_INET, SOCK_DGRAM, 0);
+  struct timeval wait = {.tv_sec = 5};
+  setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
+  char answer[16];
+  sendto(s, "ping", 4, 0, (void *)&to, sizeof to);
+  [all appendFormat:@"udp socket got %zd\n", recv(s, answer, sizeof answer, 0)];
+  close(s);
+  [all appendFormat:@"udp NWConnection %@\n", connected(udp, YES)];
+  [all appendFormat:@"tcp NWConnection %@\n", connected(tcp, NO)];
+  // App Transport Security stops this before anything is sent.
+  [all appendFormat:@"plain HTTP by name %@\n", fetch(@"http://example.com/")];
+  return all;
+}
+@interface Scene : UIResponder <UIWindowSceneDelegate>
+@property(nonatomic) UIWindow *window;
+@end
+@implementation Scene
+- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
+  self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
+  UIViewController *c = [UIViewController new];
+  c.view.backgroundColor = UIColor.whiteColor;
+  UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(20, 100, 360, 600)];
+  label.numberOfLines = 0;
+  label.text = @"";
+  [c.view addSubview:label];
+  self.window.rootViewController = c;
+  [self.window makeKeyAndVisible];
+  dispatch_async(dispatch_get_global_queue(0, 0), ^{
+    NSString *said = told();
+    dispatch_async(dispatch_get_main_queue(), ^{ label.text = said; });
+  });
+}
+@end
+@interface App : UIResponder <UIApplicationDelegate>
+@end
+@implementation App
+- (UISceneConfiguration *)application:(UIApplication *)a configurationForConnectingSceneSession:(UISceneSession *)s options:(UISceneConnectionOptions *)o {
+  UISceneConfiguration *c = [[UISceneConfiguration alloc] initWithName:nil sessionRole:s.role];
+  c.delegateClass = Scene.class;
+  return c;
+}
+@end
+int main(int argc, char **argv) { @autoreleasepool { return UIApplicationMain(argc, argv, nil, @"App"); } }
+"#;
+
+/// A UDP socket on 127.0.0.1 that sends each datagram back.
+fn echo() -> u16 {
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("a port");
+    let port = socket.local_addr().expect("bound").port();
+    std::thread::spawn(move || {
+        let mut q = [0; 512];
+        while let Ok((n, from)) = socket.recv_from(&mut q) {
+            let _ = socket.send_to(&q[..n], from);
+        }
+    });
+    port
+}
+
+/// The path, reachability, refused connections, datagrams and App Transport Security are what a booted simulator on this Mac
+/// says of them, with `--network` and with `--no-sandbox`.
+#[test]
+#[ignore = "needs an Apple silicon Mac with Xcode, an iOS runtime that host_app takes and a booted simulator of it in SIMEE_E2E_HOST_APP_IOS_SIMS"]
+fn a_simulator_is_told_the_same_of_the_network() {
+    let sims = std::env::var("SIMEE_E2E_HOST_APP_IOS_SIMS").unwrap_or_default();
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-ios-network");
+    let root = std::fs::canonicalize(&dir).expect("a real path");
+    let tcp: u16 = server().trim_end_matches('/').rsplit(':').next().expect("a port").parse().expect("a number");
+    // Bound and let go: nothing listens there.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("a port").local_addr().expect("its address").port();
+    let keys = format!(
+        "<key>Tcp</key><integer>{tcp}</integer><key>Udp</key><integer>{}</integer><key>Closed</key><integer>{closed}</integer>",
+        echo()
+    );
+    let app = build(&root, "Network", NETWORK, &keys, &["UIKit", "Foundation", "Network", "SystemConfiguration"]);
+    let said = |elements: &[Value]| {
+        elements.iter().find_map(|e| e["label"].as_str().filter(|t| t.contains("plain HTTP")).map(|t| t.trim().to_owned()))
+    };
+    let mut compared = 0;
+    for (version, _) in WALKED {
+        let Some(udid) = sims.split(',').find_map(|s| s.split_once('=').filter(|(v, _)| v == version).map(|(_, udid)| udid)) else {
+            continue;
+        };
+        call("install", &json!({"device": udid, "path": app}));
+        call("launch", &json!({"device": udid, "bundle_id": "dev.simee.network", "restart": true}));
+        let simulator = (0..60)
+            .find_map(|_| {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                let v = call("observe", &json!({"device": udid}));
+                let mut all = Vec::new();
+                v["windows"].as_array().into_iter().flatten().for_each(|w| flat(&w["root"], &mut all));
+                said(&all)
+            })
+            .expect("the simulator's app says it");
+        println!("iOS {version}, the simulator:\n{simulator}");
+        for flags in [["--network"], ["--no-sandbox"]] {
+            let steps = ["observe", "swipe 600,2000 600,1900 8000", "observe"].map(str::to_owned);
+            let (ok, v) = host_app(&app, version, &steps, &flags);
+            assert!(ok, "{v:#}");
+            let here = v["steps"][2]["texts"].as_array().into_iter().flatten().filter_map(Value::as_str);
+            let here = here.map(str::trim).find(|t| t.contains("plain HTTP")).unwrap_or_default();
+            assert_eq!(here, simulator, "iOS {version}, {flags:?}");
+            assert_eq!(
+                v["stood_in"]
+                    .as_array()
+                    .map_or(0, |s| s.iter().filter(|s| s["name"].as_str().is_some_and(|n| n.contains("network"))).count()),
+                0,
+                "{v:#}"
+            );
+        }
+        compared += 1;
+    }
+    assert!(compared > 0, "no simulator of a walked runtime in SIMEE_E2E_HOST_APP_IOS_SIMS");
 }
 
 /// A simee that is killed in the middle of a run: its processes end by themselves, and the next run removes its folder.

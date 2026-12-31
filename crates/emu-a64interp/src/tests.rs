@@ -28,13 +28,13 @@ const SIZE: usize = 0x10_0000;
 pub(crate) struct Ram {
     bytes: Vec<u8>,
     pub registers: HashMap<u16, u64>,
-    pub broadcasts: Vec<Tlbi>,
+    pub tlbis: Vec<(Tlbi, bool)>,
     pub code: Vec<Option<u64>>,
 }
 
 impl Ram {
     fn new() -> Ram {
-        Ram { bytes: vec![0; SIZE], registers: HashMap::new(), broadcasts: Vec::new(), code: Vec::new() }
+        Ram { bytes: vec![0; SIZE], registers: HashMap::new(), tlbis: Vec::new(), code: Vec::new() }
     }
 
     fn range(&self, address: u64, len: usize) -> Option<std::ops::Range<usize>> {
@@ -90,8 +90,8 @@ impl Env for Ram {
         known
     }
 
-    fn broadcast_tlbi(&mut self, what: Tlbi) {
-        self.broadcasts.push(what);
+    fn tlbi(&mut self, what: Tlbi, broadcast: bool) {
+        self.tlbis.push((what, broadcast));
     }
 
     fn invalidate_code(&mut self, address: Option<u64>) {

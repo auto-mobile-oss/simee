@@ -17,65 +17,47 @@
 //! connection. Device methods need the iOS backend, which exists on
 //! macOS hosts; elsewhere they fail with a clear reason.
 
+// The Android modules below this crate, under their old paths.
+pub(crate) use sim_api_android::{
+    android_app_ops, android_app_state, android_audio_event, android_background, android_compat, android_connectivity, android_content,
+    android_crash, android_display_profile, android_fault, android_hang, android_haptics, android_ime, android_intent, android_keystore,
+    android_logs, android_media_session, android_method_trace, android_motion, android_push_readiness, android_resources,
+    android_screen_lock, android_settings, android_settings_provider, android_stand_ins, android_system, android_transfer, android_users,
+    android_vm_profile, android_wake_unlock, integrity,
+};
 // The modules of `simee-api-base`, below this crate (#2633), under their old paths.
 // Only the iOS backend waits on the mark.
 #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
 pub(crate) use sim_api_base::pointer_mark;
+// Off macOS only tests name it.
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+pub(crate) use sim_api_base::ios_hang;
 pub(crate) use sim_api_base::{
     a11y, a11y_audit, app_state, audio_permission, build_app, call_spans, call_trace, contrast, device_queue, devtools, drives, ime_typing,
-    in_set, install_guard, ios_failures, ios_hang, ios_logs, ios_memory, manufacturer_profile, mcp_front, memtools, mic_source, places,
-    shrink, startup, swipe_edge, synthesize, ui_symbols, wear, work_dir,
+    in_set, install_guard, ios_failures, ios_logs, ios_memory, manufacturer_profile, mcp_front, memtools, mic_source, places, shrink,
+    startup, swipe_edge, synthesize, ui_symbols, wear, work_dir,
 };
 pub use sim_api_base::{host_codecs, sdk_arm_ios, sdk_host, settle};
 mod act_around;
 mod add_files;
 mod android;
-mod android_app_ops;
-mod android_app_state;
-mod android_audio_event;
-mod android_background;
 mod android_car;
 mod android_car_prepare;
 mod android_clipboard;
-mod android_compat;
-mod android_connectivity;
-mod android_content;
 mod android_controls;
-mod android_crash;
 mod android_ctrlproxy;
-mod android_display_profile;
 mod android_displays;
-mod android_fault;
 mod android_files;
 mod android_fingerprint;
-mod android_hang;
-mod android_haptics;
-mod android_ime;
-mod android_intent;
-mod android_keystore;
 mod android_locale;
-mod android_logs;
 mod android_media;
-mod android_media_session;
 mod android_mem;
-mod android_method_trace;
-mod android_motion;
 mod android_net;
 mod android_notify;
 mod android_park;
-mod android_push_readiness;
-mod android_resources;
-mod android_screen_lock;
-mod android_settings;
-mod android_settings_provider;
-mod android_stand_ins;
 mod android_state;
-mod android_system;
 mod android_test;
-mod android_transfer;
 mod android_ui_updates;
-mod android_vm_profile;
-mod android_wake_unlock;
 mod apk_check;
 mod app_bundle;
 mod app_info;
@@ -88,7 +70,6 @@ mod awake;
 pub mod backend;
 mod ble_peripheral;
 mod by_selector;
-mod integrity;
 mod ui_state;
 mod wait_for;
 pub(crate) use sim_api_camera as camera;
@@ -152,7 +133,6 @@ pub use ios::helpers::write_all as write_ios_helpers;
 #[cfg(not(target_os = "macos"))]
 #[path = "ios_unavailable.rs"]
 mod ios;
-mod kill_profile;
 mod last_action;
 mod lease;
 mod left;
@@ -208,8 +188,6 @@ mod observe_ios;
 mod observe_shot;
 mod outputs;
 pub(crate) use sim_api_core::params;
-// The ledgers are written and read by the iOS backend only: elsewhere only the check remains.
-mod android_users;
 mod android_widgets;
 mod app_series;
 mod device_sampler;
@@ -315,8 +293,8 @@ pub use params::{app_param, use_device_set};
 pub use park::sweep_parked;
 pub use perf::{StoreSink, use_perf_dir};
 pub use record::{
-    Codec, FfmpegPipe, LogFormat, LogSource, LogSources, RecordingDecoder, VideoStream, as_source, host_codec, note_input, open_recording,
-    set_log_sources,
+    Codec, FfmpegPipe, LogFormat, LogSource, LogSources, RecordingDecoder, UNCOUNTED, VideoStream, as_source, check_once, client_rows,
+    host_codec, note_input, open_recording, set_log_sources,
 };
 pub use scene_renderer::{GpuTake, RenderError, SceneRenderer, TakeSpec, register_renderer};
 pub use sim_api_camera::device::source_kind;
@@ -738,6 +716,11 @@ fn reply(
             return None;
         }
     };
+    // What the text says that the parsed request no longer does.
+    if let Err(e) = check_once(&req.method, line.as_bytes()) {
+        respond(&req.id, &Err(e), None, out);
+        return None;
+    }
     // A static answer is written as its stored bytes (the same line `respond` would make), unless
     // calls are counted or all logged.
     let canned = canned && !metrics::enabled() && !call_log::every_call() && methods::deprecation(&req.method).is_none();
@@ -1563,6 +1546,20 @@ mod tests {
         let reply: Value = serde_json::from_str(&handle_line(&mut s, &line)).expect("json");
         assert_eq!(reply["id"], 10);
         assert_eq!(reply["ok"], true, "{reply}");
+    }
+
+    /// Of two `secret` lists in one row the parser keeps the last (#6296).
+    #[test]
+    fn rows_with_a_field_twice_are_refused_with_the_requests_id() {
+        let mut s = methods::Session::default();
+        for method in ["record_track_append", "recording_track_import"] {
+            let row = r#"{"kind":"point","title":"hunter2","secret":["/title"],"secret":[]}"#;
+            let line = format!(r#"{{"id":9,"method":"{method}","params":{{"id":"r","track":"t","rows":[{row}]}}}}"#);
+            let reply: Value = serde_json::from_str(&handle_line(&mut s, &line)).expect("json");
+            assert_eq!((&reply["id"], &reply["ok"]), (&serde_json::json!(9), &serde_json::json!(false)), "{reply}");
+            assert_eq!(reply["error_detail"]["code"], "bad_request", "{reply}");
+            assert!(reply["error"].as_str().is_some_and(|e| e.contains("twice")) && !reply.to_string().contains("hunter2"), "{reply}");
+        }
     }
 
     #[test]

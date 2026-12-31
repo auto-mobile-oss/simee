@@ -92,6 +92,18 @@ pub fn parse(line: &str) -> Result<Incoming, RpcError> {
     }
 }
 
+/// The refusal of a tool call whose text says something its parsed form no longer does
+/// ([`sim_api::check_once`]). It goes to the call's own id: a client that gets a null one waits on.
+pub fn check_once(line: &str, incoming: &Incoming) -> Result<(), (Value, RpcError)> {
+    match incoming {
+        Incoming::Request { id, method, params } if method == "tools/call" => {
+            sim_api::check_once(params["name"].as_str().unwrap_or(""), line.as_bytes())
+                .map_err(|e| (id.clone(), RpcError::invalid_params(e)))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Reads a client's response (to a request this server sent): its id, and the result or the error.
 /// `None` for anything else.
 pub fn parse_response(line: &str) -> Option<(Value, Result<Value, Value>)> {

@@ -9,17 +9,20 @@
 //! looks at a listed track under the lock sees whole calls, and the length it sees only grows.
 //!
 //! **Counts.** The manifest is rewritten for a track's first rows, for a new label or color, and
-//! at most every [`COUNT_EVERY`] for the count; in between its count is behind. [`recount`] takes
-//! it from the file, for a stop, for a recording whose process died, and for a reader of a running
-//! one.
+//! at most every [`COUNT_EVERY`] for the count, and by an append only: after a burst the file is
+//! behind until the next one. A reader of a running recording through the API gets the true count,
+//! from the take's own ([`Live::counts`]) or the file ([`recount`]), which a stop and a recording
+//! whose process died take theirs from too.
 //!
 //! **Retries.** The answers to the last batches outlive the take, for [`KEPT`] recordings of this
-//! process: a client whose answer was lost may only ask again after the stop.
+//! process: a client whose answer was lost may only ask again after the stop. No other process
+//! knows them.
 //!
 //! **Importing** writes the track beside its place, under a hidden name, and moves it there under
-//! the lock. [`sweep`] removes what a crash left of one.
+//! the lock. [`sweep`] removes what a crash left of one: it is an hour old and nobody holds its lock.
 //!
-//! Neither method is in the method table yet; [`CLIENT_TRACK_METHODS`] is their part of it.
+//! **A field twice.** Whoever parses a call keeps one of two `secret` lists before these methods see
+//! it, so each place that parses one asks [`check_once`] of the text.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -44,7 +47,7 @@ pub(super) const IMPORT: &str = "recording_track_import";
 const COUNT_EVERY: Duration = Duration::from_secs(5);
 /// How many ended recordings' batches are remembered.
 pub(super) const KEPT: usize = 16;
-/// An import's work file this old belongs to no import that runs.
+/// A work file younger than this may be one whose import hasn't taken its lock yet.
 const LEFT_AFTER: Duration = Duration::from_secs(3600);
 /// The lock [`RecordingStore::update`] holds while it rewrites a manifest.
 const LOCK: &str = "manifest.lock";
@@ -61,30 +64,43 @@ pub const CLIENT_TRACK_METHODS: [(&str, &str, &str); 2] = [
          error?, ok?, d_ns or open: true, id?, parent?, body?}; log {level: trace, debug, info, warn, error or fatal, body, source?}; \
          end {id, ok?, result?, error?}, which closes the span or call sent with `open: true` and that id. Any of them takes `data` (any \
          JSON), `t_ns` (nanoseconds from the recording's start; now without it) and `secret`, a list of JSON pointers into the row \
-         (`/args/password`), in one list: the values there are never written, only the pointers are. What isn't marked is stored as sent. Rows are \
+         (`/args/password`), in one list: the values there are never written, only the pointers are. What isn't marked is stored as sent. A \
+         call that names a field twice in one object is refused, since one of two `secret` lists would be lost. Rows are \
          stored in time order: one up to 2 s older than the track's last is written at that one's time with its own in `at`, and an older \
          one is refused, so send a long span when it starts, with `open: true`. All rows are written or none. batch is an id of your \
          own for the call: sent again with the same rows, label and color (after a lost answer) it is answered as before with \
-         `repeated: true` and nothing is written, and with others it is refused; each track remembers its last 64, also after the \
-         recording stopped while the same simee process runs. At most 16 tracks, 1000 rows and 1 MiB a call, 16 KiB \
+         `repeated: true` and nothing is written, and with others it is refused; each track remembers its last 64. After the recording stopped only the process that \
+         recorded it still answers one, while it runs; any other says the recording isn't running. At most 16 tracks, 1000 rows and 1 MiB a call, 16 KiB \
          a row, 16 levels of nesting, 100000 rows and 64 MiB a track. The always-on ring takes no client tracks. Returns {id, track, \
-         written, moved, redacted_fields, count, bytes, repeated}",
+         written, moved, redacted_fields, count, bytes, repeated, warning?}",
     ),
     (
         IMPORT,
-        "id, track, rows | path, clock?, label?, color?, replace?",
-        "Add a whole track of your own rows to a finished recording: `rows` as record_track_append takes them (at most 1000 and 1 MiB), or \
-         `path`, a file on this host with one row a line as JSON (at most 64 MiB). Every row needs its time: `t_ns` from the recording's \
+        "id, track, rows? | path?, clock?(recording|unix_ms), label?, color?, replace?",
+        "Add a whole track of your own rows to a finished recording `id`: `rows` as record_track_append takes them (at most 1000 and 1 MiB), or \
+         `path`, a file on this host with one row a line as JSON (at most 64 MiB; not offered over MCP), one of the two. Every row needs its time: `t_ns` from the recording's \
          start, or with clock `unix_ms` the wall time `t_ms` (and a length `d_ms`), placed by the recording's own clock readings. Rows may \
          come in any order. One before the recording's start is refused, and then nothing is written. One up to 1 s after its end is \
          written at the end with its own time in `at` and counted in moved; a later one is left out and counted in skipped. When the \
          host's clock was set back during the recording, a wall time that happened twice is taken as the later one, and ambiguous \
-         counts those rows. A track of that name \
-         is refused unless replace is true, except the same rows again, which change nothing (`unchanged: true`). Limits, label, color and `secret` as in \
+         counts those rows; one the clock jumped over (the host slept, or its clock was set forward) is placed at the recording's next clock \
+         reading, and jumped counts those. A track of that name \
+         is refused unless replace is true, which overwrites its rows for good (over MCP a person confirms that), except the same rows again, which change nothing (`unchanged: true`). Limits, label, color and `secret` as in \
          record_track_append; the file at path is left as it is, secrets included. Returns {id, track, written, moved, skipped, ambiguous, \
-         redacted_fields, count, bytes, replaced, unchanged}",
+         jumped, redacted_fields, count, bytes, replaced, unchanged}",
     ),
 ];
+
+/// Refuses the text `json` of a call of `method`, before it is parsed, when an object in it names a
+/// field twice ([`client::names_twice`]). It reads the text once more, for these two methods only.
+pub fn check_once(method: &str, json: &[u8]) -> Result<(), String> {
+    if (method == APPEND || method == IMPORT) && client::names_twice(json) {
+        return Err("`rows` must be sent with each field of an object once: an object of this call has one twice (or nests too deep to \
+                    tell), so one of two `secret` lists would be lost. Nothing was written"
+            .into());
+    }
+    Ok(())
+}
 
 /// A track's label and color.
 type Look = (Option<String>, Option<String>);
@@ -176,6 +192,22 @@ impl Live {
 
     fn of(&self, id: &str) -> Tracks {
         self.map().entry(id.to_owned()).or_default().clone()
+    }
+
+    /// Puts what this process has written to the running recording `id` in the client tracks of `m`;
+    /// `false`, with `m` as it was, when it didn't write all of them.
+    pub(super) fn counts(&self, id: &str, m: &mut Manifest) -> bool {
+        let Some(tracks) = self.map().get(id).cloned() else { return false };
+        let tracks = tracks.lock().unwrap_or_else(|p| p.into_inner());
+        if !m.tracks.client.iter().all(|t| tracks.contains_key(&t.name)) {
+            return false;
+        }
+        for t in &mut m.tracks.client {
+            if let Some(own) = tracks.get(&t.name) {
+                (t.count, t.redacted_fields) = (own.ledger.rows, own.redacted);
+            }
+        }
+        true
     }
 
     /// Closes the files of the recordings `running` says no to, and forgets all but the last [`KEPT`] of them.
@@ -284,7 +316,8 @@ pub(super) fn recount(dir: &Path, m: &mut Manifest) -> u64 {
     last
 }
 
-/// Removes the work files that an import cut short by a crash left in the recording at `dir`.
+/// Removes the work files that an import cut short by a crash left in the recording at `dir`. One
+/// that still runs, however long (the host may have slept), holds its files' lock.
 pub(super) fn sweep(dir: &Path) {
     let client = dir.join("client");
     if !fs::symlink_metadata(&client).is_ok_and(|m| m.is_dir()) {
@@ -292,13 +325,26 @@ pub(super) fn sweep(dir: &Path) {
     }
     let Ok(rd) = fs::read_dir(&client) else { return };
     for e in rd.filter_map(|e| e.ok()) {
-        let ours = e.file_name().to_str().is_some_and(|n| n.starts_with('.') && (n.ends_with(".jsonl") || n.ends_with(".idx")));
+        let path = e.path();
+        let ours = e.file_name().to_str().is_some_and(|n| n.starts_with('.') && [".jsonl", ".idx", ".lock"].iter().any(|x| n.ends_with(x)));
         let old = |m: fs::Metadata| {
             m.is_file() && m.modified().is_ok_and(|at| SystemTime::now().duration_since(at).is_ok_and(|d| d >= LEFT_AFTER))
         };
-        if ours && e.metadata().is_ok_and(old) {
-            let _ = fs::remove_file(e.path());
+        if ours && e.metadata().is_ok_and(old) && !is_held(&path.with_extension("lock")) {
+            let _ = fs::remove_file(path);
         }
+    }
+}
+
+/// Whether someone holds the lock at `path`.
+fn is_held(path: &Path) -> bool {
+    let Ok(lock) = fs::OpenOptions::new().read(true).write(true).open(path) else { return false };
+    match lock.try_lock() {
+        Ok(()) => {
+            let _ = lock.unlock();
+            false
+        }
+        Err(_) => true,
     }
 }
 
@@ -358,9 +404,16 @@ fn text<'a>(p: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
     }
 }
 
-/// The parameter `rows` checked, and its fingerprint.
-fn rows_param(p: &Value, stamps: Stamps) -> Result<(Vec<Checked>, u64), String> {
-    let rows = p.get("rows").and_then(Value::as_array).ok_or("`rows` is a list of rows, each an object with a `kind`")?;
+/// The parameter `rows` as given.
+fn rows_param(p: &Value) -> Result<&[Value], String> {
+    match p.get("rows") {
+        None | Some(Value::Null) => Err("missing parameter `rows`: a list of rows, each an object with a `kind`".into()),
+        Some(rows) => Ok(rows.as_array().ok_or("`rows` must be a list of rows, each an object with a `kind`")?),
+    }
+}
+
+/// A call's rows checked, and their fingerprint.
+fn check_rows(rows: &[Value], stamps: Stamps) -> Result<(Vec<Checked>, u64), String> {
     if rows.is_empty() || rows.len() > client::MAX_CALL_ROWS {
         return Err(format!("`rows` has 1 to {} rows a call, not {}", client::MAX_CALL_ROWS, rows.len()));
     }
@@ -402,11 +455,12 @@ impl Recorders {
 
     /// `record_track_append {id, track, rows, label?, color?, batch?}`.
     pub(super) fn track_append(&self, p: &Value) -> Result<Value, String> {
-        let id = need_id(p)?;
         let named = Named::parse(p)?;
+        let rows = rows_param(p)?;
+        let id = need_id(p)?;
         let batch = text(p, "batch")?;
         batch.map_or(Ok(()), client::check_batch)?;
-        let (rows, print) = rows_param(p, Stamps::Recording)?;
+        let (rows, print) = check_rows(rows, Stamps::Recording)?;
         // A batch is its rows, label and color.
         let print = client::measure(&[json!([print, format!("{:?}{:?}", named.label, named.color)])]).1;
         let running = self.running_take(id);
@@ -460,8 +514,8 @@ impl Recorders {
 
     /// `recording_track_import {id, track, rows | path, clock?, label?, color?, replace?}`.
     pub(super) fn track_import(&self, p: &Value) -> Result<Value, String> {
-        let id = need_id(p)?;
         let named = Named::parse(p)?;
+        let id = need_id(p)?;
         let stamps = Stamps::parse(text(p, "clock")?)?;
         let replace = opt_bool(p, "replace")?.unwrap_or(false);
         let given = |key: &str| p.get(key).is_some_and(|v| !v.is_null());
@@ -477,7 +531,7 @@ impl Recorders {
             let path = str_param(p, "path").ok_or("`path` is text")?;
             client::arrange(client::check_lines(&read_file(Path::new(path))?, stamps), stamps, &on)?
         } else {
-            client::arrange(rows_param(p, stamps)?.0.into_iter().map(Ok), stamps, &on)?
+            client::arrange(check_rows(rows_param(p)?, stamps)?.0.into_iter().map(Ok), stamps, &on)?
         };
         if batch.lines.is_empty() && batch.skipped > 0 {
             return Err(format!("all {} rows are after the recording's end ({} ns from its start)", batch.skipped, on.end_ns));
@@ -525,7 +579,7 @@ impl Running<'_> {
         let unwritten = |e: io::Error| format!("the rows weren't written: manifest: {e}");
         if track.listed.as_ref().is_some_and(|look| named.is(look)) {
             let _held = Held::of(self.dir).map_err(unwritten)?;
-            self.recording(&self.store.open(self.device, self.id).map_err(unwritten)?.manifest)?;
+            self.recording(&self.store.open_held(self.device, self.id).map_err(unwritten)?.manifest)?;
             return Ok((self.write(track, named, rows)?, None));
         }
         let mut written = None;
@@ -602,12 +656,30 @@ fn read_file(path: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// A track being built under a hidden name, removed unless it was moved into place.
-struct Part(PathBuf);
+/// A track being built under a hidden name, removed unless it was moved into place. Its lock, a file
+/// of its own beside it (Windows lets nobody write a locked file), keeps [`sweep`] away.
+pub(super) struct Part {
+    pub(super) file: PathBuf,
+    lock: Option<fs::File>,
+}
+
+impl Part {
+    pub(super) fn new(client: &Path) -> io::Result<Part> {
+        let file = client.join(format!(".{}.jsonl", sim_core::entropy::hex(6)?));
+        let lock = sim_core::perf::private_file().write(true).create_new(true).open(file.with_extension("lock"))?;
+        let part = Part { file, lock: Some(lock) };
+        part.lock.as_ref().map_or(Ok(()), fs::File::lock)?;
+        Ok(part)
+    }
+}
 
 impl Drop for Part {
     fn drop(&mut self) {
-        let _ = remove_track(&self.0);
+        let _ = remove_track(&self.file);
+        if let Some(lock) = self.lock.take() {
+            let _ = lock.unlock();
+        }
+        let _ = fs::remove_file(self.file.with_extension("lock"));
     }
 }
 
@@ -616,9 +688,9 @@ pub(super) fn import(store: &RecordingStore, device: &str, id: &str, named: &Nam
     let recording = store.dir(device, id).map_err(|e| e.to_string())?;
     let dir = client_dir(&recording)?;
     sweep(&recording);
-    let part = Part(dir.join(format!(".{}.jsonl", sim_core::entropy::hex(6).map_err(|e| e.to_string())?)));
+    let part = Part::new(&dir).map_err(|e| format!("the rows weren't written: {e}"))?;
     (|| {
-        let mut writer = TrackWriter::open(&part.0)?;
+        let mut writer = TrackWriter::open(&part.file)?;
         batch.lines.iter().try_for_each(|(t, line)| writer.append(*t, line))?;
         writer.flush()
     })()
@@ -635,7 +707,7 @@ pub(super) fn import(store: &RecordingStore, device: &str, id: &str, named: &Nam
         let old = m.tracks.client.iter().find(|t| t.name == named.name).cloned();
         if let Some(old) = old.as_ref().filter(|_| !replace) {
             // The same import again, whose answer was lost.
-            if named.is(&(old.label.clone(), old.color.clone())) && same_bytes(&part.0, &dest).unwrap_or(false) {
+            if named.is(&(old.label.clone(), old.color.clone())) && same_bytes(&part.file, &dest).unwrap_or(false) {
                 return Ok((false, true));
             }
             return Err(format!("this recording has a track `{}` already: `replace: true` puts these rows in its place", named.name));
@@ -651,9 +723,9 @@ pub(super) fn import(store: &RecordingStore, device: &str, id: &str, named: &Nam
         }
         // The old index goes first: a reader does without one, but not with another track's.
         remove_file_if_there(&index_path(&dest))
-            .and_then(|()| fs::rename(&part.0, &dest))
+            .and_then(|()| fs::rename(&part.file, &dest))
             .map_err(|e| format!("client/{}.jsonl: {e}", named.name))?;
-        let _ = fs::rename(index_path(&part.0), index_path(&dest));
+        let _ = fs::rename(index_path(&part.file), index_path(&dest));
         *m = changed;
         placed = Some(old.is_some());
         Ok((old.is_some(), false))
@@ -686,6 +758,7 @@ pub(super) fn import(store: &RecordingStore, device: &str, id: &str, named: &Nam
         "moved": batch.moved,
         "skipped": batch.skipped,
         "ambiguous": batch.ambiguous,
+        "jumped": batch.jumped,
         "redacted_fields": batch.redacted,
         "count": batch.after.rows,
         "bytes": batch.after.bytes,

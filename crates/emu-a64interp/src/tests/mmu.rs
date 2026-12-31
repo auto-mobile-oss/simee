@@ -53,7 +53,7 @@ fn a_program_turns_its_mmu_on() {
     assert_eq!(x[9], 0x800 | (0x0d << 1) | 1);
     assert_eq!(m.syndrome(), Some((0x25, 0x0d)));
     assert_eq!((m.cpu.sys.far, m.cpu.sys.esr & (1 << 6)), (0x4000_9000, 1 << 6));
-    assert_eq!(m.ram.broadcasts, [Tlbi::Address { va: 0, asid: 0 }]);
+    assert_eq!(m.ram.tlbis, [(Tlbi::Address { va: 0, asid: 0 }, true), (Tlbi::All, false)]);
 }
 
 #[test]

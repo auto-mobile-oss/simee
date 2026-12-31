@@ -253,6 +253,14 @@ pub fn declared_capabilities(spec: &Value) -> Vec<String> {
     list.map(|items| items.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default()
 }
 
+/// Real OAuth 2.0 with PKCE, which only a stamped app has (#4094).
+pub const OAUTH_CAPABILITY: &str = "prototype_platform_auth_oauth_v1";
+
+/// Whether the spec's `auth` block names a real provider.
+pub fn uses_oauth(spec: &Value) -> bool {
+    spec["auth"]["provider"] == "oauth"
+}
+
 /// Every capability a spec needs: the gate table's, then the declared ones the table did not name.
 pub fn required_capabilities(spec: &Value, renderer: Option<Renderer>) -> Vec<Required> {
     let placed = crate::accessory::placed(spec);
@@ -268,6 +276,15 @@ pub fn required_capabilities(spec: &Value, renderer: Option<Renderer>) -> Vec<Re
             })
         })
         .collect();
+    if uses_oauth(spec) {
+        required.push(Required {
+            message: format!(
+                "Real OAuth sign-in works only in an app made with prototype_stamp, which advertises {OAUTH_CAPABILITY}. Nothing was shown."
+            ),
+            capability: OAUTH_CAPABILITY.into(),
+            fields: vec!["auth.provider".into()],
+        });
+    }
     for capability in declared_capabilities(spec) {
         if !required.iter().any(|r| r.capability == capability) {
             required.push(Required {
@@ -294,7 +311,8 @@ pub fn gate_capabilities(spec: &Value, renderer: Option<Renderer>) -> Vec<String
 /// then the declared ones, each named once.
 pub(crate) fn unsupported_error(spec: &Value, supported: &BTreeSet<String>) -> Option<String> {
     let mut missing: Vec<String> = Vec::new();
-    for capability in gate_capabilities(spec, None).into_iter().chain(declared_capabilities(spec)) {
+    let oauth = uses_oauth(spec).then(|| OAUTH_CAPABILITY.to_owned());
+    for capability in gate_capabilities(spec, None).into_iter().chain(oauth).chain(declared_capabilities(spec)) {
         if !supported.contains(&capability) && !missing.contains(&capability) {
             missing.push(capability);
         }
