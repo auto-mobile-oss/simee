@@ -1,0 +1,480 @@
+//! Guest EL0 run natively, one confined stub process for each guest address space
+//! (`emu-arm64stub`, #6234, docs/design/arm64-translator.md "Native user code"). The guest's kernel
+//! stays interpreted.
+//!
+//! Whatever a stopped thread says is the guest's own and hostile: it becomes EL0 registers of the
+//! guest's and nothing else. A stop that isn't a fault of memory the stub lacks or an interrupt is
+//! not decoded here: the interpreter runs the instruction, and takes the exception the
+//! architecture has for it.
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use emu_a64cpu::{CpuState, Exception, id, sctlr};
+use emu_a64interp::Tlbi;
+use emu_a64walk::{Access, Memory, Reach, Translation, Walked};
+use emu_arm64stub::regs::{Regs, el0_pstate};
+use emu_arm64stub::stub::{self, Config, Error, Event, Ram, Stub};
+use emu_arm64stub::{filter, layout};
+use emu_hvf::GuestRam;
+use emu_rammap::Windows;
+
+use super::mirror::{self, Fault, Host, Mapping, Pages, Translated};
+use super::native_options::Options;
+
+/// Address spaces that keep a stub. The least lately run is ended for another.
+const SPACES: usize = 256;
+/// Instructions the interpreter runs after a fault on memory no stub can have, before guest code
+/// goes native again: whatever reached it likely reaches it again.
+const BURST: u64 = 20_000;
+/// How long a stub may take to answer an interrupt before its signal mask is cleared, and before it
+/// is ended.
+const ANSWER: Duration = Duration::from_millis(20);
+const LAST: Duration = Duration::from_millis(500);
+
+pub(super) const fn available() -> bool {
+    true
+}
+
+/// The counter native code reads, which the guest's has to be.
+pub(super) fn counter() -> u64 {
+    stub::counter()
+}
+
+pub(super) fn counter_frequency() -> u64 {
+    stub::counter_frequency()
+}
+
+pub(super) fn kick(pid: u32, tid: i32) {
+    // The thread is gone when this fails, and its supervisor hears of that.
+    let _ = stub::kick(pid, tid);
+}
+
+/// Guest RAM that stubs can map: the memory the emulator's own `GuestRam` is another mapping of.
+pub(super) struct NativeRam(Ram);
+
+impl NativeRam {
+    pub(super) fn new(base: u64, len: u64) -> anyhow::Result<(NativeRam, GuestRam)> {
+        let ram = Ram::new(len)?;
+        let mem = GuestRam::map_shared(base, len, ram.fd(), 0)?;
+        Ok((NativeRam(ram), mem))
+    }
+}
+
+/// How [`Native::run`] ended.
+pub(super) enum Ran {
+    /// The interpreter runs the instruction at the PC, and this many more before the next one goes
+    /// native.
+    Interpret(u64),
+    /// There is something for the board to look at: a device, a timer or a stop.
+    Look,
+}
+
+/// Where the running stub's thread is, for whoever has to interrupt it.
+pub(super) type Running = AtomicU64;
+
+pub(super) fn packed(pid: u32, tid: i32) -> u64 {
+    u64::from(pid) << 32 | u64::from(tid as u32)
+}
+
+pub(super) fn unpacked(word: u64) -> Option<(u32, i32)> {
+    (word != 0).then_some(((word >> 32) as u32, word as u32 as i32))
+}
+
+#[derive(Default)]
+struct Counts {
+    entries: u64,
+    calls: u64,
+    faults: u64,
+    guest_faults: u64,
+    elsewhere: u64,
+    interrupts: u64,
+    others: u64,
+    stubs: u64,
+    ended: u64,
+    invalidations: u64,
+    wholes: u64,
+    /// In [`Native::run`], in mapping pages, in looking pages up again and in making stubs.
+    ran: Duration,
+    mapping: Duration,
+    checking: Duration,
+    spawning: Duration,
+}
+
+struct Space {
+    /// The table's address in `TTBR0_EL1`, and the ASID.
+    ttbr: u64,
+    asid: u16,
+    stub: Stub,
+    pages: Pages,
+    used: u64,
+}
+
+struct Stubbed<'a> {
+    stub: &'a mut Stub,
+    ram: &'a Ram,
+}
+
+impl Stubbed<'_> {
+    /// Makes what was written to a page about to run what is fetched.
+    fn coherent(&self, len: u64, mapping: Mapping) {
+        if mapping.prot & mirror::EXEC != 0 {
+            self.ram.sync_code(mapping.offset, len);
+        }
+    }
+}
+
+impl Host for Stubbed<'_> {
+    fn map(&mut self, address: u64, len: u64, mapping: Mapping) -> bool {
+        self.coherent(len, mapping);
+        self.stub.map(address, len, u64::from(mapping.prot), mapping.offset).is_ok()
+    }
+
+    fn protect(&mut self, address: u64, len: u64, mapping: Mapping) -> bool {
+        self.coherent(len, mapping);
+        self.stub.protect(address, len, u64::from(mapping.prot)).is_ok()
+    }
+
+    fn unmap(&mut self, address: u64, len: u64) -> bool {
+        self.stub.unmap(address, len).is_ok()
+    }
+}
+
+/// The registers, besides `TTBR0_EL1`, that a user address's translation comes from.
+#[derive(Clone, Copy)]
+struct Tables<'a> {
+    mem: &'a GuestRam,
+    translation: Translation,
+    windows: Windows,
+}
+
+impl Memory for Tables<'_> {
+    fn read(&mut self, address: u64) -> Option<u64> {
+        self.mem.read_u64(address).ok()
+    }
+}
+
+impl Tables<'_> {
+    /// The tables of the address space whose table is at `ttbr`.
+    fn of(mem: &GuestRam, cpu: &CpuState, ttbr: u64, windows: Windows) -> Tables<'_> {
+        let s = &cpu.sys;
+        let translation = Translation::new(id::PHYSICAL_BITS, s.tcr, ttbr, s.ttbr1, s.sctlr, false);
+        Tables { mem, translation, windows }
+    }
+
+    /// What EL0 may do with the page at `va`, and where it is.
+    fn translate(mut self, va: u64) -> Translated {
+        // The kernel's half has nothing of EL0's.
+        if va & (1 << 55) != 0 {
+            return Translated::Nothing;
+        }
+        let translation = self.translation;
+        let access = |reach| Access { reach, unprivileged: true };
+        // A page guest code may write is walked for a write first: the walk refuses a clean one.
+        let found = [Reach::Write, Reach::Read, Reach::Fetch].into_iter().find_map(|reach| {
+            match emu_a64walk::walk(&mut self, &translation, va, access(reach)) {
+                Walked::Mapped(page) => Some(page),
+                _ => None,
+            }
+        });
+        let Some(page) = found else { return Translated::Nothing };
+        let mut prot = 0;
+        for (reach, bit) in [(Reach::Read, mirror::READ), (Reach::Write, mirror::WRITE), (Reach::Fetch, mirror::EXEC)] {
+            if emu_a64walk::allows(&translation, page, access(reach)) {
+                prot |= bit;
+            }
+        }
+        // The top byte is ignored by the CPU that runs native code too.
+        let address = va & !(0xff << 56);
+        let ram = emu_rammap::Ram { base: self.mem.base(), len: self.mem.len(), hole_start: u64::MAX, hole_end: u64::MAX };
+        match emu_rammap::stub_page(ram, self.windows, address, emu_a64walk::physical(page, va)) {
+            Some(offset) => Translated::Page(Mapping { offset, prot, shift: page.shift.min(63) as u8 }),
+            None => Translated::Elsewhere,
+        }
+    }
+}
+
+/// Guest user code's host side: the stubs and what they have.
+pub(super) struct Native {
+    ram: Arc<NativeRam>,
+    mem: Arc<GuestRam>,
+    config: Config,
+    windows: Windows,
+    spaces: Vec<Space>,
+    turn: u64,
+    counts: Counts,
+}
+
+impl Native {
+    pub(super) fn new(ram: Arc<NativeRam>, mem: Arc<GuestRam>, options: Options) -> anyhow::Result<Native> {
+        anyhow::ensure!(stub::page_size() == mirror::PAGE, "native user code needs a host with 4 KiB pages");
+        let config = Config { vcpus: 1, base: layout::BASE_HIGH, spin: options.spin, no_pac: true };
+        let task_top = stub::task_top();
+        anyhow::ensure!(layout::high_bottom(config.base) < task_top, "native user code needs a host with 48-bit addresses");
+        let windows = Windows {
+            low_top: layout::low_top(config.base),
+            high_bottom: layout::high_bottom(config.base),
+            high_top: task_top - layout::MAP_MAX,
+        };
+        Ok(Native { ram, mem, config, windows, spaces: Vec::new(), turn: 0, counts: Counts::default() })
+    }
+
+    /// Whether the CPU is where native code can take over.
+    pub(super) fn takes(cpu: &CpuState) -> bool {
+        cpu.pstate.el == 0 && !cpu.pstate.il && cpu.sys.sctlr & sctlr::M != 0 && (cpu.sys.cpacr >> 20) & 3 == 3
+    }
+
+    /// The stub of the address space the CPU is in.
+    fn space(&mut self, cpu: &CpuState) -> Result<usize, Error> {
+        let (ttbr, asid) = (cpu.sys.ttbr0 & 0x0000_ffff_ffff_fffe, cpu.translation().asid);
+        self.turn += 1;
+        let at = match self.spaces.iter().position(|s| s.ttbr == ttbr && s.asid == asid) {
+            Some(at) => at,
+            None => {
+                if self.spaces.len() >= SPACES
+                    && let Some((oldest, _)) = self.spaces.iter().enumerate().min_by_key(|(_, s)| s.used)
+                {
+                    self.spaces.swap_remove(oldest);
+                }
+                let start = Instant::now();
+                let stub = Stub::spawn(&self.ram.0, self.config)?;
+                self.counts.spawning += start.elapsed();
+                self.counts.stubs += 1;
+                self.spaces.push(Space { ttbr, asid, stub, pages: Pages::default(), used: 0 });
+                self.spaces.len() - 1
+            }
+        };
+        self.spaces[at].used = self.turn;
+        Ok(at)
+    }
+
+    /// Runs the guest's user code from the CPU's registers until something needs the interpreter or
+    /// the board, and leaves the registers as the code left them. `due` says that the board has
+    /// something to look at; `running` is where the thread to interrupt is told.
+    pub(super) fn run(&mut self, cpu: &mut CpuState, running: &Running, changed: &AtomicBool, due: impl Fn() -> Option<Duration>) -> Ran {
+        let start = Instant::now();
+        let ran = self.enter(cpu, running, changed, due);
+        running.store(0, Ordering::SeqCst);
+        self.counts.ran += start.elapsed();
+        ran
+    }
+
+    fn enter(&mut self, cpu: &mut CpuState, running: &Running, changed: &AtomicBool, due: impl Fn() -> Option<Duration>) -> Ran {
+        let at = match self.space(cpu) {
+            Ok(at) => at,
+            Err(e) => {
+                eprintln!("emu: native user code: no stub: {e}");
+                return Ran::Interpret(BURST);
+            }
+        };
+        let mut regs = registers(cpu);
+        self.counts.entries += 1;
+        loop {
+            let (pid, tid) = self.spaces[at].stub.thread(0);
+            // Told before the look at `changed`, so that whoever changes it after sees the thread.
+            running.store(packed(pid, tid), Ordering::SeqCst);
+            if changed.load(Ordering::SeqCst) || due().is_some_and(|left| left.is_zero()) {
+                store(cpu, &regs);
+                return Ran::Look;
+            }
+            self.spaces[at].stub.resume(0, &regs);
+            let event = match self.stopped(at, &due) {
+                Ok(event) => event,
+                Err(e) => return self.end(at, cpu, &e),
+            };
+            regs = event.regs;
+            if event.sve {
+                // It ran an instruction it was told it doesn't have.
+                store(cpu, &regs);
+                cpu.take(Exception::undefined());
+                return Ran::Look;
+            }
+            match event.signal {
+                libc::SIGUSR1 => {
+                    self.counts.interrupts += 1;
+                    store(cpu, &regs);
+                    return Ran::Look;
+                }
+                // The interpreter runs the `SVC`, which the PC is past.
+                libc::SIGSYS => {
+                    self.counts.calls += 1;
+                    store(cpu, &regs);
+                    cpu.pc = cpu.pc.wrapping_sub(4);
+                    return Ran::Interpret(0);
+                }
+                libc::SIGSEGV => {
+                    let started = Instant::now();
+                    let tables = Tables::of(&self.mem, cpu, self.spaces[at].ttbr, self.windows);
+                    let space = &mut self.spaces[at];
+                    let mut host = Stubbed { stub: &mut space.stub, ram: &self.ram.0 };
+                    let address = event.address & !(0xff << 56);
+                    let fault = space.pages.fault(&mut host, address, &mut |va| tables.translate(va));
+                    self.counts.mapping += started.elapsed();
+                    match fault {
+                        Fault::Mapped => self.counts.faults += 1,
+                        Fault::Guest => {
+                            self.counts.guest_faults += 1;
+                            store(cpu, &regs);
+                            return Ran::Interpret(0);
+                        }
+                        Fault::Elsewhere => {
+                            self.counts.elsewhere += 1;
+                            store(cpu, &regs);
+                            return Ran::Interpret(BURST);
+                        }
+                    }
+                }
+                _ => {
+                    self.counts.others += 1;
+                    store(cpu, &regs);
+                    return Ran::Interpret(0);
+                }
+            }
+        }
+    }
+
+    /// The next event of the stub at `at`, interrupting it when the board has something.
+    fn stopped(&mut self, at: usize, due: &impl Fn() -> Option<Duration>) -> Result<Event, Error> {
+        let stub = &mut self.spaces[at].stub;
+        loop {
+            // Device interrupts signal the thread themselves; only a timer is waited out here.
+            let left = due().unwrap_or(Duration::from_secs(1)).min(Duration::from_secs(1));
+            match stub.wait(0, left) {
+                Err(Error::Timeout) if due().is_some_and(|left| left.is_zero()) => break,
+                Err(Error::Timeout) => {}
+                other => return other,
+            }
+        }
+        stub.kick(0)?;
+        match stub.wait(0, ANSWER) {
+            // A forged signal frame can block the signal.
+            Err(Error::Timeout) => {
+                stub.unblock(0)?;
+                stub.wait(0, LAST)
+            }
+            other => other,
+        }
+    }
+
+    /// A stub that died or can't be used: only the guest's own doing does that, so its kernel is
+    /// told the code did something it couldn't, and the address space gets a new one.
+    fn end(&mut self, at: usize, cpu: &mut CpuState, why: &Error) -> Ran {
+        self.counts.ended += 1;
+        if self.counts.ended <= 16 {
+            eprintln!("emu: native user code: ended a stub at pc {:#x}: {why}", cpu.pc);
+        }
+        self.spaces.swap_remove(at);
+        cpu.take(Exception::undefined());
+        Ran::Look
+    }
+
+    /// The guest invalidated translations: the stubs that have any of them look again, before guest
+    /// code runs. `local` is the whole TLB of this CPU alone, which Linux uses when it starts its
+    /// ASIDs over: every stub is ended, as each is known by an ASID.
+    pub(super) fn invalidate(&mut self, cpu: &CpuState, what: Tlbi, broadcast: bool) {
+        self.counts.invalidations += 1;
+        if what == Tlbi::All {
+            self.counts.wholes += 1;
+            if !broadcast {
+                self.spaces.clear();
+                return;
+            }
+        }
+        let start = Instant::now();
+        let (mem, windows) = (&self.mem, self.windows);
+        let ram = &self.ram.0;
+        self.spaces.retain_mut(|space| {
+            if matches!(what, Tlbi::Asid(asid) if asid != space.asid) {
+                return true;
+            }
+            let tables = Tables::of(mem, cpu, space.ttbr, windows);
+            let mut translate = |va| tables.translate(va);
+            let mut host = Stubbed { stub: &mut space.stub, ram };
+            let done = match what {
+                Tlbi::Address { va, .. } | Tlbi::EveryAsid { va } => {
+                    // A user address has bit 55 clear.
+                    va & (1 << 55) != 0 || space.pages.invalidated_at(&mut host, va & !(0xff << 56), &mut translate).is_ok()
+                }
+                Tlbi::All | Tlbi::Asid(_) => space.pages.invalidated(&mut host, &mut translate).is_ok(),
+            };
+            // An address space with nothing left is over, or costs one fault to start again.
+            done && !(matches!(what, Tlbi::Asid(_)) && space.pages.is_empty())
+        });
+        self.counts.checking += start.elapsed();
+    }
+
+    /// The guest's `IC`: the code at a physical address, or all code, may have changed.
+    pub(super) fn code_changed(&mut self, address: Option<u64>) {
+        match address {
+            Some(address) => {
+                let offset = address.wrapping_sub(self.mem.base()) & !63;
+                if offset < self.mem.len() {
+                    self.ram.0.sync_code(offset, 64);
+                }
+            }
+            None => {
+                let ram = &self.ram.0;
+                self.spaces.retain_mut(|space| space.pages.forget_code(&mut Stubbed { stub: &mut space.stub, ram }).is_ok());
+            }
+        }
+    }
+
+    pub(super) fn line(&self) -> String {
+        let c = &self.counts;
+        format!(
+            "native user code: {} entries, {} system calls, {} faults mapped, {} the guest's, {} elsewhere, {} interrupts, \
+             {} other stops; {} stubs made, {} alive, {} ended for failing; {} invalidations ({} of everything); \
+             {:.2} s in all, {:.2} s mapping, {:.2} s looking again, {:.2} s making stubs",
+            c.entries,
+            c.calls,
+            c.faults,
+            c.guest_faults,
+            c.elsewhere,
+            c.interrupts,
+            c.others,
+            c.stubs,
+            self.spaces.len(),
+            c.ended,
+            c.invalidations,
+            c.wholes,
+            c.ran.as_secs_f64(),
+            c.mapping.as_secs_f64(),
+            c.checking.as_secs_f64(),
+            c.spawning.as_secs_f64(),
+        )
+    }
+}
+
+fn registers(cpu: &CpuState) -> Regs {
+    let mut regs = Regs {
+        x: cpu.x,
+        sp: cpu.sp_el0,
+        pc: cpu.pc,
+        pstate: u64::from(cpu.pstate.nzcv & 15) << 28,
+        tpidr: cpu.sys.tpidr_el0,
+        fpsr: cpu.fp.fpsr as u32,
+        fpcr: cpu.fp.fpcr as u32,
+        ..Regs::default()
+    };
+    for (to, v) in regs.v.iter_mut().zip(cpu.fp.v) {
+        *to = [v as u64, (v >> 64) as u64];
+    }
+    regs
+}
+
+/// The registers of a stopped thread as the guest's at EL0. Every one is what guest code could have
+/// put there itself.
+fn store(cpu: &mut CpuState, regs: &Regs) {
+    cpu.x = regs.x;
+    cpu.sp_el0 = regs.sp;
+    cpu.pc = regs.pc;
+    cpu.pstate.nzcv = (el0_pstate(regs.pstate) >> 28) as u8 & 15;
+    cpu.sys.tpidr_el0 = regs.tpidr;
+    cpu.fp.fpsr = u64::from(regs.fpsr);
+    cpu.fp.fpcr = u64::from(regs.fpcr);
+    for (to, v) in cpu.fp.v.iter_mut().zip(regs.v) {
+        *to = u128::from(v[0]) | u128::from(v[1]) << 64;
+    }
+    // An exception return and a signal both clear the host's monitor.
+    cpu.monitor = None;
+}

@@ -1,0 +1,73 @@
+//! [`super::native_el0`] on a host that has no stub: only arm64 Linux runs user code natively.
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::time::Duration;
+
+use emu_a64cpu::CpuState;
+use emu_a64interp::Tlbi;
+use emu_hvf::GuestRam;
+
+use super::native_options::Options;
+
+pub(super) const fn available() -> bool {
+    false
+}
+
+pub(super) fn counter() -> u64 {
+    0
+}
+
+pub(super) fn counter_frequency() -> u64 {
+    0
+}
+
+pub(super) fn kick(_pid: u32, _tid: i32) {}
+
+pub(super) enum NativeRam {}
+
+impl NativeRam {
+    pub(super) fn new(_base: u64, _len: u64) -> anyhow::Result<(NativeRam, GuestRam)> {
+        anyhow::bail!("native user code needs an arm64 Linux host")
+    }
+}
+
+#[allow(dead_code)]
+pub(super) enum Ran {
+    Interpret(u64),
+    Look,
+}
+
+pub(super) type Running = AtomicU64;
+
+pub(super) fn unpacked(_word: u64) -> Option<(u32, i32)> {
+    None
+}
+
+/// Never made.
+pub(super) enum Native {}
+
+impl Native {
+    pub(super) fn new(ram: Arc<NativeRam>, _mem: Arc<GuestRam>, _options: Options) -> anyhow::Result<Native> {
+        match *ram {}
+    }
+
+    pub(super) fn takes(_cpu: &CpuState) -> bool {
+        false
+    }
+
+    pub(super) fn run(&mut self, _: &mut CpuState, _: &Running, _: &AtomicBool, _: impl Fn() -> Option<Duration>) -> Ran {
+        match *self {}
+    }
+
+    pub(super) fn invalidate(&mut self, _: &CpuState, _: Tlbi, _: bool) {
+        match *self {}
+    }
+
+    pub(super) fn code_changed(&mut self, _: Option<u64>) {
+        match *self {}
+    }
+
+    pub(super) fn line(&self) -> String {
+        match *self {}
+    }
+}

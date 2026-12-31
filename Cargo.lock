@@ -4026,6 +4026,8 @@ dependencies = [
  "simee-core",
  "simee-emu-a64cpu",
  "simee-emu-a64interp",
+ "simee-emu-a64walk",
+ "simee-emu-arm64stub",
  "simee-emu-diskmath",
  "simee-emu-fdt",
  "simee-emu-gfxstream",
