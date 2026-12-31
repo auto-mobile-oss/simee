@@ -62,7 +62,10 @@ fn the_fault_methods_are_android_only() {
 
 #[test]
 fn the_android_crates_rows_say_what_the_catalog_says_they_change() {
-    for (method, _, _, mutating) in sim_api_android::backend::DECLARED {
-        assert_eq!(*mutating, crate::backend::mutating(method), "{method}");
-    }
+    let wrong: Vec<&str> = sim_api_android::backend::DECLARED
+        .iter()
+        .filter(|(method, _, _, mutating)| *mutating != crate::backend::mutating(method))
+        .map(|(method, ..)| *method)
+        .collect();
+    assert_eq!(wrong, [""; 0], "rows whose `mutating` isn't the catalog's");
 }

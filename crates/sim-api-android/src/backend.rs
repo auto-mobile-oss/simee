@@ -13,7 +13,7 @@ pub const DECLARED: &[(&str, Support, Support, bool)] = &[
     ("device_resources", Support::Since(30), Support::All, true),
     // `push_readiness` (#5631). Android: `app_ops`' two paths, for `dumpsys package`, `notification` and
     // `activity service`. iOS: `app_info`'s two ways to the bundle and `logs`' two to the device's log.
-    ("push_readiness", Support::Since(30), Support::All, true),
+    ("push_readiness", Support::Since(30), Support::All, false),
     // `connectivity` (#2445). Native: simee's own adb client to adbd (no `adb` binary or server;
     // devices simee's emu runs). Stock: the `adb` binary. Both run `svc`, `cmd connectivity` and
     // `cmd location` in the guest and read the same settings back.
@@ -24,7 +24,7 @@ pub const DECLARED: &[(&str, Support, Support, bool)] = &[
     // `media_session` (#2520): `dumpsys media_session` and `cmd media_session dispatch`, over simee's own adb client or the `adb` binary.
     ("media_session", Support::All, Support::All, true),
     ("jobs", Support::Missing, Support::All, true),
-    ("alarms", Support::Missing, Support::All, true),
+    ("alarms", Support::Missing, Support::All, false),
     // `push_file` and `pull_file` (#2475). Native: simee's own adb client's sync push and pull, and
     // `pm path` through its shell (no `adb` binary or server; devices simee's emu runs). Stock: `adb
     // push`, `adb pull` and `adb shell` through the binary.
@@ -62,17 +62,17 @@ pub const DECLARED: &[(&str, Support, Support, bool)] = &[
     // iOS's `notifications` reads Notification Center by `observe`, and `notification` acts on
     // either by `observe`, `act` and simee's input. iOS's `notification_post` is a push, by `push`'s
     // two paths. On Android a channel and buttons are native only: `cmd` has no option for them.
-    ("notifications", Support::Since(30), Support::All, true),
+    ("notifications", Support::Since(30), Support::All, false),
     // What the same list gained and lost after a cursor (#5630).
-    ("notifications_watch", Support::Since(30), Support::All, true),
+    ("notifications_watch", Support::Since(30), Support::All, false),
     ("notification_post", Support::Since(30), Support::All, true),
     // `logs` with `backend`, `buffer`, `since` or `clear` (#2477). Android: native is simee's
     // guest agent reading logd's `logdr` socket and clearing through `logd` (no `logcat`), from
     // API 30, the agent's floor; stock is `adb logcat -d -b ..` and `logcat -c`. iOS: native is
     // `log show` spawned through CoreSimulator; stock is `xcrun simctl spawn <udid> log show`.
-    ("logs", Support::Since(30), Support::All, true),
+    ("logs", Support::Since(30), Support::All, false),
     // `stand_ins` (#5473) reads the same log by the same two paths.
-    ("stand_ins", Support::Since(30), Support::All, true),
+    ("stand_ins", Support::Since(30), Support::All, false),
 ];
 
 /// Runs `method` by the `backend` its parameters ask for (`sim_api_core::backend::run`). A method
