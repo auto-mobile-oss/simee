@@ -77,6 +77,9 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "recording_frame",
     "recording_attach",
     "recording_export",
+    "recording_files",
+    "recording_hold",
+    "recording_release",
     "recording_delete",
     // Plan run records: files in the state directory (#3339).
     "plan_run",

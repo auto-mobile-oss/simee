@@ -9,8 +9,8 @@ How simee makes recordings and the methods that read them are in [api.md](api.md
 > shows what was on the screen, and `audio/` what was heard. To give a recording to somebody else, export it with
 > `recording_export {format: "bundle"}`: that is the [redacted form](#the-bundle). Its video and sound can't be redacted.
 
-A recording is yours to keep: copy its directory, or export it, to where you want it and for as long as you want it.
-simee's own store may delete a recording whose `keep` is `false` when recordings use too much disk.
+A recording is yours to keep: [copy it](#copying-a-recording), or export it, to where you want it and for as long as you
+want it. simee's own store may delete a recording whose `keep` is `false` when recordings use too much disk.
 
 Recordings made up for tests are in
 [`crates/sim-recording/testdata/recordings/v1/`](../crates/sim-recording/testdata/recordings/v1/): the forms of the video,
@@ -46,12 +46,84 @@ simee's own files may also be there: `manifest.lock`, `live.lock`, `.manifest.js
 and any other name this page doesn't have. Skip them. They aren't part of the format and may change or go at any time.
 
 `files.jsonl` and `seal.lock` are among them. simee keeps in `files.jsonl` which files are written for good, with their
-sizes and checksums, to tell a program that copies a recording what it can take (#6298). Don't parse it, change it or
+sizes and checksums, for `recording_files` (#6298). Don't parse it, change it or
 copy it: its lines are simee's own, and a line counts only with the checks simee makes of the files as they are now. A
 recording without it, or with a damaged one, is as good as any. A copy needs neither file.
 
 `hold.json` says which programs are copying the recording now, and a directory called `.gone-` and more is about to be
 deleted. Both are simee's own too.
+
+## Copying a recording
+
+simee promises no retention, so a program that wants a recording for longer copies it. It can do that while the take still
+runs: `recording_files {id}` says what can be copied now, and when that is all of it.
+
+**You have the whole recording when an answer says `final: true` and you have copied what it lists**, together with what
+the answers before it listed. Until then call again with its `cursor` as `since`: the answer has what is new since then,
+and every file that may still change. `state: "complete"` isn't the end: the video may still be waiting for its transcode.
+
+Each file has a `promise`:
+
+| `promise` | What it means | What to do |
+|---|---|---|
+| `sealed` | It is written and won't change | Copy it once and check its `sha256` |
+| `growing` | Its first `bytes` won't change, and more may follow | Copy up to `bytes`; next time add what is new |
+| `provisional` | It is whole now, and another may replace it: the manifest, and `perf/samples.jsonl` | Copy it whole each time, or wait until it is sealed |
+
+- Sound segments and attachments are sealed while the take runs, the tracks and logs after it stops. The video is listed
+  once, in its final form: `video.webm`, or the segments where no transcode will come (`transcode: "off"`, no ffmpeg on
+  the host, a failed transcode). The manifest is sealed last.
+- When a path has another `version` than before, the file was replaced. Drop what you have of it and copy it again.
+- What `superseded` names is no longer part of the recording: delete your copy. A `/` at the end means a directory.
+- `unreadable` names files the host can't read. `final` doesn't wait for them, so a copy without them is all there is.
+- `seal_error` says why the rest can't be sealed, such as a full disk. The recording isn't final until that is put right.
+- A label, a `keep` or an attachment can still be added after the end. The manifest is then sealed again, with a higher
+  cursor. `files_cursor` in `record_status` and `recording` says so without a listing.
+
+Hold the recording while you copy it, with `record_start {hold_s}` or `recording_hold`. Until `recording_release` or the
+end of the hold (1 hour unless you say otherwise, 7 days at most) nothing of it is pruned or deleted.
+
+A copy loop in Python, with [simee's client](clients.md). `source` is the recording's directory: `dir` in
+`record_start`'s answer, or `recordings/<device>/<id>/` under the performance store's directory.
+
+```python
+import hashlib, pathlib, shutil
+
+def copy_recording(client, id, source, to):
+    source, to = pathlib.Path(source), pathlib.Path(to)
+    hold = client.recording_hold(id=id, ttl_s=3600, label="my copy")["hold"]
+    cursor, versions = 0, {}
+    while True:
+        answer = client.recording_files(id=id, since=cursor, wait_ms=30000)
+        for gone in answer["superseded"]:
+            path = to / gone["path"]
+            shutil.rmtree(path) if path.is_dir() else path.unlink(missing_ok=True)
+        whole = True
+        for file in answer["files"]:
+            path = to / file["path"]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if versions.get(file["path"], file["version"]) != file["version"]:
+                path.unlink(missing_ok=True)
+            versions[file["path"]] = file["version"]
+            # Only a growing file goes on from what is here already.
+            start = path.stat().st_size if file["promise"] == "growing" and path.exists() else 0
+            with open(source / file["path"], "rb") as f, open(path, "ab" if start else "wb") as out:
+                f.seek(start)
+                left = file["bytes"] - start
+                while left > 0 and (data := f.read(min(left, 1 << 20))):
+                    out.write(data)
+                    left -= len(data)
+            if "sha256" in file:
+                whole &= hashlib.sha256(path.read_bytes()).hexdigest() == file["sha256"]
+        if answer["final"] and whole:
+            break
+        # A checksum that doesn't fit: the manifest was edited after the answer. Ask for everything again.
+        cursor = answer["cursor"] if whole else 0
+    client.recording_release(id=id, hold=hold)
+```
+
+A transcode can take longer than an hour: a loop that waits for it calls `recording_hold {id, hold}` now and then, which
+starts the time again. A copy that was cut short still opens when it has a `manifest.json`, as far as its files go.
 
 ## Time
 

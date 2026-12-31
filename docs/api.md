@@ -3169,13 +3169,28 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   the recording is written (every file is append-only: a torn last line is skipped by readers);
   `recording {id, keep}` pins (`true`, the default for a take) or unpins it against pruning.
   `recording_delete` removes the directory and refuses a recording that is recording or
-  finalizing. A take holds an exclusive lock on `live.lock` in its directory while its process
+  finalizing, and one that a program holds, unless `force` is true. A take holds an exclusive lock on `live.lock` in its directory while its process
   runs, which the kernel releases when the process dies: a recording that says `recording` but
   whose lock is free is marked `partial` (warning `crashed`) the next time any call reads it
   (`record_status`, `record_stop`, `recording_delete`) or a recording starts on its device, and
   then stops and deletes like any other. One whose lock is held is another process's, live. A take
   that cannot write its manifest (a full disk) finishes as `partial` with its error in
   `warnings`, sealing the segment it holds.
+- **Copying (#6298).** `recording_files {id, since?, wait_ms?}` lists what of a recording can be copied now, while it
+  records or after: each file's `path` in the recording's directory (no answer names a place on the host), `bytes`,
+  `promise` (`sealed` with its `sha256`, `growing` or `provisional`) and `version`. `final: true` says that this is all of
+  it. Pass its `cursor` back as `since` for what is new; `wait_ms` (at most 30000) waits for that, whichever process
+  writes it. An answer has at most 1000 files (`more: true`). `record_status` and `recording` have the same number as
+  `files_cursor`. `recording_hold {id, ttl_s?, label?}` keeps the files there meanwhile and `recording_release {id, hold}`
+  lets go; `record_start {hold_s}` takes the hold with the recording. What each promise means and a worked copy loop are in
+  [recording-format.md](recording-format.md#copying-a-recording). The three read and write files, so they run in any
+  process, not in the device's recorder owner, and need no device.
+
+```json
+→ {"method": "recording_files", "params": {"id": "rec-20261130T121500-a3f9", "since": 12, "wait_ms": 30000}}
+← {"ok": true, "result": {"id": "rec-20261130T121500-a3f9", "state": "complete", "cursor": 15, "final": true, "files": [{"path": "events.jsonl", "kind": "track", "bytes": 5120, "version": 0, "promise": "sealed", "sha256": "…"}, …, {"path": "manifest.json", "kind": "manifest", "bytes": 4113, "version": 0, "promise": "sealed", "sha256": "…"}], "superseded": [{"path": "audio/", "by": "video.webm"}], "unreadable": [], "skipped": []}}
+```
+
 - **Events.** `recording_events {id, track, ...}` pages one track (#1050): `events` (`events.jsonl`),
   `logs` (`source` names the file when the recording has several), `network` (flows), `perf`
   (samples) or `signposts` (iOS, #3305: the intervals and events of every `signposts` collection stopped

@@ -1466,6 +1466,10 @@ fn what_it_does(
             text("id"),
             text("path")
         ),
+        "recording_delete" => {
+            let held = if args.get("force") == Some(&Value::Bool(true)) { ", even if a program holds it to copy it" } else { "" };
+            format!("delete recording `{}` and its files{held}", text("id"))
+        }
         "network_har" => {
             let what = match (args.get("bodies") == Some(&Value::Bool(true)), args.get("reveal") == Some(&Value::Bool(true))) {
                 (true, true) => "request and response bodies, bearer tokens, cookies and API keys",
@@ -1829,6 +1833,9 @@ impl Guard {
                 | "recording_frame"
                 | "recording_attach"
                 | "recording_export"
+                | "recording_files"
+                | "recording_hold"
+                | "recording_release"
                 | "recording_delete"
         ) && let Some(id) = params.get("id").and_then(Value::as_str)
         {

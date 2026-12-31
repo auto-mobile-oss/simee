@@ -438,7 +438,7 @@ mod tests {
             assert!(!IN_CALLER.contains(&m), "`{m}` is not run in the caller either");
         }
         // The file-reading ones stay in the caller's hands: any matching server answers them the same.
-        for m in ["recordings", "recording"] {
+        for m in ["recordings", "recording", "recording_files", "recording_hold", "recording_release"] {
             assert!(forwards(m), "{m}");
         }
         // The owner's internal call is not a method at all.

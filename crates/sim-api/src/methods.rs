@@ -1233,13 +1233,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("streams", "device?; iOS: set?", "This process's streams (or one device's), each as stream_status shows it, without renewing a lease"),
     (
         "record_start",
-        "device, video?, max_duration_s?, lease_s?(120; 0 with max_duration_s), keep?, logs?(true), audio?(false); Android: backend?(auto|native|stock); iOS: set?",
+        "device, video?, max_duration_s?, lease_s?(120; 0 with max_duration_s), keep?, hold_s?(1-604800), logs?(true), audio?(false); Android: backend?(auto|native|stock); iOS: set?",
         "Record the screen into `recordings/<device>/<id>/` (under the perf store's directory), `video` being {quality?(low|medium|high), fps?(30), max_size?(1280; 0: full size), bitrate?(2500000)}, where quality sets the other three for you (low: 15 fps, 720, 1000000; medium: the defaults; high: 60 fps, full size, 8000000) and one given beside it wins: H.264 in 2 s fMP4 segments (`video/init.mp4`, \
          `seg-N.m4s`, `index.jsonl`) with a manifest kept current while it runs. A recording shares the device's one encode with any stream (and \
          other recordings) in this process: it takes the encoder's fps and max_size unless `video` asks for others, which is refused (stop what \
          uses it, or record at what is in force); a bitrate asked for doesn't change a running encoder, and bitrate_note says so. Returns once \
          the first init segment is written: id, lease_token, state, shared_encoder, fps and max_size in force and bitrate, what the encoder was opened with. lease_s (default 120; 0: none) is how long it lives without record_status {id, lease_token}, the only call that \
-         renews it; max_duration_s ends the recording by itself after that many seconds (`record_stop` then answers what it left, and its warnings say `max_duration`), and with it lease_s defaults to none; keep (default true) pins it against pruning; logs (default true) reads the device's log sources into `logs/<source>.jsonl` on the recording clock (Android: `adb logcat` stamped on the guest's monotonic clock, mapped through an adb clock pair read at start and checked again at stop; iOS: `log stream --style ndjson`). audio (default false) records the device's audio output into `audio/` (s16le PCM segments placed by the host time \
+         renews it; max_duration_s ends the recording by itself after that many seconds (`record_stop` then answers what it left, and its warnings say `max_duration`), and with it lease_s defaults to none; keep (default true) pins it against pruning; hold_s takes a hold on it for whoever starts it, as recording_hold does, that lasts so many seconds from the recording's end (`hold` in the answer, for recording_release); logs (default true) reads the device's log sources into `logs/<source>.jsonl` on the recording clock (Android: `adb logcat` stamped on the guest's monotonic clock, mapped through an adb clock pair read at start and checked again at stop; iOS: `log stream --style ndjson`). audio (default false) records the device's audio output into `audio/` (s16le PCM segments placed by the host time \
          of their first sample, gaps left as gaps; the transcode muxes them into the WebM as Opus), beside any audio_capture_start: iOS through \
          a process tap of its own, macOS 14.2 or later, as the audio tools; Android through a hold on emu's audio tee (simee's emu only), each \
          buffer stamped with the host time the sound card plays it. Living in this process (`simee serve`, the desktop, the CLI, `simee mcp`); \
@@ -1263,7 +1263,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "record_status",
         "id | device, lease_token?; iOS: set?",
         "A recording's state, time on the recording clock, bytes and segments written, frames the shared encoder dropped for it, and the \
-         lease left. With id and its lease_token it renews the lease; by device (it answers {ring, takes}) or with an id and no token it only \
+         lease left, with files_cursor (higher than the cursor you have from recording_files: there is more to copy; null when it can't be read), \
+         `holds` while programs hold it (recording_hold) and `holds_expired`, the holds that ran out. With id and its lease_token it renews the lease; by device (it answers {ring, takes}) or with an id and no token it only \
          reads, so a poller can't keep an abandoned recording alive. A finished recording answers from its manifest",
     ),
     (
@@ -1298,7 +1299,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "recording",
         "id, keep?, label?",
-        "A recording's whole manifest (readable while it is written); keep pins it against pruning (true) or unpins it (false); label names it (an empty label clears the name)",
+        "A recording's whole manifest (readable while it is written), with files_cursor as record_status has it; keep pins it against pruning (true) or unpins it (false); label names it (an empty label clears the name)",
     ),
     (
         "recording_events",
@@ -1351,7 +1352,39 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          unless reveal is true (redact: false is refused: ask with reveal), which a read-only client can't ask for and everyone else confirms. Answers {id, format, \
          path, bytes, redacted, warnings} and the format's counts (har: entries, clipped, skipped; perfetto: rows; automobile_plan: steps, skipped; webm and mp4: start_ns, duration_ns, copied; mp4: audio; bundle: files, rows per track, omitted)",
     ),
-    ("recording_delete", "id", "Delete a recording and its files; one that is still running is refused (stop it first)"),
+    (
+        "recording_files",
+        "id, since?, wait_ms?",
+        "What of a recording can be copied now, for a program that copies it while it records or after (docs/recording-format.md, \"Copying a recording\"). You have the whole recording \
+         when an answer says `final: true` and you have copied what it and the answers before it listed: until then call again with the `cursor` it gave as since, and only what is new comes back. \
+         Answers {id, state, cursor, final, files, superseded, unreadable, skipped}. Each file is {path (in the recording's directory), kind, bytes, version, promise, sha256?}, where promise says what a copy of its first \
+         `bytes` is worth: `sealed` files are written, have a sha256 and won't change (sound segments and attachments while it records, the tracks and logs after the stop, the video once in its final form, the manifest last); \
+         `growing` ones (tracks and logs while it records) only get longer, so add what is new; `provisional` ones (the manifest, `perf/samples.jsonl`) may be replaced, so copy them again. \
+         Unsealed files are in every answer, whatever since is. Another `version` than you had for a path means that the file was replaced: drop your copy of it. The video isn't listed before its final form: \
+         `video.webm` when the transcode is done, or the segments where none will come. superseded ({path, by}) are files, or directories with a `/` at the end, that are no longer part of it: delete your copies. unreadable are files the host can't read, \
+         which `final` doesn't wait for; skipped are links and names it never lists. wait_ms (at most 30000) waits for something after since. more: true says that the answer is full (1000 files): call again with its cursor at once. \
+         reset: true says that since is past the end, so this is a whole listing again. The first listing of a finished recording whose files aren't sealed yet reads them all, which takes longer the longer it is; seal_error says why that failed, and the recording isn't final \
+         until it works. `holds` and `holds_expired` are as in record_status. The files are raw: they hold typed text, URLs and headers that only recording_export redacts. Hold a finished recording (recording_hold) while you copy it",
+    ),
+    (
+        "recording_hold",
+        "id, ttl_s?(3600), label?, hold?",
+        "Hold a recording while you copy it: until recording_release, or the end of the hold, simee doesn't prune it, `reclaim` and recording_delete refuse it, and a transcode leaves the segments it replaced. ttl_s is 1 to 604800 (7 days) and counts from now, \
+         or from the end of a recording that is still running. It isn't a way to keep a recording (`recording {keep: true}` is). label (at most 128 bytes) says whose it is, for whoever finds it held. \
+         hold renews that hold instead, ttl_s from now; one that ran out or was released is an error: take a new one and list the files again, since some may have gone. At most 16 holds a recording. \
+         Answers {id, hold (its id, for recording_release), label, ttl_s, until_unix_ms (null until a running recording ends)}. record_start {hold_s} takes one with the recording",
+    ),
+    (
+        "recording_release",
+        "id, hold",
+        "Let go of a hold (recording_hold's or record_start's `hold`) when the copy is done; the segments that only holds kept go with the last one. released is false when it was gone already, \
+         with expired_unix_ms when it ran out: the copy may then have missed files",
+    ),
+    (
+        "recording_delete",
+        "id, force?",
+        "Delete a recording and its files; one that is still running is refused (stop it first), and one that a program holds for a copy (recording_hold) is too, naming the hold, unless force is true",
+    ),
     (
         "contrast_check",
         "device, region?, scale?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, appearance?(current|both), restore?(light|dark), settle_ms?(500), path?, display?(main|outer|inner|carplay); iOS: set?",
@@ -4648,6 +4681,9 @@ const ALL_PLATFORMS: &[&str] = &[
     "recording_frame",
     "recording_attach",
     "recording_export",
+    "recording_files",
+    "recording_hold",
+    "recording_release",
     "recording_delete",
     "contrast_check",
     "a11y_tree",
@@ -8462,6 +8498,7 @@ pub(crate) mod tests {
             ("device_finish", json!({"bodies": true})),
             ("recordings", json!({})),
             ("recording_export", json!({"id": "r", "format": "har"})),
+            ("recording_files", json!({"id": "r"})),
             ("camera_links", json!({})),
             ("audio_transcribe", json!({"path": "a.wav"})),
             ("apk_check", json!({"path": "a.apk"})),

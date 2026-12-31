@@ -734,6 +734,29 @@ fn a_read_only_client_is_refused_a_revealing_export_and_others_confirm_it() {
     assert!(confirm_sentence("recording_export").contains("reveal: true"));
 }
 
+/// A program that copies a recording (#6298): a read-only client may list what there is and not hold it, and the
+/// question about a forced delete says whose files go.
+#[test]
+fn copying_a_recording_is_a_read_and_a_forced_delete_says_that_it_may_be_held() {
+    let id = "rec-20261130T121500-a3f9";
+    let ro = Arc::new(Safety::new(Policy::default().with_default(|p| p.read_only = true), None));
+    assert!(matches!(ro.check(&TwoSets, "bot", "recording_files", &json!({"id": id, "wait_ms": 5})), Verdict::Go(..)));
+    let safety = Arc::new(Safety::default());
+    for (tool, args) in [("recording_hold", json!({"id": id})), ("recording_release", json!({"id": id, "hold": "hold-1"}))] {
+        assert!(matches!(ro.check(&TwoSets, "bot", tool, &args), Verdict::Refuse(..)), "{tool}");
+        assert!(matches!(safety.check(&TwoSets, "agent", tool, &args), Verdict::Go(..)), "{tool}");
+    }
+    let asked = |args: Value| {
+        let Verdict::Confirm(c, _) = safety.check(&TwoSets, "agent", "recording_delete", &args) else {
+            panic!("a delete must be confirmed")
+        };
+        c.message
+    };
+    let (plain, forced) = (asked(json!({"id": id})), asked(json!({"id": id, "force": true})));
+    assert!(plain.contains(id) && !plain.contains("holds it"), "{plain}");
+    assert!(forced.contains(id) && forced.contains("even if a program holds it"), "{forced}");
+}
+
 /// HTTPS inspection (#182): turning it on (or off) is confirmed for every client, a read-only
 /// client may list flows but not ask for their secrets, and any other client confirms that.
 #[test]

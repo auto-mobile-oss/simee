@@ -633,9 +633,10 @@ impl Recorders {
             .map_err(|e| format!("recording: {e}"))?;
         let (id, dir) = (recording.manifest.id.clone(), recording.dir.clone());
         let discard = |why: String| {
-            let _ = self.store.delete(&target.udid, &id);
+            let _ = self.store.delete_held(&target.udid, &id);
             why
         };
+        let hold = self.hold_from_start(&target.udid, &id, options.hold_s).map_err(discard)?;
         let keep = options.keep.unwrap_or(recording.manifest.keep);
         if keep != recording.manifest.keep {
             self.store.update(&target.udid, &id, |m| m.keep = keep).map_err(|e| discard(format!("manifest: {e}")))?;
@@ -709,6 +710,9 @@ impl Recorders {
         });
         if let Some((w, h)) = size {
             started["size"] = json!(format!("{w}x{h}"));
+        }
+        if let Some(hold) = hold {
+            started["hold"] = hold;
         }
         if let Some(note) = screen_note {
             started["screen_note"] = json!(note);
@@ -883,9 +887,8 @@ impl Recorders {
             Ok(written) => written,
             Err(e) => {
                 let why = failed.map_or(e.clone(), |f| format!("{f}; {e}"));
-                if files.is_empty() {
-                    let _ = self.store.delete(device, id);
-                } else {
+                // One that somebody holds stays, without a video.
+                if !files.is_empty() || self.store.delete(device, id).is_err() {
                     warn(&why);
                 }
                 return Err(format!("recording `{id}`: {why}"));

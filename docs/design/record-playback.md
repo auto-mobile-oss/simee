@@ -130,12 +130,12 @@ it is not requeued.
   own: if still over quota, `record_start`, `record_ring`'s saves and `record_save` fail with
   `quota: <used> of <limit>; delete a recording or raise SIMEE_RECORDINGS_QUOTA`. `recording
   {id, keep}` (a Set when `keep` is given) pins or unpins one.
-- **Holds** (#6298, `sim_recording::recording::hold`; no method takes one yet). simee promises no retention: whoever
+- **Holds** (#6298, `sim_recording::recording::hold`; `recording_hold`, `recording_release`, `record_start {hold_s}`). simee promises no retention: whoever
   wants a recording for longer copies it. A hold is what lets the copy finish. It is a random id with a label, lasts
   1 hour unless the client says otherwise and 7 days at most, and can be renewed. On a take that still runs its time
   counts from the end of the take. Several clients can hold one recording.
   - Under a hold the recording isn't pruned, `reclaim` passes it over, and `recording_delete` is refused with the
-    hold's id, label and end. A transcode runs and commits, but `video/` and `audio/` stay. They go with the last
+    hold's id, label and end, unless `force` is true. A transcode runs and commits, but `video/` and `audio/` stay. They go with the last
     release, or once the hold has ended at the next prune or the next start of a transcode worker, which also
     remove what a crash between the commit and the removal left.
   - A hold and a removal can't cross: both happen under `manifest.lock`, where the files are renamed to a hidden
@@ -222,7 +222,8 @@ recordings/<device>/<id>/
   "src": "api|desktop|display|guest|mcp", "args": {...}, "ok"?: bool}`. `d` is the call's span,
   so a `swipe` is a range. `guest` is a change the device made itself: Android's `EMUO` rotation
   records, read by a display connection the owner holds while it records the device (#1344). `args` are raw locally and redacted on export ([section 8](#8-redaction)).
-- **Copying a recording** (#6298, `sim_recording::recording::files`): `files.jsonl` gets a line for each
+- **Copying a recording** (#6298, `sim_recording::recording::files`, listed by `recording_files`; the copy loop is in
+  [recording-format.md](../recording-format.md#copying-a-recording)): `files.jsonl` gets a line for each
   file that is written and won't change: a sound segment as it closes, an attachment, the tracks and logs
   after the stop, the video once in its final form (`video.webm`, or the segments where no transcode will
   come), and the manifest last. A WebM whose sound couldn't be read is final as it is, and gets a new
