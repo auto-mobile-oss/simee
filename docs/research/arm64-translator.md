@@ -294,9 +294,11 @@ other; the ratios within a run do.
 | fat LTO with a profile | 566 | 24.1 | 274 | 16.8 | 7,674,616 |
 
 - **A profile** took 27% off the user code's CPU time and 11% off the boot on the current build (17% and 14% on the
-  older one). The compiler used all of it: no counts lost among the 613 functions that ran.
-- **Fat LTO** bought nothing. On the current build it is within 1% of thin, with a profile or without; on the older
-  build, without a profile, it was 15% slower in user code and 8% in the boot.
+  older one). The compiler used all of it: no counts lost among the 613 functions that ran. A repeat of the current
+  build (run 53041869009, `ea76d407a`, the same code) gave 29% and 16%.
+- **Fat LTO** bought nothing. On the current build it is within 1% of thin, with a profile or without (in the repeat,
+  2% slower without one and within 1% with one); on the older build, without a profile, it was 15% slower in user code
+  and 8% in the boot.
 - **Not wired into the release.** The gain is only for `EMU_ARM_CPU=interpreter`, which is asked for by name; the
   arm64 Linux `emu` that ships runs KVM by default. The compiler optimizes what a training run never ran as cold, and
   this training runs no disk, network, graphics or adb, and not KVM. What that costs the KVM path was not measured. A
