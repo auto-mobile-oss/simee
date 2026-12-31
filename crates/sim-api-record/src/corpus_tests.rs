@@ -147,6 +147,33 @@ fn a_closed_duos_inner_screen_is_its_last_frame_that_isnt_black() {
     assert_eq!(shown(5_970_000_000, "inner"), ("inner".to_owned(), 5966), "in use, and black");
 }
 
+/// A take's index has a segment's start as it was, the segment itself as whole 90 kHz ticks, up to 11 us
+/// earlier; a ring save's index has the segment's, which needn't be a whole tick.
+#[test]
+fn a_frame_at_a_segments_start_is_that_segments_first() {
+    let (rig, all) = corpus();
+    *rig.rec.decode.lock().unwrap() = size_alone;
+    let Entry { dir, m, .. } = all.into_iter().find(|e| e.name == "fold-duo-segments").unwrap();
+    let shown = |t: u64, display: Option<&str>| {
+        let out = rig.call("recording_frame", json!({"id": m.id, "t_ns": t, "display": display})).unwrap();
+        (out["display"].as_str().unwrap().to_owned(), out["t_ns"].as_u64().unwrap())
+    };
+    const SWAP: u64 = 1_966_666_666;
+    let outer = ("outer".to_owned(), 1_933_333_333);
+    let path = dir.join("video/index.jsonl");
+    let index = std::fs::read_to_string(&path).unwrap();
+    for raw in [SWAP, SWAP + 1_234, SWAP + 11_111] {
+        std::fs::write(&path, index.replace(&format!("\"t_ns\":{SWAP}"), &format!("\"t_ns\":{raw}"))).unwrap();
+        for display in [None, Some("inner")] {
+            assert_eq!(shown(SWAP, display), ("inner".to_owned(), SWAP), "{raw}");
+        }
+        for before in [SWAP - 1, SWAP - 5_000] {
+            assert_eq!((shown(before, None), shown(before, Some("outer"))), (outer.clone(), outer.clone()), "{raw}");
+        }
+        assert_eq!(shown(SWAP + 1_000_000, Some("outer")), outer, "{raw}");
+    }
+}
+
 #[test]
 fn every_export_takes_every_recording() {
     let (rig, all) = corpus();

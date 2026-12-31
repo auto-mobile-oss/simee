@@ -33,6 +33,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sim_core::ffmpeg;
 use sim_core::frame::{Frame, encode_png};
+use sim_recording::fmp4::{TIMESCALE, ticks_to_ns};
 use sim_recording::fmp4_read::{self, Init};
 use sim_recording::playback::{glass_at, picture_at, segment_pictures};
 use sim_recording::recording::{Picture, Rect, Video};
@@ -55,6 +56,11 @@ const WEBM_WINDOW: usize = 8;
 const MAX_HELD_BYTES: usize = 256 << 20;
 /// The most frames looked back over for one that isn't black: a second or two of a fold, as a scene's glass does.
 const MAX_LOOKS: usize = 120;
+/// The most reads for them, each of which may start ffmpeg: those frames at eight a read, and eight single ones
+/// from the cache.
+const MAX_READS: usize = 24;
+/// A screen black for longer than this when the other took over was off, not folding, ns.
+const FOLD_BLACK_NS: u64 = 3_000_000_000;
 /// One pixel in this many, each way, is read to tell whether a frame is black ([`sim_core::duo::lit`]).
 const BLACK_STEP: usize = 8;
 
@@ -239,32 +245,36 @@ pub(super) fn last_at_or_before(times_ns: &[u64], at_ns: u64) -> usize {
 type Window = Vec<(Arc<Frame>, u64)>;
 
 /// The last frame of `window` that isn't black, else of the ones before it back to `from_ns`, which `before`
-/// reads up to a time. The last frame itself where all of them are black, or [`MAX_LOOKS`] are.
+/// reads up to a time. The last frame itself where all of them are black, the screen was black since before
+/// `dark_ns`, the look back gets too long ([`MAX_LOOKS`], [`MAX_READS`]) or what is before can't be read.
 fn last_lit(
     window: Window,
     from_ns: u64,
+    dark_ns: u64,
     step_ns: u64,
     mut before: impl FnMut(u64) -> Result<Window, String>,
 ) -> Result<(Arc<Frame>, u64), String> {
     let last = window.last().cloned().ok_or("the decoder gave no frame")?;
     let (mut window, mut looks) = (window, 0);
-    loop {
+    for _ in 0..MAX_READS {
         for (frame, t_ns) in window.iter().rev().filter(|(_, t)| *t >= from_ns) {
             if sim_core::duo::lit(&frame.rgba, frame.width as usize, frame.height as usize, frame.width as usize * 4, BLACK_STEP) {
                 return Ok((frame.clone(), *t_ns));
             }
             looks += 1;
-            if looks == MAX_LOOKS {
+            if looks == MAX_LOOKS || *t_ns < dark_ns {
                 return Ok(last);
             }
         }
-        let Some(earliest) = window.first().map(|(_, t)| *t).filter(|t| *t > from_ns) else { return Ok(last) };
-        window = before(earliest.saturating_sub(step_ns))?;
+        let Some(earliest) = window.first().map(|(_, t)| *t).filter(|t| *t > from_ns) else { break };
+        let Ok(earlier) = before(earliest.saturating_sub(step_ns)) else { break };
+        window = earlier;
         // A video that begins later answers with its first frame again.
         if window.last().is_none_or(|(_, t)| *t >= earliest) {
-            return Ok(last);
+            break;
         }
     }
+    Ok(last)
 }
 
 /// The last frames of `video.webm` up to the one at or before `pts_ns` (its presentation time), and their times:
@@ -346,7 +356,7 @@ fn shown_frame(
             // Its last time in use may be several pictures, when it was turned.
             let until = pictures.partition_point(|p| p.t_ns <= at_ns);
             let its = pictures[..until].iter().rev().take_while(|p| p.display.as_deref() == Some(display));
-            last_lit(window, its.last().map_or(at_ns, |p| p.t_ns), step_ns, read)
+            last_lit(window, its.last().map_or(at_ns, |p| p.t_ns), at_ns.saturating_sub(FOLD_BLACK_NS), step_ns, read)
         }
         None => window.pop().ok_or_else(|| "the decoder gave no frame".into()),
     }
@@ -477,16 +487,25 @@ impl Recorders {
     /// The frame the segments show at `t_ns` and those decoded with it.
     fn segment_frames(&self, id: &str, dir: &Path, video: &Video, t_ns: u64) -> Result<Window, String> {
         let index = read_index(dir)?;
-        let at = index.partition_point(|e| e.t_ns <= t_ns).saturating_sub(1);
-        let entry = index.get(at).ok_or("the recording has no sealed segment yet")?;
+        // A take's index has its times in whole nanoseconds, up to a tick later than the samples' own. A ring save's
+        // are the samples', so which segment it is only the samples say.
+        let tick = ticks_to_ns(1, TIMESCALE) + 1;
+        let mut at = index.partition_point(|e| e.t_ns <= t_ns.saturating_add(tick)).saturating_sub(1);
         let video_dir = dir.join("video");
         let read = |name: &str| {
             let path = inside(&video_dir, name)?;
             std::fs::read(path).map_err(|e| format!("video/{name}: {e}"))
         };
-        let init = fmp4_read::read_init(&read(entry.init.as_deref().unwrap_or("init.mp4"))?).map_err(|e| e.to_string())?;
-        let media = read(&format!("seg-{:06}.m4s", entry.seq))?;
-        let segment = fmp4_read::read_segment(&media).map_err(|e| e.to_string())?;
+        let (init, media, segment) = loop {
+            let entry = index.get(at).ok_or("the recording has no sealed segment yet")?;
+            let init = fmp4_read::read_init(&read(entry.init.as_deref().unwrap_or("init.mp4"))?).map_err(|e| e.to_string())?;
+            let media = read(&format!("seg-{:06}.m4s", entry.seq))?;
+            let segment = fmp4_read::read_segment(&media).map_err(|e| e.to_string())?;
+            if at == 0 || segment.time_ns(0, init.timescale, video.tfdt_base_ns).is_some_and(|first| first <= t_ns) {
+                break (init, media, segment);
+            }
+            at -= 1;
+        };
         let time = |i: usize| segment.time_ns(i, init.timescale, video.tfdt_base_ns).unwrap_or(0);
         // The last sample at or before the time; an earlier time shows the first.
         let target = (0..segment.samples.len()).rev().find(|&i| time(i) <= t_ns).unwrap_or(0);
@@ -698,8 +717,40 @@ mod tests {
             window(&[100])(at)
         };
         let last = before(100_000).unwrap();
-        assert_eq!(last_lit(last, 100, 1, before).unwrap().1, 100_000);
+        assert_eq!(last_lit(last, 100, 0, 1, before).unwrap().1, 100_000);
         assert_eq!(read, MAX_LOOKS / 3);
+    }
+
+    /// Black frames at `times`, after a lit one at 1 s, read one at a time.
+    fn after_a_lit_one(times: &[u64]) -> (u64, usize) {
+        const S: u64 = 1_000_000_000;
+        let mut read = 0;
+        let mut before = |at: u64| {
+            read += 1;
+            let t = times.iter().copied().filter(|t| *t <= at).max().unwrap_or(S);
+            Ok(vec![(Arc::new(Frame { width: 1, height: 1, rgba: vec![if t == S { 200 } else { 0 }, 0, 0, 255] }), t)])
+        };
+        let picture = |t_ns, display: &str| Picture { t_ns, display: Some(display.into()), ..Default::default() };
+        let pictures = [picture(S, "inner"), picture(90 * S, "outer")];
+        let shown = shown_frame(&pictures, Some("inner"), 95 * S, 90 * S - 1, 1, &mut before).unwrap().1;
+        (shown, read)
+    }
+
+    #[test]
+    fn a_screen_that_was_off_before_the_fold_stays_black() {
+        const S: u64 = 1_000_000_000;
+        let locked: Vec<u64> = (2..90).map(|s| s * S).collect();
+        assert_eq!(after_a_lit_one(&locked), (89 * S, 4), "black for 88 s, and looked at for three");
+        assert_eq!(after_a_lit_one(&[20 * S]), (20 * S, 1), "its one black frame is 70 s old");
+        assert_eq!(after_a_lit_one(&[89 * S]).0, S, "a still picture until the fold, however old");
+        let single: Vec<u64> = (0..100).map(|n| 89 * S + n * 1_000_000).collect();
+        assert_eq!(after_a_lit_one(&single), (89 * S + 99_000_000, MAX_READS + 1), "each read may start ffmpeg");
+    }
+
+    #[test]
+    fn a_black_frame_is_given_when_what_is_before_it_cannot_be_read() {
+        let last = window(&[])(300).unwrap();
+        assert_eq!(last_lit(last, 100, 0, 1, |_| Err("video/seg-000001.m4s: gone".into())).unwrap().1, 300);
     }
 
     #[test]
