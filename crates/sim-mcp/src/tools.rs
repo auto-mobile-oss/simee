@@ -495,7 +495,8 @@ const WITHHELD: &[(&str, &str, &str)] = &[
         "The screen at a time in a recording, as an image in the result: PNG by default (max_size, scale, format jpeg and quality \
          shrink it, as for screenshot). `t_ns` is the time of the frame actually shown, the last one at or before the requested time \
          (the first for an earlier time, the last for a later one); `requested_t_ns` and `source` (segments or webm) say where it came \
-         from. H.264 segments decode with OpenH264 (a Linux build with the openh264 feature) or the host's ffmpeg; a WebM needs the \
+         from, and `display` which screen of a foldable it shows, where the recording says it. Pass `display` for the last frame that \
+         screen showed by then: an error when the recording never shows it, not yet, or doesn't say. H.264 segments decode with OpenH264 (a Linux build with the openh264 feature) or the host's ffmpeg; a WebM needs the \
          host's ffmpeg; without one the answer is `unsupported` and says what to install",
     ),
     (
@@ -1211,7 +1212,7 @@ pub fn result_with(name: &str, outcome: Result<Value, String>, era: Era, short_t
         && let Some((data, mime)) = screenshot_image(&value)
     {
         let meta: serde_json::Map<String, Value> =
-            ["width", "height", "format", "image_width", "image_height", "t_ns", "requested_t_ns", "source"]
+            ["width", "height", "format", "image_width", "image_height", "t_ns", "requested_t_ns", "source", "display"]
                 .into_iter()
                 .filter_map(|k| Some((k.to_owned(), value.get(k)?.clone())))
                 .collect();

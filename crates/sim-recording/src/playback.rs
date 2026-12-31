@@ -14,6 +14,9 @@ use crate::recording::{Tracks, Video};
 use crate::timeline::{self, Cursor, Dir, Track};
 use crate::webm;
 
+mod pictures;
+pub use pictures::{glass_at, picture_at, same_shape, segment_pictures};
+
 // ----- transport ------------------------------------------------------------------------------
 
 /// What a transport key or button asks of the cursor.

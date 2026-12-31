@@ -199,6 +199,34 @@ fn a_takes_track_is_in_its_manifest_and_it_leaves_no_thread() {
     assert_eq!(lock(&script.readings.staged).rows.finish(i64::MAX), []);
 }
 
+/// The manifest of a recording that ended says which screen its video shows, transcoded or not.
+#[test]
+fn a_takes_and_a_saves_video_name_the_screen_they_show() {
+    let rig = Rig::new();
+    let script = rig.script();
+    let outer = State { display: Some(sim_recording::recording::device_state::Display::Outer), ..hinge(0.0, false) };
+    let shown = |m: &Manifest| -> Vec<_> {
+        m.video.as_ref().unwrap().pictures.iter().map(|p| (p.t_ns, p.display.clone().unwrap(), p.width, p.height)).collect()
+    };
+    let id = rig.start();
+    lock(&script).as_ref().unwrap().at(0, outer.clone());
+    let m = rig.stop(&id);
+    let first = playback_index(&rig.dir(&id), &m)[0];
+    assert_eq!(shown(&m), [(first, "outer".to_owned(), 96, 160)]);
+
+    rig.call("record_ring", json!({"device": "pixel", "seconds": 5}));
+    lock(&script).as_ref().unwrap().at(0, outer);
+    wait_until("a segment", || rig.call("record_ring", json!({"device": "pixel"}))["segments"].as_u64() >= Some(1));
+    let saved = rig.call("record_save", json!({"device": "pixel"}));
+    let m = rig.manifest(saved["id"].as_str().unwrap());
+    assert_eq!(shown(&m), [(0, "outer".to_owned(), 96, 160)]);
+}
+
+/// The frames' times, as a reader gets them from the recording's files.
+fn playback_index(dir: &Path, m: &Manifest) -> Vec<u64> {
+    sim_recording::playback::read_index(dir, m.video.as_ref().unwrap()).unwrap().times().to_vec()
+}
+
 #[test]
 fn a_source_that_hangs_or_panics_as_it_stops_is_a_warning_and_the_take_completes() {
     let rig = Rig::new();
