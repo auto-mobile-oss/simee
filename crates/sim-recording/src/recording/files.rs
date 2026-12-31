@@ -717,6 +717,11 @@ impl RecordingStore {
     /// Opens the file that [`Self::files`] lists as `path`; `None` when it lists none, or lists it as not yet
     /// sealed while the recording runs. `path` is only compared with the listing's, and no link is followed.
     pub fn open_listed(&self, device: &str, id: &str, path: &str) -> io::Result<Option<OpenedFile>> {
+        self.open_listed_after(device, id, path, &mut || {})
+    }
+
+    /// [`Self::open_listed`], with `between` called between a listing and the open it is for.
+    fn open_listed_after(&self, device: &str, id: &str, path: &str, between: &mut dyn FnMut()) -> io::Result<Option<OpenedFile>> {
         let find = || -> io::Result<Option<Listed>> {
             match self.files(device, id) {
                 Ok(l) => {
@@ -732,6 +737,7 @@ impl RecordingStore {
         let mut listed = find()?;
         for _ in 0..REOPENS {
             let Some(was) = listed else { return Ok(None) };
+            between();
             let file = open_own(&dir, &was.path);
             // One that was replaced since is listed as another: a replacement is said in the journal first.
             listed = find()?;

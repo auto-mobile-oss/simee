@@ -1981,15 +1981,16 @@ impl Exchange<'_> {
         let clock = &self.shared.config.clock;
         let now = clock.now();
         let valid = |credential: &str| self.shared.authenticate(Some(credential)).is_ok();
-        let claimed = recording_files::split(&head.path).and_then(|(ticket, sent)| Some((recordings.claim(ticket, now, &valid)?, sent)));
-        let Some((Claimed { what, backend, credential, expires }, sent)) = claimed else {
+        let claimed =
+            recording_files::split(&head.path).and_then(|(ticket, sent)| Some((recordings.claim(ticket, now, &valid)?, ticket, sent)));
+        let Some((Claimed { what, backend, credential, expires }, ticket, sent)) = claimed else {
             return refuse(403, "this ticket is unknown or expired: `recording_files` without `since` gives a new one", &[]);
         };
         self.slot.release_peer();
         // The same answer for what isn't there and what isn't listed: which it is, is nobody's to learn here.
         let missing = "the recording has no such file now: `recording_files` lists them";
         let Some(path) = recording_files::decode(sent) else { return refuse(404, missing, &[]) };
-        if !what.reveal && !recording_files::shown_to_all(&path) {
+        if !what.reveal && !sim_api::is_plain_file(&path) {
             let why =
                 "this file may hold typed text, tokens and headers as recorded: a ticket from `recording_files {reveal: true}` opens it";
             return refuse(403, why, &[]);
@@ -1998,7 +1999,7 @@ impl Exchange<'_> {
             let busy = format!("{} files are being sent, the most this server sends at once", recording_files::MAX_TRANSFERS);
             return refuse(503, &busy, &[("Retry-After", "1".into())]);
         };
-        let mut opened = match backend.recording_file(&what.id, &path) {
+        let mut opened = match backend.recording_file(&what.id, &path, what.reveal) {
             Ok(Some(opened)) => opened,
             Ok(None) => return refuse(404, missing, &[]),
             Err(why) if why.starts_with(crate::safety::REFUSED) => {
@@ -2034,7 +2035,7 @@ impl Exchange<'_> {
         start_line.push_str("\r\n");
         let limits = &self.shared.config.limits;
         let mut out = conn;
-        if conn.set_write_timeout(limits.stall).is_err() || out.write_all(start_line.as_bytes()).and_then(|()| out.flush()).is_err() {
+        if conn.set_write_timeout(limits.stall).is_err() {
             return false;
         }
         // As for a stream: not at every piece.
@@ -2046,10 +2047,15 @@ impl Exchange<'_> {
                 if credential.as_deref().is_some_and(|c| !valid(c)) {
                     return true;
                 }
+                recordings.touch(ticket, now);
             }
             now >= expires || self.shared.stopping.load(Ordering::SeqCst)
         };
-        let sent = head.method == "HEAD" || recording_files::send(&mut opened.file, start, len, &mut out, &stopping).is_ok();
+        let within = limits.stall * recording_files::PIECE_STALLS;
+        if recording_files::write_within(start_line.as_bytes(), &mut out, within, &stopping).and_then(|()| out.flush()).is_err() {
+            return false;
+        }
+        let sent = head.method == "HEAD" || recording_files::send(&mut *opened.body, start, len, &mut out, within, &stopping).is_ok();
         sent && conn.set_write_timeout(limits.write_timeout).is_ok()
     }
 
@@ -2248,8 +2254,8 @@ impl Exchange<'_> {
                     drop(running);
                     if let Some(credential) = self.head.header("authorization") {
                         self.shared.viewer.bind(&line, credential);
-                        self.shared.recordings.bind(&line, credential);
                     }
+                    self.bind_recordings(&line);
                     return match &sse {
                         None => {
                             let status = if modern { modern_status(&line) } else { 200 };
@@ -2262,6 +2268,7 @@ impl Exchange<'_> {
                     if !streams {
                         continue;
                     }
+                    self.bind_recordings(&line);
                     if sse.is_none() {
                         match Sse::start(stream, self.head.http11, headers) {
                             Ok(started) => sse = Some(started),
@@ -2315,6 +2322,14 @@ impl Exchange<'_> {
         }
     }
 
+    /// Binds a recording's ticket in what is about to be sent to this request's credential: a task's answer comes in a
+    /// notification.
+    fn bind_recordings(&self, line: &str) {
+        if let Some(credential) = self.head.header("authorization") {
+            self.shared.recordings.bind(line, credential);
+        }
+    }
+
     /// A session's stream of what belongs to no request, until the client closes it, the session
     /// ends or expires (the stream's own pings are not activity), or another `GET` takes its place.
     fn get(self) -> bool {
@@ -2337,6 +2352,7 @@ impl Exchange<'_> {
             Ok(sse) => loop {
                 match rx.recv_timeout(self.shared.config.limits.ping) {
                     Ok(Out::Note(line) | Out::Response(line)) => {
+                        self.bind_recordings(&line);
                         if sse.event(&line).is_err() {
                             break false;
                         }

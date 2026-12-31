@@ -41,9 +41,9 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use sim_api::ReadableFile;
 use sim_api::{CallMethod, McpFront};
 use sim_core::error_detail::coded;
-use sim_recording::recording::files::OpenedFile;
 
 use crate::backend::Backend;
 use crate::http::{bearer, same};
@@ -804,8 +804,8 @@ impl Backend for Scoping {
         self.inner.video(device)
     }
 
-    fn recording_file(&self, id: &str, path: &str) -> Result<Option<OpenedFile>, String> {
-        self.inner.recording_file(id, path)
+    fn recording_file(&self, id: &str, path: &str, reveal: bool) -> Result<Option<ReadableFile>, String> {
+        self.inner.recording_file(id, path, reveal)
     }
 }
 

@@ -2,18 +2,20 @@
 //! `recording_release`, and the sealing of a finished recording's files off its caller's thread
 //! ([`sim_recording::recording::files`], [`sim_recording::recording::hold`]).
 
-use std::io;
+use std::io::{self, Read, Seek};
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
-use sim_recording::recording::files::{JOURNAL, Listed, Listing, OpenedFile, Promise, Superseded};
+use sim_recording::recording::files::{JOURNAL, Listed, Listing, OpenedFile, Promise, Sealed, Superseded};
 use sim_recording::recording::hold::{DEFAULT_TTL_S, Ended, Hold, MAX_TTL_S};
 use sim_recording::recording::{Manifest, RecordingStore, valid_id};
 
-use super::{Recorders, need_id, opt_int, str_param};
+use super::export_bundle::{is_plain_file, plain_manifest};
+use super::{Recorders, need_id, no_recording, opt_int, str_param};
 use crate::params::need_str;
 
+const MANIFEST: &str = "manifest.json";
 /// The longest one call waits for a seal.
 const MAX_WAIT: Duration = Duration::from_secs(30);
 /// How often a waiting call looks whether the recording changed.
@@ -132,6 +134,36 @@ fn file_json(f: &Listed) -> Value {
     out
 }
 
+/// What a [`ReadableFile`] is read from.
+pub trait Body: Read + Seek + Send {}
+
+impl<T: Read + Seek + Send> Body for T {}
+
+/// A file of a recording for whoever asked for it: its bytes, how many there are, and a tag that is another for other bytes.
+pub struct ReadableFile {
+    pub body: Box<dyn Body>,
+    pub bytes: u64,
+    pub tag: String,
+}
+
+/// [`super::open_recording_file`] in `store`.
+pub fn open_file_in(store: &RecordingStore, id: &str, path: &str, reveal: bool) -> Result<Option<ReadableFile>, String> {
+    if !reveal && !is_plain_file(path) {
+        return Ok(None);
+    }
+    let fail = |e: io::Error| unlisted(id, &e);
+    let Some(device) = store.locate(id).map_err(fail)? else { return Ok(None) };
+    let Some(OpenedFile { file, bytes, tag }) = store.open_listed(&device, id, path).map_err(fail)? else { return Ok(None) };
+    if reveal || path != MANIFEST {
+        return Ok(Some(ReadableFile { body: Box::new(file), bytes, tag }));
+    }
+    let mut raw = Vec::new();
+    file.take(bytes).read_to_end(&mut raw).map_err(fail)?;
+    let shown = plain_manifest(&store.dir(&device, id).map_err(fail)?, &raw)?;
+    let Sealed { bytes, sha256: tag, .. } = Sealed::of_bytes(MANIFEST, &shown);
+    Ok(Some(ReadableFile { body: Box::new(io::Cursor::new(shown)), bytes, tag }))
+}
+
 impl Recorders {
     /// `recording_files`: from the files, so any process answers it. With `wait_ms` it waits for something
     /// after `since`, by looking at the journal, which whoever records or transcodes writes.
@@ -171,12 +203,16 @@ impl Recorders {
     }
 
     /// The file `path` of recording `id`, if it is listed now. It seals nothing: a listing did.
-    pub(super) fn open_file(&self, id: &str, path: &str) -> Result<Option<OpenedFile>, String> {
+    pub(super) fn open_file(&self, id: &str, path: &str, reveal: bool) -> Result<Option<ReadableFile>, String> {
         if !valid_id(id) || self.store.locate(id).map_err(|e| e.to_string())?.is_none() {
             return Ok(None);
         }
-        let (device, _) = self.read(id)?;
-        self.store.open_listed(&device, id, path).map_err(|e| unlisted(id, &e))
+        // Marks one whose recorder died: it isn't running.
+        match self.read(id) {
+            Ok(_) => open_file_in(&self.store, id, path, reveal),
+            Err(why) if why == no_recording(id) => Ok(None),
+            Err(why) => Err(why),
+        }
     }
 
     /// Starts a transcode worker when the recording's video waits for one: the take's process may have died, and

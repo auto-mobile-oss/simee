@@ -5,7 +5,7 @@ use sim_recording::recording::{Clock as RecordingClock, Device, Origin, Recordin
 
 use super::*;
 use crate::recording_files::MAX_TRANSFERS;
-use crate::tickets::TICKET_MAX;
+use crate::tickets::{TICKET_IDLE, TICKET_MAX};
 
 const VIDEO: &str = "video/seg-000000.m4s";
 /// More than the sockets hold, so a transfer still runs while its client doesn't read.
@@ -58,6 +58,11 @@ fn settle(store: &RecordingStore, device: &str, id: &str) {
 
 impl Player {
     fn new(tag: &str) -> Player {
+        // Most of these clients stop reading on purpose.
+        Player::stalling(tag, WAIT)
+    }
+
+    fn stalling(tag: &str, stall: Duration) -> Player {
         let scratch = Scratch::new(tag);
         let path = scratch.0.join("state/mcp-token");
         let clock = Clock::default();
@@ -67,8 +72,7 @@ impl Player {
             c.clock = clock.clone();
             c.limits.max_connections = MAX_TRANSFERS + 8;
             c.limits.recheck = Duration::from_millis(20);
-            // These clients stop reading on purpose.
-            c.limits.stall = WAIT;
+            c.limits.stall = stall;
         });
         let token = std::fs::read_to_string(&path).expect("token").trim().to_owned();
         let store = RecordingStore::new(scratch.0.join("recordings"));
@@ -256,7 +260,7 @@ fn only_the_recordings_own_listed_files_are_served() {
     ] {
         let got = p.get(&format!("{base}{path}"), "");
         assert_eq!(got.status, 404, "{path}: {}", String::from_utf8_lossy(&got.body));
-        assert!(!String::from_utf8_lossy(&got.body).contains("secret\""), "{path}");
+        assert!(!String::from_utf8_lossy(&got.body).contains("secret"), "{path}");
     }
     assert_eq!(p.get(&format!("{base}attachments/a%20b.html"), "").header("content-type"), Some("application/octet-stream"));
     #[cfg(unix)]
@@ -326,9 +330,16 @@ fn a_wrong_expired_or_revoked_ticket_and_a_foreign_host_are_refused() {
     // DNS rebinding, ticket or not.
     assert_eq!(p.get(&video, "Host: rebind.example\r\n").status, 403);
     assert_eq!(p.get(&video, "").status, 200);
-    let other = format!("{}{VIDEO}", p.base(&id));
-    p.clock.advance(TICKET_MAX);
-    assert_eq!(p.get(&other, "").status, 403, "it lasts an hour");
+    // Used all along, it lasts an hour; unused, less.
+    let unused = format!("{}{VIDEO}", p.base(&id));
+    let step = TICKET_MAX / 8;
+    for _ in 0..7 {
+        p.clock.advance(step);
+        assert_eq!(p.get(&video, "").status, 200);
+    }
+    assert_eq!(p.get(&unused, "").status, 403);
+    p.clock.advance(step);
+    assert_eq!(p.get(&video, "").status, 403, "it lasts an hour");
 
     let p = Player::new("rec-revoked");
     let (id, _) = recorded(&p.store, "phone");
@@ -392,4 +403,106 @@ fn the_ticket_of_a_big_answer_is_in_the_reply_only() {
     let kept = client.call("resources/read", modern(json!({"uri": link}), false));
     assert!(kept.to_string().contains("seg-000000.pcm") && !kept.to_string().contains("/recording/"));
     assert_eq!(p.get(&format!("{}{VIDEO}", &url[url.find("/recording/").expect("path")..]), "").status, 200);
+}
+
+/// The manifest a plain ticket gets is the redacted bundle's, a file of its own with its own length and tag.
+#[test]
+fn a_plain_tickets_manifest_is_redacted_and_a_revealed_ones_is_as_recorded() {
+    use sim_recording::recording::{Attachment, ClientTrack, Manifest};
+    let p = Player::new("rec-manifest");
+    let (id, dir) = recorded(&p.store, "phone");
+    let change = |m: &mut Manifest| {
+        m.label = Some("demo in /Users/zelda/apps".into());
+        m.attachments.push(Attachment { name: "a b".into(), path: "attachments/a b.html".into(), ..Attachment::default() });
+        let label = Some("password=hunter2".into());
+        m.tracks.client.push(ClientTrack { name: "steps".into(), label, file: "client/steps.jsonl".into(), ..ClientTrack::default() });
+    };
+    p.store.update("phone", &id, change).expect("update");
+    let raw = std::fs::read(dir.join("manifest.json")).expect("manifest");
+    let (plain, revealed) = (format!("{}manifest.json", p.base(&id)), format!("{}manifest.json", p.revealed(&id)));
+    let got = p.get(&plain, "");
+    let text = String::from_utf8(got.body.clone()).expect("text");
+    assert_eq!(got.status, 200, "{text}");
+    assert!(!text.contains("zelda") && !text.contains("hunter2") && !text.contains("a b.html"), "{text}");
+    let m = Manifest::parse(&got.body).expect("a manifest");
+    assert_eq!((m.redaction.state.as_str(), m.label.as_deref(), m.tracks.client.len()), ("redacted", Some("demo in ~/apps"), 1));
+    let etag = got.header("etag").expect("etag").to_owned();
+    assert_eq!(got.header("content-length"), Some(got.body.len().to_string().as_str()));
+    let head = p.send("HEAD", &plain, "");
+    assert_eq!((head.header("content-length"), head.header("etag")), (got.header("content-length"), Some(etag.as_str())));
+    let part = p.get(&plain, &format!("Range: bytes=-9\r\nIf-Range: {etag}\r\n"));
+    assert_eq!((part.status, part.body.as_slice()), (206, &got.body[got.body.len() - 9..]));
+    let full = p.get(&revealed, "");
+    assert!(full.body == raw && full.header("etag") != Some(etag.as_str()));
+}
+
+/// A client that reads a little now and then, or nothing, doesn't hold its place.
+#[test]
+fn a_trickling_or_stalled_client_loses_its_place() {
+    let p = Player::stalling("rec-slow", Duration::from_millis(100));
+    let (id, dir) = recorded(&p.store, "phone");
+    std::fs::write(dir.join(VIDEO), vec![7; BIG]).expect("a big segment");
+    p.store.settle("phone", &id).expect("settle");
+    let video = format!("{}{VIDEO}", p.base(&id));
+    let (stalled, got) = p.open("GET", &video, "");
+    assert_eq!(got.status, 200);
+    p.until_idle();
+    drop(stalled);
+    let (mut trickling, _) = p.open("GET", &video, "");
+    let begun = Instant::now();
+    let mut some = [0; 512];
+    while p.rig.running.shared.recordings.active() > 0 {
+        assert!(begun.elapsed() < WAIT, "a trickling client kept its place");
+        let _ = trickling.read(&mut some);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A transfer longer than a ticket lasts unused leaves the ticket usable.
+#[test]
+fn a_long_transfer_keeps_its_ticket() {
+    let p = Player::new("rec-long");
+    let (id, dir) = recorded(&p.store, "phone");
+    std::fs::write(dir.join(VIDEO), vec![7; BIG]).expect("a big segment");
+    p.store.settle("phone", &id).expect("settle");
+    let video = format!("{}{VIDEO}", p.base(&id));
+    let (mut stream, _) = p.open("GET", &video, "Connection: close\r\n");
+    let mut some = vec![0; BIG / 4];
+    for _ in 0..3 {
+        p.clock.advance(TICKET_IDLE * 2 / 5);
+        std::thread::sleep(Duration::from_millis(30));
+        stream.read_exact(&mut some).expect("more");
+    }
+    assert_eq!(p.get(&video, "Range: bytes=0-0\r\n").status, 206, "in use, 12 minutes after its last request");
+}
+
+/// `recording_files` may run as a task: its answer then comes in a notification, which binds the ticket too.
+#[test]
+fn a_ticket_that_a_task_answers_with_opens() {
+    let p = Player::new("rec-task");
+    let (id, _) = recorded(&p.store, "phone");
+    p.rig.fake.answer("recording_files", Ok(json!({"id": id, "files": []})));
+    let gate = p.rig.fake.gate("recording_files");
+    let client = || {
+        let mut client = p.rig.client();
+        client.token = Some(p.token.clone());
+        client
+    };
+    let made = client().call("tools/call", modern(json!({"name": "recording_files", "arguments": {"id": id}}), true));
+    let task = made["result"]["taskId"].as_str().unwrap_or_else(|| panic!("no task: {made}")).to_owned();
+    let mut hears = client();
+    let params = modern(json!({"notifications": {"taskIds": [task]}}), true);
+    let listen = json!({"jsonrpc": "2.0", "id": "sub", "method": "subscriptions/listen", "params": params});
+    let headers = mirrored_headers(&listen);
+    let headers: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    hears.write_request("POST", &headers, listen.to_string().as_bytes());
+    assert_eq!(hears.read_head().0, 200);
+    hears.event("notifications/subscriptions/acknowledged");
+    gate.release();
+    let note = hears.event("notifications/tasks");
+    let base = path_of(&json!({"result": note["params"]["result"]}));
+    assert_eq!(p.get(&format!("{base}{VIDEO}"), "").status, 200);
+    // The answer to a request binds as well, whichever comes first.
+    let got = client().call("tasks/get", modern(json!({"taskId": task}), true));
+    assert_eq!(path_of(&json!({"result": got["result"]["result"]})), base);
 }

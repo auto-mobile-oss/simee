@@ -728,7 +728,11 @@ fn a_url_that_reveals_a_recording_is_confirmed_and_not_a_read() {
     let ro = Arc::new(Safety::new(Policy::default().with_default(|p| p.read_only = true), None));
     let Verdict::Refuse(why) = ro.check(&TwoSets, "bot", "recording_files", &revealed) else { panic!("refused") };
     assert!(why.starts_with(REFUSED) && why.contains("read-only"), "{why}");
-    assert!(ro.guard(Arc::new(TwoSets), "bot").call("recording_files", &revealed).expect_err("guard").contains("read-only"));
+    let guard = ro.guard(Arc::new(TwoSets), "bot");
+    assert!(guard.call("recording_files", &revealed).expect_err("guard").contains("read-only"));
+    // Nor does a ticket made before the policy changed open them.
+    let open = |reveal| guard.recording_file("rec-20261130T121500-a3f9", "manifest.json", reveal).err().expect("no recordings here");
+    assert!(open(true).starts_with(REFUSED) && !open(false).starts_with(REFUSED));
 }
 
 /// An import only adds a track, or with `replace` deletes the one there: that is asked about, with

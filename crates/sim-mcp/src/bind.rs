@@ -10,8 +10,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use sim_api::ReadableFile;
 use sim_core::error_detail::coded;
-use sim_recording::recording::files::OpenedFile;
 
 use crate::backend::{Backend, Video};
 use crate::keeper::Keeper;
@@ -62,9 +62,9 @@ impl Backend for Bound {
         self.inner.video(device)
     }
 
-    fn recording_file(&self, id: &str, path: &str) -> Result<Option<OpenedFile>, String> {
+    fn recording_file(&self, id: &str, path: &str, reveal: bool) -> Result<Option<ReadableFile>, String> {
         self.live()?;
-        self.inner.recording_file(id, path)
+        self.inner.recording_file(id, path, reveal)
     }
 }
 

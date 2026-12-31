@@ -1166,22 +1166,27 @@ const start = await fetch(url + manifest.video.file, { headers: { Range: "bytes=
 ```
 
 - **Which files.** What `recording_files` lists now, and nothing else: another path is 404. While the recording runs only
-  its sealed files are served, so not the manifest yet.
+  its sealed files are served, so not the manifest yet. A deleted recording's files are 404 too.
 - **Secrets.** The `url` opens the manifest, the video, the sound, `device_state.jsonl` and `perf/samples.jsonl`. The
-  other tracks and the attachments are 403: they hold typed text, tokens and headers as recorded, which no tool shows
+  manifest is redacted as a bundle's is: no attachments, secrets out of the tracks' labels, home folders as `~`, and
+  `redaction.state` is `redacted`. So its length and checksum aren't the `bytes` and `sha256` that `recording_files` lists,
+  which are the recorded file's; its `ETag` is its own. The other tracks and the attachments are 403: they hold typed text, tokens and headers as recorded, which no tool shows
   unasked. `recording_files {id, reveal: true}` gives a `url` that opens every file. As with `recording_events`, a person
   confirms that and a read-only client is refused it. A page that isn't to see secrets is better served an unpacked
   `recording_export {format: "bundle"}`.
 - **Ranges.** `GET` and `HEAD`, with one `Range` (`bytes=0-99`, `bytes=100-`, `bytes=-100`); 416 past the end.
-- **Replaced files.** Each file has an `ETag`. Send it back as `If-Range`, and the range is of the file you have, or the
+- **Replaced files.** Each file has an `ETag`, a sealed file's checksum as it was when it was sealed. A program other than
+  simee that writes other bytes of the same length into a sealed file isn't noticed. Send it back as `If-Range`, and the range is of the file you have, or the
   answer is the whole new one (200). With `If-Match` the answer is 412 instead. A file that is replaced or deleted while it is
   sent goes on as it was.
 - **The ticket** is a secret: whoever has the `url` can read those files. It lasts 10 minutes unused and an hour at most;
   after a 403 call `recording_files {id}` again. A reverse proxy's access log would have it, so leave `/recording/` out of it.
 - With a wildcard bind (`0.0.0.0`) the `url` names the loopback address, as `device_view`'s does: a page on another host puts
   the server's address in its place.
-- 503 with `Retry-After` when 16 files are being sent already. A transfer whose client reads nothing for 2 s ends: ask for
-  the rest with a `Range`.
+- 503 with `Retry-After` when 16 files are being sent already. A transfer whose client reads nothing for 2 s, or takes 20 s for
+  64 KiB, ends: ask for the rest with a `Range`.
+- Each request lists the recording's files, so it costs more the more files there are: ask for a few big ranges, not many
+  small ones.
 
 Per-call overhead, a `tools/call` of `identity` (`sim-api`'s real method) in a loop: each run is the
 median of 5 rounds, and the table gives the median of 3 runs, µs per call. Apple M3 Max,

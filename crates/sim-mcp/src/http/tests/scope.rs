@@ -25,8 +25,8 @@ impl Backend for Resolving {
         self.0.call(method, params)
     }
 
-    fn recording_file(&self, id: &str, path: &str) -> Result<Option<sim_recording::recording::files::OpenedFile>, String> {
-        self.0.recording_file(id, path)
+    fn recording_file(&self, id: &str, path: &str, reveal: bool) -> Result<Option<sim_api::ReadableFile>, String> {
+        self.0.recording_file(id, path, reveal)
     }
 }
 
@@ -707,6 +707,7 @@ fn a_scoped_token_gets_a_ticket_for_its_own_devices_recordings_only() {
     let refused = ask("phone-b");
     assert!(is_error(&refused) && !refused.to_string().contains("/recording/"), "{refused}");
     let own = ask("phone-a");
+    let id = own["result"]["structuredContent"]["id"].as_str().expect("id").to_owned();
     let url = own["result"]["structuredContent"]["url"].as_str().unwrap_or_else(|| panic!("no url: {own}")).to_owned();
     let manifest = format!("{}manifest.json", &url[url.find("/recording/").expect("path")..]);
     let addr = farm.running.addr();
@@ -717,6 +718,10 @@ fn a_scoped_token_gets_a_ticket_for_its_own_devices_recordings_only() {
     farm.fake.answer("recording", Ok(json!({"device": {"id": "phone-b"}})));
     let got = get();
     assert!(got.starts_with("HTTP/1.1 403") && !got.contains("phone-b"), "{got}");
+    // Deleted: gone, and not to be asked for again soon.
+    farm.fake.answer("recording", Err(sim_api::no_recording(&id)));
+    let got = get();
+    assert!(got.starts_with("HTTP/1.1 404"), "{got}");
     farm.fake.answer("recording", Ok(json!({"device": {"id": "phone-a"}})));
     farm.fake.answer("session_close", Ok(json!({"session": "s-one"})));
     farm.admin.call("tools/call", json!({"name": "session_close", "arguments": {"session": "s-one", "confirm": true}}));

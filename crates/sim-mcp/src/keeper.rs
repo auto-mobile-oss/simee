@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use sim_recording::recording::files::OpenedFile;
+use sim_api::ReadableFile;
 
 use crate::backend::{Backend, Video};
 
@@ -90,8 +90,8 @@ impl Backend for Keeper {
         self.backend.video(device)
     }
 
-    fn recording_file(&self, id: &str, path: &str) -> Result<Option<OpenedFile>, String> {
-        self.backend.recording_file(id, path)
+    fn recording_file(&self, id: &str, path: &str, reveal: bool) -> Result<Option<ReadableFile>, String> {
+        self.backend.recording_file(id, path, reveal)
     }
 }
 

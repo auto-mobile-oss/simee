@@ -7,7 +7,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
-use sim_recording::recording::files::OpenedFile;
+use sim_api::ReadableFile;
 
 /// One API method call: the method's result, or its error text.
 pub trait Backend: Send + Sync + 'static {
@@ -33,8 +33,9 @@ pub trait Backend: Send + Sync + 'static {
     }
 
     /// The file `path` of the recording `id`, for the recordings' route ([`crate::recording_files`]):
-    /// `None` when there is no such recording, or its listing doesn't have that file now.
-    fn recording_file(&self, _id: &str, _path: &str) -> Result<Option<OpenedFile>, String> {
+    /// `None` when there is no such recording, or its listing doesn't have that file now. Without `reveal`, only what
+    /// holds no secrets.
+    fn recording_file(&self, _id: &str, _path: &str, _reveal: bool) -> Result<Option<ReadableFile>, String> {
         Err("this server has no recordings".to_owned())
     }
 }
@@ -113,8 +114,8 @@ impl Backend for ApiBackend {
         })
     }
 
-    fn recording_file(&self, id: &str, path: &str) -> Result<Option<OpenedFile>, String> {
-        sim_api::open_recording_file(id, path)
+    fn recording_file(&self, id: &str, path: &str, reveal: bool) -> Result<Option<ReadableFile>, String> {
+        sim_api::open_recording_file(id, path, reveal)
     }
 }
 
@@ -346,10 +347,9 @@ pub mod fake {
             }
         }
 
-        fn recording_file(&self, id: &str, path: &str) -> Result<Option<super::OpenedFile>, String> {
+        fn recording_file(&self, id: &str, path: &str, reveal: bool) -> Result<Option<super::ReadableFile>, String> {
             let store = self.recordings.lock().expect("recordings").clone().ok_or("this server has no recordings")?;
-            let Some(device) = store.locate(id).map_err(|e| e.to_string())? else { return Ok(None) };
-            store.open_listed(&device, id, path).map_err(|e| e.to_string())
+            sim_api::open_file_in(&store, id, path, reveal)
         }
     }
 }

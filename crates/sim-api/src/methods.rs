@@ -1375,7 +1375,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          reset: true says that since is past the end, so this is a whole listing again. The first listing of a finished recording whose files aren't sealed yet reads them all, which takes longer the longer it is; seal_error says why that failed, and the recording isn't final \
          until it works. `holds` and `holds_expired` are as in record_status. The files are raw: they hold typed text, URLs and headers that only recording_export redacts. Hold a finished recording (recording_hold) while you copy it. \
          Over `simee mcp --http` an answer to a call without since also has `url`: a page can GET each file under it, by its path, for up to an hour (docs/mcp.md, \"A recording's files\"). \
-         That opens the video, the sound, the manifest, the device states and the samples; with reveal: true, which a read-only client can't ask for and everyone else confirms, it opens every file",
+         That opens the video, the sound, the manifest (redacted, so not of the bytes and sha256 listed), the device states and the samples; with reveal: true, which a read-only client can't ask for and everyone else confirms, it opens every file",
     ),
     (
         "recording_hold",

@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use sim_recording::recording::files::OpenedFile;
+use sim_api::ReadableFile;
 
 use crate::audit::{self, AuditLog, Entry};
 use crate::backend::Backend;
@@ -1752,8 +1752,8 @@ impl Backend for Forgetting {
         self.inner.video(device)
     }
 
-    fn recording_file(&self, id: &str, path: &str) -> Result<Option<OpenedFile>, String> {
-        self.inner.recording_file(id, path)
+    fn recording_file(&self, id: &str, path: &str, reveal: bool) -> Result<Option<ReadableFile>, String> {
+        self.inner.recording_file(id, path, reveal)
     }
 }
 
@@ -1928,9 +1928,14 @@ impl Backend for Guard {
     }
 
     /// Reading a recording's file is asking what it holds: the policy decides as it would for `recording_files`.
-    fn recording_file(&self, id: &str, path: &str) -> Result<Option<OpenedFile>, String> {
-        self.authorize("recording_files", &json!({"id": id}), true)?;
-        self.inner.recording_file(id, path)
+    fn recording_file(&self, id: &str, path: &str, reveal: bool) -> Result<Option<ReadableFile>, String> {
+        let params = if reveal { json!({"id": id, "reveal": true}) } else { json!({"id": id}) };
+        match self.authorize("recording_files", &params, true) {
+            // Deleted since the ticket: there is no device to judge it by, and nothing to read.
+            Err(why) if why == sim_api::no_recording(id) => return Ok(None),
+            judged => judged?,
+        }
+        self.inner.recording_file(id, path, reveal)
     }
 
     fn call(&self, method: &str, params: &Value) -> Result<Value, String> {

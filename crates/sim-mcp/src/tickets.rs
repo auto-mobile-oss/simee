@@ -46,17 +46,25 @@ pub struct Tickets<W> {
     marker: &'static str,
     kept: Mutex<HashMap<String, Ticket<W>>>,
     authenticated: bool,
+    /// Whether a ticket not bound yet stays when it is refused.
+    keeps_unbound: bool,
 }
 
 impl<W: Clone> Tickets<W> {
     /// No ticket yet; `marker` comes right before one in its URL.
     pub fn new(marker: &'static str) -> Tickets<W> {
-        Tickets { marker, kept: Mutex::default(), authenticated: false }
+        Tickets { marker, kept: Mutex::default(), authenticated: false, keeps_unbound: false }
     }
 
     /// The same for a server that authenticates its clients.
     pub fn authenticated(mut self) -> Tickets<W> {
         self.authenticated = true;
+        self
+    }
+
+    /// The same, but a ticket that comes back before it is bound is only refused, not forgotten.
+    pub fn keeping_unbound(mut self) -> Tickets<W> {
+        self.keeps_unbound = true;
         self
     }
 
@@ -101,6 +109,9 @@ impl<W: Clone> Tickets<W> {
             Some(c) => valid(c),
             None => !self.authenticated,
         };
+        if live(t, now) && t.credential.is_none() && !credential_ok && self.keeps_unbound {
+            return None;
+        }
         if !live(t, now) || !credential_ok {
             kept.remove(ticket);
             return None;
@@ -108,8 +119,56 @@ impl<W: Clone> Tickets<W> {
         t.used = now;
         Some(Claimed { what: t.what.clone(), backend: t.backend.clone(), credential: t.credential.clone(), expires: t.born + TICKET_MAX })
     }
+
+    /// Says that something `ticket` opened is still in use, which keeps it as a claim does.
+    pub fn touch(&self, ticket: &str, now: Instant) {
+        if let Some(t) = self.lock().get_mut(ticket) {
+            t.used = t.used.max(now);
+        }
+    }
 }
 
 fn live<W>(t: &Ticket<W>, now: Instant) -> bool {
     now.saturating_duration_since(t.used) < TICKET_IDLE && now.saturating_duration_since(t.born) < TICKET_MAX
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Nothing;
+
+    impl Backend for Nothing {
+        fn call(&self, _: &str, _: &serde_json::Value) -> Result<serde_json::Value, String> {
+            Err("nothing".into())
+        }
+    }
+
+    #[test]
+    fn a_ticket_in_use_stays_past_its_idle_time_but_not_past_its_life() {
+        let tickets = Tickets::new("/x/");
+        let t0 = Instant::now();
+        let (used, idle) = (tickets.issue(1, Arc::new(Nothing), t0).expect("one"), tickets.issue(2, Arc::new(Nothing), t0).expect("two"));
+        let mut now = t0;
+        while now + TICKET_IDLE / 2 < t0 + TICKET_MAX {
+            now += TICKET_IDLE / 2;
+            tickets.touch(&used, now);
+        }
+        assert_eq!(tickets.claim(&used, now, &|_| true).expect("in use").what, 1);
+        assert!(tickets.claim(&idle, now, &|_| true).is_none());
+        tickets.touch(&used, t0 + TICKET_MAX);
+        assert!(tickets.claim(&used, t0 + TICKET_MAX, &|_| true).is_none());
+    }
+
+    #[test]
+    fn a_ticket_that_comes_back_before_it_is_bound_is_refused_and_may_be_kept() {
+        let tickets = Tickets::new("/x/").authenticated().keeping_unbound();
+        let t0 = Instant::now();
+        let ticket = tickets.issue(1, Arc::new(Nothing), t0).expect("one");
+        assert!(tickets.claim(&ticket, t0, &|_| true).is_none(), "unbound");
+        tickets.bind(&format!("http://h/x/{ticket}/"), "Bearer one");
+        assert!(tickets.claim(&ticket, t0, &|c| c == "Bearer one").is_some());
+        assert!(tickets.claim(&ticket, t0, &|_| false).is_none(), "revoked");
+        assert!(tickets.claim(&ticket, t0, &|_| true).is_none(), "and forgotten");
+    }
 }

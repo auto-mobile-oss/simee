@@ -135,7 +135,8 @@ def copy_recording(client, id, source, to):
 ```
 
 A program on another host, or a page, reads the files over HTTP instead: `simee mcp --http` serves them under the `url` that
-a `recording_files` answer has there, with ranges ([mcp.md](mcp.md#a-recordings-files)).
+a `recording_files` answer has there, with ranges ([mcp.md](mcp.md#a-recordings-files)). Without
+`reveal: true` the manifest there is a redacted one, so its length and checksum aren't the listed ones.
 
 A transcode can take longer than an hour: a loop that waits for it calls `recording_hold {id, hold}` now and then, which
 starts the time again. A copy that was cut short still opens when it has a `manifest.json`, as far as its files go.

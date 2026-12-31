@@ -9,17 +9,16 @@
 //! - **Which files.** A path is only ever compared with what the recording's listing names now
 //!   ([`sim_recording::recording::RecordingStore::open_listed`]). While it records, only sealed files.
 //! - **Secrets.** A recording's rows are redacted wherever a tool shows them unless `reveal: true`, which
-//!   is confirmed. So a ticket opens only what the redacted bundle holds as recorded ([`shown_to_all`]);
-//!   one that `recording_files {reveal: true}` gave opens every file.
+//!   is confirmed. So a ticket opens only what holds none ([`sim_api::is_plain_file`]), and the manifest as a
+//!   redacted bundle has it; one that `recording_files {reveal: true}` gave opens every file as it is.
 //! - **Nothing runs here.** No file is served as a type that a browser would run on this server's origin.
 //! - **Bounds.** A file goes out in pieces of 64 KiB, at most [`MAX_TRANSFERS`] at once, and a write that
-//!   blocks past `http::Limits::stall` ends its transfer.
+//!   blocks past `http::Limits::stall`, or a piece that takes [`PIECE_STALLS`] times that, ends its transfer.
 
-use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, SeekFrom, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::backend::Backend;
 use crate::tickets::{Claimed, Tickets};
@@ -30,6 +29,10 @@ pub const PREFIX: &str = "/recording/";
 pub const MAX_TRANSFERS: usize = 16;
 /// What is read of a file, and written, at a time.
 const PIECE: usize = 64 << 10;
+/// The most given to one write. The system may wait several times within one, for its limit each time.
+const ONE_WRITE: usize = 8 << 10;
+/// How many times `http::Limits::stall` a piece may take: 20 s, which is 3 KiB/s.
+pub const PIECE_STALLS: u32 = 10;
 
 /// What a ticket opens.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,7 +54,7 @@ impl RecordingFiles {
     /// Files served at `origin` (`http://127.0.0.1:8377`), by a server that authenticates its clients or not.
     pub fn new(origin: impl Into<String>, authenticated: bool) -> RecordingFiles {
         let tickets = Tickets::new(PREFIX);
-        let tickets = if authenticated { tickets.authenticated() } else { tickets };
+        let tickets = if authenticated { tickets.authenticated().keeping_unbound() } else { tickets };
         RecordingFiles { origin: origin.into(), tickets, active: AtomicUsize::new(0) }
     }
 
@@ -68,6 +71,11 @@ impl RecordingFiles {
     /// [`Tickets::claim`].
     pub fn claim(&self, ticket: &str, now: Instant, valid: &dyn Fn(&str) -> bool) -> Option<Claimed<Opens>> {
         self.tickets.claim(ticket, now, valid)
+    }
+
+    /// [`Tickets::touch`].
+    pub fn touch(&self, ticket: &str, now: Instant) {
+        self.tickets.touch(ticket, now);
     }
 
     /// A place among the running transfers, if one is free; held until dropped.
@@ -117,15 +125,6 @@ pub fn decode(sent: &str) -> Option<String> {
     String::from_utf8(path).ok().filter(|p| sim_recording::recording::valid_relative_path(p))
 }
 
-/// Whether a ticket without `reveal` opens the file at `path`: those that the redacted bundle holds as
-/// they were recorded. Rows with typed text, messages and headers, and attachments, aren't among them,
-/// and neither is anything a later simee adds.
-pub fn shown_to_all(path: &str) -> bool {
-    matches!(path, "manifest.json" | "video.webm" | "device_state.jsonl" | "device_state.idx" | "perf/samples.jsonl" | "perf/samples.idx")
-        || path.starts_with("video/")
-        || path.starts_with("audio/")
-}
-
 /// The `Content-Type` of the file at `path`: never one that a browser runs or shows as a page.
 pub fn content_type(path: &str) -> &'static str {
     match path.rsplit('/').next().and_then(|name| name.rsplit_once('.')).map(|(_, ext)| ext) {
@@ -170,28 +169,48 @@ pub fn matches(header: &str, etag: &str) -> bool {
     header.trim() == "*" || header.split(',').any(|t| t.trim() == etag)
 }
 
-/// Sends `len` bytes of `file` from `start` to `out` a piece at a time, until `stopping` or a write
-/// fails. An error leaves the body short of its `Content-Length`: the connection must then close.
-pub fn send(file: &mut File, start: u64, len: u64, out: &mut dyn Write, stopping: &dyn Fn() -> bool) -> io::Result<()> {
-    file.seek(SeekFrom::Start(start))?;
+/// Sends `len` bytes of `body` from `start` to `out` a piece at a time, until `stopping`, a write fails, or a piece takes
+/// longer than `within`: a client that takes a little now and then would hold its place for hours. An error leaves the body
+/// short of its `Content-Length`: the connection must then close.
+pub fn send(
+    body: &mut dyn sim_api::Body,
+    start: u64,
+    len: u64,
+    out: &mut dyn Write,
+    within: Duration,
+    stopping: &dyn Fn() -> bool,
+) -> io::Result<()> {
+    body.seek(SeekFrom::Start(start))?;
     let mut buf = vec![0; usize::try_from(len).unwrap_or(PIECE).min(PIECE)];
     let mut left = len;
     while left > 0 {
+        let want = usize::try_from(left).unwrap_or(PIECE).min(buf.len());
+        body.read_exact(&mut buf[..want])?;
+        write_within(&buf[..want], out, within, stopping)?;
+        left -= want as u64;
+    }
+    out.flush()
+}
+
+/// Writes all of `bytes`, looking at `stopping` and the time before each write.
+pub fn write_within(mut bytes: &[u8], out: &mut dyn Write, within: Duration, stopping: &dyn Fn() -> bool) -> io::Result<()> {
+    let begun = Instant::now();
+    while !bytes.is_empty() {
         if stopping() {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        let want = usize::try_from(left).unwrap_or(PIECE).min(buf.len());
-        match file.read(&mut buf[..want]) {
-            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
-            Ok(n) => {
-                out.write_all(&buf[..n])?;
-                left -= n as u64;
-            }
+        if begun.elapsed() >= within {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        match out.write(&bytes[..bytes.len().min(ONE_WRITE)]) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => bytes = &bytes[n..],
+            // The system's, not `stopping`.
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e),
         }
     }
-    out.flush()
+    Ok(())
 }
 
 #[cfg(test)]
@@ -263,18 +282,45 @@ mod tests {
     }
 
     #[test]
-    fn only_what_holds_no_rows_of_text_is_shown_to_all() {
-        for open in ["manifest.json", "video.webm", "video/index.jsonl", "audio/seg-000000.pcm", "perf/samples.jsonl", "device_state.jsonl"]
-        {
-            assert!(shown_to_all(open), "{open}");
-        }
-        for held in
-            ["events.jsonl", "events.idx", "logs/logcat.jsonl", "network/flows.jsonl", "client/agent.jsonl", "attachments/a.html", "new"]
-        {
-            assert!(!shown_to_all(held), "{held}");
-        }
+    fn no_file_is_served_as_a_page() {
         assert_eq!(content_type("attachments/a.html"), "application/octet-stream");
         assert_eq!(content_type("video/seg-000000.m4s"), "video/mp4");
+    }
+
+    /// Takes a byte at a time, as a socket whose client hardly reads.
+    struct Trickle(usize, Duration);
+
+    impl Write for Trickle {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            std::thread::sleep(self.1);
+            self.0 += 1;
+            Ok(1)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Each write gets somewhere, so no write's own limit ends it.
+    #[test]
+    fn a_client_that_takes_a_byte_at_a_time_ends_its_transfer() {
+        let mut body = io::Cursor::new(vec![0; 4 * PIECE]);
+        let mut out = Trickle(0, Duration::from_millis(1));
+        let e = send(&mut body, 0, PIECE as u64, &mut out, Duration::from_millis(50), &|| false).expect_err("too slow");
+        assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+        assert!(out.0 <= 50, "{} writes", out.0);
+        // What ends a transfer is looked at after each byte it took.
+        let (mut out, looks) = (Trickle(0, Duration::ZERO), std::cell::Cell::new(0));
+        let stop = || {
+            looks.set(looks.get() + 1);
+            looks.get() > 5
+        };
+        let e = send(&mut body, 0, 4 * PIECE as u64, &mut out, Duration::from_secs(60), &stop).expect_err("stopped");
+        assert_eq!((e.kind(), out.0), (io::ErrorKind::Interrupted, 5));
+        // One that keeps up gets the bytes asked for.
+        let (mut body, mut out) = (io::Cursor::new((0..=255).cycle().take(3 * PIECE).collect::<Vec<u8>>()), Vec::new());
+        send(&mut body, 5, 2 * PIECE as u64, &mut out, Duration::from_secs(60), &|| false).expect("sent");
+        assert!(out == body.get_ref()[5..5 + 2 * PIECE]);
     }
 
     #[test]
