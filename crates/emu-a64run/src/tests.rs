@@ -282,7 +282,7 @@ fn a_budget_is_kept_to_the_instruction() {
     let mut random = Random(2);
     let mut cpu = cpu(&mut random);
     pointers(&mut cpu, &mut random);
-    let program = loop_program(1000);
+    let program = loop_program(10_000);
     let mut theirs = machine(&program);
     let mut ours = machine(&program);
     translator.map(BASE, Arc::new(RamRange::new(ours.ram.clone(), BASE, SIZE as usize).unwrap()));
