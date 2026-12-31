@@ -1112,7 +1112,7 @@ mod tests {
             let (mut hits, mut wrong) = (0, Vec::new());
             for y in (4..size.1).step_by(4) {
                 for x in (4..size.0).step_by(4) {
-                    let Some((display, uv)) = view.pick(&look, size, [x as f32 + 0.5, y as f32 + 0.5]) else { continue };
+                    let Some((display, uv)) = view.pick([x as f32 + 0.5, y as f32 + 0.5]) else { continue };
                     assert!(uv.iter().all(|c| (0.0..=1.0).contains(c)), "{uv:?}");
                     // A cell's edge is a mix of both colors.
                     let at = cell(uv);
@@ -1135,7 +1135,13 @@ mod tests {
             );
         }
         let front = Look { live: Display::Inner, hinge: Some(180.0), on: true, pose: pose(Camera::default(), None) };
-        assert_eq!(view.pick(&front, size, [1.0, 1.0]), None, "beside the body");
+        draw_view(&gpu, &mut view, size, &front);
+        assert_eq!(view.pick([1.0, 1.0]), None, "beside the body");
+        let middle = view.pick([200.0, 160.0]);
+        assert_eq!(middle.map(|(d, _)| d), Some(Display::Inner));
+        // Another picture lies otherwise, and is only drawn later.
+        show(&mut view, Display::Inner, &plain((336, 480), [1, 2, 3, 255]));
+        assert_eq!(view.pick([200.0, 160.0]), middle, "a pick is of what is drawn");
     }
 
     /// Whether `p` is within `reach` pixels of an edge of the quad `corners`.

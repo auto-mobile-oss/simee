@@ -50,6 +50,18 @@ impl<T: PartialEq, P: PartialEq> Pace<T, P> {
     }
 }
 
+/// The size drawn at for one that was asked for, whole pixels of at most `max` a side, and its pixels to one of the
+/// asked: both sides are cut by one factor, so the picture isn't stretched. None without an area.
+pub fn fit(width: f64, height: f64, max: u32) -> Option<((u32, u32), f64)> {
+    let (width, height) = (width.round(), height.round());
+    if !(width >= 1.0 && height >= 1.0) {
+        return None;
+    }
+    let scale = (f64::from(max) / width).min(f64::from(max) / height).min(1.0);
+    let side = |v: f64| (v * scale).round().max(1.0) as u32;
+    Some(((side(width), side(height)), scale))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,5 +102,15 @@ mod tests {
             }
         }
         assert_eq!(drawings, 30);
+    }
+
+    #[test]
+    fn a_size_past_the_largest_texture_keeps_its_shape() {
+        assert_eq!(fit(900.4, 600.0, 8192), Some(((900, 600), 1.0)));
+        assert_eq!(fit(16_384.0, 4096.0, 8192), Some(((8192, 2048), 0.5)));
+        assert_eq!(fit(1e9, 1.0, 8192).map(|f| f.0), Some((8192, 1)));
+        for (w, h) in [(0.4, 5.0), (-5.0, 5.0), (f64::NAN, 5.0)] {
+            assert_eq!(fit(w, h, 8192), None);
+        }
     }
 }

@@ -51,8 +51,8 @@ pub struct View {
     /// Black: a glass without a picture, or with the screen off.
     dark: (wgpu::Texture, wgpu::TextureView),
     mips: wgpu::MipmapGenerator,
-    /// The size last drawn at.
-    size: (u32, u32),
+    /// What the last drawing showed, at which size: where a pick looks.
+    drawn: Option<(Look, Glasses, (u32, u32))>,
     /// The stage's color, linear.
     pub background: [f32; 3],
 }
@@ -74,7 +74,7 @@ impl View {
             mips: wgpu::MipmapGenerator::new(&device),
             dark: (dark.clone(), dark.create_view(&Default::default())),
             pictures: Vec::new(),
-            size: (0, 0),
+            drawn: None,
             background: [0.0; 3],
             device,
             queue,
@@ -186,10 +186,9 @@ impl View {
     /// Draws `look` over all of `target`, a texture of `size` pixels in `format`, and submits it.
     pub fn draw(&mut self, target: &wgpu::TextureView, format: wgpu::TextureFormat, size: (u32, u32), look: &Look) -> Result<(), String> {
         super::offscreen::check_size(size, self.device.limits().max_texture_dimension_2d)?;
-        if size != self.size {
+        if self.drawn.is_none_or(|(.., drawn)| drawn != size) {
             // Freed now: a browser would keep them until its next garbage collection.
             self.gpu.free_targets();
-            self.size = size;
         }
         let none = || format!("{} has no screen", self.body.name);
         let glasses = self.glasses(look).ok_or_else(none)?;
@@ -235,14 +234,17 @@ impl View {
         self.gpu.blit(&self.device, &self.queue, &mut pass, &slot, ([size.0, size.1], format));
         drop(pass);
         self.queue.submit([encoder.finish()]);
+        self.drawn = Some((*look, glasses, size));
         Ok(())
     }
 
-    /// The display drawn at pixel `at` of a target of `size`, and where on its upright picture: (0, 0) its top left,
-    /// (1, 1) its bottom right. None beside the screens, on their backs and where another part hides them.
-    pub fn pick(&self, look: &Look, size: (u32, u32), at: [f32; 2]) -> Option<(Display, [f32; 2])> {
-        let glasses = self.glasses(look)?;
-        let (job, flat) = self.job(look, &glasses, size)?;
+    /// The display at pixel `at` of the last drawing, and where on its upright picture: (0, 0) its top left,
+    /// (1, 1) its bottom right. None beside the screens, on their backs and where another part hides them. A picture
+    /// written since changes nothing until it is drawn.
+    pub fn pick(&self, at: [f32; 2]) -> Option<(Display, [f32; 2])> {
+        let (look, glasses, size) = self.drawn.as_ref()?;
+        let size = *size;
+        let (job, flat) = self.job(look, glasses, size)?;
         let solved = job.solve(size, flat);
         let models = job.models(&solved, false)?;
         // One solid for each display, both of the one body.

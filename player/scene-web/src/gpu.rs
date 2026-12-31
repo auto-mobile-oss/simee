@@ -1,6 +1,6 @@
 //! The WebGPU device scenes draw on, and why there is none.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -57,6 +57,8 @@ pub struct Shared {
     number: u32,
     failed: RefCell<Option<(Reason, String)>>,
     listeners: RefCell<Vec<(u32, Function)>>,
+    /// The browser refused to copy a video frame to this device by itself: a canvas goes between from then on.
+    pub by_canvas: Cell<bool>,
 }
 
 impl Shared {
@@ -86,8 +88,16 @@ impl Shared {
             *last = last.wrapping_add(1);
             *last
         });
-        let shared =
-            Rc::new(Shared { device, queue, instance, adapter, number, failed: RefCell::default(), listeners: RefCell::default() });
+        let shared = Rc::new(Shared {
+            device,
+            queue,
+            instance,
+            adapter,
+            number,
+            failed: RefCell::default(),
+            listeners: RefCell::default(),
+            by_canvas: Cell::new(false),
+        });
         OPEN.with_borrow_mut(|(_, open)| open.insert(number, Rc::downgrade(&shared)));
         shared.device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| tell(number, Reason::GpuError, e.to_string())));
         shared.device.set_device_lost_callback(move |reason, message| tell(number, Reason::DeviceLost, format!("{reason:?}: {message}")));
@@ -121,9 +131,10 @@ fn tell(number: u32, reason: Reason, message: String) {
     }
     let error = reason.error(&message);
     *shared.failed.borrow_mut() = Some((reason, message));
-    // A listener may close its scene, so none is called with the list borrowed.
-    let listeners: Vec<Function> = shared.listeners.borrow().iter().map(|(_, f)| f.clone()).collect();
-    for f in listeners {
+    // Each hears of its device once: an error and then a loss are one end. A listener may close its scene, so none is
+    // called with the list borrowed.
+    let listeners = shared.listeners.take();
+    for (_, f) in listeners {
         // What a listener throws is the page's own.
         let _ = f.call1(&JsValue::NULL, &error);
     }

@@ -80,6 +80,17 @@
   };
   const quiet = () => {};
 
+  /** Runs `f` with a method of the browser's replaced. */
+  async function swapped(proto, name, make, f) {
+    const real = proto[name];
+    proto[name] = make(real);
+    try {
+      return await f();
+    } finally {
+      proto[name] = real;
+    }
+  }
+
   const POSES = [
     ["folded", { live: "outer", hinge: 0 }],
     ["half open", { live: "inner", hinge: 90 }],
@@ -223,7 +234,34 @@
       const { memory } = await ready;
       const gpu = await Gpu.open();
       const sizes = [];
+      const alive = [];
       const gpuBytes = new Set();
+      // What is made on the GPU and not destroyed, by kind.
+      const left = { texture: 0, buffer: 0 };
+      const undo = [];
+      const wrap = (proto, name, make) => {
+        const real = proto[name];
+        proto[name] = make(real);
+        undo.push(() => (proto[name] = real));
+      };
+      for (const [kind, proto, create] of [
+        ["texture", GPUTexture.prototype, "createTexture"],
+        ["buffer", GPUBuffer.prototype, "createBuffer"],
+      ]) {
+        const gone = new WeakSet();
+        const made = new WeakSet();
+        wrap(GPUDevice.prototype, create, (real) => function (...a) {
+          const it = real.apply(this, a);
+          left[kind] += 1;
+          made.add(it);
+          return it;
+        });
+        wrap(proto, "destroy", (real) => function () {
+          if (made.has(this) && !gone.has(this)) left[kind] -= 1;
+          gone.add(this);
+          return real.call(this);
+        });
+      }
       for (let i = 0; i < 30; i++) {
         const c = canvas();
         const scene = await Scene.open(c, info(), quiet, gpu.share());
@@ -232,11 +270,14 @@
         gpuBytes.add(scene.stats().gpuBytes);
         scene.free();
         c.remove();
+        await gpu.device.queue.onSubmittedWorkDone();
         sizes.push(memory.buffer.byteLength);
+        alive.push({ ...left });
       }
       const failed = gpu.failed?.message ?? "none";
       gpu.free();
-      return { early: sizes[4], late: sizes[29], gpuBytes: [...gpuBytes], failed };
+      for (const f of undo) f();
+      return { alive: [alive[4], alive[29]], early: sizes[4], late: sizes[29], gpuBytes: [...gpuBytes], failed };
     },
 
     /** The device goes away; another one takes over on the same canvas. */
@@ -269,9 +310,130 @@
       return out;
     },
 
+    /** A frame the browser copies itself, one that goes by a canvas, and one that goes neither way. */
+    async ways() {
+      const picture = new OffscreenCanvas(960, 336);
+      const g = picture.getContext("2d");
+      for (let x = 0; x < 16; x++)
+        for (let y = 0; y < 6; y++) {
+          g.fillStyle = `rgb(${x * 17},${y * 50},${(x * 40 + y * 60) % 256})`;
+          g.fillRect(x * 60, y * 56, 60, 56);
+        }
+      const see = async (scene, c, rect) => {
+        show(scene, "inner", picture, 1, rect);
+        scene.draw(at());
+        return { p: pixels(c), copies: scene.stats().copies };
+      };
+      // The body's metal and its highlights are gray; the picture isn't.
+      const vivid = (p) => count(p, (r, g, b) => Math.max(r, g, b) - Math.min(r, g, b) > 90);
+      const rects = [undefined, { x: 300, y: 50, width: 480, height: 280 }];
+      const all = async (scene, c) => {
+        const seen = [];
+        for (const r of rects) seen.push(await see(scene, c, r));
+        return seen;
+      };
+      const open = async () => {
+        const c = canvas();
+        return [await Scene.open(c, info(), quiet), c];
+      };
+      const [a, ac] = await open();
+      const first = await all(a, ac);
+      a.free();
+      let thrown = 0;
+      const refuse = (every) => (real) =>
+        function (source, ...rest) {
+          if (!every && !(source.source instanceof VideoFrame)) return real.call(this, source, ...rest);
+          thrown += 1;
+          throw new DOMException("refused", "OperationError");
+        };
+      const copy = "copyExternalImageToTexture";
+      const second = await swapped(GPUQueue.prototype, copy, refuse(false), async () => {
+        const [b, bc] = await open();
+        const seen = await all(b, bc);
+        b.free();
+        return seen;
+      });
+      const once = thrown;
+      const neither = await swapped(GPUQueue.prototype, copy, refuse(true), async () => {
+        const [b, bc] = await open();
+        let error = "none";
+        try {
+          show(b, "inner", picture);
+        } catch (e) {
+          error = e.message;
+        }
+        b.draw(at());
+        const out = { error, held: b.pictureOf("inner") ?? "none", copies: b.stats().copies, lit: vivid(pixels(bc)) };
+        b.free();
+        return out;
+      });
+      const differ = first.map(({ p }, k) => {
+        let far = 0;
+        for (let i = 0; i < p.length; i++) far += Math.abs(p[i] - second[k].p[i]) > 8 ? 1 : 0;
+        return far / (W * H);
+      });
+      const lit = first.map((s) => vivid(s.p));
+      const apart = first[0].p.some((v, i) => Math.abs(v - first[1].p[i]) > 30);
+      return { first: first.map((s) => s.copies), second: second.map((s) => s.copies), once, neither, differ, apart, lit };
+    },
+
+    /** Calls a page can get wrong, and a canvas that others touch. */
+    async robust() {
+      const c = canvas();
+      const heard = [];
+      const gpu = await Gpu.open();
+      const scene = await Scene.open(c, info(), (e) => heard.push(e.reason), gpu.share());
+      show(scene, "inner", paint(INNER, "rgb(20,20,220)"));
+      const out = { wrong: [] };
+      const bad = [
+        () => scene.draw(undefined),
+        () => scene.draw({ ...at(), get width() { throw new Error("boom"); } }),
+        () => scene.draw(at({ tNs: 5n })),
+        () => scene.draw(at({ nowMs: NaN })),
+        () => scene.draw(at({ live: 5 })),
+        () => scene.orbit(1, 1, NaN),
+        () => show(scene, "inner", paint(INNER, "red"), 1, { x: 0, y: 0, width: 5n, height: 5 }),
+      ];
+      for (const f of bad) out.wrong.push(await reason(f));
+      show(scene, "inner", paint(INNER, "rgb(20,20,220)"));
+      out.after = scene.draw(at());
+
+      // A drawing that waits changes neither the camera nor the picks.
+      const auto = scene.camera.yaw;
+      out.waits = [scene.draw(at({ hinge: 60, playing: true, nowMs: 5 })), scene.camera.yaw === auto];
+      c.width = 77;
+      out.resized = [scene.draw(at()), c.width, scene.draw(at())];
+      c.getContext("webgpu").unconfigure();
+      out.unconfigured = [scene.draw(at({ hinge: 170 })), colors(pixels(c)).blue > 5000];
+
+      // The scene opened last has the canvas.
+      const next = await Scene.open(c, info(), quiet, gpu.share());
+      show(next, "inner", paint(INNER, "rgb(220,20,20)"));
+      out.earlier = await reason(() => scene.draw(at({ hinge: 160 })));
+      next.draw(at());
+      scene.free();
+      out.later = [next.draw(at({ hinge: 160 })), colors(pixels(c)).red > 5000];
+
+      const both = await Scene.open(canvas(), info(), (e) => heard.push(e.reason), gpu.share());
+      gpu.device.dispatchEvent(new GPUUncapturedErrorEvent("uncapturederror", { error: new GPUValidationError("made up") }));
+      gpu.device.destroy();
+      await gpu.device.lost;
+      await new Promise((r) => setTimeout(r, 100));
+      out.heard = heard;
+      for (const s of [both, next, gpu]) s.free();
+      return out;
+    },
+
     async reasons() {
       const nobody = info({ device: "Desk", deviceId: "x", formFactor: "", subPlatform: "", platform: "" });
       const out = { nobody: await reason(() => Scene.open(canvas(), nobody, quiet)) };
+      // Screens of no device's size: a small one used to end the module, for every scene after it.
+      const sized = (n) => info({ device: "Desk", deviceId: "x", screen: { width: n, height: n, scale: 1 }, displays: [{ name: "inner", width: n, height: n }] });
+      out.sizes = [];
+      for (const n of [1, 20, 65536]) out.sizes.push(await reason(() => Scene.open(canvas(), sized(n), quiet)));
+      const good = await Scene.open(canvas(), info(), quiet);
+      out.good = good.draw(at());
+      good.free();
       out.junk = await reason(() => Scene.open(canvas(), "{", quiet));
       return out;
     },

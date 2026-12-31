@@ -1102,7 +1102,8 @@ fn generic_book(
     let panel = outer_size.map_or(iw / 2.0 + side, |[ow, _]| (iw / 2.0 + side).max(ow + 2.0 * side));
     let h = ih.max(outer_size.map_or(0.0, |[_, oh]| oh)) + 2.0 * top;
     let mut b = book(id, name, platform, note, [2.0 * panel, h, t], corner, bevel, inner, outer_screen([-panel / 2.0, 0.0]), hinge);
-    b.bump = Some(Bump {
+    // A camera bar where the half is wide and tall enough for one.
+    b.bump = (panel >= 22.0 && h >= 20.0).then(|| Bump {
         center: [panel / 2.0, h / 2.0 - 10.0],
         size: [panel - 10.0, 12.0],
         corner: Corner { radius: 6.0, exponent: 2.0 },

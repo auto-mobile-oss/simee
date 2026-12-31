@@ -1,5 +1,6 @@
 //! What JavaScript calls: a scene on a canvas.
 
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,7 +18,7 @@ use wasm_bindgen::prelude::*;
 
 use crate::device::{self, Device};
 use crate::gpu::{Gpu, Reason, Shared, wrong};
-use crate::pace::{Answer, Pace};
+use crate::pace::{Answer, Pace, fit};
 
 #[wasm_bindgen(typescript_custom_section)]
 const TYPES: &str = r#"
@@ -59,6 +60,8 @@ export interface SceneStats {
   cpuMs?: number;
   frameMs?: number;
   frameP95Ms?: number;
+  /** How video frames reach the GPU: straight, or by a 2D canvas on a device where the browser refused that. */
+  copies: "direct" | "canvas";
   /** What this scene's textures and buffers take, reckoned from their sizes. */
   gpuBytes: number;
 }
@@ -68,46 +71,56 @@ export interface SceneStats {
 extern "C" {
     #[wasm_bindgen(typescript_type = "DrawAt")]
     pub type DrawAt;
-    #[wasm_bindgen(method, getter, structural, js_name = tNs)]
-    fn t_ns(this: &DrawAt) -> f64;
-    #[wasm_bindgen(method, getter, structural, js_name = nowMs)]
-    fn now_ms(this: &DrawAt) -> f64;
-    #[wasm_bindgen(method, getter, structural)]
-    fn width(this: &DrawAt) -> f64;
-    #[wasm_bindgen(method, getter, structural)]
-    fn height(this: &DrawAt) -> f64;
-    #[wasm_bindgen(method, getter, structural)]
-    fn live(this: &DrawAt) -> Option<String>;
-    #[wasm_bindgen(method, getter, structural)]
-    fn hinge(this: &DrawAt) -> Option<f64>;
-    #[wasm_bindgen(method, getter, structural)]
-    fn on(this: &DrawAt) -> Option<bool>;
-    #[wasm_bindgen(method, getter, structural)]
-    fn playing(this: &DrawAt) -> bool;
-
     #[wasm_bindgen(typescript_type = "VideoFrame | ImageBitmap | OffscreenCanvas")]
     pub type Source;
     #[wasm_bindgen(typescript_type = "{ x: number; y: number; width: number; height: number }")]
     pub type Rect;
-    #[wasm_bindgen(method, getter, structural)]
-    fn x(this: &Rect) -> f64;
-    #[wasm_bindgen(method, getter, structural)]
-    fn y(this: &Rect) -> f64;
-    #[wasm_bindgen(method, getter, structural, js_name = width)]
-    fn rect_width(this: &Rect) -> f64;
-    #[wasm_bindgen(method, getter, structural, js_name = height)]
-    fn rect_height(this: &Rect) -> f64;
 
     #[wasm_bindgen(typescript_type = "\"auto\" | \"free\" | SceneScript")]
     pub type Camera;
     #[wasm_bindgen(typescript_type = "(tNs: number) => number | undefined")]
     pub type HingeAt;
 
+    /// An `OffscreenCanvasRenderingContext2D`.
+    type Paint;
+    #[wasm_bindgen(method, setter, structural, js_name = globalCompositeOperation)]
+    fn set_composite(this: &Paint, how: &str);
+    #[wasm_bindgen(method, catch, js_name = drawImage)]
+    #[allow(clippy::too_many_arguments, reason = "the browser's own signature")]
+    fn draw_image(
+        this: &Paint,
+        of: &JsValue,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        to_x: f64,
+        to_y: f64,
+        to_w: f64,
+        to_h: f64,
+    ) -> Result<(), JsValue>;
+
     #[wasm_bindgen(thread_local_v2, js_namespace = globalThis, js_name = performance)]
     static PERFORMANCE: Performance;
     type Performance;
     #[wasm_bindgen(method)]
     fn now(this: &Performance) -> f64;
+}
+
+/// A field of an object the page made. The page's code may run here and throw, and wasm-bindgen gives a scene that was
+/// borrowed while JavaScript threw through it back to nobody: every read is caught, and none converts.
+fn field(of: &JsValue, key: &str) -> Result<JsValue, JsValue> {
+    Reflect::get(of, &key.into())
+}
+
+fn number(of: &JsValue, key: &str) -> Result<f64, JsValue> {
+    let v = field(of, key)?.as_f64().filter(|v| v.is_finite());
+    v.ok_or_else(|| wrong(&format!("`{key}` must be a number")))
+}
+
+/// The page's clock in seconds.
+fn seconds(now_ms: f64) -> Result<f64, JsValue> {
+    if now_ms.is_finite() { Ok(now_ms / 1000.0) } else { Err(wrong("`nowMs` must be a number")) }
 }
 
 fn object(fields: &[(&str, JsValue)]) -> JsValue {
@@ -133,10 +146,85 @@ struct Glass {
     t_ns: Option<f64>,
 }
 
+/// The canvas a video frame goes by where the browser can't copy it to the GPU itself: one for each scene, kept at the
+/// size of its last picture.
+struct Relay {
+    canvas: web_sys::OffscreenCanvas,
+    paint: Paint,
+}
+
+impl Relay {
+    fn new() -> Result<Relay, JsValue> {
+        let canvas = web_sys::OffscreenCanvas::new(1, 1)?;
+        // In main memory: a canvas on the graphics card can't be read by a WebGPU device that draws in software, and that
+        // failure is only told later, with a black picture.
+        let memory = object(&[("willReadFrequently", true.into())]);
+        let paint: Paint =
+            canvas.get_context_with_context_options("2d", &memory)?.ok_or_else(|| wrong("the browser has no 2D canvas"))?.unchecked_into();
+        // Pixels are replaced, not laid over the last picture's.
+        paint.set_composite("copy");
+        Ok(Relay { canvas, paint })
+    }
+
+    /// The canvas with the part of `frame` at `x`, `y` on it, one pixel to one.
+    fn draw(&self, frame: &web_sys::VideoFrame, (x, y): (u32, u32), (w, h): (u32, u32)) -> Result<web_sys::OffscreenCanvas, JsValue> {
+        if (self.canvas.width(), self.canvas.height()) != (w, h) {
+            self.canvas.set_width(w);
+            self.canvas.set_height(h);
+            // A new size resets it.
+            self.paint.set_composite("copy");
+        }
+        let (x, y, w, h) = (f64::from(x), f64::from(y), f64::from(w), f64::from(h));
+        self.paint.draw_image(frame, x, y, w, h, 0.0, 0.0, w, h)?;
+        Ok(self.canvas.clone())
+    }
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        // Its pixels go now, not at a garbage collection.
+        self.canvas.set_width(0);
+        self.canvas.set_height(0);
+    }
+}
+
+/// What a page's error says.
+fn said(e: &JsValue) -> String {
+    e.dyn_ref::<js_sys::Error>().map_or_else(|| format!("{e:?}"), |e| String::from(e.to_string()))
+}
+
+thread_local! {
+    /// Which scene draws on a canvas, by the number of its `open`: a canvas has one WebGPU context, whose settings the
+    /// next scene takes over and the earlier one must then leave alone.
+    static CANVASES: RefCell<Vec<(web_sys::HtmlCanvasElement, u32)>> = const { RefCell::new(Vec::new()) };
+    static OPENS: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Whether scene `number` draws on `canvas`.
+fn owns(canvas: &web_sys::HtmlCanvasElement, number: u32) -> bool {
+    CANVASES.with_borrow(|all| all.iter().any(|(c, n)| c == canvas && *n == number))
+}
+
+fn taken() -> JsValue {
+    wrong("another scene was opened on this canvas")
+}
+
+/// The last drawing.
+#[derive(Clone, Copy)]
+pub(crate) struct Drawn {
+    pub look: Look,
+    #[cfg(feature = "checks")]
+    pub size: (u32, u32),
+    /// Its pixels to one of the size that was asked for: below 1 past the largest texture.
+    scale: f64,
+}
+
 /// A device drawn in 3D on a canvas. `free()` gives back everything it holds.
 #[wasm_bindgen]
 pub struct Scene {
     canvas: web_sys::HtmlCanvasElement,
+    /// The number of its `open`.
+    number: u32,
     on_flat: Function,
     stand: Stand,
     body: Arc<Body>,
@@ -146,8 +234,8 @@ pub struct Scene {
     glasses: [Glass; 2],
     pub(crate) background: [f32; 3],
     pace: Pace<Look, Now>,
-    /// What was last drawn: where a pick looks.
-    pub(crate) last: Option<(Look, (u32, u32))>,
+    relay: Option<Relay>,
+    pub(crate) last: Option<Drawn>,
     draws: u32,
     /// Moved by hand since the last drawing, which then can't wait.
     touched: bool,
@@ -158,15 +246,21 @@ struct Stand {
     shared: Rc<Shared>,
     listener: u32,
     view: Option<View>,
+    canvas: web_sys::HtmlCanvasElement,
+    number: u32,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
 }
 
 impl Stand {
-    fn new(gpu: Gpu, canvas: &web_sys::HtmlCanvasElement, body: Arc<Body>, on_flat: &Function) -> Result<Stand, JsValue> {
+    fn new(gpu: Gpu, (canvas, number): (&web_sys::HtmlCanvasElement, u32), body: Arc<Body>, on_flat: &Function) -> Result<Stand, JsValue> {
         let shared = gpu.0;
         if let Some(e) = shared.failed() {
             return Err(e);
+        }
+        // The scene asked for last has the canvas, whichever got its device first.
+        if CANVASES.with_borrow(|all| all.iter().any(|(c, n)| c == canvas && *n > number)) {
+            return Err(taken());
         }
         let refused = |m: String| Reason::GpuError.error(&m);
         let surface =
@@ -185,12 +279,16 @@ impl Stand {
             view_formats: vec![],
         };
         surface.configure(&shared.device, &config);
+        CANVASES.with_borrow_mut(|all| {
+            all.retain(|(c, _)| c != canvas);
+            all.push((canvas.clone(), number));
+        });
         // A processor that stands in for a graphics card draws the small parts too slowly.
         let software = shared.adapter.get_info().device_type == wgpu::DeviceType::Cpu;
         let detail = if software { Detail::Low } else { Detail::High };
         let view = View::new(shared.device.clone(), shared.queue.clone(), body, detail);
         let listener = shared.listen(on_flat.clone());
-        Ok(Stand { shared, listener, view: Some(view), surface, config })
+        Ok(Stand { shared, listener, view: Some(view), canvas: canvas.clone(), number, surface, config })
     }
 }
 
@@ -200,7 +298,10 @@ impl Stand {
         if let Some(v) = self.view.take() {
             self.shared.unlisten(self.listener);
             v.destroy();
-            self.surface.unconfigure();
+            if owns(&self.canvas, self.number) {
+                self.surface.unconfigure();
+                CANVASES.with_borrow_mut(|all| all.retain(|(c, _)| *c != self.canvas));
+            }
         }
     }
 }
@@ -217,12 +318,17 @@ impl Scene {
     /// Rejects with a `SceneError`. `onFlat` hears once that the device was lost or refused something later: free the
     /// scene, or give it another device with `useGpu`. Without `gpu` the scene has a device of its own; with it, it
     /// takes that handle (`gpu.share()` keeps one).
+    ///
+    /// A canvas shows one scene: the one opened last takes it over, and an earlier one, which is still to be freed,
+    /// throws an `Error` when it draws. Where the earlier `open` is the one still under way, that rejects with it.
     pub async fn open(
         canvas: web_sys::HtmlCanvasElement,
         info: String,
         #[wasm_bindgen(js_name = onFlat, unchecked_param_type = "(e: SceneError) => void")] on_flat: Function,
         gpu: Option<Gpu>,
     ) -> Result<Scene, JsValue> {
+        let number = OPENS.get().wrapping_add(1);
+        OPENS.set(number);
         // Asked first: a device without a body needs no GPU.
         let device = Device::read(&info).unwrap_or_default();
         let body = device.body().ok_or_else(|| Reason::NoBody.error(&format!("There is no 3D model of {}.", device.name)))?;
@@ -232,7 +338,7 @@ impl Scene {
         };
         // What the GPU refuses of the scene's shaders, pipelines and buffers is told here, before a first drawing.
         let scopes = Scopes::open(&gpu.0.device);
-        let stand = Stand::new(gpu, &canvas, body.clone(), &on_flat);
+        let stand = Stand::new(gpu, (&canvas, number), body.clone(), &on_flat);
         let refused = scopes.close().await;
         let stand = stand?;
         if let Some(e) = stand.shared.failed() {
@@ -244,12 +350,14 @@ impl Scene {
             viewer: Viewer::new(body.clone(), mesh),
             body,
             canvas,
+            number,
             on_flat,
             stand,
             names: [device.id, device.name],
             glasses: Default::default(),
             background: [0.0; 3],
             pace: Pace::default(),
+            relay: None,
             last: None,
             draws: 0,
             touched: false,
@@ -263,11 +371,12 @@ impl Scene {
     pub fn use_gpu(&mut self, gpu: Gpu) -> Result<(), JsValue> {
         // First: the canvas has one context, and the old one's end would take the new one's settings.
         self.stand.close();
-        self.stand = Stand::new(gpu, &self.canvas, self.body.clone(), &self.on_flat)?;
+        self.stand = Stand::new(gpu, (&self.canvas, self.number), self.body.clone(), &self.on_flat)?;
         for g in &mut self.glasses {
             g.t_ns = None;
         }
         self.pace.forget();
+        self.last = None;
         Ok(())
     }
 
@@ -298,7 +407,8 @@ impl Scene {
     // ----- the glasses
 
     /// Puts the frame of time `tNs` on `display`'s glass, or `rect` of it in the frame's pixels. The browser copies it
-    /// to the GPU before this returns, so the caller may close it then. Throws an `Error` for a frame that can't be
+    /// to the GPU before this returns, so the caller may close it then; where it can't copy a `VideoFrame`, the frame goes
+    /// by a 2D canvas (`stats().copies` says so). Throws an `Error` for a frame that can't be
     /// read (it is closed), and the glass is then dark.
     #[wasm_bindgen(js_name = setPicture)]
     pub fn set_picture(
@@ -310,6 +420,9 @@ impl Scene {
     ) -> Result<(), JsValue> {
         if let Some(e) = self.stand.shared.failed() {
             return Err(e);
+        }
+        if !t_ns.is_finite() {
+            return Err(wrong("`tNs` must be a number"));
         }
         let on = self.display(display)?;
         let (source, whole) = if let Some(v) = source.dyn_ref::<web_sys::VideoFrame>() {
@@ -324,27 +437,58 @@ impl Scene {
         let (at, size) = match rect {
             // Within the frame: the browser refuses a copy past its edge.
             Some(r) => {
-                let (x, y) = ((r.x() as u32).min(whole.0), (r.y() as u32).min(whole.1));
-                ((x, y), ((r.rect_width() as u32).min(whole.0 - x), (r.rect_height() as u32).min(whole.1 - y)))
+                let side = |key| number(&r, key).map(|v| v as u32);
+                let (x, y) = (side("x")?.min(whole.0), side("y")?.min(whole.1));
+                ((x, y), (side("width")?.min(whole.0 - x), side("height")?.min(whole.1 - y)))
             }
             None => ((0, 0), whole),
         };
         let glass = usize::from(on == Display::Outer);
         self.glasses[glass] = Glass { number: self.glasses[glass].number.wrapping_add(1), t_ns: None };
-        self.view_mut()?
+        let Stand { view, shared, .. } = &mut self.stand;
+        let relay = &mut self.relay;
+        let copy = |queue: &wgpu::Queue, texture: &wgpu::Texture, source, (x, y): (u32, u32)| {
+            queue.try_copy_external_image_to_texture(
+                &wgpu::CopyExternalImageSourceInfo { source, origin: wgpu::Origin2d { x, y }, flip_y: false },
+                wgpu::CopyExternalImageDestInfo {
+                    texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                    color_space: wgpu::PredefinedColorSpace::Srgb,
+                    premultiplied_alpha: false,
+                },
+                wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+            )
+        };
+        view.as_mut()
+            .ok_or_else(|| wrong("the scene is closed"))?
             .write(on, size, |queue, texture| {
-                queue.try_copy_external_image_to_texture(
-                    &wgpu::CopyExternalImageSourceInfo { source, origin: wgpu::Origin2d { x: at.0, y: at.1 }, flip_y: false },
-                    wgpu::CopyExternalImageDestInfo {
-                        texture,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
-                        color_space: wgpu::PredefinedColorSpace::Srgb,
-                        premultiplied_alpha: false,
-                    },
-                    wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
-                )
+                let wgpu::ExternalImageSource::VideoFrame(frame) = &source else { return copy(queue, texture, source, at) };
+                let refused = if shared.by_canvas.get() {
+                    None
+                } else {
+                    match copy(queue, texture, wgpu::ExternalImageSource::VideoFrame(Clone::clone(frame)), at) {
+                        Ok(()) => return Ok(()),
+                        Err(e) => Some(e),
+                    }
+                };
+                // Chrome without a graphics card, for one, can't copy a video frame, but can draw it on a 2D canvas.
+                let drawn = match relay {
+                    Some(r) => r.draw(frame, at, size),
+                    None => Relay::new().and_then(|r| relay.insert(r).draw(frame, at, size)),
+                };
+                let copied =
+                    drawn.map_err(|e| said(&e)).and_then(|c| copy(queue, texture, wgpu::ExternalImageSource::OffscreenCanvas(c), (0, 0)));
+                match (copied, refused) {
+                    // Remembered, so the next picture doesn't fail first. A frame that goes neither way says nothing of the device.
+                    (Ok(()), _) => {
+                        shared.by_canvas.set(true);
+                        Ok(())
+                    }
+                    (Err(_), Some(first)) => Err(first),
+                    (Err(e), None) => Err(e),
+                }
             })
             .map_err(|e| wrong(&format!("the picture can't be shown: {e}")))?;
         self.glasses[glass].t_ns = Some(t_ns);
@@ -387,37 +531,50 @@ impl Scene {
         if let Some(e) = self.stand.shared.failed() {
             return Err(e);
         }
-        let max = self.stand.shared.device.limits().max_texture_dimension_2d;
-        let size = (at.width().round() as u32, at.height().round() as u32);
-        if size.0 == 0 || size.1 == 0 {
-            return Ok("same".into());
+        if !owns(&self.canvas, self.number) {
+            return Err(taken());
         }
-        let size = (size.0.min(max), size.1.min(max));
-        let (now_ms, now_s) = (at.now_ms(), at.now_ms() / 1000.0);
-        let live = self.display(&at.live().unwrap_or_default())?;
-        let held = Held { angle: at.hinge().filter(|h| h.is_finite()), on: at.on().unwrap_or(true) };
+        let (width, height) = (number(at, "width")?, number(at, "height")?);
+        let (t_ns, now_ms) = (number(at, "tNs")?, number(at, "nowMs")?);
+        let now_s = now_ms / 1000.0;
+        let live = self.display(&field(at, "live")?.as_string().unwrap_or_default())?;
+        let angle = field(at, "hinge")?.as_f64().filter(|h| h.is_finite());
+        let held = Held { angle, on: field(at, "on")?.as_bool().unwrap_or(true) };
+        let playing = field(at, "playing")?.is_truthy();
+        let Some((size, scale)) = fit(width, height, self.stand.shared.device.limits().max_texture_dimension_2d) else {
+            return Ok("same".into());
+        };
+        // A page that sets the canvas's own size clears it.
+        if self.last.is_some() && (self.canvas.width(), self.canvas.height()) != (self.stand.config.width, self.stand.config.height) {
+            self.pace.forget();
+        }
         let Stand { view, surface, config, shared, .. } = &mut self.stand;
         let view = view.as_mut().ok_or_else(|| wrong("the scene is closed"))?;
         let recorded = held.hinge(view.body(), None);
         let placed = view.placed(live, recorded).ok_or_else(|| wrong("the device has no screen"))?;
         let slot = (size.0 as f32, size.1 as f32);
-        let pose = self.viewer.at(&At { time_s: at.t_ns() / 1e9, now_s, live: placed, recorded, size: slot });
+        let pose = self.viewer.at(&At { time_ns: t_ns.max(0.0).round() as u64, now_s, live: placed, recorded, size: slot });
         let look = Look { live, hinge: held.hinge(view.body(), pose.hinge), on: held.on, pose };
         let now: Now = (size, self.background, self.glasses.map(|g| g.number));
         let by_hand = self.touched || self.viewer.moving(now_s);
-        match self.pace.ask(&look, &now, now_ms, by_hand || !at.playing()) {
+        match self.pace.ask(&look, &now, now_ms, by_hand || !playing) {
             Answer::Same => return Ok("same".into()),
             Answer::Wait => return Ok("wait".into()),
             Answer::Drawn => {}
         }
         let clock = || millis(PERFORMANCE.with(Performance::now));
         let began = environment::frame_begin(clock());
-        if (config.width, config.height) != size {
-            (config.width, config.height) = size;
-            surface.configure(&shared.device, config);
-        }
+        (config.width, config.height) = size;
+        // It only sets the canvas's size where that is all that changed, and nothing where nothing did.
+        surface.configure(&shared.device, config);
         let refused = |m: &str| Reason::GpuError.error(m);
-        let texture = match surface.get_current_texture() {
+        let mut texture = surface.get_current_texture();
+        if matches!(texture, wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated) {
+            // Someone else took the canvas's settings away.
+            surface.configure(&shared.device, config);
+            texture = surface.get_current_texture();
+        }
+        let texture = match texture {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             other => return Err(refused(&format!("the canvas gives no texture: {other:?}"))),
         };
@@ -428,7 +585,12 @@ impl Scene {
         // The governor hears the cost and changes nothing: a drawing depends on its inputs, not on how fast it was.
         environment::frame_end(began, clock(), Metering { govern: false, drawn: None });
         self.pace.drew(look, now, now_ms);
-        self.last = Some((look, size));
+        self.last = Some(Drawn {
+            look,
+            #[cfg(feature = "checks")]
+            size,
+            scale,
+        });
         self.touched = false;
         self.draws = self.draws.wrapping_add(1);
         Ok("drawn".into())
@@ -439,14 +601,12 @@ impl Scene {
         self.viewer.moving(now_ms / 1000.0)
     }
 
-    /// The display drawn at a point of the canvas (device pixels from its top left) and where on its upright picture,
-    /// 0 to 1 from its top left; undefined beside the screens and where another part hides them.
+    /// The display that the last drawing has at a point of the canvas (device pixels from its top left, in the size
+    /// `draw` was given) and where on its upright picture, 0 to 1 from its top left; undefined beside the screens and where another part hides them.
     #[wasm_bindgen(unchecked_return_type = "{ display: SceneDisplay; u: number; v: number } | undefined")]
-    pub fn pick(&self, x: f32, y: f32) -> Result<JsValue, JsValue> {
-        let hit = match &self.last {
-            Some((look, size)) => self.view()?.pick(look, *size, [x, y]),
-            None => None,
-        };
+    pub fn pick(&self, x: f64, y: f64) -> Result<JsValue, JsValue> {
+        let scale = self.last.map_or(1.0, |d| d.scale);
+        let hit = self.view()?.pick([x, y].map(|v| (v * scale) as f32));
         Ok(hit.map_or(JsValue::UNDEFINED, |(d, [u, v])| object(&[("display", device::name(d).into()), ("u", u.into()), ("v", v.into())])))
     }
 
@@ -462,7 +622,7 @@ impl Scene {
         #[wasm_bindgen(js_name = nowMs)] now_ms: f64,
         #[wasm_bindgen(js_name = hingeAt)] hinge_at: Option<HingeAt>,
     ) -> Result<Vec<String>, JsValue> {
-        let now_s = now_ms / 1000.0;
+        let now_s = seconds(now_ms)?;
         match mode.as_string().as_deref() {
             Some("auto") => self.viewer.auto(now_s),
             Some("free") => self.viewer.free(now_s),
@@ -505,7 +665,7 @@ impl Scene {
     /// Where the camera was in the last drawing; undefined before the first.
     #[wasm_bindgen(getter, unchecked_return_type = "SceneCamera | undefined")]
     pub fn camera(&self) -> JsValue {
-        self.viewer.camera().map_or(JsValue::UNDEFINED, |c| {
+        self.last.map(|d| d.look.pose.camera).map_or(JsValue::UNDEFINED, |c| {
             let fields =
                 [("yaw", c.yaw.to_degrees()), ("pitch", c.pitch.to_degrees()), ("zoom", c.zoom), ("panX", c.pan[0]), ("panY", c.pan[1])];
             object(&fields.map(|(k, v)| (k, v.into())))
@@ -513,28 +673,31 @@ impl Scene {
     }
 
     /// Turns the device with a drag of `dx`, `dy` CSS pixels. This and the three below make the camera `free`.
-    pub fn orbit(&mut self, dx: f32, dy: f32, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) {
+    pub fn orbit(&mut self, dx: f32, dy: f32, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<(), JsValue> {
+        self.viewer.orbit(dx, dy, seconds(now_ms)?);
         self.touched = true;
-        self.viewer.orbit(dx, dy, now_ms / 1000.0);
+        Ok(())
     }
 
     /// Moves the device with a drag, on a canvas of `width` by `height` in the same unit.
-    pub fn pan(&mut self, dx: f32, dy: f32, width: f32, height: f32, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) {
+    pub fn pan(&mut self, dx: f32, dy: f32, width: f32, height: f32, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<(), JsValue> {
+        self.viewer.pan(dx, dy, [width, height], seconds(now_ms)?);
         self.touched = true;
-        self.viewer.pan(dx, dy, [width, height], now_ms / 1000.0);
+        Ok(())
     }
 
     /// Zooms in by `stops` (1 is twice as large), or out below 0.
-    pub fn zoom(&mut self, stops: f32, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) {
+    pub fn zoom(&mut self, stops: f32, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<(), JsValue> {
+        self.viewer.zoom(stops, seconds(now_ms)?);
         self.touched = true;
-        self.viewer.zoom(stops, now_ms / 1000.0);
+        Ok(())
     }
 
     /// Turns to a saved view: `three_quarter`, `front`, `side`, `back` or `face`.
     pub fn look(&mut self, view: &str, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<(), JsValue> {
         let view = Preset::parse(view).ok_or_else(|| wrong(&format!("there is no view `{view}`")))?;
+        self.viewer.look(view, seconds(now_ms)?);
         self.touched = true;
-        self.viewer.look(view, now_ms / 1000.0);
         Ok(())
     }
 
@@ -547,6 +710,7 @@ impl Scene {
             ("cpuMs", ms(c.cpu.map(|r| r.avg_ms))),
             ("frameMs", ms(c.frames.map(|r| r.avg_ms))),
             ("frameP95Ms", ms(c.frames.map(|r| r.p95_ms))),
+            ("copies", if self.stand.shared.by_canvas.get() { "canvas" } else { "direct" }.into()),
             ("gpuBytes", (self.view()?.gpu_bytes() as f64).into()),
         ]))
     }

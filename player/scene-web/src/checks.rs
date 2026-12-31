@@ -6,7 +6,7 @@ use sim_core::frame::Frame;
 use simee_scene::gpu::offscreen::{Offscreen, Take};
 use wasm_bindgen::prelude::*;
 
-use crate::bindings::Scene;
+use crate::bindings::{Drawn, Scene};
 use crate::gpu::{Reason, wrong};
 
 #[wasm_bindgen]
@@ -14,7 +14,7 @@ impl Scene {
     /// The last drawing as `simee-scene`'s offscreen renderer takes it, on a device of its own, with these RGBA
     /// pictures on the two glasses: the picture's RGBA bytes.
     pub async fn take(&self, inner: Vec<u8>, inner_width: u32, outer: Vec<u8>, outer_width: u32) -> Result<Vec<u8>, JsValue> {
-        let (look, size) = self.last.ok_or_else(|| wrong("nothing is drawn yet"))?;
+        let Drawn { look, size, .. } = self.last.ok_or_else(|| wrong("nothing is drawn yet"))?;
         let body = self.view()?.body().clone();
         let frame = |rgba: Vec<u8>, width: u32| Frame { width, height: (rgba.len() / 4) as u32 / width.max(1), rgba };
         let (inner, outer) = (frame(inner, inner_width), frame(outer, outer_width));

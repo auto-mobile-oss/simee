@@ -44,8 +44,8 @@ pub enum Mode {
 /// What a pose is asked for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct At {
-    /// The recording's time, seconds from its start: a script's clock.
-    pub time_s: f64,
+    /// The recording's time, nanoseconds from its start: a script's clock. Whole, so a step begins on its own time.
+    pub time_ns: u64,
     /// The page's own clock, seconds: the hand's and a change of mode's.
     pub now_s: f64,
     /// How the live display's picture lies on the body.
@@ -67,6 +67,8 @@ pub struct Viewer {
     mode: Mode,
     hand: Motion<Camera>,
     script: Option<Script>,
+    /// What the framing last added to the hand's zoom, stops.
+    fit_zoom: f32,
     /// The pose last answered, and the one a change of mode set off from.
     last: Option<Pose>,
     from: Option<Pose>,
@@ -97,6 +99,7 @@ impl Viewer {
             mode: Mode::Auto,
             hand: Motion::still(degrees(0.0, PITCH)),
             script: None,
+            fit_zoom: 0.0,
             last: None,
             from: None,
             handover: Motion::still(1.0),
@@ -112,11 +115,6 @@ impl Viewer {
 
     pub fn mode(&self) -> Mode {
         self.mode
-    }
-
-    /// The camera last answered.
-    pub fn camera(&self) -> Option<Camera> {
-        self.last.map(|p| p.camera)
     }
 
     /// Whether the pose still changes by itself at `now_s`: draw again.
@@ -183,14 +181,20 @@ impl Viewer {
         self.by_hand(now_s, |c| c.orbit(dx, dy));
     }
 
-    /// Pans by `dx`, `dy` points in a slot of `size` points ([`Camera::pan_by`]).
+    /// Pans by `dx`, `dy` points in a slot of `size` points ([`Camera::pan_by`]): the body follows the pointer, at the
+    /// zoom it is drawn at.
     pub fn pan(&mut self, dx: f32, dy: f32, size: [f32; 2], now_s: f64) {
-        self.by_hand(now_s, |c| c.pan_by(dx, dy, size));
+        let fit = self.fit_zoom;
+        self.by_hand(now_s, |c| Camera { zoom: c.zoom, ..Camera { zoom: c.zoom + fit, ..c }.pan_by(dx, dy, size) });
     }
 
-    /// Zooms in by `stops`, or out below 0.
+    /// Zooms in by `stops`, or out below 0. The limit is the drawn zoom's, so a zoom back from it shows at once.
     pub fn zoom(&mut self, stops: f32, now_s: f64) {
-        self.by_hand(now_s, |c| c.zoom_by(stops));
+        let fit = self.fit_zoom;
+        self.by_hand(now_s, |c| {
+            let drawn = Camera { zoom: c.zoom + fit, ..c }.zoom_by(0.0).zoom_by(stops);
+            Camera { zoom: drawn.zoom - fit, ..c }
+        });
     }
 
     /// Turns to a saved view, framed as the body is now.
@@ -256,6 +260,7 @@ impl Viewer {
             let widest = ((hi[0] - lo[0]) / 2.0).max((hi[1] - lo[1]) / 2.0).max(0.01);
             fit.zoom += (FILL / widest).log2();
         }
+        self.fit_zoom = fit.zoom;
         Camera {
             pan: [c.pan[0] + fit.pan[0], c.pan[1] + fit.pan[1]],
             zoom: (c.zoom + fit.zoom).clamp(-camera::ZOOM_LIMIT, camera::ZOOM_LIMIT),
@@ -318,10 +323,10 @@ impl Script {
         &self.skipped
     }
 
-    /// The scene's motion with the changes up to `until_ms`, as `scene_record` applies them.
-    fn track(&self, until_ms: u64, rest: Option<f32>, still: bool) -> Result<Track, String> {
+    /// The scene's motion with the changes up to `until_ns`, as `scene_record` applies them.
+    fn track(&self, until_ns: u64, rest: Option<f32>, still: bool) -> Result<Track, String> {
         let mut track = Track::new(Scene::default(), DEVICE, rest);
-        for (at, e, recorded) in self.edits.iter().take_while(|(at, ..)| *at <= until_ms) {
+        for (at, e, recorded) in self.edits.iter().take_while(|(at, ..)| at.saturating_mul(1_000_000) <= until_ns) {
             let cut = still.then(|| Edit { duration_ms: Some(0), ..e.clone() });
             track.apply(cut.as_ref().unwrap_or(e), *at as f64 / 1000.0, *recorded)?;
         }
@@ -330,10 +335,9 @@ impl Script {
 
     /// The pose at `a`: a function of its time alone, so a seek lands where playing does.
     fn pose(&self, a: &At, still: bool) -> Pose {
-        let time_s = a.time_s.max(0.0);
         // `read` applied every edit once already.
-        let track = self.track((time_s * 1000.0) as u64, Some(a.live.hinge), still);
-        track.map_or_else(|_| plain(Camera::default()), |t| t.pose(time_s, a.recorded))
+        let track = self.track(a.time_ns, Some(a.live.hinge), still);
+        track.map_or_else(|_| plain(Camera::default()), |t| t.pose(a.time_ns as f64 / 1e9, a.recorded))
     }
 }
 
@@ -357,7 +361,7 @@ mod tests {
         let angle = ((t - 1.0) * 90.0).clamp(0.0, 180.0);
         let (display, px) = if t < 2.0 { (Display::Outer, (328, 480)) } else { (Display::Inner, (480, 336)) };
         At {
-            time_s: t,
+            time_ns: (t * 1e9) as u64,
             now_s,
             live: frame::place_on(&v.body, display, px).expect("its screen"),
             recorded: Held { angle: Some(angle), on: true }.hinge(&v.body, None),
@@ -391,12 +395,12 @@ mod tests {
             let camera = v.at(&a).camera;
             let [lo, hi] = outline(&v, &a, &camera);
             for k in 0..2 {
-                assert!((lo[k] + hi[k]).abs() < 0.12, "at {} s it is off the middle: {lo:?} {hi:?}", a.time_s);
+                assert!((lo[k] + hi[k]).abs() < 0.12, "at {} ns it is off the middle: {lo:?} {hi:?}", a.time_ns);
             }
             let widest = (hi[0] - lo[0]).max(hi[1] - lo[1]) / 2.0;
-            assert!((0.7..=0.9).contains(&widest), "at {} s it fills {widest}", a.time_s);
+            assert!((0.7..=0.9).contains(&widest), "at {} ns it fills {widest}", a.time_ns);
             if let Some(last) = last {
-                assert!((camera.yaw - last.yaw).abs() < 0.12 && (camera.zoom - last.zoom).abs() < 0.3, "no jump at {} s", a.time_s);
+                assert!((camera.yaw - last.yaw).abs() < 0.12 && (camera.zoom - last.zoom).abs() < 0.3, "no jump at {} ns", a.time_ns);
             }
             last = Some(camera);
         }
@@ -455,7 +459,7 @@ mod tests {
                 track.apply(&e, a.at_ms as f64 / 1000.0, None).expect("reads");
             }
             let time_s = ms as f64 / 1000.0;
-            let got = v.at(&At { time_s, now_s: 0.0, live, recorded: None, size: SIZE });
+            let got = v.at(&At { time_ns: ms * 1_000_000, now_s: 0.0, live, recorded: None, size: SIZE });
             assert_eq!(got, Pose { hinge: got.hinge, ..track.pose(time_s, None) }, "at {ms} ms");
         }
     }
@@ -495,6 +499,51 @@ mod tests {
         assert_eq!(v.at(&duo(&v, 4.0, 20.0)).camera, auto);
     }
 
+    /// A step begins on its own millisecond, not a frame later.
+    #[test]
+    fn a_step_begins_on_its_time() {
+        let mut v = viewer("iPhone-Duo");
+        let steps: Vec<Value> = (0..100).map(|i| json!({"at_ms": 1001 + i * 7, "yaw": i, "duration_ms": 0})).collect();
+        let s = Script::read(&json!({ "steps": steps }), &v.body, &[], |_| None).expect("reads");
+        v.script(s, 0.0);
+        for i in 0..100u64 {
+            let at = At { time_ns: (1001 + i * 7) * 1_000_000, ..duo(&v, 0.0, 9.0) };
+            assert!((v.at(&at).camera.yaw.to_degrees() - i as f32).abs() < 1e-3, "step {i}");
+        }
+    }
+
+    /// The body moves as far as the pointer, however much the framing zoomed for the slot, and a zoom past the limit
+    /// leaves nothing to undo.
+    #[test]
+    fn the_hand_moves_what_is_drawn() {
+        for (id, live, t) in [("iPhone-Duo", Display::Outer, 0.0), ("iPhone-Duo", Display::Inner, 4.0)] {
+            let mut v = viewer(id);
+            v.free(0.0);
+            let at = |v: &Viewer| At { size: (400.0, 800.0), ..duo(v, t, 9.0) };
+            assert_eq!(at(&v).live.display, live);
+            let a = at(&v);
+            let before = v.at(&a).camera;
+            assert!(before.zoom.abs() > 0.1, "the framing zooms here: {}", before.zoom);
+            v.pan(40.0, -20.0, [400.0, 800.0], 9.0);
+            let after = v.at(&a).camera;
+            let moved = [0, 1].map(|k| (after.pan[k] - before.pan[k]) * 800.0 * after.zoom.exp2());
+            assert!((moved[0] - 40.0).abs() < 0.1 && (moved[1] + 20.0).abs() < 0.1, "{live:?}: {moved:?}");
+
+            for _ in 0..20 {
+                v.zoom(1.0, 9.0);
+            }
+            assert_eq!(v.at(&a).camera.zoom, camera::ZOOM_LIMIT);
+            v.zoom(-0.25, 9.0);
+            assert!((v.at(&a).camera.zoom - camera::ZOOM_LIMIT + 0.25).abs() < 1e-4, "it zooms back at once");
+
+            let good = v.at(&a);
+            v.orbit(f32::NAN, 1.0, 9.0);
+            v.pan(1.0, 1.0, [f32::NAN, 0.0], 9.0);
+            v.zoom(f32::INFINITY, 9.0);
+            assert_eq!(v.at(&a), good, "what is no number moves nothing");
+        }
+    }
+
     #[test]
     fn less_motion_cuts_and_keeps_one_side() {
         let mut v = viewer("iPhone-Duo");
@@ -514,7 +563,7 @@ mod tests {
     fn an_empty_slot_gives_finite_numbers() {
         let mut v = viewer("pixel_fold");
         let live = frame::place_on(&v.body, Display::Inner, (480, 400)).expect("its screen");
-        let c = v.at(&At { time_s: 0.0, now_s: 0.0, live, recorded: None, size: (0.0, 0.0) }).camera;
+        let c = v.at(&At { time_ns: 0, now_s: 0.0, live, recorded: None, size: (0.0, 0.0) }).camera;
         assert!([c.yaw, c.pitch, c.zoom, c.pan[0], c.pan[1]].iter().all(|v| v.is_finite()), "{c:?}");
     }
 }

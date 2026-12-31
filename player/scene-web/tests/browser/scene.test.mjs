@@ -85,6 +85,7 @@ test("30 scenes opened and freed leave no memory behind", async (t) => {
   const r = await check("mounts");
   t.diagnostic(JSON.stringify(r));
   assert.equal(r.late, r.early);
+  assert.deepEqual(r.alive[1], r.alive[0], "textures and buffers that nothing destroyed");
   assert.equal(r.gpuBytes.length, 1);
   assert.equal(r.failed, "none");
 });
@@ -102,8 +103,39 @@ test("a lost device is told once, and another takes over with the same camera", 
   assert.deepEqual(r.heardAtEnd, ["device-lost"]);
 });
 
+test("a frame the browser can't copy to the GPU goes by a canvas and looks the same", async (t) => {
+  const r = await check("ways");
+  t.diagnostic(JSON.stringify(r));
+  // This browser's own way is either; the page then takes the direct one away.
+  assert.equal(new Set(r.first).size, 1);
+  assert.deepEqual(r.second, ["canvas", "canvas"]);
+  assert.equal(r.once, 1, "the direct way is tried once for a device");
+  for (const far of r.differ) assert.ok(far < 0.02, `${far} of the pixels are off`);
+  for (const lit of r.lit) assert.ok(lit > 5000, `${lit} pixels of the picture`);
+  assert.ok(r.apart, "a part of the frame is another picture");
+  assert.match(r.neither.error, /refused/);
+  assert.deepEqual([r.neither.held, r.neither.copies, r.neither.lit], ["none", "direct", 0]);
+});
+
+test("wrong calls and a canvas others touch leave a scene that draws", async () => {
+  const r = await check("robust");
+  assert.deepEqual(r.wrong, ["TypeError:undefined", ...Array(6).fill("Error:undefined")]);
+  assert.equal(r.after, "drawn");
+  assert.deepEqual(r.waits, ["wait", true]);
+  assert.deepEqual(r.resized, ["drawn", 320, "same"]);
+  assert.deepEqual(r.unconfigured, ["drawn", true]);
+  assert.equal(r.earlier, "Error:undefined");
+  assert.deepEqual(r.later, ["drawn", true]);
+  assert.deepEqual(r.heard, ["gpu-error"], "each scene hears of the end once, and a freed one doesn't");
+});
+
 test("no body and no WebGPU have their reasons", async () => {
-  assert.deepEqual(await check("reasons"), { nobody: "SceneError:no-body", junk: "SceneError:no-body" });
+  assert.deepEqual(await check("reasons"), {
+    nobody: "SceneError:no-body",
+    sizes: Array(3).fill("SceneError:no-body"),
+    good: "drawn",
+    junk: "SceneError:no-body",
+  });
   const without = await launch(["--disable-features=WebGPU,WebGPUService", "--disable-blink-features=WebGPU"]);
   try {
     assert.deepEqual(await check("missing", without), { open: "SceneError:no-webgpu", gpu: "SceneError:no-webgpu" });
