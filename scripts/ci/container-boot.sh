@@ -195,6 +195,16 @@ sound record 2000 | tee "$out/recorded.txt"
 emu audio mic status | tee -a "$out/recorded.txt"
 emu audio mic off >/dev/null
 sound record 1000 | tee "$out/silence.txt"
+# An app that records already when the microphone starts to be fed hears it too: the second half of its recording counts.
+sound record 6000 >"$out/switched.txt" &
+recorder=$!
+sleep 2
+emu audio mic tone hz=660 gain=0.5 >/dev/null
+wait "$recorder" || true
+cat "$out/switched.txt"
+emu audio mic off >/dev/null
+# What plays is captured at the device's volume, which starts low.
+ash cmd audio set-volume 3 15 || true
 emu audio capture start "$(realpath "$out")/played.raw" raw
 sleep 1
 sound play 440 2000
