@@ -377,7 +377,7 @@ impl Hypervisor {
                 done.interrupts += 1;
             }
             done.instructions += 1;
-            if done.instructions % LOOK_EVERY == 0 {
+            if done.instructions.is_multiple_of(LOOK_EVERY) {
                 let now = board.count();
                 board.touched |= now >= due;
                 if now >= report {
