@@ -153,6 +153,15 @@ fn chase(ram: &mut Ram, cpu: &mut CpuState) {
     cpu.x[0] = LINEAR + CHAIN;
 }
 
+/// The same chain with the pages of the chain's 16 MiB mapped as 2 MiB blocks.
+fn chase_blocks(ram: &mut Ram, cpu: &mut CpuState) {
+    chase(ram, cpu);
+    for table in (CHAIN >> 21)..(RAM as u64 >> 21) {
+        // Valid, a block, AttrIndx 0, inner shareable, the access flag.
+        ram.put(TABLES + 0x1000 + 8 * table, (table << 21) | 1 | (3 << 8) | (1 << 10));
+    }
+}
+
 /// A user program at EL0 in the lower half, and the handler in the vector.
 fn svc(ram: &mut Ram, cpu: &mut CpuState) {
     ram.words(VECTORS + 0x400, programs::SVC_VECTOR);
@@ -172,6 +181,7 @@ const WORKLOADS: &[Workload] = &[
     Workload { name: "copy", program: programs::COPY, checked: 2, setup: copy },
     Workload { name: "copyq", program: programs::COPYQ, checked: 2, setup: copy },
     Workload { name: "chase", program: programs::CHASE, checked: 5000, setup: chase },
+    Workload { name: "chaseb", program: programs::CHASE, checked: 5000, setup: chase_blocks },
     Workload { name: "call", program: programs::CALL, checked: 500, setup: nothing },
     Workload { name: "atomic", program: programs::ATOMIC, checked: 500, setup: nothing },
     Workload { name: "sysreg", program: programs::SYSREG, checked: 500, setup: nothing },
@@ -254,6 +264,7 @@ const CHECKED: &[(&str, u64, u64)] = &[
     ("copy", 20492, 0x2cafa745f9152568),
     ("copyq", 12300, 0x1cd33ff00ebbf4f4),
     ("chase", 30001, 0x2f3c26af2d066aa1),
+    ("chaseb", 30001, 0x091f54ad219f5861),
     ("call", 8001, 0x8c6df5bc8217cf11),
     ("atomic", 9507, 0xd94e1972169a621a),
     ("sysreg", 10001, 0xc8fae1ff9024771e),

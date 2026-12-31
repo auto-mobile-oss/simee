@@ -13,6 +13,9 @@ const SLOTS: usize = 1024;
 /// Slots of each kind of access's translations ([`Recent`]).
 const RECENT: usize = 256;
 
+/// Entries for pages larger than 4 KiB.
+const BLOCKS: usize = 8;
+
 /// The kinds of access whose permissions differ: the reach, the privilege and PSTATE.PAN.
 const KINDS: usize = 16;
 
@@ -43,8 +46,11 @@ pub struct Mmu {
 #[derive(Clone)]
 pub(crate) struct Tlb {
     slots: [Option<Entry>; SLOTS],
-    /// Whether `slots` may hold a page of other than 4 KiB, which can sit in any of many slots.
-    big: bool,
+    /// Pages of other than 4 KiB (a block, or a 16 KiB page), which any address in them finds
+    /// by a look at each, as one `slots` entry covers only the 4 KiB its number names.
+    blocks: [Option<Entry>; BLOCKS],
+    /// The next of `blocks` to fill.
+    next_block: usize,
     registers: Registers,
     translation: Option<Translation>,
     /// Counts the emptyings of `recent`: an entry of an earlier count answers nothing.
@@ -123,7 +129,8 @@ impl Mmu {
             decoded: [EMPTY; 1 << DECODED_BITS],
             tlb: Tlb {
                 slots: [None; SLOTS],
-                big: false,
+                blocks: [None; BLOCKS],
+                next_block: 0,
                 registers: [0; 5],
                 translation: None,
                 epoch: 1,
@@ -159,18 +166,14 @@ pub(crate) fn decode(decoded: &mut [Decoded; 1 << DECODED_BITS], pc: u64, word: 
 impl Tlb {
     pub(crate) fn flush(&mut self, what: Tlbi) {
         self.epoch += 1;
+        tlb::flush(&mut self.blocks, what);
         match what {
-            // Only the slot of the page's own number can hold what a 4 KiB page's operation drops.
-            Tlbi::Address { va, .. } | Tlbi::EveryAsid { va } if !self.big => {
+            // Only the slot of the page's own number can hold what an operation on one address drops.
+            Tlbi::Address { va, .. } | Tlbi::EveryAsid { va } => {
                 let slot = &mut self.slots[((va >> 12) as usize) % SLOTS];
                 *slot = tlb::keep(*slot, what);
             }
-            _ => {
-                tlb::flush(&mut self.slots, what);
-                if what == Tlbi::All {
-                    self.big = false;
-                }
-            }
+            _ => tlb::flush(&mut self.slots, what),
         }
     }
 
@@ -299,10 +302,22 @@ impl<E: Env> Cx<'_, E> {
         {
             return Ok(self.mapped(entry.page, va));
         }
+        if let Some(entry) = tlb::lookup(&self.mmu.blocks, va, translation.asid)
+            && emu_a64walk::in_range(translation, va)
+            && emu_a64walk::allows(translation, entry.page, access)
+        {
+            return Ok(self.mapped(entry.page, va));
+        }
         match emu_a64walk::walk(&mut Tables(self.env), translation, va, access) {
             Walked::Mapped(page) => {
-                self.mmu.big |= page.shift != 12;
-                self.mmu.slots[slot] = Some(tlb::entry(va, translation.asid, page));
+                let entry = tlb::entry(va, translation.asid, page);
+                if page.shift == 12 {
+                    self.mmu.slots[slot] = Some(entry);
+                } else {
+                    let at = self.mmu.next_block;
+                    self.mmu.blocks[at] = Some(entry);
+                    self.mmu.next_block = (at + 1) % BLOCKS;
+                }
                 Ok(self.mapped(page, va))
             }
             Walked::Fault(Abort { cause, level, write }) => Err(Fault { status: emu_a64walk::status(cause, level), write }),
