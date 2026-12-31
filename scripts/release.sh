@@ -45,10 +45,11 @@ sed -i.bak -e "s/^version = \"$old\"$/version = \"$new\"/" clients/python/pyproj
 sed -i.bak -e "/^name = \"simee\"$/{n;s/^version = \"$old\"$/version = \"$new\"/;}" clients/python/uv.lock
 rm clients/python/src/simee/install.py.bak clients/go/*.go.bak clients/python/pyproject.toml.bak clients/python/uv.lock.bak
 cargo update --workspace --offline
-# The desktop and website workspaces depend on the crates by path: resolving each records their
+# The desktop, website and player workspaces depend on the crates by path: resolving each records their
 # new version.
 (cd desktop && cargo metadata --offline --format-version 1 >/dev/null)
 (cd website && cargo metadata --offline --format-version 1 >/dev/null)
+(cd player && cargo metadata --offline --format-version 1 >/dev/null)
 (cd tear && cargo metadata --offline --format-version 1 >/dev/null)
 
 # "## [Unreleased]" keeps its heading; its entries move under the new version.
