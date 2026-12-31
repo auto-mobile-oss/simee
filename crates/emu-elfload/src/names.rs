@@ -21,6 +21,10 @@ pub struct Config {
 
 static CONFIG: OnceLock<Config> = OnceLock::new();
 
+/// What is asked about a name that the run's `dns` answers: false when the lookup fails.
+pub type Gate = fn(&str, &[IpAddr]) -> bool;
+static GATE: OnceLock<Gate> = OnceLock::new();
+
 /// The lines `host NAME ADDRESS` and `server ADDRESS:PORT`; any other is left out.
 pub fn parse(text: &str) -> Config {
     let mut config = Config::default();
@@ -34,8 +38,9 @@ pub fn parse(text: &str) -> Config {
     config
 }
 
-pub fn set(config: Config) {
+pub fn set(config: Config, gate: Gate) {
     let _ = CONFIG.set(config);
+    let _ = GATE.set(gate);
 }
 
 fn plain(name: &str) -> String {
@@ -45,7 +50,12 @@ fn plain(name: &str) -> String {
 /// The addresses of a name by the run's `dns`, none when it has none; `None` when the host is to be asked, as for an
 /// address in numbers and for this machine's own name.
 pub fn lookup(name: &str) -> Option<Vec<IpAddr>> {
-    looked_up(CONFIG.get()?, name)
+    gated(looked_up(CONFIG.get()?, name)?, GATE.get(), &plain(name)).into()
+}
+
+/// `found`, or nothing when the gate fails the lookup.
+fn gated(found: Vec<IpAddr>, gate: Option<&Gate>, name: &str) -> Vec<IpAddr> {
+    if gate.is_some_and(|g| !g(name, &found)) { Vec::new() } else { found }
 }
 
 fn looked_up(config: &Config, name: &str) -> Option<Vec<IpAddr>> {
@@ -72,8 +82,12 @@ pub fn answer(name: &str, kind: u16) -> Vec<u8> {
 
 fn answered(config: &Config, name: &str, kind: u16) -> Vec<u8> {
     let Some(mut message) = question(&plain(name), kind) else { return Vec::new() };
-    let listed: Vec<IpAddr> = config.hosts.iter().filter(|h| h.0 == plain(name)).map(|h| h.1).collect();
-    let found = if !listed.is_empty() {
+    let mut listed: Vec<IpAddr> = config.hosts.iter().filter(|h| h.0 == plain(name)).map(|h| h.1).collect();
+    let failed = (!listed.is_empty() || !config.servers.is_empty()) && GATE.get().is_some_and(|g| !g(&plain(name), &listed));
+    if failed {
+        listed.clear();
+    }
+    let found = if failed || !listed.is_empty() {
         listed
     } else if !config.servers.is_empty() {
         return asked(&config.servers, &message).unwrap_or_default();

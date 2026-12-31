@@ -101,6 +101,7 @@ pub fn run(job: &Job<'_>) -> Result<Report> {
             libraries: None,
             image: None,
             options: &[],
+            env: &[],
             cwd: job.cwd,
             confine: None,
             stdin: None,

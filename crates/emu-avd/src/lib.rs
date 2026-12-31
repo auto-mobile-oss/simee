@@ -30,6 +30,7 @@ pub mod recommend;
 pub mod relocate;
 pub mod sdk_device;
 pub mod slow_guest;
+pub mod soft_trim;
 pub mod stock_scan;
 pub mod suspend;
 pub mod system_ca;

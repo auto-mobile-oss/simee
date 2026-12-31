@@ -18,8 +18,11 @@ shift $(($# < 3 ? $# : 3))
 dir=${SOFT_ARM_DIR:-$PWD/target/soft-arm-boot}
 mkdir -p "$dir"
 log=$dir/android.log
+# The guest's logcat, which says what system_server does between zygote and `boot completed`: the kernel's log has nothing of it.
+logcat=$dir/logcat.txt
 
-EMU_ARM_CPU=interpreter "$emu" -avd "$avd" -port 5580 -no-window -no-audio -no-snapshot -verbose -show-kernel "$@" >"$log" 2>&1 &
+EMU_ARM_CPU=interpreter "$emu" -avd "$avd" -port 5580 -no-window -no-audio -no-snapshot -verbose -show-kernel \
+  -logcat 'SystemServerTiming:D *:I' -logcat-output "$logcat" "$@" >"$log" 2>&1 &
 pid=$!
 echo "soft-arm-android: pid $pid, up to $limit s, log $log"
 start=$SECONDS
@@ -55,5 +58,7 @@ grep -aE "starting service '(zygote|surfaceflinger|bootanim)'|software CPU: |nat
     match($0, /(software CPU|native user code): vcpu[0-9]+:/) { last[substr($0, RSTART, RLENGTH)] = $0; next }
     { print }
     END { for (of in last) print last[of] }' | cut -c1-600
+# When each phase of the boot came, by the guest's clock.
+python3 -I scripts/soft-arm-phases.py "$logcat" || true
 tail -20 "$log" | cut -c1-200
 grep -aq "$done_line" "$log"

@@ -2,7 +2,7 @@
 //! environment (`sim_body::environment`). This module packs what the shader wants of a resolved one
 //! (`environment.wgsl`, appended to scene.wgsl), and keeps the frame-time meter, the quality governor
 //! and the frame log's lines. Everything it is given is plain data: which environment lights the
-//! window, its clock, the HUD and the headless scenes are `envfx`'s. Each preset's own part (its
+//! window, its clock, the HUD and the headless scenes are the desktop's (its `scene::envfx`). Each preset's own part (its
 //! uniform block and readout) is its module here. The scene's own
 //! files change by a few lines: the frame uniform grows by [`VEC4`] and the screen's branch calls
 //! the glass.
@@ -16,7 +16,7 @@
 use std::io::Write;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Instant;
+use std::time::Duration;
 
 use sim_body::environment::{BUDGET_MS, Cadence, FrameTimes, Governor, Quality, Resolved};
 
@@ -31,17 +31,17 @@ pub mod jog;
 
 /// The glass's own vec4s at the start of the environment's part of the frame uniform (`fr.env` in
 /// scene.wgsl), which every environment shares.
-pub const GLASS_VEC4: usize = 14;
+pub(crate) const GLASS_VEC4: usize = 14;
 /// The vec4 after the glass's that tags the block after it (`fr.env_kind`): its x is the `KIND` of
 /// the one environment that packed a block of its own, as a `u32`, and 0 when none did. Only one
 /// preset applies at a time, so they share one block (#1766): a new preset adds a `KIND` and
 /// shifts no other preset's slots.
-pub const KIND_AT: usize = GLASS_VEC4;
+pub(crate) const KIND_AT: usize = GLASS_VEC4;
 /// Where that environment's own block starts (`fr.env_extra`), each module's slot 0.
-pub const EXTRA_AT: usize = KIND_AT + 1;
+pub(crate) const EXTRA_AT: usize = KIND_AT + 1;
 /// The block's vec4s: the largest any environment packs (the night city's). A preset that needs
 /// more raises it here and in scene.wgsl's `env_extra`.
-pub const EXTRA_VEC4: usize = 7;
+pub(crate) const EXTRA_VEC4: usize = 7;
 
 /// vec4s the environment adds to the frame uniform: the glass's, the tag and the block.
 pub const VEC4: usize = EXTRA_AT + EXTRA_VEC4;
@@ -112,7 +112,7 @@ impl Meter {
     }
 
     /// A frame begins at `now`: its interval, when it continues a run.
-    fn begin(&mut self, now: Instant) {
+    fn begin(&mut self, now: Duration) {
         self.interval = self.cadence.begin(now);
         if let Some(ms) = self.interval {
             self.frames.push(ms);
@@ -186,7 +186,7 @@ pub fn ask_frame() {
     meter(|m| m.cadence.ask());
 }
 
-/// The main window drew a frame no scene of it was lit in (`windows::metered`): a request made
+/// The main window drew a frame no scene of it was lit in (the desktop's `scene::windows::metered`): a request made
 /// meanwhile, and the last metered frame, no longer say anything about the next one (#1520).
 pub fn unmetered() {
     meter(|m| m.cadence.rest());
@@ -194,12 +194,10 @@ pub fn unmetered() {
 
 /// A frame of the scene is about to be recorded: the time since the last one (when it was a
 /// continuous run, [`Cadence`]) is its frame time. Returns when it began, for [`frame_end`].
-pub fn frame_begin() -> Instant {
-    frame_begin_at(Instant::now())
-}
-
-/// [`frame_begin`] at `now`: the clock is the caller's, so a test runs frames on a clock it steps.
-pub fn frame_begin_at(now: Instant) -> Instant {
+///
+/// `now` is the time on the caller's clock, from any fixed start: a browser has no `Instant`, and a
+/// test runs frames on a clock it steps.
+pub fn frame_begin(now: Duration) -> Duration {
     meter(|m| m.begin(now));
     now
 }
@@ -207,10 +205,10 @@ pub fn frame_begin_at(now: Instant) -> Instant {
 /// What a metered frame was, for the governor and the frame log.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Metering {
-    /// Some scene on the frame is lit (the window's own 3D view or any split pane: `windows::metered`),
+    /// Some scene on the frame is lit (the window's own 3D view or any split pane: the desktop's `scene::windows::metered`),
     /// so the governor is fed the frame's cost, whether or not the window's own device is lit
     /// (#1460). False for the frame log's unlit baseline (#1384), which feeds nothing, and when
-    /// every lit scene pins its quality (`windows::pinned`, #1520): then none draws the governor's
+    /// every lit scene pins its quality (its `pinned`, #1520): then none draws the governor's
     /// choice, and a step would only drop GPU samples that measured the pinned quality.
     pub govern: bool,
     /// The window's own environment's quality and whether it is pinned, when it has one.
@@ -218,15 +216,11 @@ pub struct Metering {
 }
 
 /// The frame's CPU time: encoding the scene, apart from what the GPU then spends. It and the
-/// interval go to the governor as one sample ([`render_sample`]) when the frame
+/// interval go to the governor as one sample (`render_sample`) when the frame
 /// [`Metering::govern`]s.
-pub fn frame_end(began: Instant, metering: Metering) {
-    frame_end_at(began, Instant::now(), metering);
-}
-
-/// [`frame_end`] at `now`, on the caller's clock like [`frame_begin_at`].
-pub fn frame_end_at(began: Instant, now: Instant, metering: Metering) {
-    let cpu = now.saturating_duration_since(began).as_secs_f32() * 1000.0;
+/// `now` is on the clock [`frame_begin`] was given.
+pub fn frame_end(began: Duration, now: Duration, metering: Metering) {
+    let cpu = now.saturating_sub(began).as_secs_f32() * 1000.0;
     let (row, step) = meter(|m| {
         // A frame lit only by a split pane draws at the governor's quality: the log says so.
         let drawn = metering.drawn.or(metering.govern.then_some((m.governor.quality(), false)));
@@ -284,7 +278,7 @@ fn log(frame: bool, line: impl FnOnce(u64) -> String) {
 /// Which GPU a pane meters on, and whether it has timestamp queries (without them no `gpu_ms`
 /// comes, and the governor goes on the CPU time and overruns alone): a line in the frame log when
 /// a pane's timer is first made, so a result says what drew it.
-pub fn log_adapter(info: &wgpu::AdapterInfo, timestamps: bool) {
+pub(crate) fn log_adapter(info: &wgpu::AdapterInfo, timestamps: bool) {
     log(false, |frame| adapter_json(info, timestamps, frame));
 }
 
@@ -417,12 +411,12 @@ impl Draw {
     /// Whether the device is carried through its surroundings (a runner's trail), so it stands on
     /// no floor. Every environment draws its backdrop behind the device (#1530); this one's is the
     /// trail.
-    pub fn carried(&self) -> bool {
+    pub(crate) fn carried(&self) -> bool {
         self.kind() == jog::KIND && self.uniform[EXTRA_AT * 4] > 0.5
     }
 
     /// The `KIND` of the environment whose block the shared one is, 0 for none.
-    pub fn kind(&self) -> u32 {
+    pub(crate) fn kind(&self) -> u32 {
         self.uniform[KIND_AT * 4].to_bits()
     }
 
@@ -504,7 +498,7 @@ fn backdrop_focus() -> (f32, f32) {
 /// The backdrop's blur: the radius of a background point's circle of confusion, in heights of the
 /// frame. A thin lens of focal length f at f-number N focused at s with magnification m blurs a
 /// point D away into a disc c = f·m/N·(D − s)/D across.
-pub fn backdrop_blur() -> f32 {
+pub(crate) fn backdrop_blur() -> f32 {
     let (m, s) = backdrop_focus();
     let c = BACKDROP_LENS_MM * m / BACKDROP_F_NUMBER * (BACKDROP_M - s) / BACKDROP_M;
     0.5 * c / BACKDROP_FRAME_MM
@@ -519,7 +513,7 @@ fn backdrop_fov() -> f32 {
 
 /// The color behind the device: the sky's light seen through an exposure that keeps a bright day
 /// from blowing the window out (a quarter of the way from the window's dark, `bg`, to the sky).
-pub fn stage(r: &Resolved, bg: [f32; 3]) -> [f32; 3] {
+pub(crate) fn stage(r: &Resolved, bg: [f32; 3]) -> [f32; 3] {
     if let Some(c) = &r.city {
         return city::stage(r, c, bg);
     }
@@ -530,17 +524,17 @@ pub fn stage(r: &Resolved, bg: [f32; 3]) -> [f32; 3] {
 
 /// A dark stage for the tests, as the window's is.
 #[cfg(test)]
-pub const DARK: [f32; 3] = [0.012; 3];
+pub(crate) const DARK: [f32; 3] = [0.012; 3];
 
 /// [`pack`] over the [`DARK`] stage.
 #[cfg(test)]
-pub fn pack_on_dark(r: &Resolved, quality: Quality, seconds: f32) -> Draw {
+pub(crate) fn pack_on_dark(r: &Resolved, quality: Quality, seconds: f32) -> Draw {
     pack(r, quality, seconds, DARK)
 }
 
 /// The meter, the governor and the frame log are process-wide: tests that touch them take turns.
 #[cfg(test)]
-pub fn serial() -> std::sync::MutexGuard<'static, ()> {
+pub(crate) fn serial() -> std::sync::MutexGuard<'static, ()> {
     static SERIAL: Mutex<()> = Mutex::new(());
     SERIAL.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -550,7 +544,6 @@ mod tests {
     use super::jog::jogging;
     use super::*;
     use sim_body::environment::{Coating, Hold, Settings, Weather};
-    use std::time::Duration;
 
     fn resolved(s: Settings) -> Resolved {
         s.resolve().expect("ok").expect("on")
@@ -699,11 +692,11 @@ mod tests {
             reset_meter();
             // 16 ms frames of 3 ms CPU on a stepped clock (#1512), each with 30 ms of GPU time.
             let mut clock = Clock::new();
-            let _ = frame_begin_at(clock.0);
+            let _ = frame_begin(clock.0);
             for _ in 0..200 {
-                let began = frame_begin_at(clock.advance(13));
+                let began = frame_begin(clock.advance(13));
                 gpu_sample(30.0, epoch());
-                frame_end_at(began, clock.advance(3), AUTO);
+                frame_end(began, clock.advance(3), AUTO);
             }
             set_log(None, |_| {});
             let text = String::from_utf8(sink.0.lock().unwrap_or_else(|e| e.into_inner()).clone()).expect("utf-8");
@@ -766,11 +759,11 @@ mod tests {
                 reset_meter();
                 let epoch = super::epoch();
                 let mut clock = Clock::new();
-                let _ = frame_begin_at(clock.0);
+                let _ = frame_begin(clock.0);
                 for _ in 0..200 {
-                    let began = frame_begin_at(clock.advance(13));
+                    let began = frame_begin(clock.advance(13));
                     gpu_sample(30.0, super::epoch());
-                    frame_end_at(began, clock.advance(3), metering);
+                    frame_end(began, clock.advance(3), metering);
                 }
                 let fed = meter(|m| m.governor.quality());
                 // A reset from another module's window test (it bumps the epoch, as a step does,
@@ -939,14 +932,14 @@ mod tests {
     }
 
     /// A clock the tests step: frames begin and end at the times it reads, however loaded the host.
-    struct Clock(Instant);
+    struct Clock(Duration);
 
     impl Clock {
         fn new() -> Self {
-            Clock(Instant::now())
+            Clock(Duration::from_secs(5))
         }
 
-        fn advance(&mut self, ms: u64) -> Instant {
+        fn advance(&mut self, ms: u64) -> Duration {
             self.0 += Duration::from_millis(ms);
             self.0
         }
@@ -964,18 +957,18 @@ mod tests {
             reset_meter();
             let epoch = super::epoch();
             let mut clock = Clock::new();
-            let began = frame_begin_at(clock.0);
-            frame_end_at(began, clock.advance(5), AUTO);
+            let began = frame_begin(clock.0);
+            frame_end(began, clock.advance(5), AUTO);
             let opening = meter(|m| m.frames.report());
             let cpu = meter(|m| m.cpu.report().map(|r| r.max_ms.round()));
-            let _ = frame_begin_at(clock.advance(11));
+            let _ = frame_begin(clock.advance(11));
             let first = meter(|m| m.frames.report().map(|r| r.max_ms.round()));
-            let _ = frame_begin_at(clock.advance(20));
+            let _ = frame_begin(clock.advance(20));
             let second = meter(|m| m.frames.report().map(|r| r.max_ms.round()));
             let before = meter(|m| m.frames.report().map(|r| r.avg_ms));
-            let _ = frame_begin_at(clock.advance(5000));
+            let _ = frame_begin(clock.advance(5000));
             let after = meter(|m| m.frames.report().map(|r| r.avg_ms));
-            let _ = frame_begin_at(clock.advance(30));
+            let _ = frame_begin(clock.advance(30));
             let resumed = meter(|m| m.frames.report().map(|r| r.max_ms.round()));
             if super::epoch() != epoch {
                 continue;
@@ -1046,11 +1039,11 @@ mod tests {
     /// (each with the generation it was recorded under) are delivered, and the frame ends.
     /// The frames are 16 ms apart with 3 ms of CPU time, on the test's clock.
     fn metered_frame(clock: &mut Clock, arrivals: &[(f32, u32)]) {
-        let began = frame_begin_at(clock.advance(13));
+        let began = frame_begin(clock.advance(13));
         for &(ms, epoch) in arrivals {
             gpu_sample(ms, epoch);
         }
-        frame_end_at(began, clock.advance(3), AUTO);
+        frame_end(began, clock.advance(3), AUTO);
     }
 
     /// #1493: a readback comes 1-3 frames late, so after a step down the next frames' samples
@@ -1085,15 +1078,15 @@ mod tests {
         reset_meter();
         let e = epoch();
         let mut clock = Clock::new();
-        let _ = frame_begin_at(clock.0);
-        let began = frame_begin_at(clock.advance(16));
+        let _ = frame_begin(clock.0);
+        let began = frame_begin(clock.advance(16));
         gpu_sample(5.0, e);
         gpu_sample(7.0, e);
         gpu_sample(9.0, e.wrapping_add(1));
-        frame_end_at(began, clock.advance(3), AUTO);
+        frame_end(began, clock.advance(3), AUTO);
         assert_eq!(meter(|m| m.gpu_latest), Some(12.0), "two panes, 5 + 7 ms, and the stale one dropped");
-        let began = frame_begin_at(clock.advance(13));
-        frame_end_at(began, clock.advance(3), AUTO);
+        let began = frame_begin(clock.advance(13));
+        frame_end(began, clock.advance(3), AUTO);
         assert_eq!(meter(|m| m.gpu_latest), Some(12.0), "a frame with no fresh sample keeps the last sum");
     }
 }

@@ -385,17 +385,8 @@ object Natives {
   /** The run has a network: the libraries' connections and names are the host's, when [internet] says the app may, and the phone's certificates are in [certificates]. */
   @JvmStatic external fun network(certificates: String, internet: Boolean)
 
-  /** The libraries' network is gone, or back (network.rs). */
-  @JvmStatic external fun flightMode(on: Boolean)
-
-  /** java.nio's connections and datagrams fail, or go out again. */
-  @JvmStatic external fun flightSockets(on: Boolean)
-
-  /** Puts that check before `connect0` of [net] and `send0` of [datagrams], whose own functions are [connect] and [send]. */
-  @JvmStatic external fun flightNio(net: Class<*>, connect: Long, datagrams: Class<*>, send: Long): Boolean
-
-  /** Ends the process's open internet connections. */
-  @JvmStatic external fun cutSockets()
+  /** Has the shaper read its profile file and end the streams to hosts that are offline in it. */
+  @JvmStatic external fun reshape()
 
   /** The run's own `dns`, as the loader reads it (names.rs). */
   @JvmStatic external fun dns(config: String)

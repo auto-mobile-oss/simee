@@ -6,10 +6,10 @@ use sim_body::environment::{Gait, Hold, Quality, Resolved, Settings};
 use super::verdict;
 
 /// The shared block's tag on a run (environment_jog.wgsl's `JOG_KIND`).
-pub const KIND: u32 = 4;
+pub(crate) const KIND: u32 = 4;
 /// How many of the shared block's vec4s it takes: the trail's switch, shade, roll and distance, then the world's shift and
 /// streak.
-pub const VEC4: usize = 2;
+pub(crate) const VEC4: usize = 2;
 /// The samples the trail's streak takes at low, medium and high (environment_jog.wgsl's
 /// `JOG_TAPS_*`).
 #[cfg(test)]
@@ -20,7 +20,7 @@ pub(super) const RUN_WRAP: f32 = 3500.0;
 
 /// Tags the shared block and writes the run into it, `seconds` into the motion (nothing without a
 /// gait).
-pub fn pack(r: &Resolved, seconds: f32, u: &mut [f32]) {
+pub(crate) fn pack(r: &Resolved, seconds: f32, u: &mut [f32]) {
     let Some(g) = r.motion.gait else { return };
     let t = r.motion.time(seconds);
     let mut put = super::block(u, KIND, VEC4);
@@ -33,7 +33,7 @@ pub fn pack(r: &Resolved, seconds: f32, u: &mut [f32]) {
 
 /// A runner's line says what the moment is: in sun or shade, and for a watch whether it is raised
 /// for a glance, as well as the contrast the screen keeps then.
-pub fn readout(r: &Resolved, g: Gait, seconds: f32) -> String {
+pub(crate) fn readout(r: &Resolved, g: Gait, seconds: f32) -> String {
     let t = r.motion.time(seconds);
     let c = r.contrast_at_time(seconds);
     let light = if r.sun_share(seconds) >= 0.5 { "sun" } else { "shade" };

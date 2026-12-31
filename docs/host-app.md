@@ -213,7 +213,7 @@ errors as on an Android 16 emulator in a test screen that tries each kind.
 | `swipe X,Y X,Y [MS]` | a drag from the first point to the second |
 | `text TEXT` | types into the focused field |
 | `back` | the back button |
-| `network offline`, `network online` | takes the network away or gives it back ([Taking it away](#taking-it-away-and-giving-it-back)); Android, on a network |
+| `network offline`, `network online`, `network 3g`, `network latency_ms=800`, ... | changes the network ([Shaping it](#shaping-it-and-changing-it-between-steps)); Android, on a network |
 
 Each step's answer waits until the app has drawn what it asked to and its other threads are done, for up to 10 seconds; an
 animation that never stops is given 1.5.
@@ -254,33 +254,49 @@ connections are your computer's; the answer has `network: true`. `--no-network` 
 - A `WebView` still loads nothing.
 - A `PendingIntent` that asks or listens for a network is sent once, when the Wi-Fi is what was asked for, and never otherwise.
 
-### Taking it away and giving it back
+### Shaping it, and changing it between steps
 
 `network_shape` (`--network-shape` as JSON) says what network the run starts with, and a `network` step changes it for the steps after
-it (#6177):
+it (#6177). Both take what the `network_shape` method takes and check it as that method does: `preset` (`offline`, `3g`, `edge`,
+`lte`, `lossy`, `very-bad`, `none`), `offline`, `latency_ms`, `down_kbps`, `up_kbps`, `loss_pct`,
+`fail: {kind, host?, limit?, duration_s?}` and `rules`.
 
 ```
-simee host-app app.apk --no-sandbox --step 'network offline' --step 'tap Refresh' --step 'network online' --step 'tap Refresh'
+simee host-app app.apk --no-sandbox --network-shape '{"preset": "3g"}' \
+  --step 'tap Sign in' --step 'network offline' --step 'tap Refresh' --step 'network online' \
+  --step 'network latency_ms=800 loss_pct=5' --step 'tap Refresh'
 ```
 
-So far the network is there or gone, and nothing in between:
+A `network` step is `network PRESET`, which replaces what there was; `network offline` or `network online`, which keeps the rest;
+`network none`, no shaping; or `network FIELD=VALUE ...`, which keeps the rest too, with `fail` and `rules` as JSON without spaces
+(`network fail={"kind":"dns","host":"api.example.com","limit":2}`). An unknown field or a value out of range ends the run at that
+step (`step_failed`); in `network_shape` it is refused before anything runs, as is either of them on a run without a network.
+Each step of a shaped run has `network: {profile, hits}`: the profile in force after it and the calls `fail` failed, with `fail`
+and whether it ended, as `network_state` has them.
 
-| Works | Refused by name, not shaped yet |
-|---|---|
-| `network offline`, `network online`, `network none`; `network offline=true` or `=false`; `network_shape: {preset: "offline"}` or `"none"`, and `{offline: true}` | `latency_ms`, `down_kbps`, `up_kbps`, `loss_pct`, `rules`, `fail` (but `{kind: "none"}`), and the presets `3g`, `edge`, `lte`, `lossy` and `very-bad` |
+The shaping is done by a library in the app's own process, the one iOS simulators' shaping uses (`sim-netshape`'s `netshape.c`),
+at the C library's socket calls and `getaddrinfo`. So `java.net`, `java.nio` and the app's native libraries see one profile.
 
-Values are checked as the `network_shape` method checks them, before anything runs, and a run without a network (in the sandbox, or with
-`network: false`) refuses both. A step of a run that shapes has `network: {profile}`, the profile in force after it.
+- A server on your computer's `127.0.0.1` stands for a remote one and is shaped. A port the app itself listens on over TCP is not.
+- `latency_ms` is a round trip: a new TCP connection pays it for its handshake and again for the first answer, and each answer on an
+  open connection pays it once. A name lookup pays it too.
+- `down_kbps` and `up_kbps` are shared by the run's connections.
+- `loss_pct` is not packet loss as the emulator's is, since nothing here sees packets. Each new TCP connection has that chance of
+  waiting a retransmission (1 s, doubling; it times out after 6), each read or write that chance of a stall of 200 ms plus
+  `latency_ms`, and that share of UDP datagrams sent is dropped.
+- `fail`: `refused` answers new connections with "connection refused", `dns` answers that a name doesn't exist. An app may remember
+  a failed lookup for some seconds.
+- `rules` give hosts their own values, by name, address or CIDR. While one keeps a host online, the phone keeps its network and
+  calls to the offline hosts fail.
 
-Gone is flight mode. The default network and every other callback that had it get `onLost`; `getActiveNetwork()` is null; the flight-mode
-setting reads 1, Wi-Fi reads off, and `AIRPLANE_MODE_CHANGED`, `CONNECTIVITY_ACTION` and Wi-Fi's broadcasts reach the receivers the app
-registered. The TCP and connected UDP sockets already open are ended, new connections and datagrams fail as unreachable and no name
-resolves, from `java.net`, `java.nio` and the app's own native libraries. Back, the callbacks get `onAvailable` and capabilities with
-`VALIDATED` for a new `Network`.
+Offline with no host kept online is flight mode. The default network and every other callback that had it get `onLost`;
+`getActiveNetwork()` is null; the flight-mode setting reads 1, Wi-Fi reads off, and `AIRPLANE_MODE_CHANGED`, `CONNECTIVITY_ACTION` and
+Wi-Fi's broadcasts reach the receivers the app registered. The TCP connections already open are ended, new connections and datagrams
+fail as unreachable and no name but `localhost` resolves. Back, the callbacks get `onAvailable` and capabilities with `VALIDATED` for
+a new `Network`.
 
-Where this differs from a phone, or from an emulator under `network_shape {offline: true}` (not yet compared with one):
+Where this differs from a phone, or from an emulator under `network_shape` (not compared with one):
 
-- 127.0.0.1 is your computer, so it is cut off with the rest, a server the app runs on itself included.
 - A connection held open ends at once, but cleanly: a read sees the end of the stream and a write fails with a broken pipe, where a
   phone may report the connection as aborted. A response that only its connection's end delimits can so look whole.
 - A datagram still arrives on a socket that was open and connected to nobody.

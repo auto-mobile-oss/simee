@@ -30,6 +30,30 @@ fn only_positive_numbers_name_threads_and_a_fork_is_not_its_parent() {
 }
 
 #[test]
+fn a_request_with_no_answer_is_the_last() {
+    let open = Requests::default();
+    for answer in [Some(true), Some(false)] {
+        assert!(open.answered(answer).may_ask());
+    }
+    let over = open.answered(None);
+    assert!(!over.may_ask());
+    for answer in [Some(true), Some(false), None] {
+        assert_eq!(over.answered(answer), Requests::Over);
+    }
+}
+
+#[test]
+fn a_fork_given_up_ends_the_process_that_said_its_number() {
+    for hung_up in [false, true] {
+        assert_eq!(given_up(8, 7, hung_up), GivenUp::End(8));
+    }
+    for word in [0, 7, 1 << 31] {
+        assert_eq!(given_up(word, 7, false), GivenUp::Look, "{word}");
+        assert_eq!(given_up(word, 7, true), GivenUp::NoProcess, "{word}");
+    }
+}
+
+#[test]
 fn a_stop_is_taken_once_and_resumed_only_after_that() {
     let t = Thread::default().seized().first_stop(stop(5, 128));
     assert_eq!(t, Thread::Stopped);

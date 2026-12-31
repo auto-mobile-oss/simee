@@ -353,6 +353,56 @@ started:
   blobs is a guess. A process that keeps touching such memory runs nearly all of its time interpreted.
 - So how long a whole boot takes either way is still not known.
 
+## Where an Android first boot's time goes (#6233)
+
+`soft-arm-boot.yml`'s `android` job, API 36 `default`, `EMU_ARM_NATIVE=1`, a first boot with empty data, on shared
+`ubuntu-24.04-arm` runners (so not publishable numbers: the same boot took 3238 s on one runner and 3529 s on another, and the
+fastest of the runs below ran the interpreter at 20.7 million instructions a second against 15.7 on the others). The guest's
+instruction count to `boot completed` is the steadier measure: the phases before `system_server` repeat to within 0.1 G
+instructions from run to run, the last phase (System UI, the home screen) moves by several G. Runs 52955718370 (no logcat),
+52966485153, 52968940129, 52976576431 and 52984738589; `scripts/soft-arm-phases.py` reads the logcat that `soft-arm-android.sh`
+now keeps.
+
+| phase (guest clock) | seconds | G instructions |
+|---|---|---|
+| kernel and first stage | 27 | 0.6 |
+| init to `vold`'s first keystore call | 96 | 1.7 |
+| `vold` sets up `/data` (first boot: metadata and file encryption, `e2fsck`) | 165 | 2.5 |
+| `apexd` decompresses 47 compressed APEX files to `/data/apex` and mounts them | 286 | 4.4 |
+| init to zygote; zygote to `surfaceflinger`; HAL services (about 70, a service every 2 to 3 s) | 250 | 4.2 |
+| zygote's preload, until `system_server` starts | 140 | 3.4 |
+| package manager's scan of 228 system packages (nothing cached) | 281 | 1.5 + 0.9 |
+| first-boot dexopt: `dex2oat` for 20 packages in updatable modules, 91 others skipped after a check | 505 to 664 | 8.0 to 10.4 |
+| the rest of `system_server`, System UI, home screen, `boot completed` | 800 to 1000 | 3.7 to 12 |
+
+With the boot animation the run to `boot completed` took 51.0 and 55.0 G instructions (3238 and 3529 s) in two runs; without it,
+35.4 to 44.3 G (1772 to 2799 s) in seven, a median of 38.9 G. `bootanim` ran from 897 s to 3093 s: its frames reach the graphics stack, and
+a native boot's interpreted work on memory no stub can have (the renderer's blobs) was 262,000 faults of 20,000 instructions
+each, a tenth of the boot, during that time.
+
+**Four vCPUs** (`-cores 4`, what `soft-arm-boot.yml` boots with since the several-vCPU CPU landed; run 53005662580, six boots each, one
+runner each, same code): without the trim `boot completed` came at 838 to 1176 s, median 1135 s, and vCPU 0 ran 9.3 G
+instructions (median); with it, at 1015 to 1052 s, median 1030 s, and 7.8 G. About 9 % of the time and 16 % of vCPU 0's
+instructions, with a much narrower spread. The single-vCPU phases above were measured before that CPU and are an hour-long boot;
+four vCPUs took the boot to a quarter of an hour (runs 52998913946 and 53005662580 are the first to record it).
+
+Tried and found to change nothing:
+
+- **`pm.dexopt.first-boot` (and `boot-after-ota`, `boot-after-mainline-update`) set to `extract`.** The ART service did use it
+  (`actualCompilerFilter=extract`), and the dexopt phase still took 8.0 G instructions in all three runs. What costs is the
+  start of 20 `dex2oat` processes and a binder round trip for each of the 111 packages, not the verification.
+- **`ro.zygote.disable_gl_preload=true`.** `system_server` started 0.9 G instructions sooner, and the last phase took about as
+  much more: each app loads the driver itself.
+- `qemu-props` (the boot properties pipe) can't carry either: the guest's SELinux lets it set only `vendor.` names (`Unable
+  to set property 'vendor.pm.dexopt.first-boot' ... SELinux permission check failed`). A property of another name goes in the
+  ramdisk's `build.prop`, as `emu_avd::slow_guest`'s does.
+
+Where the instructions that no trim reaches go: `/data`'s encryption and `apexd`'s decompression (7 G, a third of what runs before
+`system_server`) are the image's `fstab` and `apexd`, which emu doesn't change. `-create-avd`'s golden user data
+([farm-android.md](../farm-android.md#golden-user-data-per-system-image)) skips both, and the package scan and the dexopt, for
+every AVD after the first of an image. Turning encryption or `dm-verity` off would save more, and are security features: not
+done here (#6233's follow-up).
+
 ## Not measured
 
 - The translated kernel's slowdown (there is no translator yet).

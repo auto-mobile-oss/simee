@@ -5,7 +5,7 @@ package simee
 // methodHashes are the hashes of what each method takes and answers. TableHash adds them up: one hash of
 // the whole table here would make every two changes to it conflict.
 var methodHashes = [...]uint64{
-	0x0d7dd486a0d4c661, // help
+	0x2e8da6ebdf924652, // help
 	0x610956c89d8b9276, // identity
 	0xfed5f303966e4063, // host
 	0x966b3467d90e71b3, // devtools

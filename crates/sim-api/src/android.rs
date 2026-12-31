@@ -5342,7 +5342,7 @@ mod tests {
 
     #[test]
     fn help_lists_both_platforms_for_the_app_methods() {
-        let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+        let help = call(&mut Session::default(), "help", &json!({"full": true})).expect("help");
         for method in ["install", "uninstall", "launch", "terminate", "apps", "open_url", "logs"] {
             let row = help.as_array().and_then(|a| a.iter().find(|x| x["method"] == method)).expect(method);
             assert_eq!(row["platforms"], json!(["android", "ios"]), "{method}");
@@ -5799,7 +5799,7 @@ mod tests {
 
     #[test]
     fn processes_kill_and_exec_work_on_both_platforms() {
-        let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+        let help = call(&mut Session::default(), "help", &json!({"full": true})).expect("help");
         for method in ["processes", "kill", "exec"] {
             let row = help.as_array().and_then(|a| a.iter().find(|x| x["method"] == method)).expect(method);
             assert_eq!(row["platforms"], json!(["android", "ios"]), "{method}");
@@ -6193,7 +6193,7 @@ mod tests {
     }
 
     fn help_row(method: &str) -> Value {
-        let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+        let help = call(&mut Session::default(), "help", &json!({"full": true})).expect("help");
         help.as_array().and_then(|a| a.iter().find(|x| x["method"] == method)).cloned().expect(method)
     }
 
@@ -6955,7 +6955,7 @@ mod tests {
 
     #[test]
     fn settle_profile_and_device_types_work_on_both_platforms() {
-        let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+        let help = call(&mut Session::default(), "help", &json!({"full": true})).expect("help");
         for method in ["settle", "profile", "device_types"] {
             let row = help.as_array().and_then(|a| a.iter().find(|x| x["method"] == method)).expect(method);
             assert_eq!(row["platforms"], json!(["android", "ios"]), "{method}");

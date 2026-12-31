@@ -107,7 +107,7 @@ fn the_stock_emulator_and_an_old_emu_are_refused_with_the_fix() {
 
 #[test]
 fn help_lists_both_platforms() {
-    let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+    let help = call(&mut Session::default(), "help", &json!({"full": true})).expect("help");
     for method in sim_api_android::android_clipboard::METHODS {
         let row = help.as_array().and_then(|a| a.iter().find(|x| x["method"] == method)).expect(method);
         assert_eq!(row["platforms"], json!(["android", "ios"]), "{method}");

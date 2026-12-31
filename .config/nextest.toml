@@ -71,6 +71,11 @@ filter = 'package(simee) & (binary(e2e) | binary(e2e_android) | binary(parity_ba
 test-group = 'device'
 slow-timeout = { period = "60s", terminate-after = 4 }
 
+# It holds a 1,000,000 byte download to 256 kbit/s twice (31 s each), over several runs of host_app.
+[[profile.default.overrides]]
+filter = 'package(simee) & binary(e2e_host_app) & test(=the_network_is_shaped)'
+slow-timeout = { period = "60s", terminate-after = 8 }
+
 # The walk through the Playground starts an app for each of 26 screens, on two iOS versions, beside a simulator that does the same.
 [[profile.default.overrides]]
 filter = 'package(simee) & binary(e2e_host_app_ios)'

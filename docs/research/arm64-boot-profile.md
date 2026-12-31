@@ -28,7 +28,9 @@ count.
 
 Both on `ubuntu-24.04-arm` (Neoverse-V3, 4 vCPUs, no `/dev/kvm`), API 36 `default` arm64 image, `--profile dist`,
 `-no-window -no-snapshot -verbose -show-kernel`, the branch at `d2dec87a0`. That build is **before the faster
-interpreter (#6393) and the translator (#6391)**.
+interpreter (#6393) and the translator (#6391)**. It is also from before this CPU's boots left out the boot animation
+([boot trims](../design/arm64-translator.md#boot-trims), #6417), so the last phase below, 74.5% of the instructions, ran
+with the animation playing; `"trims":"none"` keeps it.
 
 About one interpreted instruction in 32,768 was recorded, at random distances: its word, its exception level, the
 kernel's frame-pointer chain and the host time its step took (`hv/soft_arm/sample.rs`). The names are the booted
@@ -175,7 +177,8 @@ console log doesn't say why. Neither later boot did that.
 ## Reproduce
 
 ```bash
-gh workflow run soft-arm-boot.yml -f sample=true -f native='["1"]' -f cores='["1","4"]'
-gh run download <run> -n soft-arm-android-log-native-1-cores-1 -D boot
+gh workflow run soft-arm-boot.yml -f sample=true -f boots='[{"name":"cores-1","native":"1","cores":"1","trims":"none"},
+  {"name":"cores-4","native":"1","cores":"4","trims":"none"}]'
+gh run download <run> -n soft-arm-android-log-cores-1 -D boot
 scripts/soft-arm-profile.py boot
 ```

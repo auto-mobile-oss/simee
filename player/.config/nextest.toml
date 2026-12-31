@@ -1,0 +1,16 @@
+# The player is its own workspace, so nextest reads this file, not the root's `.config/nextest.toml`. CI's `lint-test` runs
+# the 3D scene's tests (`simee-scene`) with `--profile ci` beside the desktop's, whose tests they were: keep the two files'
+# profiles in step (desktop/.config/nextest.toml).
+[profile.default]
+fail-fast = true
+slow-timeout = { period = "10s", terminate-after = 3 }
+
+[profile.ci]
+fail-fast = false
+retries = 1
+failure-output = "immediate-final"
+slow-timeout = { period = "30s", terminate-after = 4 }
+
+# The JUnit report scripts/ci/flaky-report.sh reads after the run (#3943): player/target/nextest/ci/junit.xml.
+[profile.ci.junit]
+path = "junit.xml"
