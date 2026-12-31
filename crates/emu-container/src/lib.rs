@@ -25,6 +25,7 @@ pub mod net;
 pub mod probe;
 pub mod reach;
 pub mod select;
+pub mod tap;
 
 pub use select::{Availability, Backend, Facts, Selection, choose};
 
