@@ -35,6 +35,7 @@ mod native_threads;
 mod perf_store;
 mod pool_plan;
 mod recording_feed;
+mod recording_holds;
 mod recording_ring;
 mod redir;
 mod restart_budget;
@@ -102,6 +103,7 @@ fn main() {
         Box::new(hub::HubTest),
         Box::new(recording_ring::RecordingRingTest),
         Box::new(recording_feed::RecordingFeedTest),
+        Box::new(recording_holds::RecordingHoldsTest),
         Box::new(avcc_stream::AvccStreamTest),
         Box::new(ws::WsTest),
         Box::new(breakpoint::BreakpointTest),

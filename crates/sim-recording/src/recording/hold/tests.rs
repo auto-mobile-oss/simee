@@ -542,11 +542,65 @@ fn each_of_two_holds_can_be_released_when_nothing_can_be_written() {
 fn a_marked_release_is_dropped_by_the_next_write() {
     let rec = Rec::committed("hold-full-after");
     let (a, b) = (rec.hold(), rec.hold());
-    mark_released(&rec.dir, &a.id).unwrap();
+    mark(&rec.dir, &a.id, RELEASED).unwrap();
     let c = rec.hold();
     assert_eq!(rec.store.holds(DEV, &rec.id).unwrap().active, [b, c]);
     assert!(!fs::read_to_string(rec.dir.join(HOLDS)).unwrap().contains(&a.id[1..]));
-    assert_eq!(mark_released(&rec.dir, &a.id).unwrap_err().kind(), io::ErrorKind::NotFound);
+    assert_eq!(mark(&rec.dir, &a.id, RELEASED).unwrap_err().kind(), io::ErrorKind::NotFound);
+}
+
+/// A hold that runs out while nothing can be written holds nothing back, whatever the clock does, and the file that
+/// says so outlives the last release: the next look with room logs it and writes it down.
+#[test]
+fn a_hold_that_ran_out_on_a_full_disk_is_kept_until_it_is_logged() {
+    let rec = Rec::committed("hold-full-over");
+    let now = now_ms();
+    let start = now - HOUR;
+    let (a, b) = (rec.hold_at(60, start), rec.hold_at(24 * 3600, start));
+    let tmp = rec.dir.join(format!(".{HOLDS}.tmp"));
+    fs::create_dir(&tmp).unwrap();
+    assert!(rec.store.release_at(DEV, &rec.id, &b.id, now).unwrap());
+    assert!(rec.has_neither(), "the last live hold is gone");
+
+    let (holds, unlogged) = read_all(&rec.dir).unwrap();
+    assert_eq!((holds, unlogged), (Holds::default(), vec![a.clone()]));
+    let said = rec.store.holds_at(DEV, &rec.id, now).unwrap();
+    assert_eq!((said.active.len(), said.ended.len()), (0, 1));
+    assert_eq!((&said.ended[0].id, said.ended[0].ended_unix_ms), (&a.id, start + 60_000));
+    // Set back to before its end, the clock doesn't bring it back.
+    assert!(active(&rec.dir, start + 1).is_empty());
+    check_unheld(&rec.dir, false, start + 1).unwrap();
+    let why = rec.store.renew_hold_at(DEV, &rec.id, &a.id, None, None, now).unwrap_err().to_string();
+    assert!(why.contains("ended at"), "{why}");
+    // A simee that doesn't know the mark reads the file, and finds the hold's time over.
+    let old: Holds = serde_json::from_slice(&fs::read(rec.dir.join(HOLDS)).unwrap()).unwrap();
+    assert!(old.active.iter().any(|h| h.id[1..] == a.id[1..] && h.is_over(now)));
+
+    assert!(rec.store.needs_sweep().unwrap());
+    fs::remove_dir(&tmp).unwrap();
+    rec.store.sweep_at(now).unwrap();
+    let (holds, unlogged) = read_all(&rec.dir).unwrap();
+    assert_eq!((holds.active, holds.ended, unlogged), (vec![], said.ended, vec![]));
+    assert!(!rec.store.needs_sweep().unwrap());
+}
+
+/// Where not even a byte can change in place, the last hold still goes, and the file with it.
+#[cfg(unix)]
+#[test]
+fn the_last_hold_goes_where_nothing_can_be_written_in_place() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let rec = Rec::committed("hold-full-stuck");
+    let now = now_ms();
+    rec.hold_at(60, now - HOUR);
+    let last = rec.hold_at(24 * 3600, now - HOUR);
+    fs::create_dir(rec.dir.join(format!(".{HOLDS}.tmp"))).unwrap();
+    let path = rec.dir.join(HOLDS);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+    // Root can write it all the same.
+    let writable = private_file().write(true).open(&path).is_ok();
+    assert!(rec.store.release_at(DEV, &rec.id, &last.id, now).unwrap());
+    assert!(rec.has_neither());
+    assert_eq!(rec.has(HOLDS), writable);
 }
 
 /// A damaged file that stays as it is counts from its last change, not from each look at it.
