@@ -1,0 +1,23 @@
+[package]
+name = "simee-emu-a64gen"
+description = "Host A64 code for guest A64 code: the code generator of an arm64 CPU translator."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["arm64", "jit", "emulator"]
+categories = ["emulators", "no-std"]
+include = ["/Cargo.toml", "/LICENSE", "/src"]
+
+[lib]
+doctest = false
+
+[dependencies]
+emu-a64cpu.workspace = true
+emu-a64dec.workspace = true
+
+[lints]
+workspace = true

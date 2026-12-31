@@ -75,6 +75,8 @@ emu-a64cpu = { package = "simee-emu-a64cpu", path = "crates/emu-a64cpu", version
 emu-a64interp = { package = "simee-emu-a64interp", path = "crates/emu-a64interp", version = "=0.7.1" }
 emu-arm64stub = { package = "simee-emu-arm64stub", path = "crates/emu-arm64stub", version = "=0.7.1" }
 emu-a64walk = { package = "simee-emu-a64walk", path = "crates/emu-a64walk", version = "=0.7.1" }
+emu-a64gen = { package = "simee-emu-a64gen", path = "crates/emu-a64gen", version = "=0.7.1" }
+emu-a64run = { package = "simee-emu-a64run", path = "crates/emu-a64run", version = "=0.7.1" }
 emu-x86walk = { package = "simee-emu-x86walk", path = "crates/emu-x86walk", version = "=0.7.1" }
 emu-vsockcredit = { package = "simee-emu-vsockcredit", path = "crates/emu-vsockcredit", version = "=0.7.1" }
 emu-netpkt = { package = "simee-emu-netpkt", path = "crates/emu-netpkt", version = "=0.7.1" }
@@ -420,6 +422,10 @@ opt-level = 2
 [profile.dev.package.simee-emu-a64cpu]
 opt-level = 2
 [profile.dev.package.simee-emu-a64interp]
+opt-level = 2
+[profile.dev.package.simee-emu-a64gen]
+opt-level = 2
+[profile.dev.package.simee-emu-a64run]
 opt-level = 2
 
 # Tests don't run guests: build the VMM crates unoptimized there, which takes the incremental

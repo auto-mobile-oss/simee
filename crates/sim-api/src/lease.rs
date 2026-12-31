@@ -28,6 +28,9 @@ use crate::device_queue::{self, Ticket};
 use crate::methods::Session;
 use crate::params::str_param;
 
+/// What the owner of a session's lease starts with; its id follows.
+pub(crate) const OWNER: &str = "session:";
+
 pub const METHODS: &[&str] = &["device_lease"];
 
 pub fn is_method(method: &str) -> bool {
@@ -236,7 +239,7 @@ impl Held {
         let (true, Some(device)) = (self.by_device.is_some(), row[id].as_str()) else { return };
         let lease = self.holder(&row["platform"], device).map(|h| {
             let mut lease = holder_json(h, self.now);
-            if let Some(session) = h.owner.strip_prefix(crate::session_broker::OWNER) {
+            if let Some(session) = h.owner.strip_prefix(OWNER) {
                 lease["session"] = json!(session);
             }
             lease
@@ -259,15 +262,15 @@ pub(crate) fn holder_after_exit(device: &str) -> Option<String> {
 
 /// Extends the device lease under a broker session (#5119), or takes it again when it ended. An error
 /// when another owner has the device.
-pub(crate) fn keep_session(lease: &crate::session_broker::Lease) -> Result<(), String> {
+pub(crate) fn keep_session(device: &str, owner: &str, ttl_ms: u64) -> Result<(), String> {
     with_table(|t| {
         let now = now_ms();
-        match t.renew(&lease.device, &lease.owner, lease.ttl_ms, now) {
-            Err(device_lease::Refusal::NoLease) => t.acquire(&lease.device, &lease.owner, None, lease.ttl_ms, now),
+        match t.renew(device, owner, ttl_ms, now) {
+            Err(device_lease::Refusal::NoLease) => t.acquire(device, owner, None, ttl_ms, now),
             renewed => renewed,
         }
         .map(|_| ())
-        .map_err(|r| r.message(&lease.device))
+        .map_err(|r| r.message(device))
     })?
 }
 

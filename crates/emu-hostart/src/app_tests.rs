@@ -108,7 +108,6 @@ fn every_native_the_program_declares_is_in_the_c_file() {
                     "threadId",
                     "systemFonts",
                     "network",
-                    "flightMode",
                     "dns",
                     "dnsAddresses",
                     "dnsAsk",
@@ -183,7 +182,8 @@ mod on_unix {
         write_script(&cc, "echo ran >> \"$(dirname \"$0\")/runs\"\nwhile [ \"$1\" != -o ]; do shift; done\necho built > \"$2\"\n");
         let made = native(&dir.join("cache"), &|| Ok(cc.clone()), &|| false).expect("builds");
         assert_eq!(native(&dir.join("cache"), &|| panic!("it is there"), &|| false).expect("kept"), made);
-        assert_eq!(std::fs::read_to_string(dir.join("runs")).expect("runs"), "ran\n");
+        assert_eq!(std::fs::read_to_string(dir.join("runs")).expect("runs"), "ran\nran\n", "the C file and the shaper");
+        assert!(made.shaper.is_file());
         for name in LOADED_BY_NAME {
             assert!(made.dir.join(format!("lib{name}.{EXTENSION}")).is_file(), "{name}");
         }
@@ -230,7 +230,8 @@ echo '{"event":"done"}' >> "$R"
         let runtime = Runtime::at(&*dir, &LINUX_X86_64).expect("runtime");
         let apk = signed_app(&dir);
         let resources = system(&dir);
-        let (work, native) = (dir.join("work"), Native { dir: dir.join("native"), library: dir.join("native/libhostapp.so") });
+        let (work, native) =
+            (dir.join("work"), Native { dir: dir.join("native"), library: dir.join("native/libhostapp.so"), shaper: PathBuf::new() });
         let out = run(&Request {
             host: Host {
                 runtime: &runtime,
@@ -251,7 +252,7 @@ echo '{"event":"done"}' >> "$R"
             grant: &[],
             animations: true,
             online: None,
-            offline: false,
+            shape: None,
             dns: None,
             strict: Some("service a.B.c\n"),
             live: None,
@@ -300,7 +301,7 @@ exit $code
         );
         let runtime = Runtime::at(dir, &LINUX_X86_64).expect("runtime");
         let resources = system(dir);
-        let native = Native { dir: dir.join("native"), library: dir.join("native/libhostapp.so") };
+        let native = Native { dir: dir.join("native"), library: dir.join("native/libhostapp.so"), shaper: PathBuf::new() };
         let real = dir.join("libandroid_runtime.so");
         std::fs::write(&real, b"").expect("written");
         std::fs::create_dir_all(&native.dir).expect("dir");
@@ -341,7 +342,7 @@ exit $code
             grant: &[],
             animations: true,
             online: None,
-            offline: false,
+            shape: None,
             dns: None,
             strict: None,
             live: None,
@@ -406,7 +407,8 @@ cat > /dev/null
 "#,
         );
         let runtime = Runtime::at(&*dir, &LINUX_X86_64).expect("runtime");
-        let (work, native) = (dir.join("work"), Native { dir: dir.join("native"), library: dir.join("native/libhostapp.so") });
+        let (work, native) =
+            (dir.join("work"), Native { dir: dir.join("native"), library: dir.join("native/libhostapp.so"), shaper: PathBuf::new() });
         let resources = system(&dir);
         let (ours, theirs) = UnixStream::pair().expect("pair");
         let theirs = std::fs::File::from(OwnedFd::from(theirs));
@@ -436,7 +438,7 @@ cat > /dev/null
             grant: &[],
             animations: true,
             online: None,
-            offline: false,
+            shape: None,
             dns: None,
             strict: None,
             live: Some(Live { socket: &theirs, token: "t0" }),
