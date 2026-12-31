@@ -77,6 +77,10 @@ pub(crate) fn execute<E: Env>(cx: &mut Cx<'_, E>, insn: &Insn) -> Ran {
                     fence();
                 }
                 cx.store(span, u128::from(value))?;
+                // As for STLR (`atomic.rs`).
+                if op == Stlur {
+                    fence();
+                }
                 writeback(cx, target.writeback);
             } else {
                 let value = cx.load(span)?;
