@@ -54,10 +54,19 @@ pub enum Step {
     /// Text into the focused field.
     Text(String),
     Back,
+    /// The network of the steps after it (#6177). `asked` is `network_shape`'s parameters as the step gave them, which
+    /// `sim-api` checks as the method does; `offline` is whether the network is then gone, `None` for as it was.
+    Network {
+        asked: Value,
+        offline: Option<bool>,
+    },
 }
 
 /// The steps as a caller writes them, for a message about one that isn't.
-const GRAMMAR: &str = "observe, screenshot [PATH], tap TEXT|X,Y, hold TEXT|X,Y, swipe X,Y X,Y [MS], text TEXT, back";
+const GRAMMAR: &str = "observe, screenshot [PATH], tap TEXT|X,Y, hold TEXT|X,Y, swipe X,Y X,Y [MS], text TEXT, back, network offline|online|none|PRESET|FIELD=VALUE...";
+
+/// `network_shape`'s fields, which a `network` step takes as `FIELD=VALUE`.
+pub const SHAPE_FIELDS: [&str; 8] = ["preset", "offline", "latency_ms", "down_kbps", "up_kbps", "loss_pct", "fail", "rules"];
 
 fn numbers(s: &str) -> Option<Vec<f32>> {
     s.split([',', ' ']).filter(|p| !p.is_empty()).map(|p| p.parse::<f32>().ok().filter(|n| n.is_finite() && *n >= 0.0)).collect()
@@ -96,6 +105,7 @@ impl Step {
             // As given, its spaces too: they are typed.
             "text" if !rest.is_empty() => Ok(Step::Text(rest.to_owned())),
             "text" => Err(wrong("nothing to type")),
+            "network" => network(arg).map_err(|why| wrong(&why)),
             _ => Err(wrong("there is no such step")),
         }
     }
@@ -114,8 +124,38 @@ impl Step {
             Step::Swipe { from, to, ms } => json!({"do": "swipe", "x": from.0, "y": from.1, "to_x": to.0, "to_y": to.1, "ms": ms}),
             Step::Text(s) => json!({"do": "text", "text": s}),
             Step::Back => json!({"do": "back"}),
+            Step::Network { offline: Some(offline), .. } => json!({"do": "network", "offline": offline}),
+            Step::Network { offline: None, .. } => json!({"do": "network"}),
         }
     }
+}
+
+/// What a `network` step takes after its verb.
+fn network(arg: &str) -> Result<Step, String> {
+    let mut asked = serde_json::Map::new();
+    match arg {
+        "" => return Err("says nothing of the network".into()),
+        "online" => {
+            asked.insert("offline".into(), json!(false));
+        }
+        word if !word.contains(['=', ' ']) => {
+            asked.insert("preset".into(), json!(word));
+        }
+        fields => {
+            for field in fields.split_whitespace() {
+                let (name, value) = field.split_once('=').ok_or_else(|| format!("`{field}` isn't FIELD=VALUE"))?;
+                if !SHAPE_FIELDS.contains(&name) {
+                    return Err(format!("there is no field `{name}` (fields: {})", SHAPE_FIELDS.join(", ")));
+                }
+                let value = serde_json::from_str(value).unwrap_or_else(|_| json!(value));
+                if asked.insert(name.into(), value).is_some() {
+                    return Err(format!("`{name}` is there twice"));
+                }
+            }
+        }
+    }
+    let offline = asked.get("offline").and_then(Value::as_bool).or_else(|| asked.get("preset").map(|p| p == "offline"));
+    Ok(Step::Network { asked: Value::Object(asked), offline })
 }
 
 /// The steps of a call.

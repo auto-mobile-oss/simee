@@ -72,7 +72,7 @@ decide() {
     mac-cross-lint) { is lint || is desktop; } && echo true || echo false ;;
     windows-cross-lint) is lint && echo true || echo false ;;
     checks | script-tests) echo true ;; # They run on every change.
-    wasm) { reaches simee-core || reaches simee-body; } && echo true || echo false ;;
+    wasm) { reaches simee-core || reaches simee-body || reaches simee-recording; } && echo true || echo false ;;
     *)
       echo "job-scope: unknown job '$job': running it" >&2
       echo true

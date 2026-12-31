@@ -32,7 +32,9 @@
 //! of at most one index span (256 lines or 1 s) beyond the rows asked for.
 
 use std::collections::VecDeque;
+#[cfg(not(target_family = "wasm"))]
 use std::fs::{File, OpenOptions};
+#[cfg(not(target_family = "wasm"))]
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -40,6 +42,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use super::events::{Line, encode};
+#[cfg(not(target_family = "wasm"))]
 use sim_core::hostfs::{FileExt, OpenOptionsExt};
 
 /// Lines between index entries.
@@ -52,6 +55,7 @@ pub const FLUSH_BYTES: usize = 64 * 1024;
 pub const FLUSH_NS: i64 = 1_000_000_000;
 
 const ENTRY_LEN: usize = 16;
+#[cfg(not(target_family = "wasm"))]
 const READ_CHUNK: usize = 64 * 1024;
 
 /// Where taps send a track's lines.
@@ -114,6 +118,7 @@ struct Entry {
     off: u64,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl Entry {
     fn bytes(self) -> [u8; ENTRY_LEN] {
         let mut b = [0; ENTRY_LEN];
@@ -125,6 +130,7 @@ impl Entry {
 
 /// When an index entry is due, as a pure function of the lines seen: the writer and a rebuild
 /// make the same entries.
+#[cfg(not(target_family = "wasm"))]
 #[derive(Debug, Clone)]
 struct Builder {
     started: bool,
@@ -134,6 +140,7 @@ struct Builder {
     force: bool,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl Builder {
     fn new() -> Self {
         Builder { started: false, runmax: i64::MIN, entry_t: i64::MIN, since: 0, force: false }
@@ -179,6 +186,7 @@ fn line_t(line: &[u8]) -> Option<i64> {
 }
 
 /// Offset just past the last newline in `file[..len]`: the length of the whole lines.
+#[cfg(not(target_family = "wasm"))]
 pub(super) fn whole_lines_len(file: &File, len: u64) -> io::Result<u64> {
     let mut end = len;
     let mut buf = vec![0; READ_CHUNK];
@@ -196,6 +204,7 @@ pub(super) fn whole_lines_len(file: &File, len: u64) -> io::Result<u64> {
 
 /// Call `f(offset, line)` for each whole line in `[start, end)`, until it returns false. `start`
 /// is a line start; `end` is a line end (or the end of the whole lines).
+#[cfg(not(target_family = "wasm"))]
 fn scan(file: &File, start: u64, end: u64, mut f: impl FnMut(u64, &[u8]) -> bool) -> io::Result<()> {
     let mut pos = start;
     let mut line_off = start;
@@ -248,7 +257,59 @@ fn parse_entries(idx: &[u8], data_len: u64) -> Vec<Entry> {
     out
 }
 
+/// Where to start reading for rows from `t` on: every row before it is earlier.
+fn start_of(entries: &[Entry], t: i64) -> u64 {
+    match entries.partition_point(|e| e.t < t) {
+        0 => 0,
+        n => entries[n - 1].off,
+    }
+}
+
+/// A track's index for a reader that fetches bytes itself: which part of the track file has the
+/// rows of a time range, and those rows out of the bytes. [`TrackReader`] is the one for files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackIndex {
+    entries: Vec<Entry>,
+    data_len: u64,
+}
+
+impl TrackIndex {
+    /// The index file's bytes for a track file of `data_len` bytes. What can't be trusted of it is
+    /// dropped, so with a damaged index, or none, a range is only larger.
+    pub fn parse(idx: &[u8], data_len: u64) -> TrackIndex {
+        TrackIndex { entries: parse_entries(idx, data_len), data_len }
+    }
+
+    /// The bytes of the track file that hold every row of `from_ns <= t < to_ns`.
+    pub fn bytes_for(&self, from_ns: i64, to_ns: i64) -> std::ops::Range<u64> {
+        let start = start_of(&self.entries, from_ns);
+        let end = self.entries.get(self.entries.partition_point(|e| e.t < to_ns)).map_or(self.data_len, |e| e.off);
+        start..end.max(start)
+    }
+
+    /// The rows of `from_ns <= t < to_ns` in `bytes`, which are [`TrackIndex::bytes_for`]'s: what
+    /// [`TrackReader::range`] gives without a limit. A torn last line is skipped.
+    pub fn rows(bytes: &[u8], from_ns: i64, to_ns: i64) -> Vec<Row> {
+        let mut rows = Vec::new();
+        let mut run: Option<(i64, u64)> = None;
+        for line in bytes.split_inclusive(|&b| b == b'\n').filter_map(|l| l.strip_suffix(b"\n")) {
+            let Some(t) = line_t(line) else { continue };
+            let nth = run.filter(|r| r.0 == t).map_or(0, |r| r.1 + 1);
+            run = Some((t, nth));
+            if t >= to_ns {
+                break;
+            }
+            if t >= from_ns {
+                rows.push(Row { t_ns: t, cursor: Cursor { t_ns: t, line: nth }, line: line.to_vec() });
+            }
+        }
+        rows.sort_by_key(|r| r.t_ns);
+        rows
+    }
+}
+
 /// The most index bytes `data_len` bytes of lines can need.
+#[cfg(not(target_family = "wasm"))]
 fn index_cap(data_len: u64) -> u64 {
     (data_len / 8 + 1) * ENTRY_LEN as u64
 }
@@ -256,6 +317,7 @@ fn index_cap(data_len: u64) -> u64 {
 /// The index file's bytes, at most what `data_len` bytes of lines can need: a line is at least
 /// 8 bytes (`{"t":0}\n`) and an entry covers at least one line, so a longer file is damaged or
 /// hostile and its tail is never read.
+#[cfg(not(target_family = "wasm"))]
 fn read_index(path: &Path, data_len: u64) -> Vec<u8> {
     let Ok(f) = File::open(path) else { return Vec::new() };
     let mut out = Vec::new();
@@ -265,6 +327,7 @@ fn read_index(path: &Path, data_len: u64) -> Vec<u8> {
 
 /// Extend `entries` over the lines after the last one by scanning them, as the writer would have.
 /// Returns the builder's state at the end of the data.
+#[cfg(not(target_family = "wasm"))]
 fn catch_up(data: &File, data_len: u64, entries: &mut Vec<Entry>) -> io::Result<Builder> {
     let (mut b, start) = match entries.last() {
         Some(&e) => (Builder::resume(e), e.off),
@@ -285,6 +348,7 @@ fn catch_up(data: &File, data_len: u64, entries: &mut Vec<Entry>) -> io::Result<
     Ok(b)
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn private_rw(path: &Path, create: bool) -> io::Result<File> {
     if create && let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -293,6 +357,7 @@ fn private_rw(path: &Path, create: bool) -> io::Result<File> {
 }
 
 /// Appends lines to a track file and its index.
+#[cfg(not(target_family = "wasm"))]
 #[derive(Debug)]
 pub struct TrackWriter {
     data: File,
@@ -307,6 +372,7 @@ pub struct TrackWriter {
     flush_t: Option<i64>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl TrackWriter {
     /// Open `path` (and `<path minus extension>.idx`) for appending, creating both. A torn last
     /// line is dropped and the index is made to match the data: a torn or surplus tail entry is
@@ -415,6 +481,7 @@ impl TrackWriter {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl Drop for TrackWriter {
     fn drop(&mut self) {
         let _ = self.flush();
@@ -424,12 +491,14 @@ impl Drop for TrackWriter {
 /// A [`TrackSink`] on disk. The sink trait has no errors to return, so the first write error is
 /// kept ([`DiskSink::error`]) and later lines are dropped, with those still buffered: the file stays as
 /// the error left it, whenever the sink goes.
+#[cfg(not(target_family = "wasm"))]
 #[derive(Debug)]
 pub struct DiskSink {
     writer: TrackWriter,
     error: Option<io::Error>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl DiskSink {
     pub fn open(path: &Path) -> io::Result<Self> {
         Ok(DiskSink { writer: TrackWriter::open(path)?, error: None })
@@ -454,6 +523,7 @@ impl DiskSink {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl TrackSink for DiskSink {
     fn append(&mut self, t_ns: i64, line: &[u8]) {
         if self.error.is_none() {
@@ -598,6 +668,7 @@ impl TrackSink for RingSink {
 }
 
 /// Read access to one track, following a writer if there is one.
+#[cfg(not(target_family = "wasm"))]
 #[derive(Debug)]
 pub struct TrackReader {
     data: File,
@@ -608,6 +679,7 @@ pub struct TrackReader {
     seen: Option<(u64, u64)>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl TrackReader {
     /// Open a track file. A missing index reads as empty and is rebuilt in memory by one scan.
     pub fn open(path: &Path) -> io::Result<Self> {
@@ -638,10 +710,7 @@ impl TrackReader {
     pub fn range(&mut self, from_ns: i64, to_ns: i64, limit: usize, cursor: Option<Cursor>) -> io::Result<Page> {
         self.sync()?;
         let lower = cursor.map_or(from_ns, |c| from_ns.max(c.t_ns));
-        let start = match self.entries.partition_point(|e| e.t < lower) {
-            0 => 0,
-            n => self.entries[n - 1].off,
-        };
+        let start = start_of(&self.entries, lower);
         let mut rows: Vec<Row> = Vec::new();
         let mut more = false;
         let mut run: Option<(i64, u64)> = None;
@@ -780,6 +849,7 @@ impl MemoryTrack {
 /// Rewrite a track's index from its data by one scan (atomically). Marks are not recoverable:
 /// the index a scan makes is the one the writer makes without them. Don't run this on a track a
 /// writer has open.
+#[cfg(not(target_family = "wasm"))]
 pub fn rebuild_index(path: &Path) -> io::Result<()> {
     let data = OpenOptions::new().read(true).open(path)?;
     let len = whole_lines_len(&data, data.metadata()?.len())?;
@@ -842,6 +912,32 @@ mod tests {
         for f in [&path, &index_path(&path)] {
             std::fs::remove_file(f).unwrap();
         }
+    }
+
+    /// The bytes the index names hold a range's rows, for a reader that fetches them: the same rows as from the
+    /// file, whatever is wrong with the index.
+    #[test]
+    fn rows_from_fetched_bytes_are_those_of_the_file() {
+        let tmp = Tmp::new("bytes");
+        let path = tmp.track();
+        // Three to a timestamp, 5 ms apart, and now and then one that comes late.
+        let t = |i: usize| (i / 3) as i64 * 5_000_000 - if i % 97 == 5 { 3_000_000 } else { 0 };
+        write(&path, &(0..3_000).map(|i| (t(i).max(0), line(t(i).max(0), i))).collect::<Vec<_>>());
+        let (data, idx) = (std::fs::read(&path).unwrap(), std::fs::read(index_path(&path)).unwrap());
+        let mut file = TrackReader::open(&path).unwrap();
+        let mut backwards = idx.clone();
+        backwards[16..24].copy_from_slice(&(-1i64).to_le_bytes());
+        for (what, idx) in [("whole", &idx[..]), ("cut", &idx[..37]), ("damaged", &backwards), ("none", &[])] {
+            let index = TrackIndex::parse(idx, data.len() as u64);
+            for (from, to) in [(0, i64::MAX), (0, 1), (2_000_000_000, 2_100_000_000), (4_990_000_000, i64::MAX), (7, 3), (i64::MIN, 0)] {
+                let part = index.bytes_for(from, to);
+                let rows = TrackIndex::rows(&data[part.start as usize..part.end as usize], from, to);
+                assert_eq!(rows, file.range(from, to, usize::MAX, None).unwrap().rows, "{what} {from}..{to}");
+            }
+        }
+        let part = TrackIndex::parse(&idx, data.len() as u64).bytes_for(2_000_000_000, 2_100_000_000);
+        assert!(part.end - part.start < data.len() as u64 / 2, "{part:?} of {}", data.len());
+        assert_eq!(TrackIndex::rows(b"{\"t\":1}\n{\"t\":2", 0, 9).len(), 1, "a torn last line");
     }
 
     /// The two readers page the same rows alike, both ways, from any cursor and range.

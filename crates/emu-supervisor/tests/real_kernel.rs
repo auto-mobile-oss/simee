@@ -114,6 +114,7 @@ fn container() {
     mounts_and_loop_devices();
     maps_and_programs();
     limits_and_the_rest();
+    buffers_from_a_heap();
     println!("EVERY ANSWER CHECKED");
 }
 
@@ -228,4 +229,31 @@ fn limits_and_the_rest() {
         ok("setsockopt", unsafe { libc::setsockopt(socket.as_raw_fd(), libc::SOL_SOCKET, option, (&raw const size).cast(), 4) }.into());
     }
     assert_eq!(rustix::net::sockopt::socket_recv_buffer_size(&socket).expect("its size"), 131072, "the kernel doubles it");
+}
+
+/// `DMA_HEAP_IOCTL_ALLOC` on the launcher's stand-in, a file: memory that two mappings share.
+fn buffers_from_a_heap() {
+    use std::os::unix::fs::FileExt;
+    fs::create_dir("/dev/dma_heap").expect("mkdir");
+    fs::write("/dev/dma_heap/system", "").expect("the stand-in");
+    let heap = fs::File::open("/dev/dma_heap/system").expect("open");
+    let flags = (libc::O_RDWR | libc::O_CLOEXEC) as u64;
+    let alloc = |len: u64| {
+        let mut request = [len, flags << 32, 0];
+        // SAFETY: the request's argument is a `struct dma_heap_allocation_data`, 24 bytes, which `request` is.
+        let rc = unsafe { libc::ioctl(heap.as_raw_fd(), 0xc018_4800u32 as _, request.as_mut_ptr()) };
+        (rc.into(), request[1] as u32)
+    };
+    let (rc, fd) = alloc(3 << 20);
+    ok("DMA_HEAP_IOCTL_ALLOC", rc);
+    // SAFETY: `fd` was just made for this function.
+    let buffer = unsafe { OwnedFd::from_raw_fd(fd as i32) };
+    assert!(rustix::io::fcntl_getfd(&buffer).expect("open").contains(rustix::io::FdFlags::CLOEXEC));
+    let buffer = fs::File::from(buffer);
+    assert_eq!(buffer.metadata().expect("its size").len(), 3 << 20);
+    buffer.write_at(b"a frame", 1 << 20).expect("writable");
+    let mut read = [0; 7];
+    buffer.read_at(&mut read, 1 << 20).expect("readable");
+    assert_eq!(&read, b"a frame");
+    assert_eq!(errno(alloc(0).0), libc::EINVAL);
 }

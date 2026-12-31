@@ -145,6 +145,7 @@ object HostApp {
         WiFi.servers = config.lines().filter { l -> l.startsWith("server ") }.map { l -> l.removePrefix("server ").substringBeforeLast(':').trim('[', ']') }
       }
     }
+    if (WiFi.on && File(work, "offline").exists()) WiFi.turn(true)
     val stack = Stack(app, config, permissions)
     fakes.answers = Spans.of("services") { services(app, config, stack, permissions) }
     Thread.setDefaultUncaughtExceptionHandler { t, e -> crash = "on ${t.name}: ${trace(e)}" }
@@ -227,6 +228,7 @@ object HostApp {
     if (WiFi.on) WiFi.trust(File(File(work, "online").readText()))
     if (WiFi.on) check(Natives.oneNetwork(Class.forName("android.net.NetworkUtils"))) { "NetworkUtils's natives were not replaced" }
     if (WiFi.on) check(Natives.resolver(Class.forName("android.net.NetworkUtils"), Resolver::class.java)) { "NetworkUtils's resolver was not replaced" }
+    if (WiFi.on) WiFi.wrapNio()
     libcore.io.Libcore.os = if (WiFi.on) HostNetwork(libcore.io.Libcore.os, work.path, mac) else Offline(libcore.io.Libcore.os, work.path)
     // What java.lang.System read of the kernel before: libraries tell Android from others by it.
     val kernel = libcore.io.Libcore.os.uname()
@@ -301,6 +303,10 @@ class Session(private val screen: Screen) {
       "swipe" -> screen.finger(number("x"), number("y"), number("to_x"), number("to_y"), step.getLong("ms"))
       "text" -> screen.type(step.getString("text"))
       "back" -> screen.back()
+      "network" -> {
+        if (!WiFi.on) throw StepError("the run has no network")
+        if (step.has("offline")) WiFi.turn(step.getBoolean("offline"))
+      }
       else -> throw StepError("no step `$name`")
     }
     screen.settle()

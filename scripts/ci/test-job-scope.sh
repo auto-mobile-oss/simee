@@ -61,7 +61,7 @@ old = {  # the conditions the jobs carried while they needed `plan`
     "ondevice-android": s["ondevice"] == "true", "host-app": s["host_app"] == "true", "kvm-arm64-smoke": s["arm64"] == "true",
     "mac-cross-lint": s["lint"] == "true" or s["desktop"] == "true",
     "windows-cross-lint": s["lint"] == "true",
-    "wasm": t == "all" or " simee-core " in " %s " % t or " simee-body " in " %s " % t,
+    "wasm": t == "all" or " simee-core " in " %s " % t or " simee-body " in " %s " % t or " simee-recording " in " %s " % t,
 }
 print("run=%s" % str(old[job]).lower())
 PY

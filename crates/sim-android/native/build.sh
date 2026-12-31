@@ -63,14 +63,20 @@ fi
 sums() { (cd "$1" && sha256sum "$2.java" "$2.dex"); }
 
 stale=0
-for source in "$here/SimeeUi" "$here/SimeeSettings" "$here/../../emu-container/native/SimeeScreen"; do
+for source in "$here/SimeeUi" "$here/SimeeSettings" "$here/../../emu-container/native/SimeeScreen" "$here/../../emu-container/native/SimeeSensors"; do
   class=${source##*/} home=${source%/*}
   out=$work/$class
-  mkdir -p "$out/classes"
-  "$javac" --release 8 -nowarn -Xlint:none -XDsuppressNotes -encoding UTF-8 -cp "$platform" -d "$out/classes" "$home/$class.java"
+  mkdir -p "$out/classes" "$out/stubs"
+  # The classes a device has and the SDK leaves out: compiled against, and not in the dex.
+  with=$platform hidden=()
+  if [[ $class == SimeeSensors ]]; then
+    "$javac" --release 8 -nowarn -Xlint:none -XDsuppressNotes -encoding UTF-8 -cp "$platform" -d "$out/stubs" "$home"/stubs/android/os/*.java
+    with=$out/stubs:$platform hidden=(--classpath "$out/stubs")
+  fi
+  "$javac" --release 8 -nowarn -Xlint:none -XDsuppressNotes -encoding UTF-8 -cp "$with" -d "$out/classes" "$home/$class.java"
   # --min-api 29: the oldest device the UI server runs on (the settings agent's is 30). Newer APIs are called behind
   # checks of the device's own.
-  "$(dirname "$javac")/java" -cp "$cache/$r8" com.android.tools.r8.D8 --release --min-api 29 --lib "$platform" \
+  "$(dirname "$javac")/java" -cp "$cache/$r8" com.android.tools.r8.D8 --release --min-api 29 --lib "$platform" ${hidden[@]+"${hidden[@]}"} \
     --output "$out" "$out"/classes/*.class
   if ((check)); then
     cmp -s "$out/classes.dex" "$home/$class.dex" && [[ $(cat "$home/$class.sha256") == "$(sums "$home" "$class")" ]] || {

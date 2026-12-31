@@ -112,6 +112,10 @@ impl Event {
             (_, Some(l)) => out = l.to_owned(),
             (Value::Object(m), None) => {
                 for (k, v) in m {
+                    // Enough to be cut: a character has at most four bytes.
+                    if out.len() > 4 * SUMMARY_MAX {
+                        break;
+                    }
                     out.push_str(&format!(" {k}={}", scalar(v)));
                 }
             }
@@ -125,6 +129,8 @@ impl Event {
             Some((cut, _)) if out.chars().count() > SUMMARY_MAX => {
                 out.truncate(cut);
                 out.push('…');
+                // It is kept, and what was cut from it needn't be.
+                out.shrink_to_fit();
                 out
             }
             _ => out,
@@ -195,6 +201,14 @@ mod tests {
         let s = long.summary();
         assert_eq!(s.chars().count(), SUMMARY_MAX);
         assert!(s.ends_with('…') && s.starts_with("type text=é"));
+        assert!(s.capacity() <= 4 * SUMMARY_MAX, "{}", s.capacity());
+        let many = event(
+            "input",
+            "type",
+            (0..1_000).map(|i| (format!("k{i:03}"), Value::from(i))).collect::<serde_json::Map<_, _>>().into(),
+            None,
+        );
+        assert!(many.summary().starts_with("type k000=0 k001=1 ") && many.summary().chars().count() == SUMMARY_MAX);
     }
 
     #[test]

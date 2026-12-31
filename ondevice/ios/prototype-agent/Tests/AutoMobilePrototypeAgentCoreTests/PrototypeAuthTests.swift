@@ -154,6 +154,23 @@ final class PrototypeAuthTests: XCTestCase {
         .object(["signedIn": .bool(true), "userId": .string(userId)])
     }
 
+    func testTheProvidersTakeTheirOwnFields() throws {
+        let requires = JSONValue.object(["platform": .array([.string("auth")])])
+        func valid(_ auth: [String: JSONValue]) -> Bool {
+            (try? PrototypeAuthRules.validateBlock(.object(auth), requires: requires)) != nil
+        }
+        let server = JSONValue.string("https://id.example.test")
+        let oauth: [String: JSONValue] = [
+            "provider": .string("oauth"), "clientId": .string("app"), "authorizationEndpoint": server,
+            "tokenEndpoint": server, "tokenAudience": .array([server])
+        ]
+        XCTAssertTrue(valid(oauth))
+        XCTAssertFalse(valid(oauth.merging(["accounts": .array([])]) { $1 }))
+        XCTAssertFalse(valid(["provider": .string("oauth")]))
+        XCTAssertFalse(valid(["provider": .string("fake")]))
+        XCTAssertFalse(valid(["provider": .string("fake"), "accounts": .array([]), "clientId": .string("a")]))
+    }
+
     func testTheSignInCorpus() throws {
         let (provider, cases) = try corpus("sign-in")
         for item in cases {

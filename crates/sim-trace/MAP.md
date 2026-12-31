@@ -11,7 +11,7 @@
 - `frames.rs` (the always-on frame monitor, #665: a ring of presentation times, rollups with interval percentiles and long frames, and `dumpsys gfxinfo` frame stats)
 - `hprof.rs` (a heap dump's class histogram, and in `hprof/` its object graph, retained sizes and leaks)
 - `launchd_profiles.rs` (the launchd jobs a farm device runs without, as a checked table, #199: why each is off, what it saved and what stops working)
-- `perfetto.rs` (a Perfetto trace's ftrace print events, track events and CPU profile samples, read from the protobuf with no schema and no `trace_processor_shell`)
+- `perfetto.rs` (a Perfetto trace's ftrace print events, track events and CPU profile samples, read from the protobuf with no schema and no `trace_processor_shell`; `track_events` reads the track events alone, within limits, of a trace nobody vouches for, #6293)
 - `profile/` (the whole-system profiler's symbols and output, #186: kallsyms and `System.map`, ELF `.symtab`/`.dynsym`, an address as a kernel, library, `[jit]` or `[unknown]` frame, folded stacks and the kernel's share, a Perfetto trace of `PerfSample` packets, pruning an AVD's old profile sessions to the newest few; docs/research/vm-profiler.md)
 - `query.rs` (questions asked of a stored trace, #4120: a Perfetto trace's samples or slices, or an Instruments export, as a `Profile`; top functions, hang stacks, a call tree, a time window and a comparison of two, each bounded; an Android trace's late frames with their cause, FrameTimeline's reasons and the garbage collector's share, or `unavailable` and why)
 - `swift_symbols.rs` (Swift body getters of View types from `nm` and `swift-demangle` output, `atos` and `dwarfdump --uuid` lines, matching trace type names to getters: generics, nesting, private types; #734)

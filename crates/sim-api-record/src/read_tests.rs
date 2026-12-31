@@ -468,6 +468,17 @@ fn a_time_mid_gop_decodes_from_the_idr_to_the_frame_at_or_before_it() {
     }
 }
 
+/// A rebuilt manifest says 0 for what to take off a ring save's times, whatever it was.
+#[test]
+fn a_ring_save_whose_manifest_was_rebuilt_shows_the_frame_of_the_time() {
+    let (rig, id) = video_rig(400_000_000_000);
+    rig.rec.store.update("pixel", &id, |m| m.video.as_mut().unwrap().tfdt_base_ns = 0).unwrap();
+    for i in [0, 14, 20, 39] {
+        let shown = frame_at(&rig, &id, time_of(i));
+        assert_eq!((u64::from(shown.sample), shown.t_ns), (i, time_of(i)));
+    }
+}
+
 #[test]
 fn a_time_before_the_first_frame_shows_the_first_and_after_the_last_shows_the_last() {
     let (rig, id) = video_rig(0);

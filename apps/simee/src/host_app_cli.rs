@@ -49,9 +49,13 @@ pub struct HostAppArgs {
     /// Keep the app off the network, though `--no-sandbox` would give it one.
     #[arg(long, conflicts_with = "network")]
     pub no_network: bool,
-    /// Android, on a network: the run's own names, as JSON: `{"hosts": {"NAME": "ADDRESS"}, "servers": ["ADDRESS:PORT"]}`.
+    /// On a network: the run's own names, as JSON: `{"hosts": {"NAME": "ADDRESS"}, "servers": ["ADDRESS:PORT"]}`.
     #[arg(long)]
     pub dns: Option<String>,
+    /// Android, on a network: the network the run starts with, as `network_shape` takes it: `{"preset": "offline"}`.
+    /// Only a network that is there or gone is shaped yet.
+    #[arg(long)]
+    pub network_shape: Option<String>,
     /// How long the run may take (default 120).
     #[arg(long)]
     pub timeout_s: Option<u64>,
@@ -109,6 +113,9 @@ pub fn params(a: &HostAppArgs) -> Result<Value> {
     }
     if let Some(dns) = &a.dns {
         p["dns"] = serde_json::from_str(dns).context("--dns is JSON")?;
+    }
+    if let Some(shape) = &a.network_shape {
+        p["network_shape"] = serde_json::from_str(shape).context("--network-shape is JSON")?;
     }
     if let Some(s) = a.timeout_s {
         p["timeout_s"] = json!(s);
@@ -197,6 +204,7 @@ mod tests {
             no_sandbox: false,
             no_network: false,
             dns: None,
+            network_shape: None,
             timeout_s: None,
             install: false,
             system_image: None,
