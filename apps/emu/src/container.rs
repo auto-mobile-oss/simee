@@ -2,7 +2,7 @@
 //! virtual machine (`emu_container`; docs/android.md "Container backend"). The device is an AVD like any
 //! other to the outside: its serial is `emulator-<console port>`, it is in the running instances, and a
 //! console answers. What it runs is the pinned container image, not the AVD's system image. The hardware
-//! emu gives a virtual machine (sensors, modem, battery, camera) isn't there, and its commands say so.
+//! emu gives a virtual machine (modem, battery, camera) isn't there, and its commands say so.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ use emu_container::{ImageRequest, image, probe::FsView, select};
 
 use crate::container_net::Net;
 use crate::container_screen::Screen;
-use crate::{args, console, display_server, instance};
+use crate::{args, console, container_sensors, display_server, instance};
 
 /// `emu`'s hidden first argument: it is the container's helper then (`emu_container::helper`).
 const HELPER: &str = "__container-helper";
@@ -43,9 +43,10 @@ struct Console {
     stop: Arc<AtomicBool>,
     screen: Arc<Screen>,
     net: Arc<Net>,
+    sensors: Arc<emu_vmm::pipe::sensors::Sensors>,
 }
 
-const COMMANDS: [(&str, &str); 11] = [
+const COMMANDS: [(&str, &str); 13] = [
     ("help|h|?", "print a list of commands"),
     ("kill", "kill the emulator instance"),
     ("quit|exit", "quit control session"),
@@ -53,6 +54,8 @@ const COMMANDS: [(&str, &str); 11] = [
     ("avd", "control virtual device execution"),
     ("event", "simulate hardware events"),
     ("geo", "Geo-location commands"),
+    ("sensor", "manage emulator sensors"),
+    ("rotate", "rotate the screen clockwise by 90 degrees"),
     ("network", "manage network settings"),
     ("gsm", "GSM related commands (data on|off only)"),
     ("proxy", "manage network proxy server settings"),
@@ -79,6 +82,8 @@ impl console::Served for Console {
                 format!("KO: 'avd {what}' isn't available on a device in a container (docs/android.md, \"Container backend\")")
             }
             ["event", event @ ..] => answered(self.screen.event(event)),
+            ["sensor", sensor @ ..] => console::sensor(&self.sensors, None, sensor),
+            ["rotate", ..] => console::rotate(&self.sensors),
             ["geo", geo @ ..] => answered(self.screen.geo(geo)),
             [name, ..] if console::is_command(name) => self.net.command(words).unwrap_or_else(|| {
                 format!("KO: '{name}' isn't available on a device in a container (docs/android.md, \"Container backend\")")
@@ -273,6 +278,7 @@ pub fn boot(
     let (img, _) = image::pinned(ANDROID.0, arch).context("no container image for this host")?;
     let keys = emu_avd::adbkey::android_dir().context("no home directory for adb's key")?;
     let screen = Arc::new(Screen::create(&state, display(&avd))?);
+    let sensors = container_sensors::of(&avd);
     let spec = Spec {
         dir: state.join("container"),
         rootfs: paths.rootfs,
@@ -285,6 +291,7 @@ pub fn boot(
         // To compare with: whatever tool the host has.
         nat: std::env::var("EMU_NET").as_deref() != Ok("pasta"),
         screen: Some(screen.file().to_owned()),
+        sensors: Some(container_sensors::serve(&state, sensors.clone())?),
         vulkan,
         limits: Limits { memory: opts.memory_mb.map(|mb| mb.saturating_mul(1 << 20)), cpus: opts.cores },
     };
@@ -302,6 +309,7 @@ pub fn boot(
         stop: stop.clone(),
         screen: screen.clone(),
         net: net.clone(),
+        sensors,
     };
     console::serve(console_port, console)?;
     if let Some(spec) = &opts.report_console {
@@ -388,7 +396,14 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("dir");
         let screen = Screen::create(&dir, Display { width: 4, height: 4, dpi: 160, fps: None }).expect("screen");
         std::fs::remove_dir_all(&dir).expect("its file stays open");
-        Console { avd_name: "Test_AVD".into(), instance_id: None, stop: Arc::default(), screen: Arc::new(screen), net: Arc::default() }
+        Console {
+            avd_name: "Test_AVD".into(),
+            instance_id: None,
+            stop: Arc::default(),
+            screen: Arc::new(screen),
+            net: Arc::default(),
+            sensors: Arc::default(),
+        }
     }
 
     #[test]
@@ -398,7 +413,7 @@ mod tests {
         assert_eq!((c.command(&["avd", "name"]), c.command(&["avd", "id"])), ("Test_AVD\r\nOK".into(), "Test_AVD\r\nOK".into()));
         let named = Console { instance_id: Some("farm-7".into()), ..console() };
         assert_eq!(named.command(&["avd", "id"]), "farm-7\r\nOK");
-        for hardware in ["sensor", "gsm", "sms", "power", "finger"] {
+        for hardware in ["fold", "gsm", "sms", "power", "finger"] {
             let reply = c.command(&[hardware, "x"]);
             assert!(reply.starts_with("KO: ") && reply.contains("in a container"), "{hardware}: never a false OK: {reply}");
         }
@@ -412,7 +427,7 @@ mod tests {
         assert_eq!(c.command(&["frobnicate"]), "KO: unknown command, try 'help'");
         assert_eq!((props("box").len(), props("my box").len()), (2, 1), "a name with a space is left out");
         let help = c.command(&["help"]);
-        assert!(help.contains("avd") && !help.contains("sensor"), "{help}");
+        assert!(help.contains("avd") && help.contains("sensor") && !help.contains("finger"), "{help}");
         c.kill();
         assert!(c.stop.load(Ordering::SeqCst));
     }

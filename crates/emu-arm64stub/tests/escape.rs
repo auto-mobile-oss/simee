@@ -588,3 +588,18 @@ fn the_handler_stops_at_records_that_lead_nowhere() {
         assert_eq!((e.signal, e.sve), (libc::SIGBUS, size > 16), "{size}");
     }
 }
+
+/// With its keys off a stub signs nothing, spawned or forked, so what a guest told of no pointer authentication runs
+/// is a no-op in every process. No filter lets guest code turn them on again (`prctl` traps).
+#[test]
+fn a_stub_without_pointer_authentication_signs_nothing() {
+    for mut g in Guest::both(Config { no_pac: true, ..Config::default() }) {
+        assert_eq!(sign(&mut g), CODE);
+        // PR_PAC_SET_ENABLED_KEYS, all four on.
+        let mut regs = g.regs(Payload::Svc);
+        (regs.x[8], regs.x[0], regs.x[1], regs.x[2]) = (167, 60, 0xf, 0xf);
+        let e = g.run(&regs);
+        assert_eq!((e.signal, e.syscall), (libc::SIGSYS, 167), "{e:?}");
+        assert_eq!(sign(&mut g), CODE);
+    }
+}

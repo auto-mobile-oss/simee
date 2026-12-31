@@ -166,7 +166,8 @@ internal constructor(
   PrototypePerRuntimeModule,
   PrototypeSpecAwareModule,
   PrototypeAssetAwareModule,
-  PrototypeForegroundAwareModule {
+  PrototypeForegroundAwareModule,
+  PrototypeCastPlayback {
   override val name = PrototypeMediaModule.NAME
   override val capability = PrototypeMediaModule.CAPABILITY
   override val callCapabilities = PrototypeMediaModule.callCapabilities(pictureInPicture)
@@ -241,6 +242,8 @@ internal constructor(
     var declaredLoop: Boolean? = null
     var started = false
     /** The tracks of the node that drew it last, the one that is on, and that one's cues. */
+    /** On the simulated cast receiver (#4091), which takes no decoder and plays off screen too. */
+    var casting = false
     var captions = emptyList<JsonObject>()
     var captionTrack = ""
     var cues = emptyList<PrototypeCaptions.Cue>()
@@ -530,7 +533,7 @@ internal constructor(
     note = null
   }
 
-  private fun held() = entries.count { it.player != null }
+  private fun held() = entries.count { it.player != null && !it.casting }
 
   /** [entry]'s player, loaded at its position when it had none; null when it can't play. */
   private fun hold(entry: Entry): PrototypeVideoPlayer? {
@@ -539,6 +542,7 @@ internal constructor(
       return it
     }
     if (entry.status == ERROR) return null
+    if (entry.casting) return receive(entry)
     val found = resolve(entry)
     entry.found = found
     if (found is PrototypePlayableMedia.Refused) {
@@ -547,7 +551,7 @@ internal constructor(
     }
     while (held() >= DECODERS) {
       val longestAgo = compareBy<Entry>({ it.playing }, { it.used })
-      val other = entries.filter { it.player != null }.minWith(longestAgo)
+      val other = entries.filter { it.player != null && !it.casting }.minWith(longestAgo)
       drop(other, keepPosition = true)
     }
     val generation = ++entry.generation
@@ -566,6 +570,59 @@ internal constructor(
     player.load(source.uri, entry.positionMs)
     entry.read()
     return entry.player
+  }
+
+  private fun receive(entry: Entry): PrototypeVideoPlayer {
+    val player = PrototypeCastReceiverPlayer(entry.durationMs)
+    entry.generation++
+    entry.player = player
+    player.setRate(entry.rate)
+    player.setLoop(entry.loop)
+    player.load("", entry.positionMs)
+    entry.read()
+    return player
+  }
+
+  override var onCastLost: ((String) -> Unit)? = null
+
+  override fun castable(player: String): Boolean? {
+    val entry = find(player) ?: return null
+    // Only an http(s) URL is something a receiver can fetch, whether this device can or not.
+    val source =
+      PrototypePlayableMedia.resolve(entry.source, data, urls = true, PrototypeMediaUris.None)
+    return source is PrototypePlayableMedia.Playable && source.remote
+  }
+
+  override fun startCast(player: String): Long {
+    val entry = find(player) ?: return 0
+    if (entry.casting) return entry.positionMs
+    val plays = entry.playing || entry.interrupted
+    uncover(entry)
+    drop(entry, keepPosition = true)
+    if (entry.status == ERROR) entry.reset()
+    entry.casting = true
+    if (plays) play(entry) else hold(entry)
+    publish()
+    return entry.positionMs
+  }
+
+  override fun seekCast(player: String, positionMs: Long) {
+    entries.firstOrNull { it.casting && it.id == player }?.let { seek(it, positionMs) }
+    publish()
+  }
+
+  override fun endCast(player: String, pause: Boolean): Long {
+    val entry = entries.firstOrNull { it.casting && it.id == player } ?: return 0
+    entry.read()
+    val plays = entry.playing && !pause
+    drop(entry, keepPosition = true)
+    entry.casting = false
+    val position = entry.positionMs
+    // This app may not be able to play what the receiver could: the player says so again.
+    if (held() < DECODERS) hold(entry)
+    if (plays) play(entry)
+    publish()
+    return position
   }
 
   private fun resolve(entry: Entry) =
@@ -627,6 +684,8 @@ internal constructor(
     drop(entry, keepPosition = false)
     entries -= entry
     if (feedPlaying === entry) feedPlaying = null
+    // After it is gone, so that ending its session loads nothing for it.
+    if (entry.casting) onCastLost?.invoke(entry.id)
   }
 
   private fun fail(entry: Entry, code: String, note: String) {
@@ -649,8 +708,8 @@ internal constructor(
       entry.player?.seek(0)
     }
     val player = hold(entry) ?: return
-    entry.interrupted = !foreground
-    if (foreground) player.play()
+    entry.interrupted = !foreground && !entry.casting
+    if (foreground || entry.casting) player.play()
     entry.read()
   }
 
@@ -839,7 +898,13 @@ internal constructor(
       ticker = owner.launch {
         while (entries.any { it.playing }) {
           delay(TICK_MS)
-          entries.filter { it.playing }.forEach { it.read() }
+          entries
+            .filter { it.playing }
+            .forEach {
+              it.read()
+              // The receiver calls no listener, so its end is found here.
+              if (it.casting && it.status == ENDED && !it.finished) emit("media.ended", it)
+            }
           publish()
         }
       }
@@ -1013,7 +1078,7 @@ internal constructor(
     if (foreground) {
       entries.filter { it.interrupted }.forEach(::play)
     } else {
-      for (entry in entries.filter { it.playing }) {
+      for (entry in entries.filter { it.playing && !it.casting }) {
         pause(entry)
         entry.interrupted = true
       }

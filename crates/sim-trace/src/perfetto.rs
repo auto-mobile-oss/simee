@@ -265,6 +265,18 @@ struct Sequence {
     profile: ProfileInterned,
 }
 
+impl Sequence {
+    /// `SEQ_INCREMENTAL_STATE_CLEARED`. New maps: clearing one costs its capacity each time.
+    fn clear(&mut self) {
+        self.names = HashMap::new();
+        self.categories = HashMap::new();
+        self.profile = ProfileInterned::default();
+        for c in self.clocks.values_mut() {
+            c.now = c.at;
+        }
+    }
+}
+
 /// A sequence's interned profile data: `InternedData`'s `function_names = 5`, `frames = 6`,
 /// `callstacks = 7`, `mapping_paths = 17` and `mappings = 19`.
 #[derive(Default)]
@@ -311,6 +323,133 @@ impl Tracks {
     }
 }
 
+/// How much [`track_events`] reads. Each is a total: a trace says a name once and uses it in any number of events.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub events: usize,
+    /// The bytes of the events' names and first categories, each counted once for every event.
+    pub text: usize,
+    /// The longest name and category.
+    pub name: usize,
+    /// The interned names, track descriptors and clocks.
+    pub entries: usize,
+}
+
+/// The most writers, and clocks of one writer (it has the IDs 64 to 127), that [`track_events`] follows.
+const MAX_SEQUENCES: usize = 1 << 16;
+const MAX_SEQUENCE_CLOCKS: usize = 64;
+
+/// Why [`track_events`] gave nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// It isn't a Perfetto trace.
+    NotATrace,
+    /// It has more than the limits allow: of what.
+    TooLarge(&'static str),
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused::NotATrace => f.write_str("not a Perfetto trace"),
+            Refused::TooLarge(what) => write!(f, "too many or too long {what} in the trace"),
+        }
+    }
+}
+
+/// The track events of a trace nobody vouches for, in time order: those of [`read`], without their stacks and
+/// with their first category alone. Everything else is skipped, and the limits hold while it reads.
+pub fn track_events(bytes: &[u8], limits: &Limits) -> Result<Vec<TrackEvent>, Refused> {
+    let over = |is: bool, what| if is { Err(Refused::TooLarge(what)) } else { Ok(()) };
+    let mut sequences: HashMap<u64, Sequence> = HashMap::new();
+    let mut tracks = Tracks::default();
+    let mut events: Vec<TrackEvent> = Vec::new();
+    let (mut packets, mut entries, mut text) = (false, 0usize, 0usize);
+    for (number, value) in fields(bytes) {
+        let (1, Some(packet)) = (number, value.bytes()) else { continue };
+        packets = true;
+        let head = Head::of(packet);
+        let sequence = sequences.entry(head.sequence_id).or_default();
+        if head.flags & FLAG_STATE_CLEARED != 0 {
+            sequence.clear();
+        }
+        for (number, value) in fields(packet) {
+            let Some(body) = value.bytes() else { continue };
+            match number {
+                PACKET_DEFAULTS => read_defaults(body, sequence),
+                PACKET_INTERNED_DATA => {
+                    for (kind, value) in fields(body) {
+                        if let (1 | 2, Some(entry)) = (kind, value.bytes()) {
+                            entries += 1;
+                            over(entries > limits.entries, "names")?;
+                            read_interned_name(kind, entry, sequence);
+                        }
+                    }
+                }
+                PACKET_CLOCK_SNAPSHOT => read_clock_snapshot(body, sequence, &mut None),
+                PACKET_TRACK_DESCRIPTOR => {
+                    entries += 1;
+                    over(entries > limits.entries, "tracks")?;
+                    read_track_descriptor(body, &mut tracks);
+                }
+                _ => {}
+            }
+        }
+        over(sequence.clocks.len() > MAX_SEQUENCE_CLOCKS, "clocks")?;
+        for (number, value) in fields(packet) {
+            let (PACKET_TRACK_EVENT, Some(body)) = (number, value.bytes()) else { continue };
+            let Some(ts) = head.time(sequence) else { continue };
+            over(events.len() >= limits.events, "events")?;
+            let (track, mut event) = read_track_event(body, ts, sequence, true);
+            let category = event.categories.first().map_or(0, |c| c.len());
+            text = text.saturating_add(event.name.len()).saturating_add(category);
+            over(event.name.len().max(category) > limits.name || text > limits.text, "names")?;
+            event.track = track;
+            events.push(event);
+        }
+        over(sequences.len() > MAX_SEQUENCES, "writers")?;
+    }
+    if !packets {
+        return Err(Refused::NotATrace);
+    }
+    for event in &mut events {
+        (event.pid, event.tid) = tracks.owner(event.track);
+    }
+    events.sort_by_key(|e| e.ts);
+    Ok(events)
+}
+
+/// The scalars of a packet, which its other fields need and may come before.
+struct Head {
+    timestamp: Option<u64>,
+    clock: Option<u64>,
+    sequence_id: u64,
+    flags: u64,
+    dropped: bool,
+}
+
+impl Head {
+    fn of(packet: &[u8]) -> Head {
+        let mut head = Head { timestamp: None, clock: None, sequence_id: 0, flags: 0, dropped: false };
+        for (number, value) in fields(packet) {
+            match (number, value.int()) {
+                (PACKET_TIMESTAMP, Some(v)) => head.timestamp = Some(v),
+                (PACKET_TIMESTAMP_CLOCK_ID, Some(v)) => head.clock = Some(v),
+                (PACKET_SEQUENCE_ID, Some(v)) => head.sequence_id = v,
+                (PACKET_SEQUENCE_FLAGS, Some(v)) => head.flags = v,
+                (PACKET_PREVIOUS_PACKET_DROPPED, Some(v)) => head.dropped = v != 0,
+                _ => {}
+            }
+        }
+        head
+    }
+
+    /// The packet's boot-clock time. Asked once for each event: an incremental clock moves on.
+    fn time(&self, sequence: &mut Sequence) -> Option<u64> {
+        resolve(self.timestamp?, self.clock.or(sequence.default_clock), sequence)
+    }
+}
+
 /// Reads a Perfetto trace. Fails only when `bytes` isn't one at all; a trace cut short gives what
 /// was read up to the cut.
 pub fn read(bytes: &[u8]) -> Result<Trace, String> {
@@ -349,28 +488,13 @@ fn read_packet(
     pending: &mut Vec<(u64, TrackEvent)>,
 ) {
     // A packet's fields come in any order: the scalars first, then what they qualify.
-    let (mut timestamp, mut clock, mut sequence_id, mut flags, mut dropped) = (None, None, 0u64, 0u64, false);
-    for (number, value) in fields(packet) {
-        match (number, value.int()) {
-            (PACKET_TIMESTAMP, Some(v)) => timestamp = Some(v),
-            (PACKET_TIMESTAMP_CLOCK_ID, Some(v)) => clock = Some(v),
-            (PACKET_SEQUENCE_ID, Some(v)) => sequence_id = v,
-            (PACKET_SEQUENCE_FLAGS, Some(v)) => flags = v,
-            (PACKET_PREVIOUS_PACKET_DROPPED, Some(v)) => dropped = v != 0,
-            _ => {}
-        }
-    }
-    let sequence = sequences.entry(sequence_id).or_default();
+    let head = Head::of(packet);
+    let sequence = sequences.entry(head.sequence_id).or_default();
     // A writer's first packet always says the one before it was dropped: it can't know of any.
-    trace.lost |= dropped && sequence.started;
+    trace.lost |= head.dropped && sequence.started;
     sequence.started = true;
-    if flags & FLAG_STATE_CLEARED != 0 {
-        sequence.names.clear();
-        sequence.categories.clear();
-        sequence.profile = ProfileInterned::default();
-        for c in sequence.clocks.values_mut() {
-            c.now = c.at;
-        }
+    if head.flags & FLAG_STATE_CLEARED != 0 {
+        sequence.clear();
     }
     // Defaults, interned strings and clocks apply to the events of their own packet too.
     for (number, value) in fields(packet) {
@@ -389,15 +513,15 @@ fn read_packet(
         match number {
             PACKET_FTRACE_EVENTS => read_ftrace_bundle(body, trace),
             PACKET_TRACK_EVENT => {
-                let Some(ts) = timestamp.and_then(|t| resolve(t, clock.or(sequence.default_clock), sequence)) else { continue };
-                pending.push(read_track_event(body, ts, sequence));
+                let Some(ts) = head.time(sequence) else { continue };
+                pending.push(read_track_event(body, ts, sequence, false));
             }
             PACKET_PERF_SAMPLE => {
-                let Some(ts) = timestamp.and_then(|t| resolve(t, clock.or(sequence.default_clock), sequence)) else { continue };
+                let Some(ts) = head.time(sequence) else { continue };
                 trace.perf_samples.push(read_perf_sample(body, ts, sequence));
             }
             PACKET_FRAME_TIMELINE => {
-                let Some(ts) = timestamp.and_then(|t| resolve(t, clock.or(sequence.default_clock), sequence)) else { continue };
+                let Some(ts) = head.time(sequence) else { continue };
                 trace.frame_timeline.extend(read_frame_timeline(body, ts));
             }
             _ => {}
@@ -465,17 +589,22 @@ fn read_interned(body: &[u8], sequence: &mut Sequence) {
             read_profile_interned(number, entry, &mut sequence.profile);
             continue;
         }
-        let (mut iid, mut name) = (None, None);
-        for (n, v) in fields(entry) {
-            match n {
-                1 => iid = v.int(),
-                2 => name = v.text(),
-                _ => {}
-            }
+        read_interned_name(number, entry, sequence);
+    }
+}
+
+/// An interned category (`kind` 1) or event name (2).
+fn read_interned_name(kind: u32, entry: &[u8], sequence: &mut Sequence) {
+    let (mut iid, mut name) = (None, None);
+    for (n, v) in fields(entry) {
+        match n {
+            1 => iid = v.int(),
+            2 => name = v.text(),
+            _ => {}
         }
-        if let (Some(iid), Some(name)) = (iid, name) {
-            if number == 1 { &mut sequence.categories } else { &mut sequence.names }.insert(iid, Arc::from(name));
-        }
+    }
+    if let (Some(iid), Some(name)) = (iid, name) {
+        if kind == 1 { &mut sequence.categories } else { &mut sequence.names }.insert(iid, Arc::from(name));
     }
 }
 
@@ -524,6 +653,7 @@ fn read_perf_sample(body: &[u8], ts: u64, sequence: &Sequence) -> PerfSample {
     let mut sample =
         PerfSample { ts, cpu: 0, pid: 0, tid: 0, mode: CpuMode::Unknown, frames: Vec::new(), mappings: Vec::new(), unwind_error: None };
     let small = |v: u64| u32::try_from(v).unwrap_or(u32::MAX);
+    let mut stack = None;
     for (number, value) in fields(body) {
         let Some(v) = value.int() else { continue };
         match number {
@@ -539,20 +669,21 @@ fn read_perf_sample(body: &[u8], ts: u64, sequence: &Sequence) -> PerfSample {
                 }
             }
             16 => sample.unwind_error = Some(v),
-            4 => {
-                let profile = &sequence.profile;
-                for frame in profile.callstacks.get(&v).into_iter().flatten() {
-                    let (name, mapping) = profile.frames.get(frame).copied().unwrap_or_default();
-                    sample.frames.push(profile.function_names.get(&name).cloned().unwrap_or_else(|| Arc::clone(&sequence.empty)));
-                    // `trace_processor` joins a mapping's path components each after a `/`.
-                    let path = profile.mappings.get(&mapping).map(|ids| {
-                        ids.iter().map(|id| format!("/{}", profile.mapping_paths.get(id).map_or("", |s| s))).collect::<String>()
-                    });
-                    sample.mappings.push(path.map_or_else(|| Arc::clone(&sequence.empty), Arc::from));
-                }
-            }
+            4 => stack = Some(v),
             _ => {}
         }
+    }
+    // One field: of several, the last counts.
+    let profile = &sequence.profile;
+    for frame in stack.and_then(|iid| profile.callstacks.get(&iid)).into_iter().flatten() {
+        let (name, mapping) = profile.frames.get(frame).copied().unwrap_or_default();
+        sample.frames.push(profile.function_names.get(&name).cloned().unwrap_or_else(|| Arc::clone(&sequence.empty)));
+        // `trace_processor` joins a mapping's path components each after a `/`.
+        let path = profile
+            .mappings
+            .get(&mapping)
+            .map(|ids| ids.iter().map(|id| format!("/{}", profile.mapping_paths.get(id).map_or("", |s| s))).collect::<String>());
+        sample.mappings.push(path.map_or_else(|| Arc::clone(&sequence.empty), Arc::from));
     }
     sample
 }
@@ -560,9 +691,8 @@ fn read_perf_sample(body: &[u8], ts: u64, sequence: &Sequence) -> PerfSample {
 /// `ClockSnapshot { clocks = 1 { clock_id = 1; timestamp = 2; is_incremental = 3;
 /// unit_multiplier_ns = 4 } }`: the same instant on each clock.
 fn read_clock_snapshot(body: &[u8], sequence: &mut Sequence, start: &mut Option<u64>) {
-    let mut clocks = Vec::new();
-    for (number, value) in fields(body) {
-        let (1, Some(entry)) = (number, value.bytes()) else { continue };
+    let clock = |(number, value): (u32, Value<'_>)| {
+        let (1, Some(entry)) = (number, value.bytes()) else { return None };
         let (mut id, mut timestamp, mut incremental, mut unit_ns) = (0, 0, false, 1);
         for (n, v) in fields(entry) {
             match (n, v.int()) {
@@ -573,14 +703,15 @@ fn read_clock_snapshot(body: &[u8], sequence: &mut Sequence, start: &mut Option<
                 _ => {}
             }
         }
-        clocks.push((id, timestamp, incremental, unit_ns));
-    }
-    let Some(&(_, boot, ..)) = clocks.iter().find(|c| c.0 == CLOCK_BOOTTIME) else { return };
-    for &(id, at, incremental, unit_ns) in clocks.iter().filter(|c| c.0 >= FIRST_SEQUENCE_CLOCK) {
+        Some((id, timestamp, incremental, unit_ns))
+    };
+    let clocks = || fields(body).filter_map(clock);
+    let Some((_, boot, ..)) = clocks().find(|c| c.0 == CLOCK_BOOTTIME) else { return };
+    for (id, at, incremental, unit_ns) in clocks().filter(|c| c.0 >= FIRST_SEQUENCE_CLOCK) {
         sequence.clocks.insert(id, SeqClock { at, boot, incremental, unit_ns, now: at });
     }
     // The service's own snapshots have the builtin clocks alone.
-    if clocks.iter().all(|c| c.0 < FIRST_SEQUENCE_CLOCK) {
+    if clocks().all(|c| c.0 < FIRST_SEQUENCE_CLOCK) {
         *start = Some(start.map_or(boot, |first| first.min(boot)));
     }
 }
@@ -616,8 +747,8 @@ fn read_track_descriptor(body: &[u8], tracks: &mut Tracks) {
 
 /// `TrackEvent { category_iids = 3; type = 9; name_iid = 10; track_uuid = 11; categories = 22;
 /// name = 23; callstack = 55 { frames = 1 { function_name = 1; source_file = 2; line_number = 3 } } }`.
-/// Returns the event and its track.
-fn read_track_event(body: &[u8], ts: u64, sequence: &Sequence) -> (u64, TrackEvent) {
+/// Returns the event and its track. A `slim` one has no stack and its first category alone.
+fn read_track_event(body: &[u8], ts: u64, sequence: &Sequence, slim: bool) -> (u64, TrackEvent) {
     let mut event = TrackEvent {
         ts,
         track: 0,
@@ -631,6 +762,8 @@ fn read_track_event(body: &[u8], ts: u64, sequence: &Sequence) -> (u64, TrackEve
     let mut track = sequence.default_track.unwrap_or(0);
     for (number, value) in fields(body) {
         match (number, value) {
+            (3 | 22, _) if slim && !event.categories.is_empty() => {}
+            (55, _) if slim => {}
             (3, Value::Int(iid)) => event.categories.extend(sequence.categories.get(&iid).map(Arc::clone)),
             (9, Value::Int(kind)) => {
                 event.phase = match kind {
@@ -754,6 +887,86 @@ pub(crate) mod testing {
 mod tests {
     use super::testing::{bytes, int, message, prints, trace};
     use super::*;
+
+    const LIMITS: Limits = Limits { events: 100, text: 1_000, name: 100, entries: 100 };
+
+    /// A packet at `ts` with this event.
+    fn event_at(ts: u64, event: &[u8]) -> Vec<u8> {
+        message(&[(PACKET_TIMESTAMP, ts), (PACKET_SEQUENCE_ID, 1)], &[(PACKET_TRACK_EVENT, event)])
+    }
+
+    #[test]
+    fn the_reader_of_track_events_gives_those_of_the_whole_trace() {
+        let name = |kind, iid, name: &str| (kind, message(&[(1, iid)], &[(2, name.as_bytes())]));
+        let interned: Vec<_> = [name(1, 4, "view"), name(2, 7, "draw")].into();
+        let interned = message(&[], &interned.iter().map(|(k, b)| (*k, b.as_slice())).collect::<Vec<_>>());
+        let owner = message(&[(1, 9)], &[(4, &message(&[(1, 30), (2, 31)], &[]))]);
+        // A clock of the writer's own, 1000 ns a unit, from 5 units at 1_000_000 on the boot clock.
+        let clock = |id, at, more: &[(u32, u64)]| message(&[&[(1, id), (2, at)], more].concat(), &[]);
+        let clocks = message(&[], &[(1, &clock(6, 1_000_000, &[])), (1, &clock(64, 5, &[(3, 1), (4, 1_000)]))]);
+        let bytes = trace(&[
+            message(
+                &[(PACKET_SEQUENCE_ID, 1), (PACKET_SEQUENCE_FLAGS, 1)],
+                &[(PACKET_INTERNED_DATA, &interned), (PACKET_CLOCK_SNAPSHOT, &clocks)],
+            ),
+            event_at(50, &message(&[(9, 1), (10, 7), (3, 4), (11, 9)], &[])),
+            event_at(40, &message(&[(9, 3), (11, 9)], &[(23, b"now")])),
+            message(
+                &[(PACKET_TIMESTAMP, 2), (PACKET_TIMESTAMP_CLOCK_ID, 64), (PACKET_SEQUENCE_ID, 1)],
+                &[(PACKET_TRACK_EVENT, &message(&[(9, 2), (11, 9)], &[]))],
+            ),
+            message(&[(PACKET_SEQUENCE_ID, 1)], &[(PACKET_TRACK_DESCRIPTOR, &owner)]),
+        ]);
+        let events = track_events(&bytes, &LIMITS).expect("events");
+        assert_eq!(events, read(&bytes).expect("trace").track_events);
+        assert_eq!(
+            events.iter().map(|e| (e.ts, &*e.name, e.tid)).collect::<Vec<_>>(),
+            [(40, "now", Some(31)), (50, "draw", Some(31)), (1_002_000, "", Some(31))]
+        );
+        // What the timeline doesn't show is left out: the stack, and any category but the first.
+        let more = event_at(1, &message(&[], &[(22, b"a"), (22, b"b"), (55, &message(&[], &[(1, b"")]))]));
+        let slim = &track_events(&trace(&[more]), &LIMITS).expect("events")[0];
+        assert_eq!((slim.categories.len(), slim.stack.len()), (1, 0));
+        assert_eq!(track_events(b"", &LIMITS), Err(Refused::NotATrace));
+    }
+
+    #[test]
+    fn the_limits_on_track_events_hold_while_it_reads() {
+        let refused = |packets: &[Vec<u8>], limits| track_events(&trace(packets), limits).err();
+        let empty = event_at(1, &[]);
+        assert_eq!(refused(&vec![empty.clone(); 100], &LIMITS), None);
+        assert_eq!(refused(&vec![empty; 101], &LIMITS), Some(Refused::TooLarge("events")));
+        // Several events in one packet count too.
+        let many = [message(&[(PACKET_TIMESTAMP, 1)], &[]), [0x5a, 0].repeat(101)].concat();
+        assert_eq!(refused(&[many], &LIMITS), Some(Refused::TooLarge("events")));
+        let interned = |name: &str| {
+            let entry = message(&[(1, 7)], &[(2, name.as_bytes())]);
+            message(&[(PACKET_SEQUENCE_ID, 1)], &[(PACKET_INTERNED_DATA, &message(&[], &[(2, &entry)]))])
+        };
+        let named = event_at(1, &message(&[(10, 7)], &[]));
+        let uses = |n, name: &str| [vec![interned(name)], vec![named.clone(); n]].concat();
+        assert_eq!(refused(&uses(10, &"x".repeat(100)), &LIMITS), None);
+        assert_eq!(refused(&uses(11, &"x".repeat(100)), &LIMITS), Some(Refused::TooLarge("names")));
+        assert_eq!(refused(&uses(1, &"x".repeat(101)), &LIMITS), Some(Refused::TooLarge("names")));
+        assert_eq!(refused(&vec![interned(""); 101], &LIMITS), Some(Refused::TooLarge("names")));
+        let track = message(&[], &[(PACKET_TRACK_DESCRIPTOR, &message(&[(1, 9)], &[]))]);
+        assert_eq!(refused(&vec![track; 101], &LIMITS), Some(Refused::TooLarge("tracks")));
+        let clocks: Vec<_> = (0..66).map(|i| message(&[(1, if i == 0 { 6 } else { 63 + i })], &[])).collect();
+        let clocks = message(&[], &clocks.iter().map(|c| (1, c.as_slice())).collect::<Vec<_>>());
+        assert_eq!(refused(&[message(&[], &[(PACKET_CLOCK_SNAPSHOT, &clocks)])], &LIMITS), Some(Refused::TooLarge("clocks")));
+    }
+
+    /// A stack is one field. A sample that names a long one again and again had it that many times.
+    #[test]
+    fn a_sample_has_its_last_stack_once() {
+        let ids: Vec<u8> = [1].repeat(50_000);
+        let stacks = [message(&[(1, 1)], &[(2, &ids)]), message(&[(1, 2)], &[(2, &ids[..3])])];
+        let interned = message(&[], &[(7, &stacks[0]), (7, &stacks[1])]);
+        let sample = |last| message(&[], &[(PACKET_PERF_SAMPLE, &[[0x20, 1].repeat(50_000), vec![0x20, last]].concat())]);
+        let packet = |body: Vec<u8>| [message(&[(PACKET_TIMESTAMP, 1)], &[]), body].concat();
+        let t = read(&trace(&[message(&[], &[(PACKET_INTERNED_DATA, &interned)]), packet(sample(1)), packet(sample(2))])).expect("trace");
+        assert_eq!(t.perf_samples.iter().map(|s| (s.frames.len(), s.mappings.len())).collect::<Vec<_>>(), [(50_000, 50_000), (3, 3)]);
+    }
 
     #[test]
     fn print_events_come_out_in_time_order_without_their_newline() {

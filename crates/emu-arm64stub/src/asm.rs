@@ -93,6 +93,19 @@ simee_stub_start:
     mov x8, #167
     svc #0
     cbnz x0, 99f
+    // PR_PAC_SET_ENABLED_KEYS with all four keys off, where asked: every thread inherits it, a
+    // forked stub's too, and no filter lets guest code turn them on again.
+    ldr x6, [x20, #{FEATURES}]
+    tbz x6, #2, 30f
+    mov x0, #60
+    mov x1, #0xf
+    mov x2, #0
+    mov x3, #0
+    mov x4, #0
+    mov x8, #167
+    svc #0
+    cbnz x0, 99f
+30:
     // Signals reach guest threads only: a fault in the forker or the mapper kills the process.
     mov x0, #0
     add x1, x20, #{ALL_SIGNALS}

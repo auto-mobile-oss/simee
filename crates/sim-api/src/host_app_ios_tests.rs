@@ -98,6 +98,17 @@ fn an_app_that_crashes_before_its_first_screen_didnt_start() {
 }
 
 #[test]
+fn an_apps_own_names_need_a_network() {
+    let dns = json!({"hosts": {"api.example.com": "127.0.0.1"}});
+    assert!(Request::parse(&json!({"app": "/x.app", "network": true, "dns": dns})).is_ok());
+    assert!(Request::parse(&json!({"app": "/x.app", "sandbox": false, "dns": dns})).is_ok());
+    for p in [json!({"app": "/x.app", "dns": dns}), json!({"app": "/x.app", "sandbox": false, "network": false, "dns": dns})] {
+        let refused = Request::parse(&p).err().unwrap_or_default();
+        assert!(refused.contains("needs a network"), "{p}: {refused}");
+    }
+}
+
+#[test]
 fn an_app_without_its_sandbox_has_the_network_unless_told_not_to() {
     for (p, sandbox, network) in [
         (json!({"app": "/x.app"}), true, false),
