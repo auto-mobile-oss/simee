@@ -67,7 +67,9 @@ fn a_recording_that_has_grown_is_read_on_from_where_it_was() {
     r.update(&manifest(|_| {})).unwrap();
     let i = number(&r, "events.jsonl");
     assert_eq!(have(&r)[i].1 as usize, events.len() - 9);
-    assert_eq!(have(&r)[number(&r, "perf/samples.jsonl")].1, 0, "it may be another file by now");
+    for path in ["perf/samples.jsonl", "client/agent.jsonl"] {
+        assert_eq!(have(&r)[number(&r, path)].1, 0, "{path} may be another file by now");
+    }
     assert_eq!(r.count("input"), Ok(1), "what is there is shown meanwhile");
     r.feed(i, (events.len() - 9) as u64, &events.as_bytes()[events.len() - 9..]).unwrap();
     assert_eq!(have(&r)[i].1 as usize, events.len());
@@ -75,7 +77,7 @@ fn a_recording_that_has_grown_is_read_on_from_where_it_was() {
     r.end(i).unwrap();
     r.finish().unwrap();
     assert_eq!((r.count("input"), r.count("marker"), r.count("client:agent")), (Ok(2), Ok(1), Ok(1)));
-    assert_eq!(r.count("perf"), Ok(0), "it wasn't fetched");
+    assert_eq!(r.count("perf"), Ok(1), "it wasn't fetched, and stays as it was");
     let c = r.cursor();
     assert_eq!((c.t_ns, c.duration_ns(), c.speed, c.playing, c.range), (110, 300, 2.0, true, Some((10, 90))));
     let skipped: u64 = parsed(&r.files()).as_array().unwrap().iter().map(|f| f["skipped"].as_u64().unwrap()).sum();
@@ -205,4 +207,157 @@ fn keys_move_the_playhead_and_leave_frames_to_the_video() {
     for key in ["", "Tab", "é", "x"] {
         assert_eq!(r.press(key, false), Pressed::None, "{key:?}");
     }
+}
+
+const AGENT: &str = "client/agent.jsonl";
+
+/// Rows of a client's track with these titles.
+fn said(titles: &[&str]) -> String {
+    titles.iter().enumerate().map(|(i, title)| format!("{{\"t\":{},\"kind\":\"point\",\"title\":\"{title}\"}}\n", 10 * i + 10)).collect()
+}
+
+fn titles(r: &Recording) -> Vec<String> {
+    let row = |i| parsed(&r.row("client:agent", i).unwrap().unwrap())["row"]["title"].as_str().unwrap().to_owned();
+    (0..r.count("client:agent").unwrap()).map(row).collect()
+}
+
+#[test]
+fn a_replaced_track_has_no_row_of_the_old_one() {
+    let (mut r, _) = live();
+    // Longer than the old one, and begun but not whole at first: nothing of either is mixed.
+    let new = said(&["one", "two", "three", "four"]);
+    r.update(&manifest(|_| {})).unwrap();
+    let i = number(&r, AGENT);
+    r.feed(i, 0, &new.as_bytes()[..60]).unwrap();
+    r.finish().unwrap();
+    assert_eq!(titles(&r), ["tap"], "until all of it is there");
+    r.update(&manifest(|_| {})).unwrap();
+    r.feed(i, 0, &new.as_bytes()[..60]).unwrap();
+    r.feed(i, 60, &new.as_bytes()[60..]).unwrap();
+    r.end(i).unwrap();
+    r.finish().unwrap();
+    assert_eq!(titles(&r), ["one", "two", "three", "four"]);
+    // A shorter one, whose first try broke off.
+    let new = said(&["five"]);
+    r.update(&manifest(|_| {})).unwrap();
+    r.feed(i, 0, b"{\"t\":").unwrap();
+    r.feed(i, 0, new.as_bytes()).unwrap();
+    r.end(i).unwrap();
+    assert_eq!(r.feed(i, new.len() as u64, b"x").unwrap_err().kind, "format", "it has ended");
+    r.finish().unwrap();
+    assert_eq!((titles(&r), r.count("input"), r.count("perf")), (vec!["five".to_owned()], Ok(1), Ok(1)));
+    // One that is none any more.
+    r.update(&manifest(|_| {})).unwrap();
+    r.end(i).unwrap();
+    r.finish().unwrap();
+    assert_eq!(r.count("client:agent"), Ok(0));
+}
+
+#[test]
+fn too_many_rows_cost_neither_the_old_ones_nor_another_fetch() {
+    let logs = |m: &mut Value| m["tracks"]["logs"] = json!([{"source": "logcat", "file": "logs/logcat.jsonl"}]);
+    let mut r = Recording::new(&manifest(logs)).unwrap();
+    let row = "{\"t\":7}\n";
+    for (path, text) in [("events.jsonl", event(1, "app")), (AGENT, said(&["one"])), ("logs/logcat.jsonl", row.into())] {
+        let i = number(&r, path);
+        r.feed(i, 0, text.as_bytes()).unwrap();
+        r.end(i).unwrap();
+    }
+    r.finish().unwrap();
+    r.update(&manifest(logs)).unwrap();
+    let (events, agent, log) = (number(&r, "events.jsonl"), number(&r, AGENT), number(&r, "logs/logcat.jsonl"));
+    assert!(events < log && agent < log);
+    let text = event(2, "app").repeat(1_000_100);
+    r.feed(events, event(1, "app").len() as u64, text.as_bytes()).unwrap();
+    r.end(events).unwrap();
+    let fault = r.finish().unwrap_err();
+    assert_eq!((fault.kind, fault.file.as_deref()), ("limit", Some("events.jsonl")));
+    assert_eq!((titles(&r), r.count("logs")), (vec!["one".to_owned()], Ok(1)));
+    assert!(r.count("app").unwrap() > 999_000);
+    r.update(&manifest(logs)).unwrap();
+    assert_eq!(have(&r)[events].1 as usize, event(1, "app").len() + text.len(), "its bytes are there");
+    assert_eq!(have(&r)[log].1 as usize, row.len());
+}
+
+#[test]
+fn recordings_share_the_memory_there_is() {
+    static POOL: Pool = Pool::new(10_000);
+    let logs = manifest(|m| m["tracks"] = json!({"logs": [{"source": "logcat", "file": "logs/logcat.jsonl"}]}));
+    let open = || {
+        let mut r = Recording::within(&logs, &POOL).unwrap();
+        r.feed(0, 0, &[b' '; 3_000]).unwrap();
+        r.feed(0, 3_000, b"\n{\"t\":1}\n").unwrap();
+        r.end(0).unwrap();
+        r.finish().unwrap();
+        r
+    };
+    let mut kept = vec![open(), open(), open()];
+    let mut fourth = Recording::within(&logs, &POOL).unwrap();
+    let fault = fourth.feed(0, 0, &[b' '; 3_000]).unwrap_err();
+    assert_eq!((fault.kind, fault.file.as_deref()), ("limit", Some("logs/logcat.jsonl")));
+    assert_eq!(fourth.room(0, 3_000).unwrap_err().kind, "limit");
+    let r = &mut kept[0];
+    r.update(&logs).unwrap();
+    assert_eq!(r.feed(0, 3_009, &[b' '; 3_000]).unwrap_err().kind, "limit");
+    r.end(0).unwrap();
+    r.finish().unwrap();
+    assert_eq!(r.count("logs"), Ok(1), "what is shown stays");
+    kept.pop();
+    fourth.feed(0, 0, &[b' '; 3_000]).unwrap();
+    // An update that is given up, and one that is done, hold no more than what is shown.
+    for i in 0..20 {
+        kept[0].update(&logs).unwrap();
+        kept[0].end(0).unwrap();
+        if i % 2 == 0 {
+            kept[0].finish().unwrap();
+        }
+    }
+    drop((kept, fourth));
+    assert_eq!(POOL.room(10_000), Ok(()));
+}
+
+#[test]
+fn the_row_a_key_stepped_to_is_known_and_stays_chosen_while_it_grows() {
+    let mut r = Recording::new(&manifest(|m| m["tracks"] = json!({"events": {"file": "events.jsonl"}}))).unwrap();
+    let text = [(20, "app"), (20, "input"), (10, "input"), (20, "input"), (20, "marker"), (90, "app")].map(|(t, l)| event(t, l)).concat();
+    r.feed(0, 0, text.as_bytes()).unwrap();
+    r.finish().unwrap();
+    let chosen =
+        |r: &Recording| r.chosen().map(|c| parsed(&c)).map(|c| (c["lane"].as_str().unwrap().to_owned(), c["row"].as_u64().unwrap()));
+    let at = |lane: &str, row| Some((lane.to_owned(), row));
+    let mut steps = Vec::new();
+    for _ in 0..5 {
+        r.press("ArrowRight", true);
+        steps.push(chosen(&r));
+    }
+    assert_eq!(steps, [at("input", 0), at("input", 1), at("input", 2), at("app", 0), at("app", 1)]);
+    r.press("ArrowLeft", true);
+    assert_eq!((chosen(&r), r.cursor().t_ns), (at("app", 0), 20));
+
+    // Earlier rows come late, and one at the same time.
+    let update = manifest(|m| m["tracks"] = json!({"events": {"file": "events.jsonl"}}));
+    r.update(&update).unwrap();
+    let more = [(5, "app"), (6, "input"), (20, "input"), (300, "app")].map(|(t, l)| event(t, l)).concat();
+    r.feed(0, text.len() as u64, more.as_bytes()).unwrap();
+    r.finish().unwrap();
+    assert_eq!((chosen(&r), r.cursor().t_ns, r.cursor().duration_ns()), (at("app", 1), 20, 300));
+    r.press("ArrowRight", true);
+    assert_eq!(chosen(&r), at("app", 2));
+    r.seek(20);
+    assert_eq!(chosen(&r), None);
+    r.seek(0);
+    r.press("m", false);
+}
+
+#[test]
+fn what_a_recording_says_of_its_device() {
+    let r = Recording::new(&manifest(|m| {
+        m["device"] = json!({"id": "emulator-5554", "name": "Watch", "platform": "android", "form_factor": "watch", "sub_platform": "wearos",
+                             "screen": {"width": 454, "height": 454, "scale": 2.0}});
+    }));
+    let info = parsed(&r.unwrap().info());
+    assert_eq!((&info["device"], &info["deviceId"], &info["subPlatform"]), (&json!("Watch"), &json!("emulator-5554"), &json!("wearos")));
+    assert_eq!(info["screen"], json!({"width": 454, "height": 454, "scale": 2.0}));
+    let (r, _) = live();
+    assert_eq!((&parsed(&r.info())["subPlatform"], &parsed(&r.info())["screen"]), (&Value::Null, &Value::Null));
 }

@@ -3,19 +3,24 @@
 //!
 //! The page fetches. [`Recording::files`] says which files and from where, [`Recording::feed`] takes what
 //! came, and [`Recording::finish`] shows it. For a recording that is still being made the page then fetches
-//! the manifest again, gives it to [`Recording::update`], and does the same once more: only what is new of
-//! each file is fetched, and the rows that were there stay on screen until `finish`.
+//! the manifest again, gives it to [`Recording::update`], and does the same once more. Of a file that only
+//! grows what is new is fetched; one that may be written anew ([`File::grows`]) comes whole, and until it has,
+//! its old rows stay.
+//!
+//! `finish` reads all rows again after an update, a second or so for a million of them on the thread it is
+//! called on: a page that follows a long recording updates it every few seconds, not every frame.
 
 use serde::Serialize;
 use sim_core::form_factor::FormFactor;
-use sim_core::platform::Platform;
+use sim_core::platform::{Platform, SubPlatform};
 use sim_recording::playback::{self, Command, Key};
 use sim_recording::recording::device_state::{Display, Posture, Screen as Lit};
 use sim_recording::recording::{DeviceDisplay, Manifest, Picture, Screen, State, VideoState};
-use sim_recording::rows::{File, Lane, Loader, Rows};
-use sim_recording::timeline::{Cursor, Dir, Track, lanes};
+use sim_recording::rows::{self, File, Kept, Lane, Loader, Rows};
+use sim_recording::timeline::{Anchor, Cursor, Dir, Track, lanes};
 use sim_recording::untrusted::{self, Error, MAX_TRACK_BYTES, MAX_TRACKS_BYTES};
 
+use crate::budget::{self, Pool, ROW_BYTES, Share};
 use crate::fault::Fault;
 use crate::json;
 
@@ -37,18 +42,29 @@ struct Reading {
     parts: Vec<Part>,
     /// Whether rows are on screen meanwhile. Until there are any, a file is read as it comes in.
     again: bool,
+    share: Share,
 }
 
 /// What there is of one file.
 #[derive(Debug, Default)]
 struct Part {
-    /// Its number among the files whose rows are shown, when what it had is kept.
-    old: Option<usize>,
+    /// Its number among the files whose rows are shown, and how many bytes it has there.
+    old: Option<(usize, usize)>,
+    /// Whether what comes follows the old bytes. Else it takes their place, once all of it is there.
+    follows: bool,
     /// How many bytes there are, from its start on.
     have: usize,
-    /// Those that came since, when there are rows on screen.
+    /// Those that came since, when there are rows on screen: the loader gets them in the end. A trace's go to it at
+    /// once, which reads them when they are all there.
     more: Vec<u8>,
     ended: bool,
+}
+
+impl Part {
+    /// The most bytes it may have in the end.
+    fn most(&self) -> usize {
+        if self.follows { self.have } else { self.have.max(self.old.map_or(0, |(_, len)| len)) }
+    }
 }
 
 /// See the module's comment.
@@ -62,10 +78,14 @@ pub struct Recording {
     /// How far the video goes, as the page found out.
     reach_ns: u64,
     cursor: Cursor,
-    /// The times that the event and the marker keys step through.
+    /// The times that the event and the marker keys step through. The events are those of [`EVENTS`], and at one time
+    /// in that order.
     events: Vec<u64>,
     markers: Vec<u64>,
+    share: Share,
 }
+
+const EVENTS: [Track; 3] = [Track::Input, Track::Device, Track::App];
 
 /// What a key did ([`Recording::press`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,7 +104,9 @@ struct Info<'a> {
     id: &'a str,
     label: Option<&'a str>,
     device: &'a str,
+    device_id: &'a str,
     platform: Option<Platform>,
+    sub_platform: Option<SubPlatform>,
     form_factor: Option<FormFactor>,
     runtime: Option<&'a str>,
     state: State,
@@ -102,6 +124,14 @@ struct Side<'a> {
     name: Option<&'a str>,
     width: u32,
     height: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scale: Option<f64>,
+}
+
+#[derive(Serialize)]
+struct Chosen {
+    lane: &'static str,
+    row: usize,
 }
 
 #[derive(Serialize)]
@@ -147,11 +177,11 @@ struct LaneInfo<'a> {
 }
 
 fn side(screen: &Screen) -> Side<'_> {
-    Side { name: None, width: screen.width, height: screen.height }
+    Side { name: None, width: screen.width, height: screen.height, scale: Some(screen.scale) }
 }
 
 fn named_side(d: &DeviceDisplay) -> Side<'_> {
-    Side { name: Some(&d.name), width: d.width, height: d.height }
+    Side { name: Some(&d.name), width: d.width, height: d.height, scale: None }
 }
 
 fn picture(p: &Picture) -> PictureInfo<'_> {
@@ -171,72 +201,139 @@ fn listed(files: &[File], have: impl Fn(usize) -> usize) -> String {
 }
 
 /// Reads `manifest` and what it says there is.
-fn reading(manifest: &[u8], again: bool) -> Result<Reading> {
+fn reading(manifest: &[u8], again: bool, pool: &'static Pool) -> Result<Reading> {
     let fault = |e: Error| Fault::new(&e, MANIFEST);
     let manifest = untrusted::manifest(manifest).map_err(fault)?;
     let loader = Loader::new(&manifest).map_err(fault)?;
     let parts = loader.files().iter().map(|_| Part::default()).collect();
-    Ok(Reading { manifest, loader, parts, again })
+    Ok(Reading { manifest, loader, parts, again, share: Share::new(pool) })
+}
+
+fn not_read() -> Fault {
+    Fault::plain(&Error::Missing("no file is being read: update the recording first".into()))
+}
+
+/// Does `read` with file `file` of `loader`, and keeps the first error.
+fn note(first: &mut Result<()>, loader: &mut Loader, file: usize, read: impl FnOnce(&mut Loader) -> std::result::Result<(), Error>) {
+    if let Err(e) = read(loader)
+        && first.is_ok()
+    {
+        *first = Err(Fault::new(&e, &loader.files()[file].path));
+    }
 }
 
 impl Reading {
-    fn feed(&mut self, file: usize, start: u64, bytes: &[u8]) -> Result<()> {
-        let held: usize = self.parts.iter().map(|p| p.more.len()).sum();
-        let (Some(f), Some(part)) = (self.loader.files().get(file), self.parts.get_mut(file)) else {
+    /// File `file`, when `more` bytes for it are allowed.
+    fn room(&self, file: usize, more: usize) -> Result<&File> {
+        let (Some(f), Some(part)) = (self.loader.files().get(file), self.parts.get(file)) else {
             return Err(Fault::plain(&Error::Missing(format!("the recording has no file {file}"))));
         };
-        let path = f.path.clone();
+        let fault = |e: Error| Fault::new(&e, &f.path);
+        self.share.pool().room(more).map_err(fault)?;
+        if self.again && !f.is_trace() {
+            // The loader has the same limits, and sees these bytes only in the end.
+            let tracks = self.parts.iter().zip(self.loader.files()).filter(|(_, f)| !f.is_trace());
+            let all: usize = tracks.map(|(p, _)| p.most()).sum();
+            if part.have.saturating_add(more) > MAX_TRACK_BYTES || all.saturating_add(more) > MAX_TRACKS_BYTES {
+                let (one, all) = (MAX_TRACK_BYTES >> 20, MAX_TRACKS_BYTES >> 20);
+                return Err(fault(Error::Limit(format!("{} is larger than {one} MiB, or all tracks than {all} MiB", f.path))));
+            }
+        }
+        Ok(f)
+    }
+
+    fn feed(&mut self, file: usize, start: u64, bytes: &[u8]) -> Result<()> {
+        let f = self.room(file, bytes.len())?;
+        let (path, trace) = (f.path.clone(), f.is_trace());
         let fault = |e: Error| Fault::new(&e, &path);
+        let part = &mut self.parts[file];
+        if part.ended {
+            return Err(fault(Error::Format(format!("{path}: more bytes came after its end"))));
+        }
         if start == 0 && self.again && part.have > 0 {
-            // It came whole: from a host that knows no ranges, or because it is another file now.
-            *part = Part::default();
+            // It comes whole: from a host that knows no ranges, or because it is another file now.
+            *part = Part { old: part.old, ..Part::default() };
+            self.loader.restart_trace(file);
         } else if start != part.have as u64 {
             return Err(fault(Error::Format(format!("{path}: bytes from {start} on came, and {} is next", part.have))));
         }
-        if self.again {
-            // The loader has the same limits, and sees these bytes only in the end.
-            if part.have.saturating_add(bytes.len()) > MAX_TRACK_BYTES || held.saturating_add(bytes.len()) > MAX_TRACKS_BYTES {
-                let (one, all) = (MAX_TRACK_BYTES >> 20, MAX_TRACKS_BYTES >> 20);
-                return Err(fault(Error::Limit(format!("{path} is larger than {one} MiB, or all tracks than {all} MiB"))));
-            }
-            part.more.extend_from_slice(bytes);
+        let fed = if trace || !self.again {
+            self.loader.feed(file, bytes)
         } else {
-            self.loader.feed(file, bytes).map_err(fault)?;
-        }
-        part.have += bytes.len();
-        Ok(())
+            rows::append(&mut part.more, bytes);
+            Ok(())
+        };
+        // Of a file with too many rows the bytes are there all the same.
+        part.have = if trace || self.again { part.have + bytes.len() } else { self.loader.file_len(file) };
+        self.count();
+        fed.map_err(fault)
+    }
+
+    /// Takes what it has of the page's memory.
+    fn count(&mut self) {
+        let files = 0..self.parts.len();
+        let bytes: usize = files.map(|i| self.loader.file_len(i) + self.parts[i].more.len()).sum();
+        self.share.set(bytes + self.loader.count() * ROW_BYTES);
     }
 
     fn end(&mut self, file: usize) -> Result<()> {
         let Some(part) = self.parts.get_mut(file) else { return Ok(()) };
+        let f = &self.loader.files()[file];
         // Once: a trace's bytes are gone after it.
-        if std::mem::replace(&mut part.ended, true) || self.again {
+        if std::mem::replace(&mut part.ended, true) || (self.again && !f.is_trace()) {
             return Ok(());
         }
-        let path = self.loader.files()[file].path.clone();
-        self.loader.end(file).map_err(|e| Fault::new(&e, &path))
+        let path = f.path.clone();
+        let ended = self.loader.end(file).map_err(|e| Fault::new(&e, &path));
+        self.count();
+        ended
     }
 
-    /// Gives the loader the bytes that were kept, then those that came since.
-    fn read_again(&mut self, mut old: Vec<Vec<u8>>) -> Result<()> {
+    /// Gives the loader what was kept and what came since. A file that can't be read doesn't cost the others theirs;
+    /// the first one's error is returned.
+    fn read_again(&mut self, mut old: Vec<Kept>) -> Result<()> {
+        let mut first = Ok(());
+        let mut new = Vec::new();
+        // First what there was: when there are too many rows now, it is the new ones that are left out.
         for (i, part) in self.parts.iter_mut().enumerate() {
-            let kept = part.old.and_then(|n| old.get_mut(n)).map(std::mem::take).unwrap_or_default();
+            let kept = part.old.and_then(|(n, _)| old.get_mut(n)).map(std::mem::take);
+            let trace = self.loader.files()[i].is_trace();
             let more = std::mem::take(&mut part.more);
-            let ended = part.ended || !kept.is_empty();
-            let mut read = self.loader.feed(i, &kept).and_then(|()| self.loader.feed(i, &more));
-            if ended && read.is_ok() {
-                read = self.loader.end(i);
+            match kept {
+                // Some of it came, or none: what there was is still the best there is.
+                Some(kept) if !part.ended && !part.follows && (trace || part.old.is_some_and(|(_, len)| len > 0)) => {
+                    self.loader.restart_trace(i);
+                    note(&mut first, &mut self.loader, i, |l| l.keep(i, kept));
+                }
+                Some(kept) if part.follows => {
+                    note(&mut first, &mut self.loader, i, |l| l.keep(i, kept));
+                    new.push((i, more));
+                }
+                _ if trace => {}
+                _ => new.push((i, more)),
             }
-            read.map_err(|e| Fault::new(&e, &self.loader.files()[i].path))?;
         }
-        Ok(())
+        for (i, more) in new {
+            note(&mut first, &mut self.loader, i, |l| if l.file_len(i) == 0 { l.keep(i, more.into()) } else { l.feed(i, &more) });
+        }
+        for (i, part) in self.parts.iter().enumerate() {
+            if (part.ended || part.old.is_some()) && !self.loader.files()[i].is_trace() {
+                note(&mut first, &mut self.loader, i, |l| l.end(i));
+            }
+        }
+        self.count();
+        first
     }
 }
 
 impl Recording {
     /// The recording of a `manifest.json`. It has no rows until its files were read.
     pub fn new(manifest: &[u8]) -> Result<Recording> {
-        let reading = reading(manifest, false)?;
+        Recording::within(manifest, &budget::ALL)
+    }
+
+    fn within(manifest: &[u8], pool: &'static Pool) -> Result<Recording> {
+        let reading = reading(manifest, false, pool)?;
         let manifest = reading.manifest.clone();
         let cursor = Cursor::new(manifest.span.t1_ns);
         Ok(Recording {
@@ -248,6 +345,7 @@ impl Recording {
             cursor,
             events: Vec::new(),
             markers: Vec::new(),
+            share: Share::new(pool),
         })
     }
 
@@ -255,20 +353,18 @@ impl Recording {
     /// [`Recording::finish`]; what an earlier update still waited for is forgotten.
     pub fn update(&mut self, manifest: &[u8]) -> Result<()> {
         let shown = !self.files.is_empty();
-        let mut next = reading(manifest, shown)?;
+        let mut next = reading(manifest, shown, self.share.pool())?;
         if next.manifest.id != self.manifest.id {
             return Err(Fault::new(&Error::Changed(format!("{MANIFEST} is another recording's now")), MANIFEST));
         }
-        // The perf samples may be written anew when the recording stops, with what was missing among them.
-        let perf = next.manifest.tracks.perf.as_ref().map(|t| t.file.as_str());
         // A manifest may name one file twice: each has bytes of its own.
         let mut taken = vec![false; self.files.len()];
-        for (part, file) in next.parts.iter_mut().zip(next.loader.files()).filter(|(_, f)| Some(f.path.as_str()) != perf) {
+        for (part, file) in next.parts.iter_mut().zip(next.loader.files()) {
             let Some(old) = self.files.iter().zip(&taken).position(|(f, taken)| !taken && f.path == file.path) else { continue };
             taken[old] = true;
-            // A trace's bytes aren't kept: it is fetched again.
-            let have = self.rows.file_len(old);
-            *part = Part { old: (have > 0).then_some(old), have, ..Part::default() };
+            let len = self.rows.file_len(old);
+            let follows = file.grows() && len > 0;
+            *part = Part { old: Some((old, len)), follows, have: if follows { len } else { 0 }, ..Part::default() };
         }
         self.reading = Some(next);
         Ok(())
@@ -283,31 +379,44 @@ impl Recording {
         }
     }
 
-    /// The bytes of file `file` from `start` on: the next ones, or all of it from 0 again.
+    /// The path of file `file`, when `more` bytes for it are allowed: to ask before they are copied.
+    pub fn room(&self, file: usize, more: usize) -> Result<&str> {
+        self.reading().and_then(|r| r.room(file, more)).map(|f| f.path.as_str())
+    }
+
+    fn reading(&self) -> Result<&Reading> {
+        self.reading.as_ref().ok_or_else(not_read)
+    }
+
+    /// The bytes of file `file` from `start` on: the next ones, or after an update all of it from 0 again.
     pub fn feed(&mut self, file: usize, start: u64, bytes: &[u8]) -> Result<()> {
         match &mut self.reading {
             Some(r) => r.feed(file, start, bytes),
-            None => Err(Fault::plain(&Error::Missing("no file is being read: update the recording first".into()))),
+            None => Err(not_read()),
         }
     }
 
-    /// File `file` has come whole. One that isn't there is never ended, and its lane is empty.
+    /// File `file` has come whole. One that isn't there is never ended: its lane is empty, or as it was before an
+    /// update.
     pub fn end(&mut self, file: usize) -> Result<()> {
         self.reading.as_mut().map_or(Ok(()), |r| r.end(file))
     }
 
-    /// Shows the rows of what came. When it fails, those that were read by then are shown.
+    /// Shows the rows of what came. It fails with the first file's error when some couldn't be read: the rows of the
+    /// others are shown, and those of that one as far as they go.
     pub fn finish(&mut self) -> Result<()> {
         let Some(mut r) = self.reading.take() else { return Ok(()) };
-        let read = if r.again { r.read_again(std::mem::take(&mut self.rows).into_bytes()) } else { Ok(()) };
+        let chosen = self.chosen_among();
+        let read = if r.again { r.read_again(std::mem::take(&mut self.rows).into_kept()) } else { Ok(()) };
         self.files = r.loader.files().to_vec();
         self.manifest = r.manifest;
         self.rows = r.loader.finish();
-        let times = |t| self.rows.times(Lane::Track(t));
-        self.events = [Track::Input, Track::Device, Track::App].into_iter().flat_map(times).collect();
+        self.share = r.share;
+        self.events = EVENTS.into_iter().flat_map(|t| self.rows.times(Lane::Track(t))).collect();
         self.events.sort_unstable();
-        self.markers = times(Track::Markers);
+        self.markers = self.rows.times(Lane::Track(Track::Markers));
         self.resize();
+        self.choose_again(chosen);
         read
     }
 
@@ -324,20 +433,11 @@ impl Recording {
             let last = |lane| self.rows.count(lane).checked_sub(1).and_then(|n| self.rows.time(lane, n));
             duration = self.rows.lanes().filter_map(last).fold(duration, u64::max);
         }
-        if duration != self.cursor.duration_ns() {
-            let was = self.cursor.clone();
-            self.cursor = Cursor::new(duration);
-            self.cursor.seek(was.t_ns);
-            if let Some((a, b)) = was.range {
-                self.cursor.select_range(a, b);
-            }
-            self.cursor.loop_range = was.loop_range && self.cursor.range.is_some();
-            (self.cursor.speed, self.cursor.playing) = (was.speed, was.playing);
-        }
+        self.cursor.set_duration(duration);
     }
 
-    /// What the recording says of itself: `{id, label, device, platform, formFactor, runtime, state, live, durationNs,
-    /// screen: {width, height}, displays: [{name, width, height}], video: {state, width, height, pictures: [{tNs,
+    /// What the recording says of itself: `{id, label, device, deviceId, platform, subPlatform, formFactor, runtime, state,
+    /// live, durationNs, screen: {width, height, scale}, displays: [{name, width, height}], video: {state, width, height, pictures: [{tNs,
     /// display, width, height, rect}]}, warnings}`.
     pub fn info(&self) -> String {
         let m = &self.manifest;
@@ -345,7 +445,9 @@ impl Recording {
             id: &m.id,
             label: m.label.as_deref(),
             device: &m.device.name,
+            device_id: &m.device.id,
             platform: m.device.platform,
+            sub_platform: m.device.sub_platform,
             form_factor: m.device.form_factor,
             runtime: m.device.runtime.as_deref(),
             state: m.state,
@@ -389,7 +491,8 @@ impl Recording {
         json(&info.collect::<Vec<_>>())
     }
 
-    fn lane(&self, name: &str) -> Result<Lane> {
+    /// The lane of a name of [`Recording::lanes`].
+    pub fn lane(&self, name: &str) -> Result<Lane> {
         self.rows.lane(name).ok_or_else(|| Fault::plain(&Error::Missing(format!("the recording has no lane {name:?}"))))
     }
 
@@ -498,6 +601,48 @@ impl Recording {
     /// `[start, end]` of the selected range; empty without one.
     pub fn range(&self) -> Vec<f64> {
         self.cursor.range.map_or_else(Vec::new, |(a, b)| vec![a as f64, b as f64])
+    }
+
+    /// `{lane, row}`: the row that a key stepped to, of several at one time the one that it is. `None` once the playhead
+    /// has moved from it otherwise.
+    pub fn chosen(&self) -> Option<String> {
+        self.chosen_among().map(|(lane, row, _)| json(&Chosen { lane: lane.name(), row }))
+    }
+
+    /// The first row of a lane at `t`, and how many there are at that time.
+    fn at(&self, track: Track, t: u64) -> (usize, usize) {
+        let lane = Lane::Track(track);
+        let upto = |t: Option<u64>| t.and_then(|t| self.rows.row_at(lane, t)).map_or(0, |i| i + 1);
+        let first = upto(t.checked_sub(1));
+        (first, upto(Some(t)) - first)
+    }
+
+    /// The row the playhead is anchored on: its lane, its number there and its place among those at that time.
+    fn chosen_among(&self) -> Option<(Track, usize, usize)> {
+        let anchor = self.cursor.anchor?;
+        let (lanes, times): (&[Track], _) =
+            if anchor.track == Track::Markers { (&[Track::Markers], &self.markers) } else { (&EVENTS, &self.events) };
+        let t = *times.get(anchor.line)?;
+        let mut place = anchor.line - times.partition_point(|&at| at < t);
+        for &lane in lanes {
+            let (first, count) = self.at(lane, t);
+            if place < count {
+                return Some((lane, first + place, place));
+            }
+            place -= count;
+        }
+        None
+    }
+
+    /// Anchors the playhead on the row it was on before the rows were read again, whose number may be another now.
+    fn choose_again(&mut self, chosen: Option<(Track, usize, usize)>) {
+        let Some((lane, _, place)) = chosen.filter(|_| self.cursor.anchor.is_some()) else { return };
+        let t = self.cursor.t_ns;
+        self.cursor.anchor = (place < self.at(lane, t).1).then(|| {
+            let (track, times) = if lane == Track::Markers { (lane, &self.markers) } else { (Track::Input, &self.events) };
+            let before: usize = EVENTS.into_iter().take_while(|l| *l != lane && lane != Track::Markers).map(|l| self.at(l, t).1).sum();
+            Anchor { track, line: times.partition_point(|&at| at < t) + before + place }
+        });
     }
 
     /// Does what the player's key `key` (its DOM name) asks of the playhead.

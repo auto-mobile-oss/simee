@@ -514,7 +514,7 @@ impl Data {
     }
 
     /// The rows a lane's items are packed into, for the lanes that pack them.
-    fn rows(&self, track: Track) -> Option<&[u8]> {
+    pub(crate) fn rows(&self, track: Track) -> Option<&[u8]> {
         match track {
             Track::Network => Some(&self.flow_rows),
             Track::Signposts => Some(&self.signpost_rows),

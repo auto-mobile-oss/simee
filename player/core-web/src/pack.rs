@@ -156,7 +156,14 @@ pub fn shapes(list: &List) -> Vec<f32> {
     out
 }
 
-/// The texts of `list`, a line each. A line break or another control character in one is a space.
+/// Whether `c` changes the lines or the direction of the text around it, and not only its own: a recording could write
+/// one thing and have another read.
+fn is_control(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// The texts of `list`, a line each. A line break or another control character in one is a space, those that turn the
+/// direction of text too.
 pub fn texts(list: &List) -> String {
     let mut out = String::new();
     let all = list.shapes.iter().filter_map(|s| if let Shape::Text { text, .. } = s { Some(text) } else { None });
@@ -164,7 +171,7 @@ pub fn texts(list: &List) -> String {
         if i > 0 {
             out.push('\n');
         }
-        out.extend(text.chars().map(|c| if c.is_control() { ' ' } else { c }));
+        out.extend(text.chars().map(|c| if is_control(c) { ' ' } else { c }));
     }
     out
 }
@@ -195,7 +202,7 @@ mod tests {
                 text("0:01"),
                 Shape::Path { points: 1..3, width: 1.5, role: Role::Metric(0) },
                 Shape::Mark { from: [5.0, 6.0], to: [5.0, 6.0], width: 7.0, role: Role::Playhead },
-                text("a\nb\tc"),
+                text("a\nb\tc\u{202e}d\u{2067}\u{5d0}\u{200f}"),
                 Shape::Line { from: [5.0, 6.0], to: [8.0, 6.0], width: 0.5, role: Role::Tick },
             ],
             points: vec![[9.0, 9.0], [10.0, 11.0], [12.0, 13.0]],
@@ -212,6 +219,6 @@ mod tests {
             1.0, 1.0, 5.0, 6.0, 8.0, 6.0, 0.5, 0.0,
         ];
         assert_eq!(shapes(&list), want);
-        assert_eq!(texts(&list), "0:01\na b c");
+        assert_eq!(texts(&list), "0:01\na b c d \u{5d0} ");
     }
 }
