@@ -42,7 +42,7 @@ fi
 grep -q -- '-container-pull' "$out/refused.txt" || { cat "$out/refused.txt" && echo "::error::no word of -container-pull" && exit 1; }
 
 adb start-server >/dev/null 2>&1
-"$emu" -avd box -backend container -container-pull -port "$port" -verbose >"$out/launcher.txt" 2>&1 &
+"$emu" -avd box -backend container -container-pull -memory 3072 -cores 4 -port "$port" -verbose >"$out/launcher.txt" 2>&1 &
 pid=$!
 for _ in $(seq 1200); do
   grep -q 'on emulator-' "$out/launcher.txt" && break
@@ -66,6 +66,12 @@ grep -q '^uid=' "$out/id.txt" || { echo "::error::adb shell doesn't work" && exi
 # Without an address of its own the guest has no network at all.
 ash ip -4 addr show eth0 >"$out/net.txt" || true
 grep -q 'inet ' "$out/net.txt" || { echo "::error::no address on eth0" && exit 1; }
+
+# What -memory and -cores set, from outside the container.
+group=$(find /sys/fs/cgroup -type d -name "simee-container-$pid-*.scope" | head -1)
+limits="$(cat "$group/memory.max") $(cat "$group/cpu.max")"
+[ "$limits" = '3221225472 400000 100000' ] || { echo "::error::the container's limits are '$limits'" && exit 1; }
+echo "limits: $limits; in use after booting: $(($(cat "$group/memory.current") / 1048576)) MB, of it files $(($(sed -n 's/^file //p' "$group/memory.stat") / 1048576)) MB"
 
 # A screen that was drawn holds more than one color, so its PNG isn't tiny.
 shot() {

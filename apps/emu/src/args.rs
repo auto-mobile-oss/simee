@@ -81,8 +81,10 @@ provisioning (no Java or sdkmanager; SDK at $ANDROID_HOME, default ~/Library/And
   -list-images      system images available for this host (all tags unless -tag)
 
 options:
-  -cores N          vCPUs (default: hw.cpu.ncore)
-  -memory MB        guest RAM (default: hw.ramSize)
+  -cores N          vCPUs (default: hw.cpu.ncore); in a container, how many processors' time it may
+                    use (default: no limit)
+  -memory MB        guest RAM (default: hw.ramSize); in a container, the most it may use (default:
+                    no limit)
   -port N           console port; adb uses N+1
   -ports C,A        console port C and adb port A, independent of each other (the later of -port and -ports wins)
   -id NAME          the instance id discovery files (avd.id) and the console's `avd id` show
