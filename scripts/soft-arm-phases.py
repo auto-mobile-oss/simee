@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """Says when each phase of an Android boot on simee's own arm64 CPU came, from the guest's logcat (#6233).
 
-  python3 -I scripts/soft-arm-phases.py <logcat.txt> [ps.txt]
+  python3 -I scripts/soft-arm-phases.py <logcat.txt>
 
 `scripts/soft-arm-android.sh` writes the logcat (`SystemServerTiming:D *:I`). Times are the guest's clock in seconds
 after its first line, so a boot's phases can be compared between runs; the last column is how long a phase took (until
-the next mark). A mark the log doesn't have is left out. With `ps.txt` (what `SOFT_ARM_PS=1` makes, `ps -A -o TIME,PID,NAME` every
-5 minutes) it also lists the processes that used the most CPU time, by name, at the last sample that had them.
+the next mark). A mark the log doesn't have is left out.
 """
 import re
 import sys
@@ -34,32 +33,7 @@ def seconds(line):
     return int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3]) if m else None
 
 
-def cpu_seconds(text):
-    """`[[dd-]hh:]mm:ss` as seconds."""
-    days, _, rest = text.rpartition("-")
-    parts = [int(p) for p in rest.split(":")]
-    secs = 0
-    for p in parts:
-        secs = secs * 60 + p
-    return secs + (int(days) * 86400 if days else 0)
-
-
-def processes(path):
-    """Each process's most CPU time over the samples, by name, as (seconds, name)."""
-    best = {}
-    with open(path, errors="replace") as f:
-        for line in f:
-            fields = line.split(None, 2)
-            if len(fields) == 3 and re.fullmatch(r"(\d+-)?(\d+:)?\d+:\d+", fields[0]) and fields[1].isdigit():
-                name = fields[2].strip()
-                best[(fields[1], name)] = max(best.get((fields[1], name), 0), cpu_seconds(fields[0]))
-    by_name = {}
-    for (_, name), secs in best.items():
-        by_name[name] = by_name.get(name, 0) + secs
-    return sorted(((secs, name) for name, secs in by_name.items()), reverse=True)
-
-
-def main(path, ps=None):
+def main(path):
     with open(path, errors="replace") as f:
         lines = f.read().splitlines()
     start = next((t for t in map(seconds, lines) if t is not None), None)
@@ -82,12 +56,9 @@ def main(path, ps=None):
             results[m.groups()] = results.get(m.groups(), 0) + 1
     for (flt, status), n in sorted(results.items()):
         print(f"{n:7} packages dexopted with filter {flt}: {status}")
-    if ps:
-        for secs, name in processes(ps)[:25]:
-            print(f"{secs:7} s of CPU  {name}")
 
 
 if __name__ == "__main__":
-    if not 2 <= len(sys.argv) <= 3:
+    if len(sys.argv) != 2:
         sys.exit(__doc__)
-    main(*sys.argv[1:])
+    main(sys.argv[1])

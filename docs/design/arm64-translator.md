@@ -117,7 +117,7 @@ many spinners as vCPUs would be the same stop. So on this CPU the emulator pings
 `wake_rings`). The renderer's side is unchanged.
 
 `scripts/soft-arm-android.sh <emu> <avd>` boots an AVD on it and keeps the guest's logcat (`scripts/soft-arm-phases.py` says when each
-phase came; `SOFT_ARM_PS=1` adds each process's CPU time); `soft-arm-boot.yml` runs both scripts on `ubuntu-24.04-arm`, and its
+phase came); `soft-arm-boot.yml` runs both scripts on `ubuntu-24.04-arm`, and its
 `boots` input runs any list of boots side by side, each with its own `EMU_ARM_TRIMS`.
 `scripts/soft-arm-boot.sh <system-image-dir>` boots an image's kernel and ramdisk. CPU 0 prints how many instructions
 it ran when it stops, and every 30 s.

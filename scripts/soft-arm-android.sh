@@ -5,8 +5,7 @@
 #
 #   scripts/soft-arm-android.sh <emu> <avd> [seconds [emu arguments...]]
 #
-# Passes when emu says `boot completed` within the time. With SOFT_ARM_PS=1 it also asks the guest, every 5 minutes through adb, for
-# each process's CPU time (`ps.txt`: the guest's own work, which perturbs the boot a little, so a run that times it leaves it off).
+# Passes when emu says `boot completed` within the time.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -25,23 +24,9 @@ EMU_ARM_CPU=interpreter "$emu" -avd "$avd" -port 5580 -no-window -no-audio -no-s
 pid=$!
 echo "soft-arm-android: pid $pid, up to $limit s, log $log"
 start=$SECONDS
-ps_file=$dir/ps.txt
-: >"$ps_file"
-if [ "${SOFT_ARM_PS:-}" = 1 ]; then
-  adb=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}/platform-tools/adb
-  (
-    while kill -0 "$pid" 2>/dev/null; do
-      sleep 300
-      echo "--- $((SECONDS - start)) s" >>"$ps_file"
-      timeout 240 "$adb" -s emulator-5580 shell 'ps -A -o TIME,PID,NAME' >>"$ps_file" 2>&1 || true
-    done
-  ) &
-  sampler=$!
-fi
 done_line='emu: boot completed'
 while kill -0 "$pid" 2>/dev/null && ! grep -aq "$done_line" "$log" && [ $((SECONDS - start)) -lt "$limit" ]; do sleep 10; done
 ran=$((SECONDS - start))
-[ -z "${sampler:-}" ] || kill "$sampler" 2>/dev/null || true
 kill -INT "$pid" 2>/dev/null || echo "soft-arm-android: emu had already exited"
 wait "$pid" 2>/dev/null || true
 echo "soft-arm-android: ran $ran s"
@@ -52,6 +37,6 @@ grep -aE "starting service '(zygote|surfaceflinger|bootanim)'|software CPU: |nat
     { print }
     END { for (of in last) print last[of] }' | cut -c1-600
 # When each phase of the boot came, by the guest's clock.
-python3 -I scripts/soft-arm-phases.py "$logcat" "$ps_file" || true
+python3 -I scripts/soft-arm-phases.py "$logcat" || true
 tail -20 "$log" | cut -c1-200
 grep -aq "$done_line" "$log"
