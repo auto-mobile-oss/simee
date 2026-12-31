@@ -94,7 +94,7 @@ jobs:
           {
             python3 -I scripts/bench/paired.py --base traced "${files[@]}"
             echo
-            echo 'Each run, `summarize.py check`:'
+            echo "Each run, by summarize.py check:"
             python3 -I scripts/bench/summarize.py check "${files[@]}" || true
           } | tee rows.md
           cat rows.md >>"$GITHUB_STEP_SUMMARY"
