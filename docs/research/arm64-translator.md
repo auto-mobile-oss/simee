@@ -479,6 +479,7 @@ made 38 to 64 million blocks and spent 52 to 73 s making them (run 53003281695).
 |---|---|---|---|---|
 | 4 | off | 915, 911 | 620, 600 | 596, 560 |
 | 4 | on | 1036, 1016 | 966, 920 | 851, 856 |
+| 1 | off (run 53039747165) | 4983 | 2147 | 1866 |
 | 1 | on (run 53039747165) | 1711 | 1141 | 1025 |
 
 **Looking a block up cost more than running it.** A host profile (`perf`, `cpu-clock`, system wide) had
@@ -490,6 +491,8 @@ What a lookup found is now remembered until the jump caches are emptied (run 530
 |---|---|---|---|---|
 | 4 | off | 1306, 1291 | 891, 901 | 450, 490 |
 | 4 | on | 996, 1011 | 865, 921 | 571, 621 |
+| 1 | off (run 53052580333) | | 1185 | 640 |
+| 1 | on (run 53052580333) | | 671 | 331 |
 
 On the kernel's boot alone (`scripts/soft-arm-boot.sh`, no Android) the translator runs 408 to 420 million instructions
 a busy second, against 45 interpreted; it ran 251 to 277 before the second change.
