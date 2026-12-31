@@ -334,7 +334,7 @@ fn zero<E: Env>(cx: &mut Cx<'_, E>, value: u64) -> Result<(), Exception> {
 fn address_translation<E: Env>(cx: &mut Cx<'_, E>, va: u64, write: bool, unprivileged: bool) {
     let access = cx.access(if write { Kind::Write } else { Kind::Read }, unprivileged);
     // PAN doesn't apply without FEAT_PAN2.
-    let found = without_pan(cx, |cx| cx.translate(va, access));
+    let found = without_pan(cx, |cx| cx.translate_page(va, access));
     // Bit 11 is RES1.
     cx.cpu.sys.par = match found {
         Ok(mapped) => {

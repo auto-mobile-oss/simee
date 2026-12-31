@@ -1,7 +1,7 @@
 //! Virtual addresses: the software TLB over `emu-a64walk`, alignment and aborts.
 
 use emu_a64cpu::{CpuState, Exception, class, sctlr};
-use emu_a64dec::{Feature, Insn};
+use emu_a64dec::{Args, Feature, Insn, Op};
 use emu_a64walk::tlb::{self, Entry, Tlbi};
 use emu_a64walk::{Abort, Access, Cause, Memory, Page, Reach, Translation, Walked};
 
@@ -23,23 +23,34 @@ const DECODED_BITS: u32 = 12;
 /// one did. The caller keeps it beside the [`CpuState`] and flushes it for another vCPU's
 /// broadcast invalidation.
 ///
-/// Above the architectural TLB are two caches that no guest can tell from their absence:
+/// Above the architectural TLB are caches that no guest can tell from their absence:
 ///
 /// - `recent`: a 4 KiB page an access of one kind reached, so that an access like it needs no
 ///   permission check. It is emptied by every `TLBI`, and by a change of a register that a
 ///   translation or its permissions come from (compared at each access, whoever wrote it).
-/// - `decoded`: what an instruction word decodes to. Decoding depends on the word alone, and the
-///   word is read from memory at each fetch, so writing code, a device's writing it and `IC` need
-///   nothing here. A translator, which skips the fetch, would.
+/// - `fetch`: the page the last instruction was fetched from, the same for fetches alone.
+/// - `decoded`: what an instruction word decodes to, and which unit executes it. Decoding depends
+///   on the word alone, and the word is read from memory at each fetch, so writing code, a
+///   device's writing it and `IC` need nothing here. A translator, which skips the fetch, would.
 #[derive(Clone)]
 pub struct Mmu {
+    decoded: [Decoded; 1 << DECODED_BITS],
+    tlb: Tlb,
+}
+
+/// The translations of an [`Mmu`], apart from the decoded words, so that an instruction borrowed from
+/// them can run on them.
+#[derive(Clone)]
+pub(crate) struct Tlb {
     slots: [Option<Entry>; SLOTS],
+    /// Whether `slots` may hold a page of other than 4 KiB, which can sit in any of many slots.
+    big: bool,
     registers: Registers,
     translation: Option<Translation>,
     /// Counts the emptyings of `recent`: an entry of an earlier count answers nothing.
     epoch: u64,
     recent: [[Recent; RECENT]; KINDS],
-    decoded: [Option<Decoded>; 1 << DECODED_BITS],
+    fetch: Recent,
 }
 
 /// TCR, TTBR0, TTBR1, SCTLR and MAIR.
@@ -47,18 +58,57 @@ type Registers = [u64; 5];
 
 #[derive(Clone, Copy)]
 struct Recent {
-    /// The page's virtual address, all its upper bits too.
+    /// The page's virtual address, all its upper bits too. For the fetch's, the privilege (`| 1` at EL0).
     page: u64,
     epoch: u64,
-    mapped: Mapped,
+    /// The page's physical address.
+    address: u64,
+    device: bool,
 }
 
-const NOTHING: Recent = Recent { page: 0, epoch: 0, mapped: Mapped { address: 0, device: false, page: None } };
+const NOTHING: Recent = Recent { page: 0, epoch: 0, address: 0, device: false };
+
+/// Which unit runs an instruction, worked out once at decoding.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unit {
+    /// A slot nothing has filled.
+    Empty,
+    Undefined,
+    Branch,
+    Memory,
+    Atomic,
+    System,
+    Integer,
+    /// Floating point and Advanced SIMD.
+    Fp,
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Decoded {
     word: u32,
-    pub(crate) insn: Option<(Insn, Feature)>,
+    pub(crate) unit: Unit,
+    pub(crate) insn: Insn,
+}
+
+const EMPTY: Decoded = Decoded { word: 0, unit: Unit::Empty, insn: Insn { op: Op::Udf, args: Args::None } };
+
+fn classify(word: u32) -> Decoded {
+    let Some(insn) = emu_a64dec::decode(word) else { return Decoded { word, unit: Unit::Undefined, insn: EMPTY.insn } };
+    let unit = match insn.feature() {
+        Feature::Base | Feature::Crc32 | Feature::Lse | Feature::Lrcpc | Feature::Lrcpc2 | Feature::Sb => match insn.args {
+            Args::Branch { .. } | Args::CondBranch { .. } | Args::CompareBranch { .. } | Args::TestBranch { .. } | Args::BranchReg { .. } => {
+                Unit::Branch
+            }
+            Args::Mem { .. } | Args::Pair { .. } | Args::Prefetch { .. } => Unit::Memory,
+            Args::Exclusive { .. } | Args::Atomic { .. } => Unit::Atomic,
+            Args::None | Args::Imm { .. } | Args::SysReg { .. } | Args::Sys { .. } | Args::PState { .. } => Unit::System,
+            _ => Unit::Integer,
+        },
+        // Extensions of the general instructions that the ID registers don't offer.
+        Feature::PAuth | Feature::Lor | Feature::FlagM | Feature::FlagM2 => Unit::Undefined,
+        _ => Unit::Fp,
+    };
+    Decoded { word, unit, insn }
 }
 
 impl Default for Mmu {
@@ -70,18 +120,56 @@ impl Default for Mmu {
 impl Mmu {
     pub const fn new() -> Mmu {
         Mmu {
-            slots: [None; SLOTS],
-            registers: [0; 5],
-            translation: None,
-            epoch: 1,
-            recent: [[NOTHING; RECENT]; KINDS],
-            decoded: [None; 1 << DECODED_BITS],
+            decoded: [EMPTY; 1 << DECODED_BITS],
+            tlb: Tlb {
+                slots: [None; SLOTS],
+                big: false,
+                registers: [0; 5],
+                translation: None,
+                epoch: 1,
+                recent: [[NOTHING; RECENT]; KINDS],
+                fetch: NOTHING,
+            },
         }
     }
 
     pub fn flush(&mut self, what: Tlbi) {
+        self.tlb.flush(what);
+    }
+
+    /// The decoded words and the translations apart.
+    #[inline]
+    pub(crate) fn parts(&mut self) -> (&mut [Decoded; 1 << DECODED_BITS], &mut Tlb) {
+        (&mut self.decoded, &mut self.tlb)
+    }
+}
+
+/// What `word` decodes to, in the slot it hashes to.
+#[inline]
+pub(crate) fn decode(decoded: &mut [Decoded; 1 << DECODED_BITS], word: u32) -> &Decoded {
+    let slot = &mut decoded[(word.wrapping_mul(0x9e37_79b1) >> (32 - DECODED_BITS)) as usize];
+    if slot.word != word || slot.unit == Unit::Empty {
+        *slot = classify(word);
+    }
+    slot
+}
+
+impl Tlb {
+    pub(crate) fn flush(&mut self, what: Tlbi) {
         self.epoch += 1;
-        tlb::flush(&mut self.slots, what);
+        match what {
+            // Only the slot of the page's own number can hold what a 4 KiB page's operation drops.
+            Tlbi::Address { va, .. } | Tlbi::EveryAsid { va } if !self.big => {
+                let slot = &mut self.slots[((va >> 12) as usize) % SLOTS];
+                *slot = tlb::keep(*slot, what);
+            }
+            _ => {
+                tlb::flush(&mut self.slots, what);
+                if what == Tlbi::All {
+                    self.big = false;
+                }
+            }
+        }
     }
 
     /// Empties what `cpu`'s registers no longer allow, however they were written.
@@ -97,26 +185,12 @@ impl Mmu {
     }
 
     /// The translation `cpu`'s registers make, built again only when they have changed
-    /// ([`Mmu::sync`] has seen them).
+    /// ([`Tlb::sync`] has seen them).
     fn translation(&mut self, cpu: &CpuState) -> Translation {
         let mut translation = *self.translation.get_or_insert_with(|| cpu.translation());
         // PSTATE.PAN tells [`Recent`]s apart, so a change of it empties nothing.
         translation.privileged_access_never = cpu.pstate.pan;
         translation
-    }
-
-    /// What `word` decodes to.
-    #[inline]
-    pub(crate) fn decode(&mut self, word: u32) -> Option<(Insn, Feature)> {
-        let slot = &mut self.decoded[(word.wrapping_mul(0x9e37_79b1) >> (32 - DECODED_BITS)) as usize];
-        match slot {
-            Some(held) if held.word == word => held.insn,
-            _ => {
-                let insn = emu_a64dec::decode(word).map(|insn| (insn, insn.feature()));
-                *slot = Some(Decoded { word, insn });
-                insn
-            }
-        }
     }
 }
 
@@ -162,27 +236,49 @@ const ALIGNMENT: u8 = 0x21;
 const EXTERNAL: u8 = 0x10;
 
 impl<E: Env> Cx<'_, E> {
-    /// Translates `va`, walking when the TLB has nothing that allows the access.
+    /// Translates `va`, walking when the TLB has nothing that allows the access. `Mapped::page` is
+    /// `None` here: [`Cx::translate_page`] has it.
+    #[inline]
     pub(crate) fn translate(&mut self, va: u64, access: Access) -> Result<Mapped, Fault> {
-        let write = access.reach == Reach::Write;
         if self.cpu.sys.sctlr & sctlr::M == 0 {
-            if va >> emu_a64cpu::id::PHYSICAL_BITS != 0 {
-                return Err(Fault { status: emu_a64walk::status(Cause::AddressSize, 0), write });
-            }
-            // Data is Device-nGnRnE, instructions Normal (Arm ARM D8.2.3).
-            return Ok(Mapped { address: va, device: access.reach != Reach::Fetch, page: None });
+            return self.untranslated(va, access);
         }
-        self.mmu.sync(self.cpu);
+        let tlb = &mut *self.mmu;
+        tlb.sync(self.cpu);
         let kind = access.reach as usize * 4 + usize::from(access.unprivileged) * 2 + usize::from(self.cpu.pstate.pan);
         let (kind, page_at, near) = (kind % KINDS, va & !0xfff, ((va >> 12) as usize) % RECENT);
-        let held = &self.mmu.recent[kind][near];
-        if held.page == page_at && held.epoch == self.mmu.epoch {
-            return Ok(Mapped { address: held.mapped.address | (va & 0xfff), ..held.mapped });
+        let held = &tlb.recent[kind][near];
+        if held.page == page_at && held.epoch == tlb.epoch {
+            return Ok(Mapped { address: held.address | (va & 0xfff), device: held.device, page: None });
         }
+        self.translate_slowly(va, access, kind, near)
+    }
+
+    /// Stage 1 off: addresses are physical.
+    fn untranslated(&self, va: u64, access: Access) -> Result<Mapped, Fault> {
+        if va >> emu_a64cpu::id::PHYSICAL_BITS != 0 {
+            let write = access.reach == Reach::Write;
+            return Err(Fault { status: emu_a64walk::status(Cause::AddressSize, 0), write });
+        }
+        // Data is Device-nGnRnE, instructions Normal (Arm ARM D8.2.3).
+        Ok(Mapped { address: va, device: access.reach != Reach::Fetch, page: None })
+    }
+
+    #[inline(never)]
+    fn translate_slowly(&mut self, va: u64, access: Access, kind: usize, near: usize) -> Result<Mapped, Fault> {
         let mapped = self.look_up(va, access)?;
-        let kept = Mapped { address: mapped.address & !0xfff, ..mapped };
-        self.mmu.recent[kind][near] = Recent { page: page_at, epoch: self.mmu.epoch, mapped: kept };
-        Ok(mapped)
+        let tlb = &mut *self.mmu;
+        tlb.recent[kind][near] = Recent { page: va & !0xfff, epoch: tlb.epoch, address: mapped.address & !0xfff, device: mapped.device };
+        Ok(Mapped { page: None, ..mapped })
+    }
+
+    /// [`Cx::translate`], with the page's fields for `PAR_EL1`.
+    pub(crate) fn translate_page(&mut self, va: u64, access: Access) -> Result<Mapped, Fault> {
+        if self.cpu.sys.sctlr & sctlr::M == 0 {
+            return self.untranslated(va, access);
+        }
+        self.mmu.sync(self.cpu);
+        self.look_up(va, access)
     }
 
     /// [`Cx::translate`] with translation on, from the TLB or the tables.
@@ -200,6 +296,7 @@ impl<E: Env> Cx<'_, E> {
         }
         match emu_a64walk::walk(&mut Tables(self.env), translation, va, access) {
             Walked::Mapped(page) => {
+                self.mmu.big |= page.shift != 12;
                 self.mmu.slots[slot] = Some(tlb::entry(va, translation.asid, page));
                 Ok(self.mapped(page, va))
             }
@@ -300,14 +397,31 @@ impl<E: Env> Cx<'_, E> {
         if pc & 3 != 0 {
             return Err(Exception::new(class::PC_ALIGNMENT, 0).at(pc));
         }
-        let access = Access { reach: Reach::Fetch, unprivileged: self.cpu.pstate.el == 0 };
+        let el0 = self.cpu.pstate.el == 0;
+        let access = Access { reach: Reach::Fetch, unprivileged: el0 };
         let abort = |cpu: &CpuState, status: u8| {
             let class = if cpu.pstate.el == 0 { class::INSTRUCTION_ABORT_LOWER } else { class::INSTRUCTION_ABORT };
             Exception::new(class, u32::from(status)).at(pc)
         };
-        let mapped = self.translate(pc, access).map_err(|f| abort(self.cpu, f.status))?;
+        let translated = self.cpu.sys.sctlr & sctlr::M != 0;
+        let address = if translated {
+            // The last fetch's page, if nothing it depends on has changed since.
+            let tlb = &mut *self.mmu;
+            tlb.sync(self.cpu);
+            let (held, tag) = (&tlb.fetch, (pc & !0xfff) | u64::from(el0));
+            if held.page == tag && held.epoch == tlb.epoch {
+                held.address | (pc & 0xfff)
+            } else {
+                let mapped = self.translate(pc, access).map_err(|f| abort(self.cpu, f.status))?;
+                let tlb = &mut *self.mmu;
+                tlb.fetch = Recent { page: tag, epoch: tlb.epoch, address: mapped.address & !0xfff, device: false };
+                mapped.address
+            }
+        } else {
+            self.untranslated(pc, access).map_err(|f| abort(self.cpu, f.status))?.address
+        };
         let mut word = [0; 4];
-        if !self.env.read(mapped.address, &mut word) {
+        if !self.env.read(address, &mut word) {
             return Err(abort(self.cpu, EXTERNAL));
         }
         Ok(u32::from_le_bytes(word))
