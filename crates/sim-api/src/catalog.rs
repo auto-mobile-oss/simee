@@ -449,7 +449,7 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if crate::inspect::reveals_secrets(method, params) {
         return Some(Effect::Danger);
     }
-    if method == "farm_ceiling" && !crate::farm::sets_limits(params) {
+    if method == "farm_ceiling" && !sets_farm_limits(params) {
         return Some(Effect::Read);
     }
     if method == "screenshot_compare" && !crate::compare::baseline::records(params) {
@@ -1015,6 +1015,13 @@ pub const CORE: &[&str] = &[
     "appearance",
     "location",
 ];
+
+/// Whether `farm_ceiling` with these parameters sets a limit; with none given it only reads them.
+pub fn sets_farm_limits(p: &serde_json::Value) -> bool {
+    ["ceiling", "android", "ios", "android_vcpus", "android_boots", "ios_boots", "by_form_factor", "sleep_hold"]
+        .iter()
+        .any(|k| p.get(k).is_some_and(|v| !v.is_null()))
+}
 
 #[cfg(test)]
 mod tests {
