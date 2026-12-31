@@ -2338,7 +2338,7 @@ fn intel_hda(avd: &Avd, virtio_snd: bool, hda_override: Option<&str>) -> bool {
 /// The modem of `-phone-number`, `-no-sim` and `-timezone`. The number is an international one
 /// whatever was typed, as stock writes it: `-phone-number 5551234567` shows as `+5551234567`.
 #[cfg_attr(not(boots), allow(dead_code))]
-fn modem_setup(opts: &Opts) -> emu_vmm::telephony::ModemSetup {
+pub fn modem_setup(opts: &Opts) -> emu_vmm::telephony::ModemSetup {
     emu_vmm::telephony::ModemSetup {
         number: opts.guest.phone_number.as_ref().map(|n| format!("+{n}")),
         no_sim: opts.guest.no_sim,
