@@ -31,6 +31,7 @@ use native_el0::{Native, NativeRam, Ran};
 pub use native_options::{NATIVE_VAR, Options, SPIN_VAR};
 
 /// What `EMU_ARM_NATIVE` and its companion say: `None` to interpret all of the guest.
+#[cfg_attr(not(hv), allow(dead_code))]
 pub fn native_options() -> anyhow::Result<Option<Options>> {
     let var = |name| std::env::var_os(name);
     let options = native_options::options(var(NATIVE_VAR).as_deref(), var(SPIN_VAR).as_deref()).map_err(anyhow::Error::msg)?;

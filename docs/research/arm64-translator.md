@@ -141,6 +141,13 @@ EMU_ARM_CPU=interpreter /usr/bin/time -l target/dist/examples/boot_kernel \
   <image>/kernel-ranchu <image>/ramdisk.img 1 console=ttyAMA0 earlycon=pl011,0x9000000 panic=-1
 ```
 
+## Native user code on the board
+
+`EMU_ARM_NATIVE=1` ([design](../design/arm64-translator.md#native-user-code)): the guest's EL0 runs in stubs, its
+kernel is interpreted. `scripts/soft-arm-bench.sh <image>` runs [a static program](arm64-translator/guest-bench.c) as
+the image kernel's `/init` both ways and on the host, and `soft-arm-boot.yml`'s `native` job is that on a hosted
+`ubuntu-24.04-arm` runner, a shared VM. No numbers yet.
+
 ## Not measured
 
 - The translated kernel's slowdown (there is no translator yet).

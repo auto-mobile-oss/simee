@@ -9,6 +9,7 @@ use emu_hvf::GuestRam;
 
 use super::native_options::Options;
 
+#[cfg_attr(not(hv), allow(dead_code))]
 pub(super) const fn available() -> bool {
     false
 }
