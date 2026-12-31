@@ -1,0 +1,142 @@
+//! Accesses that memory refuses, on the host's CPU and on the interpreter from the same state and
+//! memory (`simee_emu_a64diff::corpus::faults`): pages that aren't mapped or may only be read,
+//! accesses across them, misaligned accesses, an SP base. Both have to refuse the same accesses
+//! with the same address, direction and kind, and leave the registers as they were.
+//!
+//! The host runs the words (`common::executor::Host`) with the signals they cause caught; what the
+//! kernel says of a fault (its syndrome) is what is compared, so a host whose kernel doesn't pass
+//! it on compares the signal and its code.
+//!
+//! Also here, because they reach the same signals: `BRK`, what EL0 may not run, a misaligned
+//! exclusive and a misaligned SP, and the one system register EL0 can write, `TPIDR_EL0`.
+//!
+//! Not compared: `SVC` (it reaches the host's kernel), `WFI` and `WFE` (the kernel decides whether
+//! EL0 may run them), the counters and ID registers (each CPU's own).
+//!
+//! `A64DIFF_ROUNDS` sets the runs for each group (default 40).
+#![cfg(all(target_arch = "aarch64", unix))]
+#![allow(unsafe_code)]
+
+mod common;
+
+use common::executor::Host;
+use common::host_has;
+use simee_emu_a64diff::corpus::faults;
+use simee_emu_a64diff::{Allowed, DATA, Interpreter, Outcome, Random, Refusal, State, compare, run_of};
+
+#[test]
+fn refused_accesses_match_the_host() {
+    let (seed, rounds) = run_of("refused accesses", 40);
+    let report = faults::compare_all(&mut Host::new(), &mut Interpreter::new(), seed, rounds, &host_has);
+    println!("A64DIFF_SEED={seed}: {} groups, {} accesses compared", report.groups, report.compared);
+    report.assert_clean(seed, rounds);
+    assert!(report.groups > 600, "{}", report.groups);
+}
+
+/// A case of one or more words from `state`, where the memory is read and write everywhere.
+fn both(words: &[u32], state: &State, interpreter: &mut Interpreter) -> (Outcome, Option<String>) {
+    let mut random = Random(5);
+    let mut image = faults::image(&mut random);
+    image.access.fill(simee_emu_a64diff::Access::ReadWrite);
+    let mut host = Host::new();
+    let first = simee_emu_a64diff::Executor::run(&mut host, words, state, &mut image.clone()).outcome;
+    (first, compare(&mut host, interpreter, words, state, &image, &Allowed::default()))
+}
+
+#[test]
+fn a_misaligned_exclusive_is_an_alignment_fault_on_both() {
+    let (seed, rounds) = run_of("misaligned exclusives", 20);
+    let mut random = Random(seed);
+    let mut failures = String::new();
+    // LDXR, LDAXR, STXR and STLXR of 1 to 8 bytes, and LDXP, LDAXP, STXP and STLXP of 8 and 16:
+    // size in 31:30, a pair in bit 21, a load in bit 22, o0 in bit 15; Rt is X3, Rn X1, Rs W0.
+    for size in 0..4u32 {
+        for pair in [false, true] {
+            for load in [false, true] {
+                for o0 in [0u32, 1] {
+                    // A byte is always aligned.
+                    if size == 0 || pair && size < 2 {
+                        continue;
+                    }
+                    let bytes = (1u64 << size) << u32::from(pair);
+                    let word = (size << 30)
+                        | (u32::from(pair) << 21)
+                        | (u32::from(load) << 22)
+                        | (o0 << 15)
+                        | 0x0800_0000
+                        | (if load { 0x001f_0000 } else { 0 })
+                        | (if pair { 4 << 10 } else { 0x1f << 10 })
+                        | (1 << 5)
+                        | 3;
+                    for _ in 0..rounds {
+                        let mut state = State::new();
+                        state.x = core::array::from_fn(|_| random.value());
+                        // A misaligned address: not a multiple of the size, in a page that is there.
+                        state.x[1] = DATA + 0x2_0000 + 16 * random.below(8) + bytes * random.below(2) + 1 + random.below(bytes - 1);
+                        let (host, difference) = both(&[word], &state, &mut Interpreter::new());
+                        if !matches!(host, Outcome::Fault { why: Refusal::Alignment, .. }) {
+                            failures += &format!("{word:08x}: the host said {host:?} at {:x}\n", state.x[1]);
+                        }
+                        if let Some(difference) = difference {
+                            failures += &format!("{word:08x}: {difference}\n");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "A64DIFF_SEED={seed}: {failures}");
+}
+
+#[test]
+fn breakpoints_and_what_el0_may_not_run_match_the_host() {
+    let mut failures = String::new();
+    let mut words = vec![0xd420_0000u32, 0xd43f_ffe0, 0xd420_1a40]; // brk #0, #0xffff, #0xd2
+    // hlt #0, dcps1, dcps2, dcps3, udf #0 and #0xffff.
+    words.extend([0xd440_0000, 0xd4a0_0001, 0xd4a0_0002, 0xd4a0_0003, 0x0000_0000, 0x0000_ffff]);
+    for word in words {
+        let mut state = State::new();
+        state.x[1] = DATA + 0x2_0000;
+        let (host, difference) = both(&[word], &state, &mut Interpreter::new());
+        if let Some(difference) = difference {
+            failures += &format!("{word:08x}: the host said {host:?}\n{difference}\n");
+        }
+    }
+    assert!(failures.is_empty(), "{failures}");
+}
+
+#[test]
+fn a_misaligned_stack_pointer_is_refused_as_the_host_refuses_it() {
+    // ldr x0, [sp], str x0, [sp, #8], ldp x0, x2, [sp], ldr q0, [sp] and ld1 {v0.16b}, [sp].
+    let words = [0xf940_03e0u32, 0xf900_07e0, 0xa940_0be0, 0x3dc0_03e0, 0x4c40_73e0];
+    let mut state = State::new();
+    state.sp = DATA + 0x2_0000 + 8;
+    let mut failures = String::new();
+    for word in words {
+        let (host, _) = both(&[word], &state, &mut Interpreter::new());
+        // The kernel may or may not check the alignment of an SP base (SCTLR_EL1.SA0).
+        let mut interpreter = Interpreter::new();
+        interpreter.sctlr = if matches!(host, Outcome::Trap { class: 0x26, .. }) { 1 << 4 } else { 0 };
+        if let (_, Some(difference)) = both(&[word], &state, &mut interpreter) {
+            failures += &format!("{word:08x}: the host said {host:?}\n{difference}\n");
+        }
+    }
+    println!("{failures}");
+    assert!(failures.is_empty(), "{failures}");
+}
+
+#[test]
+fn the_thread_pointer_reads_back_what_was_written() {
+    // mrs x4, tpidr_el0; msr tpidr_el0, x3; mrs x0, tpidr_el0; msr tpidr_el0, x4; mov x4, xzr.
+    // The thread pointer is the host's thread local storage, so it is put back, and X4 cleared.
+    let words = [0xd53b_d044u32, 0xd51b_d043, 0xd53b_d040, 0xd51b_d044, 0xaa1f_03e4];
+    let mut random = Random(9);
+    for _ in 0..20 {
+        let mut state = State::new();
+        state.x = core::array::from_fn(|_| random.value());
+        state.x[1] = DATA + 0x2_0000;
+        let (host, difference) = both(&words, &state, &mut Interpreter::new());
+        assert_eq!(host, Outcome::Done);
+        assert_eq!(difference, None);
+    }
+}

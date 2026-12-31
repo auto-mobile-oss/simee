@@ -65,7 +65,10 @@ MRS and MSR words name: that needs a boot.
 Floating point is computed in integers (`float.rs`), after the Arm ARM's pseudocode, so it doesn't depend on the host.
 `emu-a64diff` compares the instructions EL0 may run with the host's CPU: general and vector ones by random words of
 every operation, shape and size the decoder knows, with registers, `FPCR`, `FPSR`, flags and memory, and exclusives,
-branches, PC-relative and system instructions in their own sequences. A night's run is on a Linux arm64 runner and a
+branches, PC-relative and system instructions in their own sequences, and loads and stores against pages that aren't
+mapped or may only be read, across them, misaligned and from an SP base. Its cases and memory don't depend on the host's
+CPU: anything that implements its `Executor` trait runs them, and the translator is compared with the interpreter that
+way. A night's run is on a Linux arm64 runner and a
 Mac (`a64-diff-nightly.yml`, [what it leaves out](../../crates/emu-a64diff/MAP.md)). SM3 and SM4, which Apple's CPUs
 lack, are also tested with their standards' examples. `FEAT_AFP`, `FEAT_EBF16` and trapped floating point exceptions aren't there.
 
