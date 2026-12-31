@@ -67,6 +67,7 @@ emu-a64interp.workspace = true
 emu-a64run.workspace = true
 emu-a64walk.workspace = true
 emu-gicv3.workspace = true
+emu-shootdown.workspace = true
 
 # Guest user code run natively under simee's own arm64 CPU (`EMU_ARM_NATIVE`, #6234).
 [target.'cfg(all(target_os = "linux", target_arch = "aarch64"))'.dependencies]
@@ -101,6 +102,7 @@ emu-a64interp.workspace = true
 emu-a64run.workspace = true
 emu-a64walk.workspace = true
 emu-gicv3.workspace = true
+emu-shootdown.workspace = true
 emu-x86cpu.workspace = true
 emu-x86run.workspace = true
 emu-x86soft.workspace = true

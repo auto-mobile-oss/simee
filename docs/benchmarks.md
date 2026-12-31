@@ -76,6 +76,9 @@ its software graphics with emu on the host GPU ([which rows, and why](#which-gra
 | [iOS settle, slim profile](#ios-simee-against-simctl) | 4 clones in 43 s | simee before: 229 s | M3 Max, 2026-11-26/27 | `scripts/bench/ios-settle.sh`, `ios-farm.sh` |
 | [iOS slim profile, 62 or 74 jobs](#ios-the-slim-profiles-jobs-62-against-74) | 20.1 s settled | simee, 62-job profile: 33.2 s | M3 Max, 2026-11-27 | `scripts/bench/ios-settle.sh --baseline …` |
 | [Time per automation step](#ios-simee-against-simctl) | tap 63.4 ms (60 ms hold, the old default), screenshot 24.5 ms | simee before: 137.5, 99.7 ms | M3 Max, 2026-11-26 | `scripts/bench/api-steps.sh` |
+| [Android app lifecycle](#android-app-lifecycle-against-adb) | install 98.1 ms, launch 395 ms, terminate 19.9 ms, uninstall 25.5 ms | `adb`/`am`: 83.8, 383, 30.4, 41.8 ms | M3 Max, 2026-12-31 | `scripts/bench/android-lifecycle.py` |
+| [`host_test` against `bazel test`](#host_test-on-host-art-against-bazel-test) | 19 tests 0.41 s, 126 tests 0.83 s, 17,073 tests 11.2 s | `bazel test` 0.74, 1.09, 6.21 s | M3 Max, 2026-12-31 | `scripts/bench/host-test.sh` |
+| [iOS gestures](#ios-gestures) | swipe 324 ms, pinch 323 ms (both 300 ms gestures), 5-finger tap 59.6 ms | no stock tool | M3 Max, 2026-12-31 | `scripts/bench/ios-api.py --suite gestures` |
 | [Screenshot and tap as a command, iOS](#screenshot-and-tap-as-a-command-ios) | screenshot 13.9 ms, tap 57.4 ms via `simee serve`; 96.1, 143.0 ms in its own process | `simctl io screenshot` 479.0 ms; no tap | M3 Max, 2026-12-30, simee 0.7.1 | `scripts/bench/ios-command.sh` |
 | [Screenshot as a command, Android](#screenshot-as-a-command-android) | 11.2 ms via `simee serve`, 11.0 ms in its own process | SDK emulator, `adb exec-out screencap` 536.6 ms on software graphics, 537.0 ms with `-gpu host` | M3 Max, 2026-12-29, simee 0.7.1 | `scripts/bench/android-command.sh` |
 | [Frame pacing, iOS](#frame-pacing-ios) | 7.5% janky (home-screen swipes, iPhone 17, iOS 27.2) | none: Xcode 27 ships no Simulator.app | M3 Max, 2026-12-07 | `scripts/bench/ios-frames.sh --rounds 5 --runs 3 --runtime com.apple.CoreSimulator.SimRuntime.iOS-27-2` |
@@ -1119,6 +1122,26 @@ command is `adb screencap`. simee's PNG is about a fifth larger than `screencap`
 with other settings, so the two don't show how much simee changed. Reproduce: `scripts/bench/android-command.sh`,
 then `python3 -I scripts/bench/summarize.py check <result.json>` (publishable).
 
+### Android app lifecycle against adb
+
+The same test app installed, started, brought to the front, opened by URL, stopped and removed, through `simee serve` on one
+open connection and through `adb install` and `am`/`pm`, one process per step. API 36 `google_apis` (userdebug) on emu,
+median of 3 cycles a round, 3 rounds, 2026-12-31, M3 Max (16 CPUs, 128 GB), macOS 27.3.1, simee f6a16d4f6, quiet-host
+protocol. An earlier run the same day was over its noise budget for install and uninstall and isn't used.
+
+| ms | simee | adb |
+| --- | ---: | ---: |
+| install | 98.1 | 83.8 |
+| launch (cold) | 395 | 383 |
+| front (`restart: false` on the running app) | 31.6 | 28.0 |
+| open_url | 22.5 | 27.0 |
+| terminate | 19.9 | 30.4 |
+| uninstall | 25.5 | 41.8 |
+
+simee is slower at install, launch and front, and faster at open_url, terminate and uninstall.
+
+`python3 -I scripts/bench/android-lifecycle.py --device <avd> --serial emulator-<port>`
+
 ### Frame pacing, iOS
 
 Launcher jank on a simulator booted by simee: the home button, then 10 swipes up and down the
@@ -1505,6 +1528,41 @@ target dir) and after against the same device back to back:
 
 A 300 ms swipe's motion now takes 300 ms within 1% quiet and loaded (it took 18% and 33% longer);
 the call ends one sample step (17 ms) after the last move, when the finger lifts, as planned.
+
+### `host_test` on host ART against `bazel test`
+
+A module's unit tests through `simee host-test`, on host ART (the native backend) and through `bazel test` (the stock one):
+the whole command's wall time, warm, median of 3 runs a round, 3 rounds. The same tests passed on both. 2026-12-31, M3 Max
+(16 CPUs, 128 GB), macOS 27.3.1, simee f6a16d4f6, quiet-host protocol.
+
+| Module of `ondevice/android` | Tests | Processes | host ART, s | `bazel test`, s |
+| --- | ---: | ---: | ---: | ---: |
+| `:playground:demos` | 19 | 1 | 0.41 | 0.74 |
+| `:test-plan-validation` | 126 | 1 | 0.83 | 1.09 |
+| `:protocol` | 17,073 | 1 | 11.20 | 6.21 |
+| `:protocol` | 17,073 | 2 | 8.29 | 5.87 |
+
+host ART is faster on the two small modules and slower on `:protocol`.
+
+`scripts/bench/host-test.sh`
+
+### iOS gestures
+
+One call each through a release `simee serve`, iPhone 17 Pro on iOS 27.2, median of 10 calls a round, 3 rounds,
+2026-12-31, M3 Max (16 CPUs, 128 GB), macOS 27.3.1, simee f6a16d4f6, quiet-host protocol. A call takes as long as the
+gesture it plays plus simee's own time. `simctl` has no touch input, so there is no stock value.
+
+| Call | Planned gesture, ms | Call, ms |
+| --- | ---: | ---: |
+| `tap` (default hold) | 40 | 49.1 |
+| `swipe` | 300 | 324 |
+| `pinch` | 300 | 323 |
+| `multi_touch` tap, 2 / 5 fingers | 50 | 58.3 / 59.6 |
+| `multi_touch` swipe, 2 fingers | 300 | 325 |
+| `drag_path`, 3 points | 400 | 408 |
+| `drag_and_drop` (defaults) | 1300 | 1309 |
+
+`python3 -I scripts/bench/ios-api.py --suite gestures`
 
 ## Desktop: Rune's native Metal backend against wgpu
 

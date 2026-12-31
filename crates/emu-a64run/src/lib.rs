@@ -197,7 +197,9 @@ impl Translator {
             }
             self.sync(cpu);
             let left = budget - ran.instructions;
-            let outcome = match view(cpu).and_then(|view| self.find(cpu, view)) {
+            // A caller that runs EL0 itself hears of no invalidation EL0 makes there.
+            let theirs = self.leaves_at_el0 && cpu.pstate.el == 0;
+            let outcome = match view(cpu).filter(|_| !theirs).and_then(|view| self.find(cpu, view)) {
                 Some(entry) => self.execute(cpu, entry, pending.is_some() && !ran.interrupted, left, &mut ran.instructions),
                 None => Outcome::Interpret,
             };
@@ -483,6 +485,12 @@ impl<E: Env> Env for Watch<'_, E> {
     fn write_register(&mut self, number: u16, value: u64) -> bool {
         self.outside = true;
         self.env.write_register(number, value)
+    }
+
+    // The caller's to complete before the next instruction: come back to it.
+    fn dsb(&mut self) {
+        self.outside = true;
+        self.env.dsb();
     }
 
     fn tlbi(&mut self, what: Tlbi, broadcast: bool) {

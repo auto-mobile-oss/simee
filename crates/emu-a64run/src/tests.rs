@@ -369,6 +369,23 @@ fn a_fault_is_the_interpreters() {
     compare(&program, cpu, &mut translator, "a fault");
 }
 
+#[test]
+fn el0_that_the_caller_runs_is_not_translated() {
+    let mut translator = Translator::new().unwrap();
+    translator.leave_at_el0();
+    let mut random = Random(8);
+    let mut cpu = cpu(&mut random);
+    cpu.pstate.el = 0;
+    cpu.pstate.sp_sel = false;
+    // Its page may be run from EL0.
+    let mut ours = machine(&[NOP, NOP]);
+    let block: u64 = BASE | (1 << 10) | (3 << 8) | (1 << 6) | 1;
+    ours.ram.write(BASE + 8, &block.to_le_bytes()).unwrap();
+    translator.map(BASE, Arc::new(RamRange::new(ours.ram.clone(), BASE, SIZE as usize).unwrap()));
+    let ran = translator.run(&mut cpu, &mut Box::new(Mmu::new()), &mut ours, None, 100);
+    assert_eq!((ran.instructions, translator.stats().translated), (1, 0), "{:?}", translator.stats());
+}
+
 /// Addresses that an empty TLB slot or jump cache entry could be taken for.
 #[test]
 fn an_address_nothing_has_matches_nothing() {
