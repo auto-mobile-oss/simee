@@ -2,6 +2,7 @@
 // (Services.kt). The connections are this host's own; the network's names and numbers are a phone's.
 package simee.host
 
+import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
@@ -19,6 +20,7 @@ import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Bundle
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
@@ -33,19 +35,42 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 
 /** The host's own sockets and names, for an app with android.permission.INTERNET, as a phone's kernel has it. */
-class HostNetwork(os: libcore.io.Os, data: String) : Files(os, data) {
+class HostNetwork(os: libcore.io.Os, data: String, private val mac: Boolean) : Files(os, data) {
   override fun socket(domain: Int, type: Int, protocol: Int): FileDescriptor {
     if ((domain == OsConstants.AF_INET || domain == OsConstants.AF_INET6) && !WiFi.may("android.permission.INTERNET")) throw ErrnoException("socket", OsConstants.EPERM)
-    return super.socket(domain, type, protocol)
+    // The runtime gives a Mac every address as IPv6 writes it, which an IPv4 socket refuses there; the IPv6 one takes both.
+    val datagram = type and 0xf == OsConstants.SOCK_DGRAM
+    return super.socket(if (mac && datagram && domain == OsConstants.AF_INET) OsConstants.AF_INET6 else domain, type, protocol)
+  }
+
+  /** A Mac refuses a datagram socket port 0, which Android's resolver asks for to see whether there is a route. */
+  override fun connect(fd: FileDescriptor, address: java.net.SocketAddress) {
+    try {
+      super.connect(fd, address)
+    } catch (e: ErrnoException) {
+      if ((e.errno != OsConstants.EINVAL && e.errno != OsConstants.EADDRNOTAVAIL) || address !is java.net.InetSocketAddress || address.port != 0) throw e
+      super.connect(fd, java.net.InetSocketAddress(address.address, 9))
+    }
   }
 
   /** A Mac says a name is unknown where Android says it has no address. */
-  override fun android_getaddrinfo(node: String?, hints: android.system.StructAddrinfo?, netId: Int): Array<InetAddress> =
-    try {
+  override fun android_getaddrinfo(node: String?, hints: android.system.StructAddrinfo?, netId: Int): Array<InetAddress> {
+    val numeric = hints != null && hints.ai_flags and OsConstants.AI_NUMERICHOST != 0
+    val listed = if (node != null && !numeric && Natives.hasLoader) Natives.dnsAddresses(node) else null
+    if (listed != null) {
+      val family = hints?.ai_family ?: OsConstants.AF_UNSPEC
+      val found =
+        listed.split(' ').filter { it.isNotEmpty() }.map { InetAddress.getByAddress(node, InetAddresses.parseNumericAddress(it).address) }
+          .filter { family == OsConstants.AF_UNSPEC || (family == OsConstants.AF_INET) == (it is Inet4Address) }
+      if (found.isEmpty()) throw GaiException("android_getaddrinfo", OsConstants.EAI_NODATA)
+      return found.toTypedArray()
+    }
+    return try {
       super.android_getaddrinfo(node, hints, netId)
     } catch (e: GaiException) {
       throw if (e.error == OsConstants.EAI_NONAME) GaiException("android_getaddrinfo", OsConstants.EAI_NODATA) else e
     }
+  }
 
   /** Java's sockets are IPv6 ones. Of one with an IPv4 address a Mac says ::1.2.3.4 once its connection failed, and Android 1.2.3.4. */
   override fun getsockname(fd: FileDescriptor?): java.net.SocketAddress {
@@ -60,6 +85,8 @@ object WiFi {
   /** Whether the run has a network. */
   var on = false
   lateinit var permissions: Permissions
+  /** The run's own servers of names, in place of the host's. */
+  var servers = emptyList<String>()
 
   /** Trusts the certificates in [folder], a phone's own, which both who checks one for an app and the store it can list them of read. */
   fun trust(folder: File) {
@@ -75,7 +102,7 @@ object WiFi {
   }
 
   private const val INTERFACE = "wlan0"
-  private val network by lazy { Network::class.java.getDeclaredConstructor(Integer.TYPE).apply { isAccessible = true }.newInstance(100) }
+  val network by lazy { Network::class.java.getDeclaredConstructor(Integer.TYPE).apply { isAccessible = true }.newInstance(100) }
 
   /** This host's address on its own network, which it is asked for by a socket that sends nothing. */
   private val address: Inet4Address by lazy {
@@ -97,6 +124,10 @@ object WiFi {
       setInterfaceName(INTERFACE)
       addLinkAddress(LinkAddress::class.java.getDeclaredConstructor(InetAddress::class.java, Integer.TYPE).apply { isAccessible = true }.newInstance(address, 24))
       addRoute(RouteInfo(IpPrefix(InetAddresses.parseNumericAddress("0.0.0.0"), 0), null, INTERFACE, RouteInfo.RTN_UNICAST))
+      if (servers.isNotEmpty()) {
+        for (s in servers) addDnsServer(InetAddresses.parseNumericAddress(s))
+        return@apply
+      }
       // Those the host asks itself.
       val lines = runCatching { File("/etc/resolv.conf").readLines() }.getOrDefault(emptyList())
       for (l in lines) if (l.startsWith("nameserver ")) runCatching { addDnsServer(InetAddresses.parseNumericAddress(l.substring(11).trim())) }
@@ -144,6 +175,31 @@ object WiFi {
     return request
   }
 
+  /** The PendingIntents waiting to be sent, which releasing one takes back. */
+  private val pending = HashMap<PendingIntent, Runnable>()
+
+  /** Where they are sent from: a phone's is another process, so the app's threads don't hold it up. */
+  private val sender by lazy { Handler(HandlerThread("ConnectivityService").apply { start() }.looper) }
+
+  /** Sends [operation] the network and the request, as soon as the call is over: the one network is there, when it is what was [wanted]. */
+  private fun sendWhenThere(wanted: NetworkCapabilities, operation: PendingIntent, type: Any): NetworkRequest {
+    val request = request(wanted, type)
+    release(operation)
+    if (method(NetworkCapabilities::class.java, "satisfiedByNetworkCapabilities", 1).on(wanted, capabilities()) as Boolean) {
+      val send = Runnable {
+        val news = Intent().putExtra(ConnectivityManager.EXTRA_NETWORK, network).putExtra(ConnectivityManager.EXTRA_NETWORK_REQUEST, request)
+        runCatching { operation.send(android.app.ActivityThread.currentApplication(), 0, news) }
+      }
+      synchronized(pending) { pending[operation] = send }
+      sender.post(send)
+    }
+    return request
+  }
+
+  private fun release(operation: PendingIntent) {
+    synchronized(pending) { pending.remove(operation) }?.let { sender.removeCallbacks(it) }
+  }
+
   private val types: Array<out Any> by lazy { Class.forName("android.net.NetworkRequest\$Type").enumConstants!! }
 
   private fun typed(name: String) = types.first { it.toString() == name }
@@ -182,9 +238,14 @@ object WiFi {
       "releaseNetworkRequest" to { _ -> null },
       "pendingRequestForNetwork" to { a ->
         needs("android.permission.CHANGE_NETWORK_STATE")
-        StoodIn.add(StoodIn.OUTSIDE, "the network: a PendingIntent for when there is one")
-        request(a[0] as NetworkCapabilities, typed("REQUEST"))
+        sendWhenThere(a[0] as NetworkCapabilities, a[1] as PendingIntent, typed("REQUEST"))
       },
+      "pendingListenForNetwork" to { a ->
+        needs("android.permission.ACCESS_NETWORK_STATE")
+        sendWhenThere(a[0] as NetworkCapabilities, a[1] as PendingIntent, typed("LISTEN"))
+        null
+      },
+      "releasePendingNetworkRequest" to { a -> release(a[0] as PendingIntent) },
     )
 
   val wifi: Map<String, Answer> =
@@ -214,4 +275,54 @@ object WiFi {
         Intent(WifiManager.WIFI_STATE_CHANGED_ACTION).putExtra(WifiManager.EXTRA_WIFI_STATE, WifiManager.WIFI_STATE_ENABLED).putExtra("previous_wifi_state", WifiManager.WIFI_STATE_ENABLING),
         Intent(WifiManager.NETWORK_STATE_CHANGED_ACTION).putExtra("networkInfo", info(1)),
       )
+}
+
+/** `DnsResolver`'s questions (NetworkUtils's natives, native/hostapp.c), answered as `getaddrinfo`'s are. */
+object Resolver {
+  /** The number each raw question came with, which its answer carries. */
+  private val numbers = java.util.concurrent.ConcurrentHashMap<FileDescriptor, ByteArray>()
+
+  private fun file(number: Int): FileDescriptor {
+    if (number < 0) throw ErrnoException("resNetworkQuery", OsConstants.EINVAL)
+    return FileDescriptor().apply { set("descriptor", number) }
+  }
+
+  /** The network names are asked on: the one there is. */
+  @JvmStatic fun network(): Network = WiFi.network
+
+  @JvmStatic fun query(name: String, kind: Int): FileDescriptor = file(Natives.dnsAsk(name, kind))
+
+  /** A whole question as DNS carries it, of which the name and the kind are asked. */
+  @JvmStatic
+  fun send(message: ByteArray, length: Int): FileDescriptor {
+    var at = 12
+    val labels = ArrayList<String>()
+    while (at < length && message[at].toInt() in 1..63) {
+      val size = message[at].toInt()
+      if (at + 1 + size > length) break
+      labels += String(message, at + 1, size, Charsets.US_ASCII)
+      at += 1 + size
+    }
+    if (length < 12 || at + 2 >= length) throw ErrnoException("resNetworkSend", OsConstants.EINVAL)
+    val file = query(labels.joinToString("."), (message[at + 1].toInt() and 0xff shl 8) or (message[at + 2].toInt() and 0xff))
+    numbers[file] = message.copyOf(2)
+    return file
+  }
+
+  @JvmStatic
+  fun result(file: FileDescriptor): android.net.DnsResolver.DnsResponse {
+    val all = java.io.ByteArrayOutputStream()
+    java.io.FileInputStream(file).use { it.copyTo(all) }
+    val answer = all.toByteArray()
+    val number = numbers.remove(file)
+    if (answer.size < 12) throw ErrnoException("resNetworkResult", OsConstants.ETIMEDOUT)
+    number?.copyInto(answer)
+    return android.net.DnsResolver.DnsResponse::class.java.getConstructor(ByteArray::class.java, Integer.TYPE).newInstance(answer, answer[3].toInt() and 0xf)
+  }
+
+  @JvmStatic
+  fun cancel(file: FileDescriptor) {
+    numbers.remove(file)
+    runCatching { libcore.io.Libcore.os.close(file) }
+  }
 }

@@ -14,6 +14,7 @@ usage: emu -avd NAME [options]
        emu -create-avd NAME -sysdir system-images/android-36/google_apis/arm64-v8a [-lcd 720x1280@320] [-cores N] [-memory MB] [-profile software-lite]
                   (-create-avd boots the first AVD of an image to settle it and keeps its settled user data to
                    start the image's later AVDs from; -no-golden skips that for a pristine first boot)
+       emu -create-avd NAME -backend container [-lcd WxH@DPI]   (Linux: an AVD for a container; no system image needed)
        emu -clone-avd NAME -from GOLDEN   (copy-on-write clone of a stopped AVD's settled simee disks)
        emu -delete-avd NAME               (refused while any emulator, simee or stock, runs it)
        emu -provision API [-tag google_apis] [-abi arm64-v8a] [-no-renderer] [-dry-run] [-create-avd NAME [-lcd WxH@DPI] [-cores N] [-memory MB] [-profile software-lite]]
@@ -81,8 +82,10 @@ provisioning (no Java or sdkmanager; SDK at $ANDROID_HOME, default ~/Library/And
   -list-images      system images available for this host (all tags unless -tag)
 
 options:
-  -cores N          vCPUs (default: hw.cpu.ncore)
-  -memory MB        guest RAM (default: hw.ramSize)
+  -cores N          vCPUs (default: hw.cpu.ncore); in a container, how many processors' time it may
+                    use (default: no limit)
+  -memory MB        guest RAM (default: hw.ramSize); in a container, the most it may use (default:
+                    no limit)
   -port N           console port; adb uses N+1
   -ports C,A        console port C and adb port A, independent of each other (the later of -port and -ports wins)
   -id NAME          the instance id discovery files (avd.id) and the console's `avd id` show
@@ -151,6 +154,13 @@ options:
   -accel MODE       x86_64 Linux: auto (default: the guest runs on KVM when /dev/kvm is usable,
                     else on simee's own x86-64 CPU, several times slower), on (KVM or fail), off
                     (simee's own CPU); -no-accel is -accel off
+  -backend MODE     auto (default: a virtual machine) or container (Linux, experimental): Android 15's
+                    own programs on the host's kernel, with no virtual machine. For an API 35 AVD of
+                    the host's architecture; it runs simee's pinned container image, not the AVD's
+                    system image, which needn't be installed (docs/android.md, \"Container backend\"). With -accel-check: what
+                    this host lacks for it
+  -container-pull   with -backend container: download that image if it isn't there (about 730 MB),
+                    and with -gpu lavapipe its driver (about 21 MB)
   -disk-cache MODE  auto (default: what the guest flushes is on the drive, once the device's
                     first boot is over; a power cut before that starts it over), fsync
                     (from the start) or unsafe (never: the disks sync once when the machine
@@ -171,7 +181,9 @@ options:
                     isn't given; the flag wins.
                     On Linux hosts every mode but swiftshader runs simee's lavapipe, where its
                     renderer is installed (-provision-renderer) and the host has the X11
-                    libraries it links; otherwise SwiftShader.
+                    libraries it links; otherwise SwiftShader. In a container (-backend container)
+                    lavapipe, swangle and angle_indirect run simee's lavapipe for Android; every
+                    other mode, auto included, is the image's SwiftShader.
   -gpu-driver FILE  x86_64 Linux: the Vulkan driver gfxstream loads, by its manifest (for example
                     /usr/share/vulkan/icd.d/radeon_icd.json), instead of the mode's;
                     ANDROID_EMU_VK_SELECT_GPU picks a device on it
@@ -403,6 +415,12 @@ pub struct Opts {
     pub sensors_on_change: bool,
     /// `-ports <console>,<adb>`: the adb port; `port` holds the console one.
     pub adb_port: Option<u16>,
+    /// `-backend container` (#210): Android in a container on the host's kernel.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub container: bool,
+    /// `-container-pull`: the container's image may be downloaded.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub container_pull: bool,
     /// `-id <name>`: the instance id the running-instance advertisement shows.
     pub instance_id: Option<String>,
     /// `-android-serialno <serial>`: the guest's `ro.serialno`.
@@ -595,6 +613,15 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
                     o.ignored.push(format!("-accel {v}"));
                 }
             }
+            "backend" => {
+                o.container = match value(flag)?.as_str() {
+                    "auto" => false,
+                    "container" if cfg!(target_os = "linux") => true,
+                    "container" => bail!("-backend container: Android in a container needs a Linux host"),
+                    v => bail!("-backend {v}: expected auto or container (-accel picks between KVM and simee's own CPU)"),
+                }
+            }
+            "container-pull" => o.container_pull = true,
             "no-accel" => {
                 o.accel_named = true;
                 o.accel = Some(false);
@@ -914,12 +941,22 @@ impl Opts {
     /// The AVD `name` with this launch's image features: `ANDROID_EMULATOR_FEATURES`'s, then
     /// `-feature`'s, and the `config.ini` values its flags replace (in memory only).
     pub fn load(&self, env: &emu_avd::Env, name: &str) -> Result<emu_avd::Avd> {
+        Ok(self.flagged(env.load(name)?))
+    }
+
+    /// [`Opts::load`] whether or not the AVD's system image is installed ([`emu_avd::Env::load_imageless`]).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn load_imageless(&self, env: &emu_avd::Env, name: &str) -> Result<emu_avd::Avd> {
+        Ok(self.flagged(env.load_imageless(name)?))
+    }
+
+    fn flagged(&self, avd: emu_avd::Avd) -> emu_avd::Avd {
         let (named, _) = guest_flags::split_features(env_features());
-        let mut avd = env.load(name)?.with_features(named.into_iter().chain(self.features.iter().cloned()));
+        let mut avd = avd.with_features(named.into_iter().chain(self.features.iter().cloned()));
         if !self.hw.is_empty() {
             std::sync::Arc::make_mut(&mut avd.config).extend(self.hw.iter().map(|(k, v)| ((*k).to_owned(), v.clone())));
         }
-        Ok(avd)
+        avd
     }
 
     /// What each camera links to at start: its flag, else `hw.camera.back` / `hw.camera.front`
@@ -1082,6 +1119,18 @@ mod tests {
         assert_eq!((metal.gpu.as_deref(), metal.metal_present), (Some("host"), true));
         assert!(!p("-gpu host").metal_present && !p("-avd x").metal_present);
         assert!(!p("-gpu metal -gpu host").metal_present, "the last -gpu wins");
+    }
+
+    #[test]
+    fn a_container_is_asked_for_by_name_and_only_on_linux() {
+        assert!(!p("-avd x").container && !p("-avd x -backend auto").container);
+        let asked = parse("-avd x -backend container -container-pull".split_whitespace().map(String::from));
+        match asked {
+            Ok(o) => assert!(cfg!(target_os = "linux") && o.container && o.container_pull && o.ignored.is_empty()),
+            Err(e) => assert!(!cfg!(target_os = "linux") && e.to_string().contains("needs a Linux host"), "{e}"),
+        }
+        let e = parse("-avd x -backend kvm".split_whitespace().map(String::from)).expect_err("unknown").to_string();
+        assert!(e.contains("auto or container") && e.contains("-accel"), "{e}");
     }
 
     #[test]

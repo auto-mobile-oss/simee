@@ -2,7 +2,10 @@
 # AutoMobile's harness (scripts/automobile-harness-android.sh) on one form factor, on emu's x86 board on
 # KVM (#4823), with graphics:
 #
-#   scripts/ci/x86-harness.sh <emu> <simee> <phone|tablet|foldable|tv|watch|auto> <auto-mobile checkout> <output dir>
+#   scripts/ci/x86-harness.sh <emu> <simee> <phone|tablet|foldable|tv|watch|auto|container> <auto-mobile checkout> <output dir>
+#
+# `container` is a phone in a container instead (`emu -backend container`, #210), on either architecture: Android 15
+# from simee's pinned image. It needs what .github/workflows/container-launch.yml sets up, and adb in ANDROID_HOME.
 #
 # The image is Google's API 36 one for the form factor (the car's is 36.1), the AVD the one `simee
 # create --form-factor` makes. Prints
@@ -14,12 +17,13 @@ usage="usage: x86-harness.sh <emu> <simee> <form factor> <auto-mobile checkout> 
 emu=$(realpath "${1:?$usage}") simee=$(realpath "${2:?$usage}")
 ff=${3:?$usage} am=$(realpath "${4:?$usage}") out=${5:?$usage}
 here=$(cd "$(dirname "$0")" && pwd)
-port=5554 api=36
+port=5554 api=36 board=native kind=$ff
 case $ff in
   phone | tablet | foldable) tag=google_apis ;;
   tv) tag=android-tv ;;
   watch) tag=android-wear-signed ;;
   auto) api=36.1 tag=android-automotive ;;
+  container) api=35 tag=default board=container kind=phone ;;
   *)
     echo "$usage" >&2
     exit 2
@@ -31,7 +35,7 @@ export EMU_X86_BOARD=native
 adb=${ANDROID_HOME:?}/platform-tools/adb
 fail() {
   echo "::error::$ff: $1"
-  printf '%s\t%s\t%s\t-\t-\t-\t-\t%s\n' "$ff" "$EMU_X86_BOARD" "${boot_s:--}" "$1" >"$out/result.tsv"
+  printf '%s\t%s\t%s\t-\t-\t-\t-\t%s\n' "$ff" "$board" "${boot_s:--}" "$1" >"$out/result.tsv"
   exit 1
 }
 pid=
@@ -47,13 +51,17 @@ cleanup() {
 trap cleanup EXIT
 
 echo "::group::$ff: android-$api $tag"
-"$emu" -provision "$api" -tag "$tag" -abi x86_64
+[ "$board" = container ] || "$emu" -provision "$api" -tag "$tag" -abi x86_64
 # AutoMobile lists the AVDs with the SDK's `emulator`, which is simee here (scripts/sdk-shim.sh signs
 # the binary, so it runs on a Mac only).
 mkdir -p "$ANDROID_HOME/emulator"
 cp "$emu" "$ANDROID_HOME/emulator/emulator"
 printf 'Pkg.Path=emulator\nPkg.Desc=simee\nPkg.Revision=0.1.0\n' >"$ANDROID_HOME/emulator/source.properties"
-"$simee" create "$ff" --platform android --system-image "system-images;android-$api;$tag;x86_64" --form-factor "$ff"
+if [ "$board" = container ]; then
+  "$emu" -create-avd "$ff" -backend container
+else
+  "$simee" create "$ff" --platform android --system-image "system-images;android-$api;$tag;x86_64" --form-factor "$ff"
+fi
 config=${ANDROID_AVD_HOME:?}/$ff.avd/config.ini
 # Half the runner's CPUs: the renderer draws on the others.
 sed -i.orig -E '/^hw\.(ramSize|cpu\.ncore)=/d' "$config"
@@ -63,7 +71,9 @@ cp "$config" "$out/"
 echo "::endgroup::"
 
 # CI is set, which would boot the lite profile. gRPC is for the audio tools.
-"$emu" -avd "$ff" -port "$port" -grpc 8554 -accel on -profile full -verbose -logcat-output "$out/logcat" >"$out/emu.log" 2>&1 &
+args=(-grpc 8554 -accel on -profile full -logcat-output "$out/logcat")
+[ "$board" != container ] || args=(-backend container -container-pull)
+"$emu" -avd "$ff" -port "$port" "${args[@]}" -verbose >"$out/emu.log" 2>&1 &
 pid=$!
 boot_s=
 for _ in $(seq 240); do
@@ -73,7 +83,7 @@ for _ in $(seq 240); do
   sleep 1
 done
 [ -n "$boot_s" ] || fail "no boot in 240 s"
-echo "[$ff] booted in $boot_s s on the $EMU_X86_BOARD board"
+echo "[$ff] booted in $boot_s s on the $board board"
 # The first boot's own work, which the first steps would otherwise time out behind.
 sleep 30
 # A boot that completed has a working adbd. One that adb still calls offline is a failure of emu's adb
@@ -103,7 +113,7 @@ if [ "$ff" = watch ]; then
 fi
 
 harness=0
-TMPDIR=$out/tmp SIMEE=$simee ADB=$adb HARNESS_FORM_FACTOR=$ff HARNESS_FAIL_SHOT=emulator-$port \
+TMPDIR=$out/tmp SIMEE=$simee ADB=$adb HARNESS_FORM_FACTOR=$kind HARNESS_FAIL_SHOT=emulator-$port \
   timeout 900 "$here/../automobile-harness-android.sh" "emulator-$port" "$am" 2>&1 |
   tee "$out/harness.txt" | cut -c1-400 | sed -u "s/^/[$ff] /" || harness=${PIPESTATUS[0]}
 "$adb" -s "emulator-$port" exec-out 'screencap -p 2>/dev/null' >"$out/end.png" 2>/dev/null || true
@@ -113,4 +123,4 @@ kill -0 "$pid" 2>/dev/null || fail "emu ended during the harness: $(tail -1 "$ou
 grep -q '^== simee method steps (called directly' "$out/harness.txt" || fail "the harness stopped early (exit $harness)"
 logs=$(sed -nE 's/^logs: (.*) \(coverage: .*/\1/p' "$out/harness.txt" | tail -1)
 python3 -I "$here/x86-harness-verdict.py" "$ff" "$logs" "$here/x86-harness-expected.tsv" \
-  --board "$EMU_X86_BOARD" --boot "$boot_s" --result "$out/result.tsv" ${GITHUB_STEP_SUMMARY:+--markdown "$GITHUB_STEP_SUMMARY"}
+  --board "$board" --boot "$boot_s" --result "$out/result.tsv" ${GITHUB_STEP_SUMMARY:+--markdown "$GITHUB_STEP_SUMMARY"}

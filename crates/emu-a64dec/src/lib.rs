@@ -42,16 +42,19 @@ impl Reg {
     pub const SP: Reg = Reg(32);
 
     /// Register field `n`, where 31 is the zero register.
+    #[inline]
     pub const fn zr(n: u32) -> Reg {
         Reg((n & 31) as u8)
     }
 
     /// Register field `n`, where 31 is the stack pointer.
+    #[inline]
     pub const fn sp(n: u32) -> Reg {
         if n & 31 == 31 { Reg::SP } else { Reg::zr(n) }
     }
 
     /// 0 to 30, 31 for the zero register, 32 for the stack pointer.
+    #[inline]
     pub const fn index(self) -> usize {
         self.0 as usize
     }
@@ -83,6 +86,7 @@ impl Size {
         self as u32
     }
 
+    #[inline]
     pub const fn bytes(self) -> u32 {
         1 << self.log2()
     }
@@ -115,6 +119,7 @@ pub struct Cond(pub u8);
 
 impl Cond {
     /// Whether it holds for NZCV in bits 3 to 0.
+    #[inline]
     pub const fn holds(self, nzcv: u8) -> bool {
         let (n, z, c, v) = (nzcv & 8 != 0, nzcv & 4 != 0, nzcv & 2 != 0, nzcv & 1 != 0);
         let base = match self.0 >> 1 {

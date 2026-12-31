@@ -147,6 +147,9 @@ pub struct Paths<'a> {
     /// The library put into the app, and the one put into the shader compiler.
     pub library: &'a Path,
     pub compiler_library: &'a Path,
+    /// The library put into the runtime's trustd, and trustd's own folder.
+    pub trust_library: &'a Path,
+    pub trust_home: &'a Path,
     /// The run's folder, the app's home: the only place it writes.
     pub run: &'a Path,
     /// The shader compiler's own folder.
@@ -161,6 +164,11 @@ fn under(dir: &Path, rest: &str) -> std::path::PathBuf {
 }
 
 impl Paths<'_> {
+    /// The runtime's certificate checker.
+    pub fn trustd(&self) -> std::path::PathBuf {
+        under(self.runtime, "usr/libexec/trustd")
+    }
+
     /// The runtime's shader compiler.
     pub fn compiler(&self) -> std::path::PathBuf {
         under(self.runtime, "System/Library/Frameworks/Metal.framework/XPCServices/MTLCompilerService.xpc/MTLCompilerService")
@@ -172,6 +180,7 @@ impl Paths<'_> {
 pub struct Profiles {
     pub app: String,
     pub compiler: String,
+    pub trustd: String,
     pub gpu: String,
 }
 
@@ -220,9 +229,21 @@ pub fn profiles(p: &Paths<'_>, network: bool) -> Result<Profiles, String> {
         if network { NETWORK.to_owned() } else { String::new() },
     ]
     .concat();
+    // It asks which app a question comes from, and what device it runs on.
+    let trustd = [
+        BASE.to_owned(),
+        runtime.clone(),
+        becomes(&p.trustd())?,
+        reads(p.trust_library)?,
+        owns(p.trust_home)?,
+        "(allow process-info-pidinfo)\n".to_owned(),
+        format!("(allow file-read* (subpath {}) (subpath {}))\n", quoted(p.device_types)?, quoted(p.app)?),
+        if network { NETWORK.to_owned() } else { String::new() },
+    ]
+    .concat();
     let compiler = [BASE.to_owned(), runtime, becomes(&p.compiler())?, reads(p.compiler_library)?, owns(p.compiler_tmp)?].concat();
     let gpu = [BASE, "(allow signal (target children))\n", &owns(p.shader_cache)?].concat();
-    Ok(Profiles { app, compiler, gpu })
+    Ok(Profiles { app, compiler, trustd, gpu })
 }
 
 /// The app's whole environment: what CoreSimulator sets for a program it starts, with no device behind it, and the library.

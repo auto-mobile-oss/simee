@@ -28,5 +28,6 @@ simee_library(
     ],
     test_data = [
         "//crates/sim-camera:testdata",
+        "//crates/sim-recording:testdata",
     ],
 )

@@ -144,9 +144,22 @@ pub unsafe extern "C" fn connect(file: c_int, to: *const u8, size: u32) -> c_int
     match unsafe { to_mac(to, size) } {
         None => -1,
         Some((a, _)) if is_outside(&a) => no_network(),
-        // SAFETY: an address and its size.
-        Some((a, size)) => put(unsafe { sys::connect(file, a.0.as_ptr().cast(), size) }),
+        Some((mut a, size)) => {
+            // Linux takes port 0 for a datagram socket, to ask only for a route; a Mac refuses it.
+            if matches!(a.0[1], 2 | 30) && a.0[2..4] == [0, 0] && is_datagram(file) {
+                a.0[3] = 9;
+            }
+            // SAFETY: an address and its size.
+            put(unsafe { sys::connect(file, a.0.as_ptr().cast(), size) })
+        }
     }
+}
+/// `SO_TYPE` of `SOL_SOCKET`, by the Mac's numbers, is `SOCK_DGRAM`.
+fn is_datagram(file: c_int) -> bool {
+    let (mut kind, mut size) = (0 as c_int, size_of::<c_int>() as u32);
+    // SAFETY: room for the int the option is.
+    let r = unsafe { sys::getsockopt(file, 0xffff, 0x1008, (&raw mut kind).cast(), &mut size) };
+    r == 0 && kind == 2
 }
 pub unsafe extern "C" fn bind(file: c_int, to: *const u8, size: u32) -> c_int {
     // SAFETY: as above.
@@ -516,6 +529,9 @@ pub extern "C" fn host_error() -> *mut c_int {
 fn looked_up(name: &str) -> Vec<IpAddr> {
     if network::get() == Network::None || name.is_empty() {
         return Vec::new();
+    }
+    if let Some(found) = crate::names::lookup(name) {
+        return found;
     }
     std::net::ToSocketAddrs::to_socket_addrs(&(name, 0)).map(|all| all.map(|a| a.ip()).collect()).unwrap_or_default()
 }

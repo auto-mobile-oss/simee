@@ -12,13 +12,14 @@ use sim_core::host_test::Ending;
 
 use crate::{Error, Result};
 
-const SOURCES: [(&str, &str); 9] = [
+const SOURCES: [(&str, &str); 10] = [
     ("app.h", include_str!("../native/app.h")),
     ("names.h", include_str!("../native/names.h")),
     ("info.plist", include_str!("../native/info.plist")),
     ("launch.c", include_str!("../native/launch.c")),
     ("compiler.c", include_str!("../native/compiler.c")),
     ("ports.c", include_str!("../native/ports.c")),
+    ("trustd.c", include_str!("../native/trustd.c")),
     ("stand_ins.m", include_str!("../native/stand_ins.m")),
     ("steps.m", include_str!("../native/steps.m")),
     ("unavailable.m", include_str!("../native/unavailable.m")),
@@ -37,15 +38,22 @@ pub struct Native {
     pub library: PathBuf,
     /// Put into the runtime's shader compiler.
     pub compiler_library: PathBuf,
+    /// Put into the runtime's trustd.
+    pub trust_library: PathBuf,
 }
 
 impl Native {
     fn at(dir: &Path) -> Native {
-        Native { launcher: dir.join("simee-host-app"), library: dir.join("app.dylib"), compiler_library: dir.join("compiler.dylib") }
+        Native {
+            launcher: dir.join("simee-host-app"),
+            library: dir.join("app.dylib"),
+            compiler_library: dir.join("compiler.dylib"),
+            trust_library: dir.join("trustd.dylib"),
+        }
     }
 
     fn is_built(&self) -> bool {
-        [&self.launcher, &self.library, &self.compiler_library].iter().all(|f| f.is_file())
+        [&self.launcher, &self.library, &self.compiler_library, &self.trust_library].iter().all(|f| f.is_file())
     }
 }
 
@@ -106,6 +114,7 @@ pub fn build(cache: &Path, xcode: &Toolchain<'_>, runtime_build: &str, canceled:
     clang(xcode, &tmp, "macosx", &LAUNCHER, &out.launcher, canceled)?;
     let simulator = ["-target", TARGET, "-O1", "-dynamiclib"];
     clang(xcode, &tmp, "iphonesimulator", &[&simulator[..], &["compiler.c"]].concat(), &out.compiler_library, canceled)?;
+    clang(xcode, &tmp, "iphonesimulator", &[&simulator[..], &["trustd.c"]].concat(), &out.trust_library, canceled)?;
     let app = [
         "-fobjc-arc",
         "-Wno-deprecated-declarations",

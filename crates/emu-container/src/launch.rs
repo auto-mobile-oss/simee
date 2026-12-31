@@ -13,7 +13,7 @@
 //! through `127.0.0.1:<adb_port>` on the host, never on the host's other addresses. Its root is a
 //! subordinate id, never the launching user's own uid or the host's root ([`IdMap`]).
 
-use crate::cgroup::{self, Group, Scope};
+use crate::cgroup::{self, Group, Limits, Scope};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -86,7 +86,22 @@ pub struct Spec {
     /// The host's loopback port that reaches the guest's adbd (`127.0.0.1:<adb_port>` only).
     pub adb_port: u16,
     pub adb_auth: AdbAuth,
+    /// A file of the launching user's that the guest finds, and may write, as [`SCREEN`]: where its frames go.
+    pub screen: Option<PathBuf>,
+    /// A Vulkan driver (an Android HAL module) in place of the image's SwiftShader.
+    pub vulkan: Option<PathBuf>,
+    pub limits: Limits,
 }
+
+/// The driver the image's `ro.hardware.vulkan=pastel` names.
+const VULKAN: &str = "vendor/lib64/hw/vulkan.pastel.so";
+
+/// Where the guest finds [`Spec::screen`].
+pub const SCREEN: &str = "/dev/simee-screen";
+
+/// The program that puts the guest's frames there and injects input, `native/SimeeScreen.java` as
+/// `crates/sim-android/native/build.sh` builds it.
+pub static SCREEN_PROGRAM: &[u8] = include_bytes!("../native/SimeeScreen.dex");
 
 /// Whether the guest's adbd asks for an authorized key. The pinned image ships with it off
 /// (`ro.adb.secure=0`), which is safe only because the port is on loopback; with keys, other users
@@ -293,6 +308,14 @@ pub struct Plan {
     pub root: PathBuf,
     /// The device's state directory (the overlay's `upper`, `work` and `merged` are under it).
     pub state_dir: PathBuf,
+    /// The unpacked image, the overlay's lower layer.
+    pub rootfs: PathBuf,
+    /// [`Spec::screen`].
+    pub screen: Option<PathBuf>,
+    /// [`Spec::vulkan`].
+    pub vulkan: Option<PathBuf>,
+    /// [`Spec::limits`].
+    pub limits: Limits,
     pub idmap: IdMap,
     pub helper: Helper,
     pub steps: Vec<Step>,
@@ -357,6 +380,12 @@ impl Spec {
     fn validate(&self) -> Result<()> {
         check_path("the device directory", &self.dir)?;
         check_path("the root filesystem", &self.rootfs)?;
+        if let Some(screen) = &self.screen {
+            check_path("the screen's file", screen)?;
+        }
+        if let Some(driver) = &self.vulkan {
+            check_path("the Vulkan driver", driver)?;
+        }
         if self.entrypoint.first().map(String::as_str) != Some("/init") {
             return Err(Error::Invalid(format!("the image's entrypoint must start with /init, not {:?}", self.entrypoint.first())));
         }
@@ -432,6 +461,17 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
     steps.push(Step::Mkdir(ueventd.parent().expect("the file has a directory").to_path_buf()));
     steps.push(Step::Write { path: ueventd, content: format!("{own}\nuevent_socket_rcvbuf_size 64K\n"), mode: 0o644 });
 
+    if let Some(driver) = &spec.vulkan {
+        // The user's own file: container root is another user and can only read it.
+        steps.push(Step::Mount(Mount {
+            fstype: None,
+            source: driver.display().to_string(),
+            target: at(VULKAN),
+            options: vec![],
+            recursive: false,
+        }));
+    }
+
     // The container's own network namespace is empty (loopback only, and down) until the parent
     // attaches the uplink; this brings the guest's end up.
     steps.extend(net.guest_commands().into_iter().map(Step::Run));
@@ -439,6 +479,11 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
     // /dev: a tmpfs holding the nodes Redroid's init expects to find (it only chmods them).
     steps.push(Step::Mkdir(at("dev")));
     steps.push(mount(Some("tmpfs"), "tmpfs", at("dev"), &["mode=755", "nosuid"]));
+    if let Some(screen) = &spec.screen {
+        let target = at(SCREEN.trim_start_matches('/'));
+        steps.push(Step::Touch(target.clone()));
+        steps.push(Step::Mount(Mount { fstype: None, source: screen.display().to_string(), target, options: vec![], recursive: false }));
+    }
     for node in DEVICE_NODES {
         steps.push(Step::Touch(at(&format!("dev/{node}"))));
         steps.push(Step::Mount(Mount {
@@ -568,7 +613,20 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
 
     let mut init = vec!["/init".to_string()];
     init.extend(spec.init_args());
-    Ok(Plan { root, state_dir: spec.dir.clone(), idmap, helper, steps, init, net, scope })
+    Ok(Plan {
+        root,
+        state_dir: spec.dir.clone(),
+        rootfs: spec.rootfs.clone(),
+        screen: spec.screen.clone(),
+        vulkan: spec.vulkan.clone(),
+        limits: spec.limits,
+        idmap,
+        helper,
+        steps,
+        init,
+        net,
+        scope,
+    })
 }
 
 /// Files under `/proc` that expose the host kernel: bound over with `/dev/null`.
@@ -695,7 +753,15 @@ impl Plan {
 
     /// The `unshare` command line that runs [`Plan::script`] in fresh namespaces.
     pub fn command(&self) -> Result<Vec<String>> {
-        unshare_command(&self.idmap, Some(&self.helper), &self.script(), true)
+        unshare_command(&self.idmap, Some(&self.helper), &self.script(), true, &self.reach())
+    }
+
+    /// What the setup uses on the host ([`unshare_command`]'s `reach`).
+    fn reach(&self) -> Vec<&Path> {
+        let mut reach: Vec<&Path> = vec![&self.state_dir, &self.rootfs, &self.helper.program];
+        reach.extend(self.screen.as_deref());
+        reach.extend(self.vulkan.as_deref());
+        reach
     }
 
     /// Creates the state directory and hands it to container root (see [`prepare_dir`]), so the
@@ -708,9 +774,13 @@ impl Plan {
 }
 
 /// Fails when container root couldn't reach `path`: the container is another user (a range of its
-/// own, never the launching user), and every directory above `path` must let others search it.
+/// own, never the launching user), and every directory above `path` must let others search it. A
+/// container that a user starts is brought to what it needs instead ([`crate::reach`]).
 pub fn check_searchable(idmap: &IdMap, path: &Path) -> Result<()> {
     let (uid, _) = idmap.container_root_owner();
+    if matches!(idmap, IdMap::Rootless { .. }) {
+        return Ok(());
+    }
     for dir in path.ancestors().skip(1) {
         let mode = std::fs::metadata(dir).map_err(io(format!("reading {}", dir.display())))?.permissions();
         if std::os::unix::fs::PermissionsExt::mode(&mode) & 0o001 == 0 {
@@ -757,7 +827,11 @@ pub fn prepare_dir(idmap: &IdMap, dir: &Path) -> Result<()> {
 /// A container (`net`) with a `helper` starts the same way when root launches it: its supervisor
 /// (`emu_supervisor`) must be the namespace's root and outside its pid namespace, which is what
 /// `become-root` is.
-pub fn unshare_command(idmap: &IdMap, helper: Option<&Helper>, script: &str, net: bool) -> Result<Vec<String>> {
+///
+/// `reach`: what the script uses that may lie under a directory closed to other users, as the
+/// user's own home often is ([`crate::reach`]). Container root started by host root has no such way
+/// in: [`check_searchable`] refuses there.
+pub fn unshare_command(idmap: &IdMap, helper: Option<&Helper>, script: &str, net: bool, reach: &[&Path]) -> Result<Vec<String>> {
     let mut argv = vec!["unshare".to_string()];
     let rootless = matches!(idmap, IdMap::Rootless { .. });
     let supervised = net && helper.is_some();
@@ -775,6 +849,13 @@ pub fn unshare_command(idmap: &IdMap, helper: Option<&Helper>, script: &str, net
         let mut request = vec!["become-root".to_string(), "--parent".into(), std::process::id().to_string()];
         if supervised {
             request.push("--supervise".into());
+        }
+        if rootless {
+            for path in reach {
+                if crate::reach::closed_above(path).ok().flatten().is_some() {
+                    request.extend(["--reach".into(), path.display().to_string()]);
+                }
+            }
         }
         request.push("--".into());
         argv.extend(helper.argv(&request));
@@ -817,8 +898,15 @@ enum Role {
 /// container's namespaces, maps its ids, and releases it. Returns the running `unshare`. With a
 /// `helper` the child dies if this process does (the thread calling this must outlive the child:
 /// see `crate::helper`). No network namespace: for the work that needs none (an unpack).
-pub fn spawn_isolated(idmap: &IdMap, script: &str, helper: Option<&Helper>, stdout: Stdio, stderr: Stdio) -> Result<Child> {
-    let argv = unshare_command(idmap, helper, script, false)?;
+pub fn spawn_isolated(
+    idmap: &IdMap,
+    script: &str,
+    helper: Option<&Helper>,
+    reach: &[&Path],
+    stdout: Stdio,
+    stderr: Stdio,
+) -> Result<Child> {
+    let argv = unshare_command(idmap, helper, script, false, reach)?;
     spawn_in(idmap, Role::Container, argv, helper, stdout, stderr, |_| Ok(())).map(|(child, ())| child)
 }
 
@@ -831,9 +919,16 @@ pub fn spawn_isolated(idmap: &IdMap, script: &str, helper: Option<&Helper>, stdo
 /// straight away.
 pub fn spawn_container(plan: &Plan, script: &str, dir: &Path, stdout: Stdio, stderr: Stdio) -> Result<(Child, Attached)> {
     let unit = cgroup::unit();
-    let argv = plan.scope.argv(&unit, &plan.idmap, unshare_command(&plan.idmap, Some(&plan.helper), script, true)?);
+    // The kernel log's pipe, not the directory it is in: that one may be closed to the container's root, and what
+    // else it has is none of the container's business.
+    let kmsg = dir.join(KMSG);
+    let mut reach = plan.reach();
+    if kmsg.exists() {
+        reach.push(&kmsg);
+    }
+    let argv = plan.scope.argv(&unit, plan.limits, &plan.idmap, unshare_command(&plan.idmap, Some(&plan.helper), script, true, &reach)?);
     spawn_in(&plan.idmap, Role::Scoped, argv, Some(&plan.helper), stdout, stderr, |pid| {
-        let group = Group::hand_over(pid, &unit, &plan.idmap)?;
+        let group = Group::hand_over(pid, &unit, plan.limits, &plan.idmap)?;
         let owner = match plan.idmap {
             IdMap::Root { uid, gid } => Some((uid.0, gid.0)),
             IdMap::Rootless { .. } => None,
@@ -841,6 +936,9 @@ pub fn spawn_container(plan: &Plan, script: &str, dir: &Path, stdout: Stdio, std
         Ok(Attached { net: Session::start(&plan.net, pid, dir, owner, Some(&plan.helper))?, group })
     })
 }
+
+/// The kernel log's pipe ([`Kmsg`]), beside the log.
+const KMSG: &str = "kmsg";
 
 /// What a running container has on the host beside its processes. Drop it after they are gone.
 pub struct Attached {
@@ -973,8 +1071,9 @@ pub fn remove_tree(idmap: &IdMap, helper: Option<&Helper>, path: &Path) -> Resul
         IdMap::Rootless { .. } => run_admin(idmap, &rm, "removing it", path)?,
         IdMap::Root { .. } => {
             let script = format!("set -eu\nread -r _go\n{rm}\n");
-            let out =
-                spawn_isolated(idmap, &script, helper, Stdio::null(), Stdio::piped())?.wait_with_output().map_err(io("waiting for rm"))?;
+            let out = spawn_isolated(idmap, &script, helper, &[path], Stdio::null(), Stdio::piped())?
+                .wait_with_output()
+                .map_err(io("waiting for rm"))?;
             if !out.status.success() {
                 return Err(Error::Io {
                     what: format!("removing {} from inside the user namespace", path.display()),
@@ -1065,16 +1164,21 @@ impl Container {
 
     /// Waits for the container to exit.
     pub fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
-        self.child.wait()
+        let status = self.child.wait()?;
+        self.attached.group.wait_empty(GONE);
+        Ok(status)
     }
 
     /// Stops the container hard: `unshare --kill-child` takes the pid namespace's init and
     /// everything under it down. (Android shuts down gracefully through `adb reboot -p`.)
     pub fn kill(&mut self) -> std::io::Result<()> {
         self.child.kill()?;
-        self.child.wait().map(drop)
+        self.wait().map(drop)
     }
 }
+
+/// How long the last of a container's processes may take to end after its `/init`.
+const GONE: Duration = Duration::from_secs(10);
 
 impl Drop for Container {
     fn drop(&mut self) {
@@ -1086,7 +1190,7 @@ impl Drop for Container {
 
 /// Starts `/init` for `plan`, its console, its kernel log (a pipe over `/dev/kmsg`) and the setup's messages going to
 /// `log` (the network helpers' files go next to it, which must be a directory the launching user can
-/// write and others can search). Call it from a
+/// write; the container sees none of it but the pipe). Call it from a
 /// thread that lives as long as the container: the kernel's parent-death signal follows the thread
 /// that spawned the child (`crate::helper`).
 pub fn start(plan: &Plan, log: &Path) -> Result<Container> {
@@ -1094,8 +1198,8 @@ pub fn start(plan: &Plan, log: &Path) -> Result<Container> {
     let dir = log.parent().ok_or_else(|| Error::Invalid(format!("the log {} has no directory", log.display())))?;
     let file = std::fs::File::create(log).map_err(io(format!("creating {}", log.display())))?;
     let err = file.try_clone().map_err(io("duplicating the log handle"))?;
-    check_searchable(&plan.idmap, &dir.join("kmsg"))?;
-    let kmsg = Kmsg::start(dir.join("kmsg"), file.try_clone().map_err(io("duplicating the log handle"))?)?;
+    check_searchable(&plan.idmap, &dir.join(KMSG))?;
+    let kmsg = Kmsg::start(dir.join(KMSG), file.try_clone().map_err(io("duplicating the log handle"))?)?;
     let (child, attached) = spawn_container(plan, &plan.script_logging_to(&kmsg.path), dir, Stdio::from(file), Stdio::from(err))?;
     Ok(Container { child, attached, _kmsg: Some(kmsg) })
 }
@@ -1115,6 +1219,9 @@ mod tests {
             props: vec![],
             adb_port: 5557,
             adb_auth: AdbAuth::Disabled,
+            screen: None,
+            vulkan: None,
+            limits: Limits::default(),
         }
     }
 
@@ -1355,6 +1462,29 @@ mod tests {
     }
 
     #[test]
+    fn the_screens_file_is_the_guests_only_when_there_is_one() {
+        let file = PathBuf::from("/home/u/avd/simee/screen");
+        let p = plan_of(&Spec { screen: Some(file.clone()), ..spec() }, &host());
+        assert!(p.script().contains("step 'mount' '--bind' '/home/u/avd/simee/screen' "), "{}", p.script());
+        assert!(p.reach().contains(&file.as_path()), "in a home directory closed to others too");
+        assert!(!plan_of(&spec(), &host()).script().contains("simee-screen"));
+        let bad = Spec { screen: Some("relative".into()), ..spec() };
+        assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn a_vulkan_driver_takes_the_place_of_the_images() {
+        let driver = PathBuf::from("/home/u/sdk/simee/vulkan.lvp.so");
+        let p = plan_of(&Spec { vulkan: Some(driver.clone()), ..spec() }, &host());
+        let target = p.root.join("vendor/lib64/hw/vulkan.pastel.so");
+        let bind = format!("step 'mount' '--bind' '{}' '{}'", driver.display(), target.display());
+        assert!(p.script().contains(&bind), "{}", p.script());
+        assert!(p.reach().contains(&driver.as_path()));
+        assert!(!plan_of(&spec(), &host()).script().contains("vulkan"));
+        assert!(Spec { vulkan: Some("relative".into()), ..spec() }.validate().is_err());
+    }
+
+    #[test]
     fn dev_has_the_nodes_redroid_chmods_and_ptmx_through_a_private_devpts() {
         let p = plan_of(&spec(), &host());
         for node in ["null", "zero", "full", "random", "urandom", "tty"] {
@@ -1412,7 +1542,7 @@ mod tests {
         assert!(cmd.contains(&"--fork".to_string()) && cmd.contains(&"--kill-child".to_string()));
         assert_eq!(cmd[cmd.len() - 4..cmd.len() - 2], ["sh", "-c"]);
         // The id mapping's own helpers (an unpack, a `chown`) need no network.
-        let bare = unshare_command(&root_map(), None, "true", false).expect("command");
+        let bare = unshare_command(&root_map(), None, "true", false, &[]).expect("command");
         assert!(!bare.contains(&"--net".to_string()), "{bare:?}");
         assert!(!bare.contains(&"--keep-caps".to_string()), "root maps its own range and needs no help: {bare:?}");
     }
@@ -1691,7 +1821,7 @@ mod tests {
     #[test]
     fn an_unprivileged_container_keeps_its_capabilities_and_becomes_root_through_the_helper() {
         let map = IdMap::Rootless { uid: 1000, gid: 1000, sub_uid: (100000, 65536), sub_gid: (100000, 65536) };
-        let cmd = unshare_command(&map, Some(&helper()), "true", true).expect("command");
+        let cmd = unshare_command(&map, Some(&helper()), "true", true, &[]).expect("command");
         let at = |flag: &str| cmd.iter().position(|a| a == flag).unwrap_or_else(|| panic!("{flag} missing: {cmd:?}"));
         // Stage one: the user, mount, uts, ipc, cgroup and network namespaces, with the
         // capabilities kept; no pid namespace yet.
@@ -1704,28 +1834,28 @@ mod tests {
         assert_eq!(cmd[dashdash + 1..dashdash + 3], ["/usr/bin/emu", "__container-helper"]);
         // The helper becomes root, then runs stage two: the pid namespace and the script.
         let request = crate::helper::parse(&cmd[dashdash + 3..]).expect("a helper request");
-        let crate::helper::Request::BecomeRoot { parent, supervise, command } = request else { panic!("become-root expected") };
+        let crate::helper::Request::BecomeRoot { parent, supervise, command, reach: _ } = request else { panic!("become-root expected") };
         assert!(supervise, "a container has its supervisor");
         assert_eq!(parent, std::process::id(), "it re-arms the parent-death signal for this launcher");
         assert_eq!(command, ["unshare", "--pid", "--fork", "--kill-child", "--", "sh", "-c", "true", "simee-container"]);
         // Without the helper there is nothing to become root.
-        let e = unshare_command(&map, None, "true", true).expect_err("needs the helper").to_string();
+        let e = unshare_command(&map, None, "true", true, &[]).expect_err("needs the helper").to_string();
         assert!(e.contains("needs the helper"), "{e}");
     }
 
     #[test]
     fn roots_container_becomes_root_the_same_way_and_the_launcher_supervises_either() {
-        let cmd = unshare_command(&root_map(), Some(&helper()), "true", true).expect("command");
+        let cmd = unshare_command(&root_map(), Some(&helper()), "true", true, &[]).expect("command");
         // Its supervisor starts between the two, outside the pid namespace.
         let at = |word: &str| cmd.iter().position(|a| a == word).unwrap_or_else(|| panic!("{word} missing: {cmd:?}"));
         assert!(at("--keep-caps") < at("become-root") && at("--supervise") < at("--pid"), "{cmd:?}");
         // An unpack has no init and no supervisor, and root needs no help for it.
-        let unpack = unshare_command(&root_map(), Some(&helper()), "true", false).expect("command");
+        let unpack = unshare_command(&root_map(), Some(&helper()), "true", false, &[]).expect("command");
         assert!(unpack.contains(&"--pid".to_string()) && !unpack.iter().any(|a| a == "become-root"), "{unpack:?}");
         // Both are wrapped by `die-with-parent` for the launcher, outermost.
         let map = IdMap::Rootless { uid: 1000, gid: 1000, sub_uid: (100000, 65536), sub_gid: (100000, 65536) };
         for idmap in [&root_map(), &map] {
-            let inner = unshare_command(idmap, Some(&helper()), "true", true).expect("command");
+            let inner = unshare_command(idmap, Some(&helper()), "true", true, &[]).expect("command");
             let argv = supervised(&helper(), 77, &inner);
             assert_eq!(argv[2..6], ["die-with-parent", "--parent", "77", "--"]);
             assert_eq!(argv[6], "unshare");
@@ -1796,21 +1926,27 @@ mod tests {
     }
 
     #[test]
-    fn prepare_host_refuses_a_directory_container_root_cant_reach_for_either_kind_of_user() {
+    fn a_private_directory_stops_host_roots_container_and_is_handed_to_a_users() {
         use std::os::unix::fs::PermissionsExt;
         let base = tmp("prepare");
         let mut p = plan_of(&spec(), &host());
         p.state_dir = base.join("a/b");
-        // The container's root is never the launching user, so a private ancestor stops both: the
-        // user's home directory is often 0750.
-        for idmap in [root_map(), IdMap::Rootless { uid: 1000, gid: 1000, sub_uid: (100000, 65536), sub_gid: (100000, 65536) }] {
-            p.idmap = idmap;
-            std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700)).expect("chmod");
-            let e = p.prepare_host().expect_err("unsearchable").to_string();
-            assert!(e.contains(&base.display().to_string()), "names the private directory: {e}");
-            assert!(e.contains("isn't searchable") && e.contains("chmod o+x"), "{e}");
-        }
+        p.idmap = root_map();
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        let e = p.prepare_host().expect_err("unsearchable").to_string();
+        assert!(e.contains(&base.display().to_string()), "names the private directory: {e}");
+        assert!(e.contains("isn't searchable") && e.contains("chmod o+x"), "{e}");
         assert!(p.state_dir.is_dir(), "the directory is created before the check");
+
+        // A user's home is often 0750, and container root is never the user: the helper brings it in.
+        let user = IdMap::Rootless { uid: 1000, gid: 1000, sub_uid: (100000, 65536), sub_gid: (100000, 65536) };
+        check_searchable(&user, &p.state_dir).expect("no change asked of the user");
+        let asked = |idmap: &IdMap| {
+            let argv = unshare_command(idmap, Some(&helper()), "true", true, &[&p.state_dir]).expect("command");
+            argv.iter().position(|a| a == "--reach").map(|i| argv[i + 1].clone())
+        };
+        assert_eq!(asked(&user), Some(p.state_dir.display().to_string()));
+        assert_eq!(asked(&root_map()), None);
         std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     }
 

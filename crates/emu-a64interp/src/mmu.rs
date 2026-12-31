@@ -1,19 +1,64 @@
 //! Virtual addresses: the software TLB over `emu-a64walk`, alignment and aborts.
 
 use emu_a64cpu::{CpuState, Exception, class, sctlr};
+use emu_a64dec::{Feature, Insn};
 use emu_a64walk::tlb::{self, Entry, Tlbi};
-use emu_a64walk::{Abort, Access, Cause, Memory, Page, Reach, Walked};
+use emu_a64walk::{Abort, Access, Cause, Memory, Page, Reach, Translation, Walked};
 
 use crate::{Cx, Env};
 
 /// TLB slots: the page number's low bits pick one.
 const SLOTS: usize = 1024;
 
-/// One vCPU's TLB. The caller keeps it beside the [`CpuState`] and flushes it for another vCPU's
+/// Slots of each kind of access's translations ([`Recent`]).
+const RECENT: usize = 256;
+
+/// The kinds of access whose permissions differ: the reach, the privilege and PSTATE.PAN.
+const KINDS: usize = 16;
+
+/// Decoded instructions kept, a power of two.
+const DECODED_BITS: u32 = 12;
+
+/// One vCPU's TLB, and what it keeps so that an instruction doesn't work out again what the last
+/// one did. The caller keeps it beside the [`CpuState`] and flushes it for another vCPU's
 /// broadcast invalidation.
+///
+/// Above the architectural TLB are two caches that no guest can tell from their absence:
+///
+/// - `recent`: a 4 KiB page an access of one kind reached, so that an access like it needs no
+///   permission check. It is emptied by every `TLBI`, and by a change of a register that a
+///   translation or its permissions come from (compared at each access, whoever wrote it).
+/// - `decoded`: what an instruction word decodes to. Decoding depends on the word alone, and the
+///   word is read from memory at each fetch, so writing code, a device's writing it and `IC` need
+///   nothing here. A translator, which skips the fetch, would.
 #[derive(Clone)]
 pub struct Mmu {
     slots: [Option<Entry>; SLOTS],
+    registers: Registers,
+    translation: Option<Translation>,
+    /// Counts the emptyings of `recent`: an entry of an earlier count answers nothing.
+    epoch: u64,
+    recent: [[Recent; RECENT]; KINDS],
+    decoded: [Option<Decoded>; 1 << DECODED_BITS],
+}
+
+/// TCR, TTBR0, TTBR1, SCTLR and MAIR.
+type Registers = [u64; 5];
+
+#[derive(Clone, Copy)]
+struct Recent {
+    /// The page's virtual address, all its upper bits too.
+    page: u64,
+    epoch: u64,
+    mapped: Mapped,
+}
+
+const NOTHING: Recent = Recent { page: 0, epoch: 0, mapped: Mapped { address: 0, device: false, page: None } };
+
+#[derive(Clone, Copy)]
+pub(crate) struct Decoded {
+    word: u32,
+    pub(crate) insn: Option<(Insn, Feature)>,
 }
 
 impl Default for Mmu {
@@ -24,11 +69,54 @@ impl Default for Mmu {
 
 impl Mmu {
     pub const fn new() -> Mmu {
-        Mmu { slots: [None; SLOTS] }
+        Mmu {
+            slots: [None; SLOTS],
+            registers: [0; 5],
+            translation: None,
+            epoch: 1,
+            recent: [[NOTHING; RECENT]; KINDS],
+            decoded: [None; 1 << DECODED_BITS],
+        }
     }
 
     pub fn flush(&mut self, what: Tlbi) {
+        self.epoch += 1;
         tlb::flush(&mut self.slots, what);
+    }
+
+    /// Empties what `cpu`'s registers no longer allow, however they were written.
+    #[inline]
+    fn sync(&mut self, cpu: &CpuState) {
+        let s = &cpu.sys;
+        let registers = [s.tcr, s.ttbr0, s.ttbr1, s.sctlr, s.mair];
+        if registers != self.registers {
+            self.registers = registers;
+            self.translation = None;
+            self.epoch += 1;
+        }
+    }
+
+    /// The translation `cpu`'s registers make, built again only when they have changed
+    /// ([`Mmu::sync`] has seen them).
+    fn translation(&mut self, cpu: &CpuState) -> Translation {
+        let mut translation = *self.translation.get_or_insert_with(|| cpu.translation());
+        // PSTATE.PAN tells [`Recent`]s apart, so a change of it empties nothing.
+        translation.privileged_access_never = cpu.pstate.pan;
+        translation
+    }
+
+    /// What `word` decodes to.
+    #[inline]
+    pub(crate) fn decode(&mut self, word: u32) -> Option<(Insn, Feature)> {
+        let slot = &mut self.decoded[(word.wrapping_mul(0x9e37_79b1) >> (32 - DECODED_BITS)) as usize];
+        match slot {
+            Some(held) if held.word == word => held.insn,
+            _ => {
+                let insn = emu_a64dec::decode(word).map(|insn| (insn, insn.feature()));
+                *slot = Some(Decoded { word, insn });
+                insn
+            }
+        }
     }
 }
 
@@ -84,16 +172,33 @@ impl<E: Env> Cx<'_, E> {
             // Data is Device-nGnRnE, instructions Normal (Arm ARM D8.2.3).
             return Ok(Mapped { address: va, device: access.reach != Reach::Fetch, page: None });
         }
-        let translation = self.cpu.translation();
+        self.mmu.sync(self.cpu);
+        let kind = access.reach as usize * 4 + usize::from(access.unprivileged) * 2 + usize::from(self.cpu.pstate.pan);
+        let (kind, page_at, near) = (kind % KINDS, va & !0xfff, ((va >> 12) as usize) % RECENT);
+        let held = &self.mmu.recent[kind][near];
+        if held.page == page_at && held.epoch == self.mmu.epoch {
+            return Ok(Mapped { address: held.mapped.address | (va & 0xfff), ..held.mapped });
+        }
+        let mapped = self.look_up(va, access)?;
+        let kept = Mapped { address: mapped.address & !0xfff, ..mapped };
+        self.mmu.recent[kind][near] = Recent { page: page_at, epoch: self.mmu.epoch, mapped: kept };
+        Ok(mapped)
+    }
+
+    /// [`Cx::translate`] with translation on, from the TLB or the tables.
+    #[inline(never)]
+    fn look_up(&mut self, va: u64, access: Access) -> Result<Mapped, Fault> {
+        let translation = &self.mmu.translation(self.cpu);
+        let write = access.reach == Reach::Write;
         let slot = ((va >> 12) as usize) % SLOTS;
         if let Some(entry) = self.mmu.slots[slot]
-            && emu_a64walk::in_range(&translation, va)
+            && emu_a64walk::in_range(translation, va)
             && tlb::answers(entry, va, translation.asid)
-            && emu_a64walk::allows(&translation, entry.page, access)
+            && emu_a64walk::allows(translation, entry.page, access)
         {
             return Ok(self.mapped(entry.page, va));
         }
-        match emu_a64walk::walk(&mut Tables(self.env), &translation, va, access) {
+        match emu_a64walk::walk(&mut Tables(self.env), translation, va, access) {
             Walked::Mapped(page) => {
                 self.mmu.slots[slot] = Some(tlb::entry(va, translation.asid, page));
                 Ok(self.mapped(page, va))

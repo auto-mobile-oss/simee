@@ -143,3 +143,41 @@ fn pan_does_not_stop_cache_maintenance() {
     assert_eq!(m.ram.code, [Some(0x9000)]);
     assert!(m.cpu.pstate.pan);
 }
+
+#[test]
+fn a_register_the_caller_writes_is_seen_by_the_next_access() {
+    // Tables at 0x20000 and 0x21000: the second GiB is the first's memory in one, nothing in the
+    // other.
+    let mut m = Machine::new(&[
+        0xf9400041, // ldr x1, [x2]
+        0xf9400041, // ldr x1, [x2]
+        0xf9400041, // ldr x1, [x2]
+    ]);
+    m.ram.poke(0x20000, 0x401);
+    m.ram.poke(0x20008, 0x401);
+    m.ram.poke(0x21000, 0x401);
+    m.cpu.sys.tcr = 25 | (1 << 23) | (2 << 32);
+    m.cpu.sys.ttbr0 = 0x20000;
+    m.cpu.sys.mair = 0xff;
+    m.cpu.sys.sctlr |= 1;
+    // Not the code's TLB slot.
+    m.cpu.x[2] = 0x4000_3000;
+    assert_eq!([m.step(), m.step()], [Step::Next; 2]);
+    m.cpu.sys.ttbr0 = 0x21000;
+    // The TLB still holds it: no TLBI has said otherwise, and both have ASID 0.
+    assert_eq!(m.step(), Step::Next);
+    m.mmu.flush(Tlbi::All);
+    m.cpu.pc = CODE;
+    assert_ne!(m.step(), Step::Next);
+    assert_eq!(m.syndrome(), Some((0x25, 0x05)));
+}
+
+#[test]
+fn rewritten_code_is_what_runs() {
+    let mut m = Machine::new(&[0xd2800021]); // mov x1, #1
+    m.step();
+    m.load(CODE, &[0xd2800041]); // mov x1, #2
+    m.cpu.pc = CODE;
+    m.step();
+    assert_eq!(m.cpu.x[1], 2);
+}
