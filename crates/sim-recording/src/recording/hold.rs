@@ -231,7 +231,7 @@ fn write(dir: &Path, holds: &Holds) -> io::Result<()> {
 
 /// Records the release of the hold `id` in the `hold.json` that is there, for when no new one can be written: one
 /// byte of it changes in place. That takes no new space (but on a file system that never writes in place), and it
-/// can't be cut off half way. [`read`] leaves the hold out from then on, and the next [`write`] drops it.
+/// can't be cut off half way. [`read`] leaves the hold out from then on, and the next [`write()`] drops it.
 fn mark_released(dir: &Path, id: &str) -> io::Result<()> {
     let bytes = read_bytes(dir)?.unwrap_or_default();
     // No label can look like this: its quotes are escaped.
