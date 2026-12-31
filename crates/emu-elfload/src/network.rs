@@ -1,14 +1,15 @@
 //! What the phone has of a network, for the libraries' sockets and names: none until `Natives.network` says the run has
 //! one, and then this host's, for an app that may use it.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicU8, Ordering};
 
-use std::ffi::{CString, c_int};
+use std::ffi::{CString, c_char, c_int};
 use std::io::Write;
 use std::os::fd::{IntoRawFd, OwnedFd};
 
 use crate::jni::{Env, Object};
-use crate::{names, phone_files};
+use crate::{names, phone_files, sys};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Network {
@@ -26,12 +27,8 @@ pub fn set(to: Network) {
     STATE.store(to as u8, Ordering::Relaxed);
 }
 
-/// The run's network is gone for now (`network offline`, #6177).
-static FLIGHT: AtomicBool = AtomicBool::new(false);
-
 pub fn get() -> Network {
     match STATE.load(Ordering::Relaxed) {
-        1 if FLIGHT.load(Ordering::Relaxed) => Network::None,
         1 => Network::Online,
         2 => Network::Refused,
         _ => Network::None,
@@ -49,20 +46,40 @@ pub extern "C" fn Java_simee_host_Natives_network(e: Env, _class: Object, certif
     set(if internet != 0 { Network::Online } else { Network::Refused });
 }
 
-/// `Natives.flightMode(on)`: the run's network is gone, or back. An app without the permission stays refused.
-#[cfg_attr(in_process, unsafe(no_mangle))]
-#[allow(non_snake_case)]
-pub extern "C" fn Java_simee_host_Natives_flightMode(_e: Env, _class: Object, on: u8) {
-    FLIGHT.store(on != 0, Ordering::Relaxed);
-}
-
 /// `Natives.dns(config)`: the run's own names and servers, as the lines `names::parse` reads.
 #[cfg_attr(in_process, unsafe(no_mangle))]
 #[allow(non_snake_case)]
 pub extern "C" fn Java_simee_host_Natives_dns(e: Env, _class: Object, config: Object) {
     if let Some(text) = e.text(config) {
-        names::set(names::parse(&text.to_string_lossy()));
+        names::set(names::parse(&text.to_string_lossy()), shaped);
     }
+}
+
+/// Asks the network shaper, when it is in this process (a run that shapes its network, #6177), about a lookup that the
+/// run's `dns` answers, so it waits and fails as the host's own do: false when it fails. `found` are the addresses the
+/// name has, which rules by name then match.
+fn shaped(name: &str, found: &[IpAddr]) -> bool {
+    let (Some(lookup), Some(learn), Ok(name)) =
+        (sys::symbol(c"simee_netshape_lookup"), sys::symbol(c"simee_netshape_learn"), CString::new(name))
+    else {
+        return true;
+    };
+    // SAFETY: the two functions netshape_host.c exports by these names, with these signatures.
+    let (lookup, learn) = unsafe {
+        (
+            std::mem::transmute::<usize, extern "C" fn(*const c_char) -> c_int>(lookup),
+            std::mem::transmute::<usize, extern "C" fn(*const c_char, *const c_char)>(learn),
+        )
+    };
+    if lookup(name.as_ptr()) != 0 {
+        return false;
+    }
+    for address in found {
+        if let Ok(address) = CString::new(address.to_string()) {
+            learn(name.as_ptr(), address.as_ptr());
+        }
+    }
+    true
 }
 
 /// `Natives.dnsAddresses(name)`: the name's addresses by the run's `dns`, with a space between; empty for none, and

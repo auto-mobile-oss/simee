@@ -24,8 +24,10 @@ use crate::progress::{BootHook, Handoff, call_canceled, call_progress, call_step
 pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "help",
-        "errors?",
-        "List methods with the platforms each supports. `errors: true` lists the error codes instead: \
+        "method?, full?, errors?",
+        "List methods with the platforms each supports and the first sentence of each description. `method` answers that \
+         method's whole entry (parameters, description, backends, physical devices), `full: true` every method's. \
+         `errors: true` lists the error codes instead: \
          [{code, class, retryable, same_device, meaning}], every code a failed call's `error_detail` can carry",
     ),
     (
@@ -1652,14 +1654,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "host_app",
-        "apk | app, steps?, timeout_s?(120), backend?(auto|native|stock); Android: activity?, grant?, animations?(true), strict?, sandbox?(true), network?(true without the sandbox), dns?({hosts?, servers?}, on a network), network_shape?({preset?, offline?}, on a network), install?, system_image?; iOS: runtime?, force?, sandbox?(true), network?(true without the sandbox), dns?({hosts?, servers?}, on a network)",
+        "apk | app, steps?, timeout_s?(120), backend?(auto|native|stock); Android: activity?, grant?, animations?(true), strict?, sandbox?(true), network?(true without the sandbox), dns?({hosts?, servers?}, on a network), network_shape?({preset?, offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?, fail?, rules?}, on a network), install?, system_image?; iOS: runtime?, force?, sandbox?(true), network?(true without the sandbox), dns?({hosts?, servers?}, on a network)",
         "Experimental: starts an APK's activity on host ART, Android's runtime as a process on this host (Linux x86_64 or an Apple silicon Mac), with no emulator and no KVM, does `steps` in that one process, answers and ends it (#4487, docs/host-app.md). `apk` may also be a bundle of an app's base and splits (.apkm, .xapk, .apks, or a directory), of which the parts that fit this screen are used. \
-         `steps` are strings: `observe` (the window's `elements`), `screenshot [PATH]` (a PNG, inline without a path), `tap TEXT` or `tap X,Y`, `hold TEXT` or `hold X,Y`, `swipe X,Y X,Y [MS]`, `text TEXT` (into the focused field), `back`, `network offline|online|none` (Android, on a network); TEXT is an element's whole text or description, \
+         `steps` are strings: `observe` (the window's `elements`), `screenshot [PATH]` (a PNG, inline without a path), `tap TEXT` or `tap X,Y`, `hold TEXT` or `hold X,Y`, `swipe X,Y X,Y [MS]`, `text TEXT` (into the focused field), `back`, `network offline|online|none|PRESET|FIELD=VALUE...` (Android, on a network); TEXT is an element's whole text or description, \
          and the default is one `observe`. A step that can't be done ends the run. `activity` is a class name (default: the launcher's). `grant` lists permissions of its manifest the app starts with, as if the user had given them before (android.permission.MANAGE_EXTERNAL_STORAGE); any other it gets when it asks. `animations: false` turns the phone's animations off, as its developer options do: each is at its end at once, so a step doesn't wait for it. Answers {status: done|step_failed|crashed|not_started|refused|timeout|exit|crash, ok, package, activity, start_ms, \
          steps: [{step, ok, ms, activity, home?, texts: what the window says, x?, y?, elements?, screenshot?, error?, stood_in?}], stood_in, exact, sandboxed, network, boot_image, no_boot_image?, compiled, error?}. \
          No system runs behind the app: a system call or framework function with only a default answer, another app, a dialog and the network are listed in `stood_in` ({kind: service|native|library|outside, name, from?: the app's line, harmless?: why it changes nothing}) by the start or the step that first used one. \
          `exact` is false while any of them isn't on the reviewed list of harmless ones. `strict: true` ends the run at the first such one (`refused`), and refuses an APK whose native libraries aren't on that list. The app's own native libraries load (arm64-v8a on a Mac, x86_64 on Linux; OpenGL ES on both, with simee's Android renderer installed, and on Linux not yet in the sandbox); one that can't is listed in `stood_in` as a `library`. Not done yet: an on-screen keyboard, other apps. \
-         The app's code is confined: it reads and writes only its run's folder, reads the runtime, its own APK and the system's files, and has no network. Where that can't be set up the app isn't run (sandbox-exec on a Mac; Landlock and seccomp on Linux x86-64, which needs Linux 6.2). `sandbox: false` runs it as this user, with their files and network: only for an app of your own. The phone is then on Wi-Fi, with this host's sockets and name lookups (127.0.0.1 is this host; HTTPS trusts the system image's certificates and what the app's own network rules say), unless `network: false` keeps it in flight mode, as it is in the sandbox, where `network: true` is refused. On that network `dns: {hosts: {NAME: ADDRESS}, servers: [ADDRESS:PORT]}` gives names their own addresses, or servers to ask in place of the host's resolver. On that network `network_shape: {preset: offline|none, offline?}` starts the run with the network gone or there, and a `network offline` or `network online` step changes it between two steps (#6177): offline is flight mode, so the default network is lost to its callbacks, `getActiveNetwork` is null, the flight-mode setting reads on, open TCP connections are ended and new ones fail, 127.0.0.1 included, for Java, Kotlin and the app's native libraries; each step then has `network: {profile}`. `latency_ms`, `down_kbps`, `up_kbps`, `loss_pct`, `fail`, `rules` and the presets that set them are refused: not shaped yet. On macOS a confined app can still read the start commands and environment of the user's other programs, with no network to send them out. Needs the runtime, layoutlib and system image `host_test`'s `framework` takes (`install: true` fetches the first two, checked against their pins, and makes the boot image that later runs start faster from, once, in about 8 s; `simee serve` makes it after a run that had none) and, the first time, a C compiler. `boot_image` says whether the run had one, `no_boot_image` why not; `compiled` whether the app is a prototype whose template's code was compiled before (made when the boot image is there, the same way). \
+         The app's code is confined: it reads and writes only its run's folder, reads the runtime, its own APK and the system's files, and has no network. Where that can't be set up the app isn't run (sandbox-exec on a Mac; Landlock and seccomp on Linux x86-64, which needs Linux 6.2). `sandbox: false` runs it as this user, with their files and network: only for an app of your own. The phone is then on Wi-Fi, with this host's sockets and name lookups (127.0.0.1 is this host; HTTPS trusts the system image's certificates and what the app's own network rules say), unless `network: false` keeps it in flight mode, as it is in the sandbox, where `network: true` is refused. On that network `dns: {hosts: {NAME: ADDRESS}, servers: [ADDRESS:PORT]}` gives names their own addresses, or servers to ask in place of the host's resolver. On that network `network_shape`, with that method's presets, `offline`, `latency_ms`, `down_kbps`, `up_kbps`, `loss_pct`, `fail` and `rules` and its checks, is the network the run starts with, and a `network` step changes it between two steps (#6177): `network 3g` (a preset replaces what there was), `network offline` or `online` (the rest is kept), `network latency_ms=800 loss_pct=5`, `network none`. A library in the app's process shapes the connections of Java, Kotlin and the app's native libraries, to this host's own servers too (but not to a port the app itself listens on). `loss_pct` isn't packet loss as the emulator's is: each new TCP connection has that chance of waiting a retransmission (1 s, doubling; it times out after 6), each read or write that chance of a stall, and that share of UDP datagrams is dropped. Offline with no host kept online by `rules` is flight mode: the default network is lost to its callbacks, `getActiveNetwork` is null, the flight-mode setting reads on, open TCP connections are ended and new ones fail. Each step of a shaped run has `network: {profile, hits, fail?}`. On macOS a confined app can still read the start commands and environment of the user's other programs, with no network to send them out. Needs the runtime, layoutlib and system image `host_test`'s `framework` takes (`install: true` fetches the first two, checked against their pins, and makes the boot image that later runs start faster from, once, in about 8 s; `simee serve` makes it after a run that had none) and, the first time, a C compiler. `boot_image` says whether the run had one, `no_boot_image` why not; `compiled` whether the app is a prototype whose template's code was compiled before (made when the boot image is there, the same way). \
          iOS (`app`, a .app built for the simulator, on an Apple silicon Mac): runs your own app as one process on the installed iOS runtime's libraries with no simulator booted, for many small UI and screenshot tests beside the simulator (docs/host-app.md). The same `steps` and answer as above, but for `back`, which iOS hasn't got; X,Y are the screenshot's pixels. It runs in a sandbox: of your files it reads and writes only its run's folder, and has no network unless `network: true` (sockets and names, to this Mac's own servers too, and it may listen; HTTPS certificates are checked as on a simulator, by the runtime's own `trustd`). It can read the start commands and environment of your other programs, which macOS has no rule against: with `network: true` run only apps you trust. On a network `dns` means what it does for Android: an app's lookups of those names get those addresses, and `servers` are asked over UDP for any name but `localhost` and `.local`. `sandbox: false` runs it as you, with your files and your network (unless `network: false`): only for an app of your own. \
          The shader compiler and the GPU service it uses are confined too. Untested with System Integrity Protection on. `runtime` is the iOS version, one that host_app was walked on (docs/host-app.md lists them); `force: true` lifts that check and nothing else. \
          Web views, the on-screen keyboard, share sheets, pickers, notifications, biometrics and StoreKit answer \"not available here\" (`stood_in`). `exact` is always false. The answer has `bundle_id` in place of `package` and `activity`, and each step `settled`. Needs Xcode. \
@@ -5340,7 +5342,7 @@ fn ios_list<T: serde::de::DeserializeOwned>(s: &mut Session, method: &str) -> Re
     serde_json::from_value(crate::ios::call(&mut s.ios, method, &json!({}))?).map_err(|e| e.to_string())
 }
 
-/// `help`'s answer: one entry per method. The table, the platforms and the declared backends are
+/// Every method's whole `help` entry, one per method. The table, the platforms and the declared backends are
 /// all static, so it is built once and each call clones it (a call used to rebuild it: ~25 KB of
 /// `json!` maps).
 fn help_table() -> &'static Value {
@@ -5368,9 +5370,42 @@ fn help_table() -> &'static Value {
     })
 }
 
+/// `help`'s answer with no parameters: each method's name, platforms and first sentence (#6390), from [`help_table`].
+fn help_summary() -> &'static Value {
+    static SUMMARY: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    SUMMARY.get_or_init(|| {
+        help_table()
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|e| json!({"method": e["method"], "platforms": e["platforms"], "doc": first_sentence(e["doc"].as_str().unwrap_or(""))}))
+            .collect()
+    })
+}
+
+/// `doc` up to its first full stop that ends a sentence (not the one of `e.g.` or `i.e.`).
+fn first_sentence(doc: &str) -> &str {
+    let end = doc.match_indices(". ").map(|(i, _)| i).find(|&i| !["e.g", "i.e", " vs"].iter().any(|a| doc[..i].ends_with(a)));
+    end.map_or(doc, |i| &doc[..=i])
+}
+
+/// `help`: `errors`, else one `method`'s whole entry, else every entry whole (`full`) or summed up.
+fn help_answer(p: &Value) -> Result<Value, String> {
+    if opt_bool(p, "errors")?.unwrap_or(false) {
+        return Ok(sim_core::error_detail::table_json());
+    }
+    if let Some(name) = p.get("method").filter(|v| !v.is_null()) {
+        let name = name.as_str().ok_or("method must be a string")?;
+        let entry = help_table().as_array().into_iter().flatten().find(|e| e["method"] == name);
+        return entry.map(|e| json!([e])).ok_or_else(|| format!("no method `{name}`: `help` lists them"));
+    }
+    let full = opt_bool(p, "full")?.unwrap_or(false);
+    Ok(if full { help_table() } else { help_summary() }.clone())
+}
+
 /// The serialized `result` of a call that always answers the same bytes: `help` and `form_factors`
 /// with no parameters (a static table, no device, no session state). The socket server writes
-/// these straight into the response line, skipping the clone of a 25 KB `Value` and its
+/// these straight into the response line, skipping the clone of a `Value` and its
 /// serialization; they are the bytes `call`'s result serializes to (a test holds the two equal).
 pub(crate) fn canned_result(method: &str, p: &Value) -> Option<&'static [u8]> {
     static HELP: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
@@ -5382,7 +5417,7 @@ pub(crate) fn canned_result(method: &str, p: &Value) -> Option<&'static [u8]> {
         cell.get_or_init(|| serde_json::to_vec(&value()).unwrap_or_default()).as_slice()
     };
     match method {
-        "help" => Some(bytes(&HELP, &|| help_table().clone())),
+        "help" => Some(bytes(&HELP, &|| help_summary().clone())),
         "form_factors" => Some(bytes(&FORM_FACTORS, &|| Value::Array(form_factor_rows().iter().map(|(_, _, row)| row.clone()).collect()))),
         _ => None,
     }
@@ -7863,8 +7898,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             crate::scene_layout::annotate(s, p, &mut out);
             Ok(out)
         }
-        "help" if opt_bool(p, "errors")?.unwrap_or(false) => Ok(sim_core::error_detail::table_json()),
-        "help" => Ok(help_table().clone()),
+        "help" => help_answer(p),
         "identity" => Ok(crate::table_hash::identity()),
         m if m == crate::certs::HOST_METHOD => crate::certs::host_report(),
         "doctor" => crate::doctor::call(s, p),
@@ -8638,7 +8672,7 @@ pub(crate) mod tests {
         assert_eq!(h["averages"].as_array().map(Vec::len), Some(3));
         assert!(matches!(h["verdict"]["verdict"].as_str(), Some("admit" | "hold" | "backoff")));
         assert!(h["reasons"].as_array().is_some_and(|r| !r.is_empty()));
-        let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+        let help = call(&mut Session::default(), "help", &json!({"full": true})).expect("help");
         assert!(help.as_array().is_some_and(|a| a.iter().any(|m| m["method"] == "host" && m["platforms"] == json!(["android", "ios"]))));
     }
 
@@ -8656,11 +8690,28 @@ pub(crate) mod tests {
         if cfg!(target_os = "macos") {
             assert!(u["samples"].as_u64().is_some_and(|n| n >= 2), "the call waits for a rate: {u}");
         }
-        let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+        let help = call(&mut Session::default(), "help", &json!({"full": true})).expect("help");
         assert!(
             help.as_array()
                 .is_some_and(|a| a.iter().any(|m| m["method"] == "devices_usage" && m["platforms"] == json!(["android", "ios"])))
         );
+    }
+
+    #[test]
+    fn help_sums_each_method_up_and_answers_one_whole() {
+        let mut s = Session::default();
+        let summary = call(&mut s, "help", &Value::Null).expect("help");
+        let full = call(&mut s, "help", &json!({"full": true})).expect("full");
+        let whole = full.as_array().expect("list").iter().find(|e| e["method"] == "tap").expect("tap");
+        assert!(whole["params"].is_string() && whole["backends"].is_object(), "{whole}");
+        assert_eq!(call(&mut s, "help", &json!({"method": "tap"})).expect("one"), json!([whole]));
+        let short = summary.as_array().expect("list").iter().find(|e| e["method"] == "tap").expect("tap");
+        assert_eq!(short.as_object().map(|o| o.len()), Some(3), "{short}");
+        assert!(whole["doc"].as_str().expect("doc").starts_with(short["doc"].as_str().expect("doc")));
+        assert!(summary.to_string().len() * 3 < full.to_string().len());
+        assert_eq!(first_sentence("A, e.g. one. Two."), "A, e.g. one.");
+        assert_eq!(first_sentence("No full stop"), "No full stop");
+        assert!(call(&mut s, "help", &json!({"method": "nope"})).is_err_and(|e| e.contains("no method `nope`")));
     }
 
     #[test]
@@ -8693,14 +8744,14 @@ pub(crate) mod tests {
         // The owner's 2026-12-09 decision on #2293: `scroll` drags on the car screen too.
         let scroll = crate::schema::input_schema("scroll").expect("scroll");
         assert_eq!(scroll["properties"]["display"]["enum"], json!(["main", "outer", "inner", "carplay"]));
-        let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+        let help = call(&mut Session::default(), "help", &json!({"full": true})).expect("help");
         let help = help.as_array().and_then(|a| a.iter().find(|m| m["method"] == "scroll")).cloned().expect("scroll");
         assert!(help.to_string().contains("display carplay (iOS) drags on the car screen in its pixels"), "{help}");
     }
 
     #[test]
     fn help_labels_every_method_with_platforms() {
-        let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+        let help = call(&mut Session::default(), "help", &json!({"full": true})).expect("help");
         let find = |m: &str| help.as_array().and_then(|a| a.iter().find(|x| x["method"] == m)).cloned().expect(m);
         assert_eq!(find("devices")["platforms"], json!(["android", "ios"]));
         assert_eq!(find("dynamic_island")["platforms"], json!(["ios"]));
@@ -10156,7 +10207,7 @@ pub(crate) mod tests {
         assert!(android.as_array().is_some_and(|a| !a.is_empty() && a.iter().all(|t| t["platform"] == "android")), "{android}");
         let ios = call(&mut s, "device_types", &json!({"platform": "ios"})).expect("ios types");
         assert!(ios.as_array().is_some_and(|a| a.iter().all(|t| t["platform"] == "ios")), "{ios}");
-        let help = call(&mut s, "help", &Value::Null).expect("help");
+        let help = call(&mut s, "help", &json!({"full": true})).expect("help");
         let row = |m: &str| help.as_array().and_then(|a| a.iter().find(|x| x["method"] == m)).cloned().expect(m);
         for m in ["boot_many", "clone", "settle", "profile", "device_types"] {
             assert_eq!(row(m)["platforms"], json!(["android", "ios"]), "{m}");
@@ -13048,7 +13099,7 @@ pub(crate) mod tests {
     /// device with the platform it works on and why.
     #[test]
     fn memory_tools_take_an_app_and_mem_history_is_ios_only() {
-        let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+        let help = call(&mut Session::default(), "help", &json!({"full": true})).expect("help");
         let (mut s, root) = android_session("mem");
         let mobile = "system-images;android-36;google_apis;arm64-v8a";
         call(&mut s, "create", &json!({"platform": "android", "name": "phone", "system_image": mobile})).expect("phone");

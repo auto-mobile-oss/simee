@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use emu_a64cpu::CpuState;
 use emu_a64interp::Mmu;
+use emu_a64run::Translator;
 use emu_a64walk::tlb::Batch;
 use emu_gicv3::{Cpu, Distributor, INTID_LIMIT};
 use emu_shootdown::Shootdown;
@@ -22,11 +23,39 @@ pub(super) struct Inbox {
     pub(super) tlb: Batch,
     /// `IC IALLU`: all of the instruction cache.
     pub(super) code: bool,
+    /// `IC IVAU`, for translated code, which the host's own doesn't reach: the pages, by physical
+    /// address. More than these are `code`.
+    pages: [u64; PAGES],
+    pages_len: usize,
+}
+
+const PAGES: usize = 16;
+
+/// What one vCPU has of its own that holds what the guest may invalidate.
+pub(super) struct Caches<'a> {
+    pub(super) mmu: &'a mut Mmu,
+    pub(super) native: &'a mut Option<Native>,
+    pub(super) translator: &'a mut Option<Translator>,
 }
 
 impl Inbox {
     pub(super) fn is_empty(&self) -> bool {
-        self.tlb.len == 0 && !self.code
+        self.tlb.len == 0 && !self.code && self.pages_len == 0
+    }
+
+    /// Adds the page of a physical address whose code may have changed.
+    pub(super) fn add_page(&mut self, address: u64) {
+        let page = address & !0xfff;
+        if self.code || self.pages[..self.pages_len].contains(&page) {
+            return;
+        }
+        match self.pages.get_mut(self.pages_len) {
+            Some(slot) => {
+                *slot = page;
+                self.pages_len += 1;
+            }
+            None => self.code = true,
+        }
     }
 
     fn add(&mut self, other: &Inbox) {
@@ -34,6 +63,9 @@ impl Inbox {
             self.tlb.push(what);
         }
         self.code |= other.code;
+        for &page in &other.pages[..other.pages_len] {
+            self.add_page(page);
+        }
     }
 }
 
@@ -103,25 +135,38 @@ impl Shared {
     }
 
     /// vCPU `idx`, between two instructions, drops what the others asked it to.
-    pub(super) fn serve(&self, idx: usize, cpu: &CpuState, mmu: &mut Mmu, native: &mut Option<Native>) {
+    pub(super) fn serve(&self, idx: usize, cpu: &CpuState, own: &mut Caches<'_>) {
         self.shootdown.serve(idx, |asked| {
             for &what in asked.tlb.items.iter().take(asked.tlb.len) {
-                mmu.flush(what);
-                if let Some(native) = native {
+                own.mmu.flush(what);
+                if let Some(native) = own.native {
                     native.invalidate(cpu, what, true);
                 }
             }
+            if asked.tlb.len != 0
+                && let Some(translator) = own.translator
+            {
+                translator.flush_tlb();
+            }
             if asked.code
-                && let Some(native) = native
+                && let Some(native) = own.native
             {
                 native.code_changed(None);
+            }
+            if let Some(translator) = own.translator {
+                if asked.code {
+                    translator.code_changed(None);
+                }
+                for &page in &asked.pages[..asked.pages_len] {
+                    translator.code_changed(Some(page));
+                }
             }
         });
     }
 
     /// The `DSB` of vCPU `idx` after it broadcast `asked`: until no other vCPU can run guest code
     /// with what that drops.
-    pub(super) fn shoot_down(&self, idx: usize, asked: &Inbox, cpus: &Cpus, cpu: &CpuState, mmu: &mut Mmu, native: &mut Option<Native>) {
+    pub(super) fn shoot_down(&self, idx: usize, asked: &Inbox, cpus: &Cpus, cpu: &CpuState, own: &mut Caches<'_>) {
         let others = self.others(idx);
         let mut waits = [0; super::MAX_CPUS as usize];
         for (to, vcpu) in self.of(others) {
@@ -132,7 +177,7 @@ impl Shared {
             let mut looks = 0u32;
             while !self.shootdown.complete(to, waits[to]) && !cpus.is_stopping() {
                 // The one waited for may be waiting for this one.
-                self.serve(idx, cpu, mmu, native);
+                self.serve(idx, cpu, own);
                 looks = looks.saturating_add(1);
                 match looks {
                     0..64 => std::hint::spin_loop(),

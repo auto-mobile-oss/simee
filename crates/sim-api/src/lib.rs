@@ -12,7 +12,7 @@
 //! base64: the response line says `"binary": <len>` and exactly that many bytes follow it
 //! ([`Client::call_binary`], docs/api.md).
 //!
-//! `{"method": "help"}` lists every method with its parameters. Each connection gets its own
+//! `{"method": "help"}` lists every method; `help {method}` gives one's parameters. Each connection gets its own
 //! thread (one a closed connection left waiting, when there is one) and its own service
 //! connection. Device methods need the iOS backend, which exists on
 //! macOS hosts; elsewhere they fail with a clear reason.
@@ -84,6 +84,7 @@ mod carplay_shim;
 pub mod catalog;
 mod certs;
 mod compare;
+mod containers;
 mod content_seed;
 mod db;
 mod doctor;
@@ -141,6 +142,7 @@ mod prototype;
 mod prototype_export;
 mod prototype_run;
 mod prototype_stamp;
+mod push_host;
 mod reader_press;
 mod ready;
 mod recommend;
@@ -484,7 +486,7 @@ impl<S> std::ops::Deref for TestStore<S> {
 pub fn default_device_set() -> Result<Option<String>, String> {
     params::device_set(&serde_json::Value::Null)
 }
-pub use farm::sets_limits as sets_farm_limits;
+pub use catalog::sets_farm_limits;
 pub use inspect::reveals_secrets;
 pub use mcp_front::{CallMethod, McpFront, set_mcp_front};
 pub use methods::{METHODS, Session, call as call_method, deprecation, platforms};

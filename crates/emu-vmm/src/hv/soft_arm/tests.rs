@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use emu_a64cpu::Vector;
 use emu_a64interp::{Env, Tlbi};
 
-use super::smp::Inbox;
+use super::smp::{Caches, Inbox};
 use super::*;
 use crate::bus::{Bus, MmioDevice};
 
@@ -180,9 +180,22 @@ fn run_two(first: &[u32], second: &[u32]) -> Vec<u8> {
     run_two_over(&[], first, second)
 }
 
-/// [`run_two`] with these 8-byte words in RAM besides.
+/// Translated code runs on this host.
+const TRANSLATES: bool = cfg!(all(target_arch = "aarch64", any(target_os = "linux", target_os = "macos")));
+
+/// [`run_two`] with these 8-byte words in RAM besides: interpreted, and again translated where the
+/// host runs that, which has to say the same.
 fn run_two_over(data: &[(u64, u64)], first: &[u32], second: &[u32]) -> Vec<u8> {
+    let said = run_two_as(false, data, first, second);
+    if TRANSLATES {
+        assert_eq!(run_two_as(true, data, first, second), said, "translated");
+    }
+    said
+}
+
+fn run_two_as(translate: bool, data: &[(u64, u64)], first: &[u32], second: &[u32]) -> Vec<u8> {
     let (hv, cpus, ram, written) = machine_of(2);
+    hv.translate.set(translate).expect("not set yet");
     for (at, program) in [(RAM, first), (SECONDARY, second)] {
         for (i, word) in program.iter().enumerate() {
             ram.write_u32(at + 4 * i as u64, *word).expect("in RAM");
@@ -265,7 +278,8 @@ fn two_vcpus_that_shoot_at_once_both_end() {
             scope.spawn(move || {
                 let (cpu, mut mmu) = (CpuState::new(idx as u64), Box::new(Mmu::new()));
                 for _ in 0..100 {
-                    hv.shared.shoot_down(idx, asked, cpus, &cpu, &mut mmu, &mut None);
+                    let mut own = Caches { mmu: &mut mmu, native: &mut None, translator: &mut None };
+                    hv.shared.shoot_down(idx, asked, cpus, &cpu, &mut own);
                 }
                 // As a vCPU that waits for an interrupt: no longer waited for.
                 hv.shared.shootdown.leave(idx);
@@ -343,9 +357,59 @@ fn another_vcpus_tlb_loses_what_a_broadcast_invalidation_takes() {
         0x7101_e4ff, // cmp w7, #'y'
         0x54ff_ffc1, // b.ne .-8
         0x3900_0027, // strb w7, [x1]
+        // Again: the interpreter, which runs what translated code has no budget left for, may
+        // have been what saw `y` above, and translated code still hold the old.
+        0x3940_00c7, // ldrb w7, [x6]
+        0x3900_0027, // strb w7, [x1]
         0xb900_00a7, // str w7, [x5]
         0x1400_0000, // b .
     ];
     let second = [&[0xaa00_03e9 /* mov x9, x0 */][..], &TRANSLATE, &read].concat();
-    assert_eq!(run_two_over(&data, &first, &second), b"xyA");
+    assert_eq!(run_two_over(&data, &first, &second), b"xyyA");
+}
+
+/// The second vCPU calls a function that returns `x`, and then until it returns `y`. The first
+/// writes over it and says so with `IC IVAU`, which translated code hears of from no CPU.
+#[test]
+fn another_vcpus_translated_code_loses_what_ic_ivau_takes() {
+    let data = [
+        (RAM + 0x2000, 0xd65f_03c0_5280_0f07), // mov w7, #'x'; ret
+        (RAM + 0x5000, 0x701),
+        (RAM + 0x5008, RAM | 0x705),
+    ];
+    let change = [
+        0xd2a8_000a, // movz x10, #0x4000, lsl #16
+        0xf284_000a, // movk x10, #0x2000
+        0x5281_e4eb, // movz w11, #0x0f27
+        0x72aa_500b, // movk w11, #0x5280, lsl #16: mov w7, #'y'
+        0xb900_014b, // str w11, [x10]
+        0xd50b_7b2a, // dc cvau, x10
+        0xd503_3b9f, // dsb ish
+        0xd50b_752a, // ic ivau, x10
+        0xd503_3b9f, // dsb ish
+        0xd280_0f23, // mov x3, #'y'
+    ];
+    let on = [0xd280_0843 /* mov x3, #'B' */];
+    let first = [&TRANSLATE[..], &on, &CPU_ON, &AWAIT, &change, &AWAIT, &END].concat();
+    let call = [
+        0xd2a8_0006, // movz x6, #0x4000, lsl #16
+        0xf284_0006, // movk x6, #0x2000
+        0xd2a1_2001, // movz x1, #0x900, lsl #16
+        0xd63f_00c0, // blr x6
+        0x3900_0027, // strb w7, [x1]
+        0xd2a8_0005, // movz x5, #0x4000, lsl #16
+        0xf282_0005, // movk x5, #0x1000
+        0xb900_00a9, // str w9, [x5]
+        0xd63f_00c0, // blr x6
+        0x7101_e4ff, // cmp w7, #'y'
+        0x54ff_ffc1, // b.ne .-8
+        0x3900_0027, // strb w7, [x1]
+        // Again, as above: from the block made of the function's first instruction.
+        0xd63f_00c0, // blr x6
+        0x3900_0027, // strb w7, [x1]
+        0xb900_00a7, // str w7, [x5]
+        0x1400_0000, // b .
+    ];
+    let second = [&[0xaa00_03e9 /* mov x9, x0 */][..], &TRANSLATE, &call].concat();
+    assert_eq!(run_two_over(&data, &first, &second), b"xyyA");
 }

@@ -221,6 +221,15 @@ type Order = unsafe extern "C" fn(*const c_void, *const c_void) -> c_int;
 type S = *const c_char;
 type P = *mut c_void;
 
+/// The address of `name` in the process, if some loaded object has it.
+pub fn symbol(name: &std::ffi::CStr) -> Option<usize> {
+    // `RTLD_DEFAULT`: the first object that has it.
+    let any = std::ptr::without_provenance_mut(-2isize as usize);
+    // SAFETY: a string that ends, and a handle `dlsym` has a name for.
+    let at = unsafe { dlsym(any, name.as_ptr()) };
+    (!at.is_null()).then_some(at as usize)
+}
+
 #[rustfmt::skip]
 unsafe extern "C" {
     pub fn __error() -> *mut c_int;

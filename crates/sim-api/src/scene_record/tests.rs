@@ -1025,6 +1025,23 @@ fn folded_take(s: &mut Session, c: &Copy, dir: &std::path::Path, script: Value, 
     (out, take_pngs(dir))
 }
 
+/// `got` is the committed picture `name`, up to what two video decoders differ by. A changed picture is
+/// left in the temporary folder: look at it, then copy it over the committed one.
+fn assert_pinned(got: &sim_core::frame::Frame, name: &str) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/scene").join(name);
+    let want = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|png| sim_core::frame::decode_png(&png).map_err(|e| e.to_string()));
+    let near = want.as_ref().is_ok_and(|want| {
+        let off = |(a, b): (&u8, &u8)| u64::from(a.abs_diff(*b));
+        let total: u64 = want.rgba.iter().zip(&got.rgba).map(off).sum();
+        (want.width, want.height) == (got.width, got.height) && total <= got.rgba.len() as u64
+    });
+    if !near {
+        let left = std::env::temp_dir().join(name);
+        std::fs::write(&left, sim_core::frame::encode_png(got).expect("png")).expect("left");
+        panic!("{} differs ({:?}); the new picture is {}", path.display(), want.err(), left.display());
+    }
+}
+
 /// One take of a recorded fold: the pictures are the ones `scene_render` draws at the recording's
 /// times, closed, half open and open.
 #[test]
@@ -1050,6 +1067,7 @@ fn a_take_of_a_recorded_fold_folds_as_the_device_did() {
         assert_eq!(still(i), render(&mut s, at(ms)), "frame {i}");
     }
     assert!(still(0) != still(10) && still(10) != still(20));
+    assert_pinned(&still(10), "fold-half-open.png");
     // The angle the scene keeps isn't the recording's; the call's own wins over it.
     crate::scene::call("scene_set", &json!({"device": "p", "hinge": 30}), Some("p".into())).expect("kept");
     assert_eq!(render(&mut s, at(2000)), still(10));

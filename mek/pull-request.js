@@ -182,6 +182,7 @@ const MAC_CRATES = [
   "simee-coresim",
   "simee-emu",
   "simee-emu-a64diff",
+  "simee-emu-a64run",
   "simee-emu-avd",
   "simee-emu-container",
   "simee-emu-elfload",

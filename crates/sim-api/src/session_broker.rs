@@ -106,8 +106,7 @@ pub(crate) fn is_method(method: &str) -> bool {
 const NO_STATE: &str = "no state directory for the broker: set HOME (LOCALAPPDATA on Windows) or SIMEE_STATE_DIR";
 /// The longest `timeout_s`, and the longest a device lease can be asked for.
 const MAX_S: u64 = 3600;
-/// What the owner of a session's lease starts with; its id follows.
-pub(crate) const OWNER: &str = "session:";
+pub(crate) use crate::lease::OWNER;
 /// The answer to a `ttl_s`, which sessions had before #5119.
 const NO_TTL: &str = "a session has no `ttl_s`: it lasts while it is used. It is released 120 s after its last call ends, or about 10 s \
                       after its client's last `session_heartbeat`, by default; `idle_s` and `owner_gone_s` ask for less, and only a \
@@ -410,16 +409,14 @@ pub(crate) fn booted(
     n
 }
 
-/// This host's chip and macOS; the Xcode is the caller's to read. The chip is the machine's, also for
-/// an x86_64 build under Rosetta.
-pub(crate) fn push_host() -> requirement::Host {
-    let m = sim_host::machine();
-    requirement::Host { apple_silicon: m.chip == Some(sim_core::support::Chip::AppleSilicon), macos: m.macos, xcode: None }
+/// Extends the device lease under a session.
+fn keep_lease(lease: &Lease) -> Result<(), String> {
+    crate::lease::keep_session(&lease.device, &lease.owner, lease.ttl_ms)
 }
 
 /// Whether iOS simulators on this host get real pushes (`capabilities: ["real_push"]`).
 pub(crate) fn ios_push() -> bool {
-    push_host().simulators_get_push()
+    crate::push_host::push_host().simulators_get_push()
 }
 
 /// Whether a listed device satisfies the requirement. A field the row doesn't carry never does.
@@ -605,7 +602,7 @@ fn opened_before(
     recover(t, store, providers, clock())?;
     let Some(record) = find()? else { return Ok(None) };
     // The client is there: its idle window starts again, as after any call.
-    let call = if record.state == State::Open { store.live.enter(&record.session, clock, &crate::lease::keep_session)? } else { None };
+    let call = if record.state == State::Open { store.live.enter(&record.session, clock, &keep_lease)? } else { None };
     if call.is_none() {
         let why = record.close_reason.as_ref().map(|w| format!(" ({w})")).unwrap_or_default();
         return Err(coded(
@@ -1625,7 +1622,7 @@ pub(crate) fn enter(method: &str, p: &Value) -> Result<Option<InCall<'static>>, 
         return Ok(None);
     }
     let Some(state) = crate::state_dir() else { return Ok(None) };
-    let call = Live::new(&state).enter(session, &unix_now_ms, &crate::lease::keep_session)?;
+    let call = Live::new(&state).enter(session, &unix_now_ms, &keep_lease)?;
     if call.is_some() {
         watch::start();
     }
