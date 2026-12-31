@@ -1,0 +1,17 @@
+{
+  "extends": "../js/tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "declaration": false,
+    "rootDir": "..",
+    "noUncheckedSideEffectImports": false,
+    "paths": {
+      "@simee/player": ["../js/dist/index.d.ts"],
+      "@simee/player/react": ["../js/dist/react.d.ts"],
+      "@/components/recording-player/*": ["../registry/recording-player/*"],
+      "@/*": ["./app/*"],
+      "*": ["../js/node_modules/@types/*", "../js/node_modules/*"]
+    }
+  },
+  "include": ["app", "../registry"]
+}

@@ -85,7 +85,7 @@ pub enum Role {
     Range,
     /// The line under the pointer.
     Pointer,
-    /// The playhead: its line and its knob in the ruler.
+    /// The playhead: its line and its knob, on the ruler's lower edge.
     Playhead,
 }
 
@@ -136,6 +136,9 @@ pub struct List {
     /// Width and height.
     pub size: [f32; 2],
 }
+
+/// The radius of the playhead's knob: it ends under the ruler's labels.
+const KNOB: f32 = 3.5;
 
 /// The height of the ruler and `lanes` under it.
 pub fn height(lanes: &[Lane], theme: &Theme) -> f32 {
@@ -198,8 +201,9 @@ impl List {
         }
         let x = view.x_of(over.t_ns);
         if (0.0..=w).contains(&x) {
-            self.line([x, 0.0], [x, h], 1.5, Role::Playhead);
-            self.shapes.push(Shape::Mark { from: [x, 2.0], to: [x, theme.ruler - 4.0], width: 6.0, role: Role::Playhead });
+            // Under the ruler's labels, so that the time it is at can be read.
+            self.line([x, theme.ruler], [x, h], 1.5, Role::Playhead);
+            self.dot([x, theme.ruler], KNOB, Role::Playhead);
         }
     }
 
