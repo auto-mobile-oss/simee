@@ -1627,18 +1627,20 @@ usable KVM, and runs as an unprivileged user.
 
 ```sh
 emu -backend container -accel-check                  # what this host lacks for it, each with its fix
+emu -create-avd phone -backend container             # an AVD for it; needs no system image
 emu -avd phone -backend container -container-pull    # the first time: downloads the image (about 730 MB)
 emu -avd phone -backend container
 ```
 
-The AVD is one of API 35 for the host's architecture. The container runs simee's pinned image, an AOSP build of Android 15
+The AVD is one of API 35 for the host's architecture, and its system image needn't be installed. The container runs simee's pinned image, an AOSP build of Android 15
 without Google Play services, and not the AVD's system image; the AVD gives the name, the screen and a place for the
 device's files (`<avd>/simee/container`, removed by `-wipe-data`). The device is `emulator-<console port>` to adb, which
 needs the host's key, is among the running instances, and has a console that answers `avd`, `ping`, `help` and
 `kill`. Every other console command says it isn't available, as a container has no sensors, modem, battery or camera
 of its own. `-memory` and `-cores` limit what the container takes of the host (its control group's `memory.max` and
 `cpu.max`); without them it has no limit, whatever the AVD says, and Android sees the host's memory and processors either way.
-**Not yet:** app firewall and data usage rules, `-dry-run`, and choosing it without being asked.
+`-dry-run` prints what a boot would run, what it would download first and what the host lacks.
+**Not yet:** app firewall and data usage rules, and choosing it without being asked.
 
 **The screen** is on `display.sock`, as a virtual machine's is, for simee's window, `simee` and any other client. A
 program of simee's in the container (`crates/emu-container/native/SimeeScreen.java`) mirrors the main display and copies

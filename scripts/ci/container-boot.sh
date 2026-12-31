@@ -21,25 +21,27 @@ finish() {
 }
 trap finish EXIT
 
-# An AVD as emu wants it. Its system image is never read: the container runs its own.
+# An AVD made for a container: the SDK has no system image at all.
 export ANDROID_HOME=$work/sdk ANDROID_AVD_HOME=$work/avd
 unset ANDROID_SDK_ROOT
-abi=x86_64
-[ "$(uname -m)" = x86_64 ] || abi=arm64-v8a
-image=system-images/android-35/default/$abi avd=$work/avd/box.avd log=$work/avd/box.avd/simee/container.log
-mkdir -p "$ANDROID_HOME/$image" "$avd"
-touch "$ANDROID_HOME/$image/system.img"
-echo AndroidVersion.ApiLevel=35 >"$ANDROID_HOME/$image/source.properties"
-printf '%s\n' "abi.type=$abi" "image.sysdir.1=$image/" hw.lcd.width=720 hw.lcd.height=1280 hw.lcd.density=320 >"$avd/config.ini"
-printf 'path=%s\n' "$avd" >"$work/avd/box.ini"
-
+mkdir -p "$ANDROID_HOME" "$ANDROID_AVD_HOME"
+avd=$work/avd/box.avd log=$work/avd/box.avd/simee/container.log
 emu=target/release/emu
+"$emu" -create-avd box -backend container -lcd 720x1280@320
 "$emu" -backend container -accel-check
 # Without leave to download, it says what it would and stops.
 if "$emu" -avd box -backend container -port "$port" >"$out/refused.txt" 2>&1; then
   echo "::error::emu started without its image" && exit 1
 fi
 grep -q -- '-container-pull' "$out/refused.txt" || { cat "$out/refused.txt" && echo "::error::no word of -container-pull" && exit 1; }
+
+# A dry run says the same and leaves nothing behind.
+if "$emu" -avd box -backend container -dry-run >"$out/plan.txt" 2>&1; then
+  echo "::error::the dry run says a boot without its image would work" && exit 1
+fi
+cat "$out/plan.txt"
+"$emu" -avd box -backend container -dry-run -container-pull >/dev/null
+[ -z "$(find "$ANDROID_HOME" -type f)" ] || { echo "::error::the dry run wrote into the SDK" && exit 1; }
 
 adb start-server >/dev/null 2>&1
 "$emu" -avd box -backend container -container-pull -memory 3072 -cores 4 -port "$port" -verbose >"$out/launcher.txt" 2>&1 &
