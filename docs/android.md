@@ -90,7 +90,6 @@ because they make a boot faster or keep known faults away.
 | `/init` without its wait | x86_64, API 31 and later: a boot takes about 2 s longer |
 | The GPU driver in the first stage | x86_64, API 33 and later: on a busy host the graphics allocator can crash and the boot never ends (#5423); with kernel 6.12 and later (API 37) a boot takes about 5 s longer, and surfaceflinger restarts once |
 | The fixes to vendor files | API 35, and API 34 on XR and Automotive: playing a video can crash its decoder or restart the display; on API 35's x86_64 `default` image a wait for the GPU can hang; on Wear OS 34, 35 and 36 the sensor service restarts as the screen goes off or on |
-| Sleeping while it waits for the renderer | API 36 on x86_64 Linux with KVM: Android takes more CPU while it draws |
 | The log's own port | API 31 and later: `logcat`'s stream to the host takes more CPU, most of all while Android starts its apps. Production images (Play Store, TV, Wear OS 36) send no log, so the saved log is empty and emu doesn't notice when a phone's screen turns |
 | Longer timeouts on an emulated CPU | without KVM, Android can stop apps, or its own services, for being slow; API 37.2 keeps its own 3 times |
 | The USB properties of API 36 watches | Wear OS 36 and 36.1: in some boots adb goes `offline` as Android finishes booting and stays so until the next boot |
@@ -152,8 +151,11 @@ same result on all three. The screen went off and on 10 times in each boot, and 
 
 The first value doesn't wake the watch: 5 s after each time the screen went off it was still asleep.
 
-**The graphics driver's waits, for less CPU (#5470).** When Android's graphics driver needs an answer from the renderer, it looks for it
-again and again, and sleeps only after 50 million empty looks, so in practice never. In a scroll that took 47% of the guest's CPU. On x86_64 Linux
+**The graphics driver's waits, for less CPU, off unless you ask (#5470, #6310).** When Android's graphics driver needs an answer from the renderer, it looks for it
+again and again, and sleeps only after 50 million empty looks, so in practice never. In a scroll that took 47% of the guest's CPU. emu leaves the driver as shipped
+unless the boot has `EMU_GUEST_WAITS=sleep`, because apps crashed more with the change. On GitHub's runners (API 36 x86_64 on KVM, 2026-12-31),
+Google Maps started again and again crashed 51 times in 3,330 starts with the sleeps and 20 times in 3,312 without (one-sided P 0.00017,
+[#6310](https://github.com/auto-mobile-oss/simee/issues/6310)). Why the sleeps make it crash more isn't known yet. With `EMU_GUEST_WAITS=sleep`, on x86_64 Linux
 with KVM, emu makes the driver of the `default` and `google_apis` images of API 34 to 37, and of the watch and TV images below, sleep after 20,000 looks: the limit, at six to nine places
 in each of `vulkan.ranchu.so` and `libOpenglSystemCommon.so`, on the phone images of API 34 only the second.
 The driver's own sleeps are 1 µs and then 2, and setting timers that short took about 20% of the guest's busy CPU, so emu makes them 50 and then 100 µs
@@ -161,7 +163,7 @@ The driver's own sleeps are 1 µs and then 2, and setting timers that short took
 CPU's thread sleep (200 µs on GitHub's runners), so emu also turns that off for its own VM once Android has booted. Only this VM changes, and
 no root is needed; a kernel without the setting (before 5.11) keeps its own. Other images have other builds of the driver, and emu leaves them alone.
 With the sleeps the driver's two threads meet more often, so a race of the driver's own that refuses `vkBindImageMemory` shows more often
-([Limits of simee's own CPU](#limits-of-simees-own-cpu), #6134). To turn all of it off, set `EMU_GUEST_WAITS=stock`. Measured on GitHub's runners, the sleeps of 1 and 2 µs cut all CPU by 13% in a Settings scroll and by 14% in launcher swipes on API 36, by 8 to 11%
+([Limits of simee's own CPU](#limits-of-simees-own-cpu), #6134). Measured on GitHub's runners, the sleeps of 1 and 2 µs cut all CPU by 13% in a Settings scroll and by 14% in launcher swipes on API 36, by 8 to 11%
 on API 35 and 34, and boots take no longer than before ([benchmarks](benchmarks.md#linux-with-kvm-androids-graphics-driver-sleeps-while-it-waits-5470)).
 The longer sleeps take another 3 to 9% off launcher swipes, and 6 to 7% off a Settings scroll on three of the five images measured, with no clear change on `default` of API 35 and 34
 ([benchmarks](benchmarks.md#linux-with-kvm-longer-sleeps-in-the-graphics-drivers-waits-5582)).
@@ -1348,19 +1350,19 @@ way on this CPU, API 36 `default` and Google TV, had none either. The fault that
 
 That those faults are what happened in the three crashes themselves can't be shown any more. The collector's race comes more often here because the
 guest is slower: KVM made [about as slow](https://github.com/auto-mobile-oss/simee/actions/runs/52090432832) has it about as often. The graphics driver's refusals depend on how the
-driver waits for the renderer ([#6134](https://github.com/auto-mobile-oss/simee/issues/6134)). On KVM, emu makes it sleep while it waits
-("The graphics driver's waits, for less CPU", #5470); on this CPU it spins, as shipped. A driver that spins on KVM rarely has its two threads meet: they take turns at the renderer. On
+driver waits for the renderer ([#6134](https://github.com/auto-mobile-oss/simee/issues/6134)). It spins, as shipped, on this CPU and on KVM,
+unless a boot on KVM asks for sleeps ("The graphics driver's waits, for less CPU", #5470). A driver that spins on KVM rarely has its two threads meet: they take turns at the renderer. On
 [six hosted machines](https://github.com/auto-mobile-oss/simee/actions/runs/52814119354), with a test that binds images on one thread and makes them on another:
 
 | Against KVM with the driver spinning, on the same machine | Refused binds per try |
 | --- | --- |
 | this CPU (driver spinning) | 4.5 to 28 times as many |
-| KVM with the driver sleeping, as emu boots it | 7.4 to 24 times as many |
+| KVM with the driver sleeping (`EMU_GUEST_WAITS=sleep`) | 7.4 to 24 times as many |
 
-So this CPU refuses about as often as KVM does as emu boots it: 0.46 to 1.27 times as often here, and 0.49 to 0.96 times on
+So this CPU refuses about as often as KVM does with the sleeps: 0.46 to 1.27 times as often here, and 0.49 to 0.96 times on
 [six more machines](https://github.com/auto-mobile-oss/simee/actions/runs/52802031884). The same runs noted inside the driver when one thread looked an
 object up and when the other changed the table: over 99% of the refusals fell where the two met, and a meeting refused about as often on this CPU as on spinning KVM
-(0.66 to 1.83 times). No fault of this CPU showed. `EMU_GUEST_WAITS=stock` boots KVM's guest with the spinning driver, at the cost in CPU time that the sleeps save.
+(0.66 to 1.83 times). No fault of this CPU showed.
 If an app crashes here and not elsewhere, run it on a host with KVM, and open an issue with what you saw.
 
 **API 35 with 16 KB pages (`google_apis_ps16k`) crashes now and then, on KVM too.** Of 18 first boots on GitHub's hosted runners,

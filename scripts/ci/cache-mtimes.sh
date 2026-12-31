@@ -203,7 +203,7 @@ if ! git diff --no-renames --name-status -z "$sha" HEAD >"$diff"; then
   exit 0
 fi
 # Why a changed path (status from `git diff --name-status`) rules out reusing the cache, if it does.
-# `desktop/`, `website/` and `tear/` are workspaces of their own, which no job caching here builds
+# `desktop/`, `website/`, `player/` and `tear/` are workspaces of their own, which no job caching here builds
 # unless a `desktop/target` is among the target dirs.
 desktop_cached=0
 for dir in "${targets[@]}"; do
@@ -212,7 +212,7 @@ done
 disqualifies() {
   case "$2" in
     desktop/*) [[ $desktop_cached -eq 1 ]] || return 0 ;;
-    website/* | tear/*) return ;;
+    website/* | player/* | tear/*) return ;;
     *) ;;
   esac
   case "$2" in

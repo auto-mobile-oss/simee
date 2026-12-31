@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine as _;
 use serde_json::{Map, Value, json};
@@ -253,8 +253,12 @@ impl Outputs {
     /// Writes `bytes` as `name`: in the artifacts of the session `args` names, else here. Says
     /// whether the file is the server's to delete.
     fn write(&self, args: &Value, name: &str, bytes: &[u8]) -> Option<(PathBuf, bool)> {
+        self.write_to((self.session)(args, name), name, bytes)
+    }
+
+    /// [`Outputs::write`], given where the call's session keeps `name`, if it is in one.
+    fn write_to(&self, session: Option<PathBuf>, name: &str, bytes: &[u8]) -> Option<(PathBuf, bool)> {
         // A session's artifacts are its client's to keep and delete.
-        let session = (self.session)(args, name);
         let ours = session.is_none();
         let path = match session {
             Some(path) => path,
@@ -264,6 +268,30 @@ impl Outputs {
             .map_err(|e| sim_core::serve_log::warn("sim_mcp", &format!("simee mcp: {e}; the result is only sent inline")))
             .ok()?;
         Some((path, ours))
+    }
+
+    /// The link and file of a result the server already keeps: `bytes`, from the same call by the
+    /// same client. Nothing is written, and the file is kept an hour from now.
+    fn again(&self, owner: &str, tool: &str, args: &Value, bytes: &[u8]) -> Option<(Value, PathBuf)> {
+        let (id, path) = {
+            let kept = self.lock();
+            let same = |k: &&Kept| k.ours && k.mime == "application/json" && k.owner == owner && k.tool == tool && k.args == *args;
+            let k = kept.iter().rev().filter(|k| k.at.elapsed() < TTL).find(same)?;
+            (k.id.clone(), k.path.clone())
+        };
+        if file_size(&path)? != bytes.len() as u64 || std::fs::read(&path).ok()? != bytes {
+            return None;
+        }
+        // Another server's `sweep` goes by this time.
+        std::fs::File::options().write(true).open(&path).ok()?.set_modified(SystemTime::now()).ok()?;
+        let mut kept = self.lock();
+        let at = kept.iter().position(|k| k.id == id)?;
+        let mut k = kept.remove(at)?;
+        k.at = Instant::now();
+        kept.push_back(k);
+        let link = json!({"type": "resource_link", "uri": format!("{PREFIX}{id}"), "name": format!("{tool} result"),
+            "mimeType": "application/json", "size": bytes.len()});
+        Some((link, path))
     }
 
     /// The link, the text and the inline rest of a result over the limit. `None` leaves it inline:
@@ -281,8 +309,17 @@ impl Outputs {
             serde_json::to_vec(value)
         }
         .ok()?;
-        let (path, ours) = self.write(args, &format!("{tool}-{}.json", crate::tasks::new_id()), &json)?;
-        let link = self.keep(owner, tool, args, path.clone(), ours, format!("{tool} result"))?;
+        let name = format!("{tool}-{}.json", crate::tasks::new_id());
+        let session = (self.session)(args, &name);
+        // A static result such as `help`'s is large and the same every time: it is written once.
+        let same = if session.is_none() { self.again(owner, tool, args, &json) } else { None };
+        let (link, path, ours) = match same {
+            Some((link, path)) => (link, path, true),
+            None => {
+                let (path, ours) = self.write_to(session, &name, &json)?;
+                (self.keep(owner, tool, args, path.clone(), ours, format!("{tool} result"))?, path, ours)
+            }
+        };
         let uri = link["uri"].as_str()?;
         let text = format!(
             "The full result is {} bytes of JSON, kept {}: read the resource {uri} (add ?offset=…&length=… for a part), or on \
@@ -492,6 +529,36 @@ mod tests {
         assert!(outputs.read(&Policy(true), "me", &format!("{uri}?offset=99999999")).unwrap_err().message.contains("past the end"));
         drop(outputs);
         assert_eq!(std::fs::read_dir(dir.join("o")).unwrap().count(), 0, "its files go with the server");
+    }
+
+    #[test]
+    fn the_same_big_result_is_written_once() {
+        let dir = Scratch::new("simee-outputs-again");
+        let outputs = Outputs::at(Some(dir.join("o")), 100);
+        let files = || std::fs::read_dir(dir.join("o")).unwrap().flatten().map(|f| f.path()).collect::<Vec<_>>();
+        let rows = |name: &str| json!([{"pid": 1, "name": name.repeat(200)}]);
+        let first = shaped(&outputs, "processes", rows("a"));
+        let file = files()[0].clone();
+        let hour_ago = SystemTime::now() - TTL;
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(hour_ago).unwrap();
+
+        assert_eq!(shaped(&outputs, "processes", rows("a")), first, "the same answer, link and path");
+        assert_eq!(files(), std::slice::from_ref(&file));
+        assert!(std::fs::metadata(&file).unwrap().modified().unwrap() > hour_ago, "no other server sweeps it");
+
+        // Another result, of the same size, and another client get files of their own.
+        assert_ne!(link(&shaped(&outputs, "processes", rows("b"))), link(&first));
+        let mut theirs = tools::result("processes", Ok(rows("b")), Era::Modern);
+        outputs.attach("you", "processes", &json!({}), &tools::output_schema("processes", Era::Modern), &mut theirs);
+        assert_eq!(files().len(), 3);
+
+        // A file that was removed is written again.
+        let again = shaped(&outputs, "processes", rows("c"));
+        files().iter().for_each(|f| std::fs::remove_file(f).unwrap());
+        let written = shaped(&outputs, "processes", rows("c"));
+        assert_ne!(link(&written), link(&again));
+        assert_eq!(files().len(), 1);
+        assert!(outputs.read(&Policy(true), "me", &link(&written)).is_ok());
     }
 
     #[test]

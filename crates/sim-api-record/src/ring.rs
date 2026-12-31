@@ -679,6 +679,7 @@ impl Recorders {
             sub_platform: None,
             runtime: None,
             screen: None,
+            displays: states.as_ref().map(|s| s.displays.clone()).unwrap_or_default(),
             ..Default::default()
         };
         let origin = Origin { kind: OriginKind::RingSave, reason: label.map(str::to_owned), ..Default::default() };
