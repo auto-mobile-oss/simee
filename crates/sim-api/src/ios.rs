@@ -2924,7 +2924,7 @@ fn clear_app_data(d: &Device, app: &str, prefs: &mut crate::prefs::ios::Ios) -> 
     let root = d.data_path();
     let base = Path::new(&root).join("Containers/Data/Application");
     let container =
-        crate::db::find_container(&base, app).ok_or_else(|| format!("`{app}` isn't installed on this device, or has no data yet"))?;
+        crate::containers::find_container(&base, app).ok_or_else(|| format!("`{app}` isn't installed on this device, or has no data yet"))?;
     let name = container.file_name().ok_or("the container has no name")?.to_string_lossy();
     if d.state() == DeviceState::Booted {
         // Asked before the app is stopped: a watch or a Vision Pro has no writer for its preferences.

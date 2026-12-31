@@ -84,6 +84,7 @@ mod carplay_shim;
 pub mod catalog;
 mod certs;
 mod compare;
+mod containers;
 mod content_seed;
 mod db;
 mod doctor;

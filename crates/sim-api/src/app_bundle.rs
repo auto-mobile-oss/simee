@@ -142,7 +142,7 @@ impl Host for Files<'_> {
     }
 
     fn entitled_groups(&self, bundle: &Path) -> Vec<String> {
-        crate::db::groups_of(bundle)
+        crate::containers::groups_of(bundle)
     }
 
     fn version(&self, app: &Path) -> (Option<String>, Option<String>) {

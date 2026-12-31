@@ -46,7 +46,7 @@ pub(super) enum Ready {
 pub(super) fn check(bundle: &str, data: &Path) -> Result<Ready, String> {
     agent::check_target(bundle)?;
     if is_viewer(bundle, data) {
-        let container = crate::db::find_container(&data.join("Containers/Data/Application"), bundle)
+        let container = crate::containers::find_container(&data.join("Containers/Data/Application"), bundle)
             .ok_or_else(|| format!("{bundle} has no data container on this simulator; install it again"))?;
         return Ok(Ready::Viewer(container));
     }
@@ -56,7 +56,7 @@ pub(super) fn check(bundle: &str, data: &Path) -> Result<Ready, String> {
 
 /// Whether the installed `bundle` is a viewer.
 fn is_viewer(bundle: &str, data: &Path) -> bool {
-    let app = crate::db::find_container(&data.join("Containers/Bundle/Application"), bundle)
+    let app = crate::containers::find_container(&data.join("Containers/Bundle/Application"), bundle)
         .and_then(|dir| std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "app")));
     let info = app.and_then(|app| crate::prototype_stamp::ios::read_info(&std::fs::read(app.join("Info.plist")).ok()?).ok());
     info.is_some_and(|i| i.get("CFBundleExecutable").and_then(|v| v.as_str()) == Some(agent::VIEWER_EXECUTABLE))
@@ -141,7 +141,7 @@ fn launch_viewer(
 pub(super) fn remember(udid: &str, data: &Path, bundle: &str, launched: &Value) {
     let agent = &launched["prototype"];
     if let (Some(port), Some(token)) = (agent["port"].as_u64().and_then(|p| u16::try_from(p).ok()), agent["token"].as_str()) {
-        let container = crate::db::find_container(&data.join("Containers/Data/Application"), bundle);
+        let container = crate::containers::find_container(&data.join("Containers/Data/Application"), bundle);
         let app = crate::prototype::Launched { bundle: bundle.to_owned(), port, token: token.to_owned(), container };
         crate::prototype::launched(udid, app);
     }
