@@ -63,6 +63,9 @@ pub const SO_RCVBUFFORCE: u32 = 33;
 /// The first of the clocks that wake a sleeping host (`CLOCK_REALTIME_ALARM`, then `CLOCK_BOOTTIME_ALARM`).
 pub const CLOCK_REALTIME_ALARM: u32 = 8;
 
+/// `DMA_HEAP_IOCTL_ALLOC`: a buffer from a DMA-BUF heap (`struct dma_heap_allocation_data`).
+pub const HEAP_ALLOC: u32 = 0xc018_4800;
+
 const RET_ALLOW: u32 = 0x7fff_0000;
 const RET_USER_NOTIF: u32 = 0x7fc0_0000;
 
@@ -90,8 +93,8 @@ pub fn program(c: &Calls) -> Vec<Insn> {
         p.push(jump(JEQ, nr, 0, body.len() as u8));
         p.extend_from_slice(body);
     };
-    // Loop devices' requests only (0x4cxx).
-    on(c.ioctl, &[op(LOAD, arg(1)), op(AND, 0xffff_ff00), jump(JEQ, 0x4c00, 0, 1), notify, allow]);
+    // Loop devices' requests (0x4cxx), and a buffer from a heap.
+    on(c.ioctl, &[op(LOAD, arg(1)), jump(JEQ, HEAP_ALLOC, 2, 0), op(AND, 0xffff_ff00), jump(JEQ, 0x4c00, 0, 1), notify, allow]);
     // A new limit, not a question.
     on(c.prlimit64, &[op(LOAD, arg(2)), jump(JEQ, 0, 0, 2), op(LOAD, arg(2) + 4), jump(JEQ, 0, 1, 0), notify, allow]);
     on(
@@ -152,6 +155,8 @@ mod tests {
             }
             // An ioctl of a loop device, not a terminal's or binder's.
             assert!(asks(c.ioctl, [3, 0x4c0a, 0, 0, 0, 0]) && asks(c.ioctl, [3, 0x4c82, 0, 0, 0, 0]));
+            assert!(asks(c.ioctl, [3, u64::from(HEAP_ALLOC), 0, 0, 0, 0]), "a buffer");
+            assert!(!asks(c.ioctl, [3, 0xc018_4801, 0, 0, 0, 0]));
             assert!(!asks(c.ioctl, [3, 0x5401, 0, 0, 0, 0]) && !asks(c.ioctl, [3, 0xc030_6201, 0, 0, 0, 0]));
             // Setting a limit, wherever the pointer's bits are; not reading one.
             assert!(asks(c.prlimit64, [0, 7, 0x1000, 0, 0, 0]) && asks(c.prlimit64, [0, 7, 0xb400_0000_0000_0000, 0, 0, 0]));

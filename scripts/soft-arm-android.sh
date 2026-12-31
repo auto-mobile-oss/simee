@@ -26,6 +26,6 @@ ran=$((SECONDS - start))
 kill -INT "$pid" 2>/dev/null || echo "soft-arm-android: emu had already exited"
 wait "$pid" 2>/dev/null || true
 echo "soft-arm-android: ran $ran s"
-grep -aE "starting service '(zygote|surfaceflinger|bootanim)'|software CPU: |map blob|$done_line" "$log" | awk '!/software CPU:/ { print } /software CPU:/ { last = $0 } END { print last }' | cut -c1-200
+grep -aE "starting service '(zygote|surfaceflinger|bootanim)'|software CPU: |native user code: |map blob|$done_line" "$log" | awk '/software CPU:/ { cpu = $0; next } /native user code:/ { native = $0; next } { print } END { print cpu; print native }' | cut -c1-600
 tail -20 "$log" | cut -c1-200
 grep -aq "$done_line" "$log"

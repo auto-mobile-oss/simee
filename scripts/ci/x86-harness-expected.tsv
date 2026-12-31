@@ -27,15 +27,9 @@ auto	systemTray --action open	always	the tray remained closed	AutoMobile doesn't
 auto	recentApps	always	recent apps overview could not be verified	AutoMobile doesn't see that the car's recent apps are open	mCurrentFocus=.*CarRecentsActivity\}
 
 # A phone in a container (docs/android.md, "Container backend"): it has none of the hardware emu gives a virtual machine.
-container	setSensor --sensor light --value [123]	always	'sensor' isn't available on a device in a container	no sensors in a container (#210)
-container	setSensor --sensor acceleration --value [0,9.8,0]	always	'sensor' isn't available on a device in a container	no sensors in a container (#210)
-container	setSensor --sensor light --reset true	always	'sensor' isn't available on a device in a container	no sensors in a container (#210)
-container	shake --duration 500	always	'sensor' isn't available on a device in a container	no sensors in a container (#210)
 container	biometricAuth --action match --modality fingerprint	always	does not support 'emu finger' commands	no fingerprint reader in a container (#210)
 container	sendSms --phoneNumber 5551234 --message hello	always	'sms' isn't available on a device in a container	no modem in a container (#210)
 container	phoneCall --action call --phoneNumber 5551234	always	'gsm' isn't available on a device in a container	no modem in a container (#210)
 container	phoneCall --action cancel --phoneNumber 5551234	always	'gsm' isn't available on a device in a container	no modem in a container (#210)
-container	videoRecording --action start	always	Encoder failed \(err=-38\)	the container's image has no working video encoder (#210)
-container	videoRecording --action stop	always	No active video recording found	nothing to stop: the recording didn't start
 container	captureAudio --seconds 1	always	audio_capture_unsupported	no gRPC service for a container yet (#210)
 container	injectAudioInput --tone {"frequencyHz":440,"durationMs":500}	always	audio_injection_unsupported	no gRPC service for a container yet (#210)

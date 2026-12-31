@@ -12,6 +12,7 @@
 //! - `bpf`: maps, programs and pins kept here ([`table`]). **No program ever runs**, so Android's
 //!   firewall rules and data usage counters do nothing in a container
 //! - raised limits, priorities and socket buffers, as far as the user's own go
+//! - buffers from a DMA-BUF heap, as shared memory
 //! - timers that would wake a sleeping host, as ones that don't
 //!
 //! Everything else goes on to the kernel, which decides as before. This is no security boundary: the

@@ -63,7 +63,12 @@ thiserror.workspace = true
 [target.'cfg(all(any(target_os = "linux", target_os = "macos"), target_arch = "aarch64"))'.dependencies]
 emu-a64cpu.workspace = true
 emu-a64interp.workspace = true
+emu-a64walk.workspace = true
 emu-gicv3.workspace = true
+
+# Guest user code run natively under simee's own arm64 CPU (`EMU_ARM_NATIVE`, #6234).
+[target.'cfg(all(target_os = "linux", target_arch = "aarch64"))'.dependencies]
+emu-arm64stub.workspace = true
 
 # KVM: the arm64 machine's backend (`hv_kvm`) and the x86 machine's (`hv_kvm_x86`).
 [target.'cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "x86_64")))'.dependencies]
@@ -91,6 +96,7 @@ cpal.workspace = true
 emu-gfxstream = { workspace = true, features = ["testing"] }
 emu-a64cpu.workspace = true
 emu-a64interp.workspace = true
+emu-a64walk.workspace = true
 emu-gicv3.workspace = true
 emu-x86cpu.workspace = true
 emu-x86run.workspace = true

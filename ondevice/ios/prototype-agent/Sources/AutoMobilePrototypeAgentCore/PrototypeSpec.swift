@@ -1108,6 +1108,7 @@ final class PrototypeNode: Decodable {
     let onCameraIdle: [String: JSONValue]?
     /// A `videoPlayer`'s fields (#4078).
     let video: PrototypeVideoNode?
+    let cast: PrototypeCastNode?
     /// Gesture-only nodes have the same touch target and accessibility semantics as tap nodes.
     var isInteractive: Bool {
         onTap != nil || onLongPress != nil || onDoubleTap != nil
@@ -1333,6 +1334,7 @@ final class PrototypeNode: Decodable {
         onMarkerTap = try container.decodeIfPresent([JSONValue].self, forKey: .onMarkerTap)
         onCameraIdle = try container.decodeIfPresent([String: JSONValue].self, forKey: .onCameraIdle)
         video = decodedType == "videoPlayer" ? try PrototypeVideoNode(from: decoder) : nil
+        cast = decodedType == "castButton" ? try PrototypeCastNode(from: decoder) : nil
     }
 
     /// Android's `resolvePrototypeStyle`: every `styleWhen` entry whose condition holds is merged over

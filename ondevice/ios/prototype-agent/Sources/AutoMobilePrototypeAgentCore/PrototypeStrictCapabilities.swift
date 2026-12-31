@@ -30,6 +30,8 @@ enum PrototypeStrictCapabilities {
         }
         if spec["links"] != nil { need("links") }
         if spec["strings"] != nil { need("strings") }
+        // Real sign-in (#4094): only Android's stamped apps have it, so no iOS renderer advertises it.
+        if spec["auth"]?.objectFields?["provider"] == .string("oauth") { need("platform_auth_oauth") }
         for key in ["window", "theme"] {
             if let block = spec[key]?.objectFields, block["ios"] != nil || block["android"] != nil {
                 need("platform_namespace")
