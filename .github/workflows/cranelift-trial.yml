@@ -1,0 +1,104 @@
+name: Cranelift trial
+
+# A trial (tinkworks/brrrlift#6, docs/build.md "Cranelift trial"): does a cold build on Cranelift give
+# a pull request its feedback soon enough to matter? The workspace's tests are built cold and run twice,
+# on LLVM and with `brrrlift cargo --all-cranelift`, on the same commit and the same kind of runner.
+# Not in `ci-ok` and not required: a red run here blocks nothing. No cache, so every run is a cold build.
+
+on:
+  pull_request:
+    paths:
+      - "crates/**"
+      - "apps/**"
+      - "xtask/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/cranelift-trial.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: cranelift-trial-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  # brrrlift itself, and the one backend build it loads, by tag and SHA-256 (from that release's
+  # SHA256SUMS). A new rust-toolchain.toml pin needs a new backend here; until then the Cranelift half fails.
+  BRRRLIFT_REV: eb9bb26b650c897677ffe80fb8733774951ffc4d
+  BACKEND_TAG: rustc-1.99.1-33
+  BACKEND_SHA256: 517c2dad70006a9e3e0e23d49076196aa7de875338e29e85587c189fb212f6e3
+  # The `linux` job's packages, targets and features.
+  SELECTION: --locked --workspace --tests --features simee/openh264,simee/hevc,simee/vp8,simee/vp9,simee/av1,simee/aac,simee/opus --cargo-profile ci
+
+jobs:
+  cold:
+    name: ${{ matrix.backend }}
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [llvm, cranelift]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      BACKEND: ${{ matrix.backend }}
+      SIMEE_REQUIRE_FFMPEG: "1"
+      SIMEE_REQUIRE_CHROME: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup show
+      - run: scripts/ci/apt-install.sh mold
+        timeout-minutes: 10
+      - run: scripts/ci/nasm.sh
+        timeout-minutes: 10
+      - name: ffmpeg
+        timeout-minutes: 10
+        run: |
+          if bin=$(scripts/ci/ffmpeg-fetch.sh "$RUNNER_TEMP/ffmpeg"); then
+            dirname "$bin" >> "$GITHUB_PATH"
+          else
+            echo "::warning::ffmpeg-fetch.sh failed: installing Ubuntu's ffmpeg instead"
+            scripts/ci/apt-install.sh ffmpeg
+          fi
+      - uses: ./.github/actions/mold
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-nextest@0.9.152
+      - id: kvm
+        run: |
+          if [ -e /dev/kvm ]; then echo "present=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: ./.github/actions/enable-kvm
+        if: steps.kvm.outputs.present == 'true'
+      - name: brrrlift and its backend
+        if: matrix.backend == 'cranelift'
+        timeout-minutes: 10
+        run: |
+          cargo install --locked --git https://github.com/tinkworks/brrrlift --rev "$BRRRLIFT_REV" brrrlift
+          so=$(brrrlift install --tag "$BACKEND_TAG")
+          echo "$BACKEND_SHA256  $so" | sha256sum -c -
+      - run: cargo fetch --locked
+      - name: Cold build of the tests
+        shell: bash
+        run: |
+          cargo=(cargo)
+          if [ "$BACKEND" = cranelift ]; then cargo=(brrrlift cargo --all-cranelift --tag "$BACKEND_TAG"); fi
+          read -ra selection <<<"$SELECTION"
+          start=$SECONDS status=0
+          "${cargo[@]}" nextest run "${selection[@]}" --no-run || status=$?
+          echo "- $BACKEND: cold build of the tests $((SECONDS - start)) s (exit $status)" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Tests
+        shell: bash
+        run: |
+          cargo=(cargo)
+          if [ "$BACKEND" = cranelift ]; then cargo=(brrrlift cargo --all-cranelift --tag "$BACKEND_TAG"); fi
+          read -ra selection <<<"$SELECTION"
+          start=$SECONDS status=0
+          "${cargo[@]}" nextest run "${selection[@]}" --hide-progress-bar --test-threads 8 || status=$?
+          echo "- $BACKEND: tests $((SECONDS - start)) s (exit $status)" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"

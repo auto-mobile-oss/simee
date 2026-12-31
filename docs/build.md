@@ -238,6 +238,17 @@ this split alone.
 - **Hosted macOS** (#2628): `lint-test` runs 8 tests at once on a hosted runner (3 CPUs), as the
   Linux jobs do; its tests took 481 s at nextest's default of one per CPU.
 
+## Cranelift trial
+
+`.github/workflows/cranelift-trial.yml` builds the workspace's tests cold and runs them twice for a pull request that
+touches Rust code, once on LLVM and once with [brrrlift](https://github.com/tinkworks/brrrlift)'s Cranelift backend
+(tinkworks/brrrlift#6). Each half writes its build and test times to the run's summary. Nothing requires it: the
+`linux` job stays on LLVM and a red trial blocks no merge.
+
+It is there to answer one question: does the Cranelift half finish soon enough before the LLVM one, and before
+`ci-ok`, to change what anyone does? When the owner has decided, delete the workflow and this section, or keep the
+half that is worth keeping.
+
 ## CI linker
 
 The `linux`, `mediamtx` and `desktop-linux` jobs link with mold (`.github/actions/mold`). Rust
