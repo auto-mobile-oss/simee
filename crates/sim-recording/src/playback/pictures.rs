@@ -6,14 +6,21 @@
 //! time exactly as the file with the video gives it (a segment's `tfdt - tfdt_base_ns`, the WebM's
 //! `pts + offset_ns`), so a frame belongs to the last picture at or before its own time: [`picture_at`].
 
+#[cfg(not(target_family = "wasm"))]
 use std::path::Path;
 
+#[cfg(not(target_family = "wasm"))]
 use super::{carry_init, child};
+#[cfg(not(target_family = "wasm"))]
 use crate::fmp4_read;
+use crate::recording::Picture;
+#[cfg(not(target_family = "wasm"))]
 use crate::recording::device_state::{Display, Row};
-use crate::recording::{DeviceDisplay, Manifest, Picture};
+#[cfg(not(target_family = "wasm"))]
+use crate::recording::{DeviceDisplay, Manifest};
 
 /// A stretch of the video with one picture size.
+#[cfg(not(target_family = "wasm"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Run {
     t_ns: u64,
@@ -30,6 +37,7 @@ pub fn same_shape(a: (u32, u32), b: (u32, u32)) -> bool {
 
 /// The pictures of the recording in `dir` while its segments are there, with no `rect`: a segment holds the
 /// picture alone. Empty when the size never changes and no screen is known.
+#[cfg(not(target_family = "wasm"))]
 pub fn segment_pictures(dir: &Path, manifest: &Manifest) -> Result<Vec<Picture>, String> {
     let runs = runs(dir, manifest)?;
     // A track that can't be read costs the screens' names, not the sizes.
@@ -38,6 +46,7 @@ pub fn segment_pictures(dir: &Path, manifest: &Manifest) -> Result<Vec<Picture>,
 }
 
 /// The stretches of one size in `video/`, by the init segments its index names.
+#[cfg(not(target_family = "wasm"))]
 fn runs(dir: &Path, manifest: &Manifest) -> Result<Vec<Run>, String> {
     let video = dir.join("video");
     let base_ns = manifest.video.as_ref().map_or(0, |v| v.tfdt_base_ns);
@@ -70,6 +79,7 @@ fn runs(dir: &Path, manifest: &Manifest) -> Result<Vec<Run>, String> {
 /// The one of the device's screens with the picture's shape, where the manifest has their pixels. Without
 /// them the device-state `rows` name a video of one shape whose rows all say one screen. They can't name a
 /// video that went from one screen to the other: a row can come seconds after the picture, or never.
+#[cfg(not(target_family = "wasm"))]
 fn pictures(runs: &[Run], displays: &[DeviceDisplay], rows: &[Row]) -> Vec<Picture> {
     let one_shape = runs.first().is_some_and(|first| runs.iter().all(|r| same_shape(r.size, first.size)));
     let in_rows = match rows.first().and_then(|r| r.state.display) {

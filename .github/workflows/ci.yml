@@ -1605,7 +1605,7 @@ jobs:
         if: steps.scope.outputs.run == 'true'
       - run: rustup target add wasm32-unknown-unknown
         if: steps.scope.outputs.run == 'true'
-      - run: cargo check --locked -p simee-core -p simee-body --target wasm32-unknown-unknown
+      - run: cargo check --locked -p simee-core -p simee-body -p simee-recording --target wasm32-unknown-unknown
         if: steps.scope.outputs.run == 'true'
       - if: steps.scope.outputs.run == 'true' && (always())
         run: echo "wasm check finished (see the step's duration above)" >> "$GITHUB_STEP_SUMMARY"

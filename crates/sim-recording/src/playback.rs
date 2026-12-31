@@ -6,16 +6,21 @@
 //! Nothing here decodes or draws: the desktop's `player.rs` runs its decoder thread over these.
 
 use std::ops::Range;
+#[cfg(not(target_family = "wasm"))]
 use std::path::{Component, Path, PathBuf};
 
 use crate::fmp4_read;
+#[cfg(not(target_family = "wasm"))]
 use crate::recording::device_state::DeviceStates;
+#[cfg(not(target_family = "wasm"))]
 use crate::recording::{Tracks, Video};
 use crate::timeline::{self, Cursor, Dir, Track};
 use crate::webm;
 
 mod pictures;
-pub use pictures::{glass_at, picture_at, same_shape, segment_pictures};
+#[cfg(not(target_family = "wasm"))]
+pub use pictures::segment_pictures;
+pub use pictures::{glass_at, picture_at, same_shape};
 
 // ----- transport ------------------------------------------------------------------------------
 
@@ -269,6 +274,7 @@ pub fn webm_index(blocks: &[(u64, bool)], offset_ns: u64) -> FrameIndex {
 
 /// A file named by the recording (`index.jsonl`'s `init`, the manifest's `video.file`) inside
 /// `dir`: one plain name, never a path that leaves it.
+#[cfg(not(target_family = "wasm"))]
 fn child(dir: &Path, name: &str) -> Result<PathBuf, String> {
     let mut parts = Path::new(name).components();
     match (parts.next(), parts.next()) {
@@ -289,6 +295,28 @@ pub fn carry_init<'a>(current: &'a mut String, named: Option<&str>) -> &'a str {
         None => {}
     }
     current
+}
+
+/// A line of `video/index.jsonl`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SegmentLine {
+    /// The segment is `seg-<seq, six digits>.m4s`.
+    pub seq: u32,
+    /// Its first frame's time, exact where the file's is cut to a tick. 0 in a line without one.
+    pub t_ns: u64,
+    /// The init segment it reads with ([`carry_init`]), as the file names it: not checked.
+    pub init: String,
+}
+
+/// The segments `video/index.jsonl` lists. A line that isn't one is skipped, as the torn last one of a take
+/// that is still written.
+pub fn segment_lines(text: &str) -> impl Iterator<Item = SegmentLine> {
+    let mut current = String::new();
+    text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).filter_map(move |line| {
+        let seq = line["seq"].as_u64().and_then(|s| u32::try_from(s).ok())?;
+        let init = carry_init(&mut current, line["init"].as_str()).to_owned();
+        Some(SegmentLine { seq, t_ns: line["t_ns"].as_u64().unwrap_or(0), init })
+    })
 }
 
 /// An `.ffconcat` list of `files` (the runs of one take). `starts_ns[i]` is run `i`'s first
@@ -312,6 +340,7 @@ pub fn ffconcat_list(files: &[String], starts_ns: &[Option<u64>]) -> String {
 
 /// The frame index of the recording in `dir`: its sealed segments while `video/index.jsonl` is
 /// there (as `recording_frame` prefers them), else the WebM.
+#[cfg(not(target_family = "wasm"))]
 pub fn read_index(dir: &Path, video: &Video) -> Result<FrameIndex, String> {
     let video_dir = dir.join("video");
     let index = video_dir.join("index.jsonl");
@@ -319,15 +348,12 @@ pub fn read_index(dir: &Path, video: &Video) -> Result<FrameIndex, String> {
         let text = std::fs::read_to_string(&index).map_err(|e| format!("video/index.jsonl: {e}"))?;
         let read = |name: &str| std::fs::read(child(&video_dir, name)?).map_err(|e| format!("video/{name}: {e}"));
         let mut segments = Vec::new();
-        let mut init_name = String::new();
+        let mut current = String::new();
         let mut timescale = 0;
-        // A torn last line (a take still writing) is skipped, as `recording_frame` skips it.
-        for line in text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()) {
-            let Some(seq) = line["seq"].as_u64().and_then(|s| u32::try_from(s).ok()) else { continue };
-            let before = init_name.clone();
-            let init = carry_init(&mut init_name, line["init"].as_str());
-            if init != before {
-                timescale = fmp4_read::read_init(&read(init)?).map_err(|e| format!("video/{init}: {e}"))?.timescale;
+        for SegmentLine { seq, init, .. } in segment_lines(&text) {
+            if init != current {
+                timescale = fmp4_read::read_init(&read(&init)?).map_err(|e| format!("video/{init}: {e}"))?.timescale;
+                current = init;
             }
             let name = format!("seg-{seq:06}.m4s");
             let segment = fmp4_read::read_segment(&read(&name)?).map_err(|e| format!("video/{name}: {e}"))?;
@@ -344,6 +370,7 @@ pub fn read_index(dir: &Path, video: &Video) -> Result<FrameIndex, String> {
 
 /// How the device in `dir`'s recording was held: [`DeviceStates::at`] says it for a time. `None` for
 /// a recording without the track.
+#[cfg(not(target_family = "wasm"))]
 pub fn read_device_states(dir: &Path, tracks: &Tracks) -> Result<Option<DeviceStates>, String> {
     let Some(track) = &tracks.device_state else { return Ok(None) };
     DeviceStates::read(&child(dir, &track.file)?).map(Some).map_err(|e| format!("{}: {e}", track.file))

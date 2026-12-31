@@ -168,6 +168,29 @@ pub fn gestures(events: &[Event]) -> Gestures {
     Gestures { items, longest }
 }
 
+/// The arguments [`gestures`] reads.
+const ARGS: [&str; 11] = ["display", "phase", "x", "y", "x1", "y1", "x2", "y2", "hold_ms", "duration_ms", "edge"];
+
+/// An event with only what [`gestures`] reads of it, `None` when that is nothing: for a reader that keeps a
+/// whole track's, whose arguments may be anything.
+pub fn slim(mut e: Event) -> Option<Event> {
+    if e.track != "input" || !matches!(e.kind.as_str(), "tap" | "swipe" | "touch") {
+        return None;
+    }
+    let mut args = serde_json::Map::new();
+    for name in ARGS {
+        match e.args.get(name) {
+            None => continue,
+            // Whether there is one is all that counts.
+            Some(Value::Array(_) | Value::Object(_)) => args.insert(name.into(), true.into()),
+            Some(v) => args.insert(name.into(), v.clone()),
+        };
+    }
+    e.args = Value::Object(args);
+    e.src = String::new();
+    Some(e)
+}
+
 /// How far (pixels) a raw touch may wander and still be a tap or a long press.
 const SLOP_PX: f64 = 20.0;
 
@@ -309,6 +332,25 @@ mod tests {
         }
     }
     const MS: i64 = 1_000_000;
+
+    #[test]
+    fn a_slim_event_makes_the_same_gesture() {
+        let big = json!((0..100).collect::<Vec<_>>());
+        let events = [
+            input(100, "tap", json!({"x": 5, "y": 6, "hold_ms": 800, "device": "d", "note": big}), None),
+            input(200, "swipe", json!({"x1": 0, "y1": 0, "x2": 10, "y2": 20, "duration_ms": 90}), Some(300)),
+            input(300, "swipe", json!({"x1": 0, "y1": 0, "x2": 1, "y2": 1, "edge": {"side": "left"}}), None),
+            input(400, "tap", json!({"x": 1, "y": 1, "display": "cluster"}), None),
+            input(500, "touch", json!({"phase": "down", "x": 1, "y": 1}), None),
+            input(600, "touch", json!({"phase": "up", "x": 1, "y": 90}), None),
+            input(700, "key", json!({"usage": 4}), None),
+            input(800, "tap", json!([1, 2]), None),
+        ];
+        let slimmed: Vec<Event> = events.iter().cloned().filter_map(slim).collect();
+        assert_eq!((slimmed.len(), gestures(&events).len()), (7, 3));
+        assert_eq!(gestures(&slimmed), gestures(&events));
+        assert!(slimmed[0].args.get("note").is_none());
+    }
 
     #[test]
     fn reads_taps_long_presses_and_swipes_and_skips_the_rest() {

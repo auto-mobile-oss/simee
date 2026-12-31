@@ -23,6 +23,9 @@ const ID_EBML: u32 = 0x1A45_DFA3;
 const ID_DOCTYPE: u32 = 0x4282;
 const ID_SEGMENT: u32 = 0x1853_8067;
 const ID_SEEKHEAD: u32 = 0x114D_9B74;
+const ID_SEEK: u32 = 0x4DBB;
+const ID_SEEK_ID: u32 = 0x53AB;
+const ID_SEEK_POSITION: u32 = 0x53AC;
 const ID_INFO: u32 = 0x1549_A966;
 const ID_TIMECODE_SCALE: u32 = 0x2A_D7B1;
 const ID_DURATION: u32 = 0x4489;
@@ -64,6 +67,8 @@ const MAX_META_BYTES: u64 = 16 << 20;
 /// The most children one header element may hold: a 16 MiB element of two-byte children would
 /// otherwise build a vector twelve times its size.
 const MAX_CHILDREN: usize = 1 << 18;
+/// The most video blocks [`blocks_in`] reads from one range.
+const MAX_BLOCKS: usize = 1 << 20;
 /// The most cue entries one file yields (a Cues element keeps one per track position).
 const MAX_CUES: usize = 1 << 20;
 /// How far the Info duration may be from the span: the design's two-second segment.
@@ -374,14 +379,33 @@ struct Parser<R> {
     video_number: Option<u64>,
     /// Each video block, when asked for ([`video_blocks`]).
     blocks: Option<Vec<VideoBlock>>,
+    max_blocks: usize,
+    /// Reading only what comes before the media ([`index`]).
+    head: Option<Head>,
+}
+
+/// What [`index`] notes of a file's start, as offsets from the Segment's data.
+#[derive(Default)]
+struct Head {
+    first_cluster: Option<u64>,
+    /// Where the Segment ends, as a file offset.
+    end: u64,
+    /// The elements the SeekHead places, by ID.
+    listed: Vec<(u32, u64)>,
+}
+
+impl<R: Read + Seek> Parser<R> {
+    fn new(r: R, len: u64) -> Parser<R> {
+        let info = Info { timecode_scale_ns: DEFAULT_TIMECODE_SCALE, ..Info::default() };
+        Parser { r, len, info, video_number: None, blocks: None, max_blocks: usize::MAX, head: None }
+    }
 }
 
 /// Reads a file's structure: see the module comment.
 pub fn parse<R: Read + Seek>(mut r: R) -> Result<Info> {
     let len = r.seek(SeekFrom::End(0))?;
     r.seek(SeekFrom::Start(0))?;
-    let mut p =
-        Parser { r, len, info: Info { timecode_scale_ns: DEFAULT_TIMECODE_SCALE, ..Info::default() }, video_number: None, blocks: None };
+    let mut p = Parser::new(r, len);
     p.run()?;
     p.info.cues.sort_by_key(|c| c.time_ns);
     Ok(p.info)
@@ -412,10 +436,79 @@ pub struct VideoBlock {
 pub fn video_blocks<R: Read + Seek>(mut r: R) -> Result<Vec<VideoBlock>> {
     let len = r.seek(SeekFrom::End(0))?;
     r.seek(SeekFrom::Start(0))?;
-    let info = Info { timecode_scale_ns: DEFAULT_TIMECODE_SCALE, ..Info::default() };
-    let mut p = Parser { r, len, info, video_number: None, blocks: Some(Vec::new()) };
+    let mut p = Parser { blocks: Some(Vec::new()), ..Parser::new(r, len) };
     p.run()?;
     Ok(p.blocks.unwrap_or_default())
+}
+
+/// A file's structure without its media ([`index`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Index {
+    /// Its tracks and Cues. The Clusters and the frame counts stay empty.
+    pub info: Info,
+    /// The bytes the Clusters are in, as file offsets.
+    pub media: std::ops::Range<u64>,
+}
+
+/// The tracks and the Cues, reading only the file's start and the Cues, which the SeekHead places
+/// (behind the media in a file from ffmpeg). For a reader that fetches a file piece by piece: an
+/// [`Error::Io`] of its own comes back as it was.
+pub fn index<R: Read + Seek>(mut r: R) -> Result<Index> {
+    let len = r.seek(SeekFrom::End(0))?;
+    r.seek(SeekFrom::Start(0))?;
+    let mut p = Parser { head: Some(Head::default()), ..Parser::new(r, len) };
+    p.run()?;
+    let base = p.info.segment_data_offset;
+    let head = p.head.take().unwrap_or_default();
+    let first = base.saturating_add(head.first_cluster.ok_or(Error::Truncated)?);
+    let after = |at: u64| Some(base.saturating_add(at)).filter(|&at| at > first && at < head.end);
+    if p.info.cues.is_empty()
+        && let Some(at) = head.listed.iter().find_map(|&(id, at)| after(at).filter(|_| id == ID_CUES))
+    {
+        p.r.seek(SeekFrom::Start(at))?;
+        match read_header(&mut p.r) {
+            Ok(Some(Header { id: ID_CUES, size: Some(size), .. })) => match p.payload(size) {
+                Ok(data) => p.read_cues(&data)?,
+                Err(Error::Truncated) => {}
+                Err(e) => return Err(e),
+            },
+            // A SeekHead that is wrong, or a file cut in its Cues: it plays without them.
+            Ok(_) | Err(Error::Truncated | Error::Malformed(_)) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    p.info.cues.sort_by_key(|c| c.time_ns);
+    let end = head.listed.iter().filter_map(|&(id, at)| after(at).filter(|_| id != ID_CLUSTER)).min();
+    Ok(Index { info: p.info, media: first..end.unwrap_or(head.end) })
+}
+
+/// The video blocks of the Clusters in `range` (whole Clusters, as file offsets) of the file `index` is
+/// of, and whether the file ends inside them.
+pub fn blocks_in<R: Read + Seek>(mut r: R, index: &Index, range: std::ops::Range<u64>) -> Result<(Vec<VideoBlock>, bool)> {
+    let len = r.seek(SeekFrom::End(0))?;
+    let mut p = Parser { blocks: Some(Vec::new()), max_blocks: MAX_BLOCKS, ..Parser::new(r, len) };
+    p.info.timecode_scale_ns = index.info.timecode_scale_ns;
+    p.video_number = index.info.video.as_ref().map(|v| v.number);
+    p.segment(range.start, range.end)?;
+    Ok((p.blocks.unwrap_or_default(), p.info.truncated))
+}
+
+/// The time the Cluster at file offset `at` says, which no block of it is before in a file from ffmpeg.
+/// `None` when it doesn't start with one.
+pub fn cluster_time<R: Read + Seek>(mut r: R, index: &Index, at: u64) -> Result<Option<u64>> {
+    r.seek(SeekFrom::Start(at))?;
+    if read_header(&mut r)?.is_none_or(|h| h.id != ID_CLUSTER) {
+        return Ok(None);
+    }
+    match read_header(&mut r)? {
+        Some(Header { id: ID_CLUSTER_TIMECODE, size: Some(n @ 0..=8), .. }) => {
+            let mut buf = [0u8; 8];
+            let buf = &mut buf[..n as usize];
+            r.read_exact(buf)?;
+            Ok(Some(ticks_to_ns(uint(buf)?, index.info.timecode_scale_ns)))
+        }
+        _ => Ok(None),
+    }
 }
 
 impl<R: Read + Seek> Parser<R> {
@@ -447,6 +540,9 @@ impl<R: Read + Seek> Parser<R> {
                     self.info.truncated = true;
                 }
                 self.info.segment_data_offset = body;
+                if let Some(head) = &mut self.head {
+                    head.end = end.min(self.len);
+                }
                 return self.segment(body, end.min(self.len));
             }
             let size = h.size.ok_or(Error::Malformed("unknown size outside the Segment"))?;
@@ -485,6 +581,10 @@ impl<R: Read + Seek> Parser<R> {
                 Err(e) => return Err(e),
             };
             let body = pos + h.len;
+            if let (ID_CLUSTER, Some(head)) = (h.id, &mut self.head) {
+                head.first_cluster = Some(pos - start);
+                break;
+            }
             if h.id == ID_CLUSTER {
                 self.info.clusters.push(pos - start);
                 pos = self.cluster(body, h.size.map(|s| body.saturating_add(s)))?;
@@ -504,7 +604,27 @@ impl<R: Read + Seek> Parser<R> {
                     _ => self.read_cues(&data)?,
                 }
             }
+            if h.id == ID_SEEKHEAD && self.head.is_some() {
+                let data = self.payload(size)?;
+                self.read_seek_head(&data)?;
+            }
             pos = next;
+        }
+        Ok(())
+    }
+
+    fn read_seek_head(&mut self, data: &[u8]) -> Result<()> {
+        let Some(head) = &mut self.head else { return Ok(()) };
+        for (_, seek) in children(data)?.into_iter().filter(|(id, _)| *id == ID_SEEK) {
+            let (mut id, mut at) = (0, None);
+            for (field, d) in children(seek)? {
+                match field {
+                    ID_SEEK_ID => id = u32::try_from(uint(d)?).unwrap_or(0),
+                    ID_SEEK_POSITION => at = Some(uint(d)?),
+                    _ => {}
+                }
+            }
+            head.listed.extend(at.map(|at| (id, at)));
         }
         Ok(())
     }
@@ -716,6 +836,9 @@ impl<R: Read + Seek> Parser<R> {
         info.frames += 1;
         info.keyframes += u64::from(keyframe);
         if let Some(blocks) = &mut self.blocks {
+            if blocks.len() >= self.max_blocks {
+                return Err(Error::Malformed("too many blocks"));
+            }
             let header = track.len + 3;
             blocks.push(VideoBlock { pts_ns: pts, keyframe, offset: at + header, len: size - header, laced: rest[2] & 0x06 != 0 });
         }

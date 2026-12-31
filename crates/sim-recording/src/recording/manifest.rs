@@ -444,6 +444,7 @@ pub fn valid_relative_path(path: &str) -> bool {
 /// Whether `bytes` are a manifest cut short or damaged: not the shape of JSON. Whole JSON this
 /// simee can't read is another simee's, and not to be replaced. Only the shape is checked: a
 /// string with invalid UTF-8 or a lone surrogate isn't torn, so such a manifest is left alone too.
+#[cfg(not(target_family = "wasm"))]
 pub(super) fn is_torn(bytes: &[u8]) -> bool {
     serde_json::from_slice::<serde::de::IgnoredAny>(bytes).is_err()
 }
@@ -639,6 +640,7 @@ impl Manifest {
 
     /// Refuses to write a client or device state track whose file isn't inside the recording. The
     /// older tracks' files aren't checked: what is on disk reads as it always did.
+    #[cfg(not(target_family = "wasm"))]
     pub(super) fn check_paths(&self) -> io::Result<()> {
         let files = self.tracks.client.iter().map(|t| &t.file).chain(self.tracks.device_state.iter().map(|t| &t.file));
         match files.into_iter().find(|f| !valid_relative_path(f)) {

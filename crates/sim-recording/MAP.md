@@ -4,6 +4,7 @@
 
 - `lib.rs` (the module list; recordings and their playback, moved out of `sim-core` in #2639 so the emulator side doesn't build them)
 - `avcc_stream.rs` (the browser stream's envelopes, #1175: length, tag, an `avcC` config before each IDR whose parameter sets changed, length-prefixed key and delta samples, the end; `Framer` waits for an IDR first and after a loss; `Reader` parses them back)
+- `demux.rs` (the video's encoded frames for a player that fetches bytes itself, #6293: which bytes a time needs, `Need`, then where each frame lies in them, by a WebM's Cues or `video/index.jsonl`; `Config` is what a decoder is set up with; reads, waits and decodes nothing)
 - `examples/make_corpus.rs` (makes the synthetic recordings in `testdata/recordings/v1/` with ffmpeg, which `tests/corpus.rs` reads: three of a foldable here, and with `--long` a 30-minute one for speed tests, #6295; the small ones, a state or a form of docs/recording-format.md each, in `examples/make_corpus/small.rs`, #6294)
 - `fmp4.rs` (a fragmented-MP4 muxer for live H.264: `init` and per-segment `moof`/`mdat`, Annex B in, length-prefixed samples out, a new init when the SPS/PPS change, and `sps_size`: the picture size an SPS says; #1037)
 - `fmp4_read.rs` (reads what `fmp4.rs` writes: an init's SPS/PPS, a segment's samples and times, a sample back as Annex B; #1050)
@@ -22,11 +23,13 @@
   - `host_text.rs` (another program's words as a manifest may hold them, #6294: `mask` takes out host paths, home folders and the user's name, and names a recording's own files from its directory);
   - the versioned manifest and `RecordingStore` over `recordings/<device>/<id>/`;
   - every rewrite of an existing manifest goes through `update` under `manifest.lock` (`create` and `recover` write under it too, `delete` and `prune` re-check under it);
-  - `track.rs`: track files and their 16-byte seek index, `TrackWriter`/`TrackReader`, cursors, `TrackSink` with `DiskSink` and the ring's `RingSink`, #1036;
+  - `track.rs`: track files and their 16-byte seek index, `TrackWriter`/`TrackReader`, `TrackIndex` for a reader that fetches the bytes itself (#6293), cursors, `TrackSink` with `DiskSink` and the ring's `RingSink`, #1036;
   - `touch.rs`: touch indicators from the input track (#3006): `gestures` reads taps, long presses and swipes, `marks` says what ring and trail is on screen at a time, `Style` is the script's size, color and fade;
   - `events.rs`: the typed lines `Event`, `LogLine`, `Flow`, `Sample`;
   - `ring.rs`: the always-on ring's `Ring` (#1049: segments and track lines in memory, evicted by window and byte budget, never mid-GOP; `rebase_line` for a save);
   - `perfetto_export.rs`: a recording as a Perfetto trace, a hand-written protobuf writer (`recording_export {format: "perfetto"}`, #1068);
   - with `perf/`, the modules that do file I/O),
+- `rows.rs` (the tracks for a player that fetches bytes itself, #6293: `Loader` takes the files in pieces and becomes `Rows`: the timeline's lanes and every row behind them by lane and number, `detail` for the one that is shown)
 - `timeline.rs` (a recording's shared cursor: seek, anchors for rows sharing a time, follow, play and step; `timeline/lanes.rs`, #1066: the timeline's render model, time to x, zoom, per-column lanes, hit testing, the ruler)
-- `webm.rs` (the recording's WebM reader: EBML header, Info, Tracks, Cues, per-frame presentation times over `Read + Seek`, `check`'s first/last-frame and duration gate, `time_of`'s offset arithmetic, `video_blocks`: where each frame's bytes are, for the player's decoder; truncated or malformed input is an error or `truncated`, never a panic; #1046)
+- `untrusted.rs` (a recording from somebody else, #6293: the limits of the readers that take fetched bytes, their errors by kind, and the manifest read within them)
+- `webm.rs` (the recording's WebM reader: EBML header, Info, Tracks, Cues, per-frame presentation times over `Read + Seek`, `check`'s first/last-frame and duration gate, `time_of`'s offset arithmetic, `video_blocks`: where each frame's bytes are, for the player's decoder; truncated or malformed input is an error or `truncated`, never a panic; `index`, `blocks_in` and `cluster_time` read a file by its parts, #6293; #1046)
