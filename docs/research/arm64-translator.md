@@ -141,6 +141,70 @@ EMU_ARM_CPU=interpreter /usr/bin/time -l target/dist/examples/boot_kernel \
   <image>/kernel-ranchu <image>/ramdisk.img 1 console=ttyAMA0 earlycon=pl011,0x9000000 panic=-1
 ```
 
+### Kernel-like programs, and what the next round changed
+
+A boot is 94% the guest's EL1 kernel, so the interpreter is measured on kernel-like code:
+`crates/emu-a64interp/tests/ips.rs` runs hand-written programs (`tests/ips/*.S`) with stage 1 on, 4 KiB pages in
+the kernel's half of the address space, over an `Env` that copies like a board's. They are straight-line integer
+code, 64 KiB copies by pairs of general and 128-bit registers, a pointer chain over 4,096 pages (more than the
+TLB's 1,024 slots) and over 2 MiB blocks, calls with frames, exclusives and LSE atomics, system registers and
+interrupt masking, a TLB invalidation by address with its barriers and a run of accesses, system calls from EL0 with
+a full register save and restore around them, and a blend of a list walk, a lock and counters. Each run also checks
+the registers and all of RAM at the end against what the interpreter before the change computed, so a faster
+interpreter that computes something else fails.
+
+`scripts/a64-ips-compare.sh <base>` builds the base and the head, runs them alternately and prints the median of
+each program. Measured on 2026-12-31 on a 4 vCPU Xeon VM at 2.4 GHz (a shared VM, load average under 1: not a
+publishable benchmark), 9 alternating rounds, `--release`, base `d6c403881`, millions of guest instructions a second:
+
+| program | before | after | ratio |
+|---|---|---|---|
+| straight-line integer code | 12.3 | 28.6 | 2.33 |
+| copy by pairs of general registers | 7.9 | 20.8 | 2.63 |
+| copy by 128-bit registers | 9.1 | 20.8 | 2.29 |
+| pointer chain, 4 KiB pages | 8.6 | 15.7 | 1.83 |
+| pointer chain, 2 MiB blocks | 9.0 | 21.2 | 2.36 |
+| calls with frames | 11.9 | 35.2 | 2.96 |
+| exclusives and atomics | 12.0 | 30.3 | 2.52 |
+| system registers | 19.2 | 42.9 | 2.23 |
+| TLBI by address, then accesses | 5.3 | 26.9 | 5.08 |
+| system calls from EL0 | 9.1 | 31.3 | 3.44 |
+| kernel blend | 12.8 | 35.3 | 2.76 |
+| harmonic mean | 9.6 | 25.8 | 2.69 |
+
+What `perf` (a host profile of the programs) and `callgrind` (host instructions per guest instruction) showed, and
+what changed:
+
+- **Nothing was decided twice.** The decoded word now also holds which unit runs it, so the dispatch no longer matches
+  its feature and operands again; the cache is indexed by the instruction's address, where it had been by a hash of
+  the word, which put two of a 16-instruction loop's words in one slot and decoded them again on every pass. The
+  cached instruction is run in place, not copied out of the cache.
+- **The translation registers were compared with a call of `bcmp`**, 5 words at each access; they are compared once
+  per instruction, at its fetch, by value.
+- **The recent translations** (`Recent`) went from 90 bytes to 32 and from 256 to 64 entries for each kind of access,
+  so the table fits the host's L1 cache, and an access aligned to its size with a recent translation takes no other
+  step (no alignment or permission code). The page of the last fetch has its own entry.
+- **Loads and stores of 4 and 8 bytes** are one `Env` call of a constant size, which a board's memory turns into one
+  move; other sizes take the old path.
+- **TLBI by address** flushed all 1,024 slots; a page's entries can only be in the slot its number names, so one
+  slot is checked. Pages larger than 4 KiB (blocks, 16 KiB pages) are in a list of 8 that any address in them
+  finds, where each 4 KiB of a block had walked the tables on its own.
+
+Tried and left: a 4,096-slot TLB (the pointer chain, which is exactly that many pages, went from 14.5 to 21
+million a second, and nothing else moved: a number for this program alone, and 4 times the table to flush) and a
+smaller result type for an instruction (no change).
+
+Still ahead of a translator: after these changes straight-line integer code costs about 225 host instructions for each
+guest instruction, about 90 of them to fetching and dispatching, and the interpreter reads the word from memory at every fetch. Skipping the fetch needs `IC` to be
+trusted to invalidate, which is the translator's design, not this one's.
+
+To reproduce:
+
+```bash
+cargo test --release -p simee-emu-a64interp --test ips -- --ignored --nocapture   # one build
+scripts/a64-ips-compare.sh origin/main 9                                          # before and after
+```
+
 ## Native user code on the board
 
 `EMU_ARM_NATIVE=1` ([design](../design/arm64-translator.md#native-user-code)): the guest's EL0 runs in stubs, its
