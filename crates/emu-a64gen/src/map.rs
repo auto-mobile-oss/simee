@@ -22,9 +22,8 @@ pub const GUEST_SP: usize = 31;
 const NONE: u8 = 0xff;
 
 /// The host register of guest register 0 to 30, and of its SP.
-pub const HOMES: [u8; 32] = [
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, NONE, NONE, NONE, NONE, NONE, 14, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 13,
-];
+pub const HOMES: [u8; 32] =
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, NONE, NONE, NONE, NONE, NONE, 14, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 13];
 
 /// The host register of `guest` (0 to 31, 31 for SP), if it has one.
 pub const fn home(guest: usize) -> Option<u32> {

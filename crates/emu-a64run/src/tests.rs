@@ -235,9 +235,8 @@ fn loads_and_stores_are_what_the_interpreter_does() {
     let mut translator = Translator::new().unwrap();
     let mut random = Random(0x6227);
     for case in 0..3000 {
-        let mut program: Vec<u32> = (0..24)
-            .map(|_| if random.below(3) == 0 { data_processing(&mut random) } else { memory_access(&mut random) })
-            .collect();
+        let mut program: Vec<u32> =
+            (0..24).map(|_| if random.below(3) == 0 { data_processing(&mut random) } else { memory_access(&mut random) }).collect();
         program.push(HVC);
         let mut cpu = cpu(&mut random);
         pointers(&mut cpu, &mut random);
@@ -249,20 +248,20 @@ fn loads_and_stores_are_what_the_interpreter_does() {
 /// Arithmetic, a stack frame, a call, a return and a loop: `x0` counts up to `rounds`.
 fn loop_program(rounds: u16) -> Vec<u32> {
     vec![
-        0xd280_0000,                                // mov x0, #0
-        0xd280_0001 | (u32::from(rounds) << 5),     // mov x1, #rounds
-        0xa9bf_7bfd,                                // loop: stp x29, x30, [sp, #-16]!
-        0x9400_0006,                                // bl add
-        0xa8c1_7bfd,                                // ldp x29, x30, [sp], #16
-        0x9100_0400,                                // add x0, x0, #1
-        0xeb01_001f,                                // cmp x0, x1
-        0x54ff_ff61,                                // b.ne loop
+        0xd280_0000,                            // mov x0, #0
+        0xd280_0001 | (u32::from(rounds) << 5), // mov x1, #rounds
+        0xa9bf_7bfd,                            // loop: stp x29, x30, [sp, #-16]!
+        0x9400_0006,                            // bl add
+        0xa8c1_7bfd,                            // ldp x29, x30, [sp], #16
+        0x9100_0400,                            // add x0, x0, #1
+        0xeb01_001f,                            // cmp x0, x1
+        0x54ff_ff61,                            // b.ne loop
         HVC,
-        0xf940_0282,                                // add: ldr x2, [x20]
-        0x8b00_0042,                                // add x2, x2, x0
-        0xf900_0282,                                // str x2, [x20]
-        0xca42_1c43,                                // eor x3, x2, x2, lsr #7
-        0xd65f_03c0,                                // ret
+        0xf940_0282, // add: ldr x2, [x20]
+        0x8b00_0042, // add x2, x2, x0
+        0xf900_0282, // str x2, [x20]
+        0xca42_1c43, // eor x3, x2, x2, lsr #7
+        0xd65f_03c0, // ret
     ]
 }
 

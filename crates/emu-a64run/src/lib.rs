@@ -244,13 +244,7 @@ impl Translator {
 
     fn mode(&self, cpu: &CpuState, view: u32) -> Mode {
         let check = if view == 0 { sctlr::SA0 } else { sctlr::SA };
-        Mode {
-            view,
-            memory: cpu.sys.sctlr & sctlr::A == 0,
-            check_sp: cpu.sys.sctlr & check != 0,
-            lse: self.lse,
-            crc32: self.crc32,
-        }
+        Mode { view, memory: cpu.sys.sctlr & sctlr::A == 0, check_sp: cpu.sys.sctlr & check != 0, lse: self.lse, crc32: self.crc32 }
     }
 
     fn ram(&self, physical: u64, len: u64) -> Option<(&Ram, u64)> {
