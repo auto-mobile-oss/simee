@@ -128,6 +128,8 @@ struct GuestHal {
     manifest: &'static str,
     /// The features the device has with it.
     features: &'static [&'static str],
+    /// More for init to do.
+    init: &'static str,
 }
 
 /// The sensors HAL, `native/SimeeSensors.java` as `crates/sim-android/native/build.sh` builds it.
@@ -150,6 +152,7 @@ const SENSORS: GuestHal = GuestHal {
 </manifest>
 "#,
     features: &[],
+    init: "",
 };
 
 /// The radio HAL, `native/SimeeRadio.java`, built the same way.
@@ -201,6 +204,9 @@ const RADIO: GuestHal = GuestHal {
         "android.hardware.telephony.radio.access",
         "android.hardware.telephony.subscription",
     ],
+    // Android lets its phone app store messages when it picks a default messaging app, and the image has none: without
+    // this, the parts of a long message are never put together.
+    init: "on property:sys.boot_completed=1\n    exec_background - shell shell -- /system/bin/appops set com.android.phone WRITE_SMS allow\n",
 };
 
 impl GuestHal {
@@ -214,9 +220,9 @@ impl GuestHal {
 
     /// The guest's files that declare and start it, with their contents.
     fn files(&self) -> Vec<(String, String)> {
-        let GuestHal { name, class, user, .. } = self;
+        let GuestHal { name, class, user, init, .. } = self;
         let rc = format!(
-            "service simee-{name} /system/bin/app_process -Xmx16m /system/bin {class} /{}\n    class hal\n    user {user}\n    group {user}\n    setenv CLASSPATH /{}\n",
+            "service simee-{name} /system/bin/app_process -Xmx16m /system/bin {class} /{}\n    class hal\n    user {user}\n    group {user}\n    setenv CLASSPATH /{}\n{init}",
             self.socket(),
             self.program()
         );
@@ -1677,6 +1683,7 @@ mod tests {
         for part in [
             "SimeeRadio /dev/simee-radio\n    class hal\n    user radio\n",
             "CLASSPATH /vendor/etc/simee/radio.dex\n",
+            "appops set com.android.phone WRITE_SMS allow\n",
             "<fqname>IRadioVoice/slot1</fqname>",
             "<feature name=\"android.hardware.telephony.calling\" />",
         ] {

@@ -175,9 +175,15 @@ ash am start -a android.intent.action.CALL -d tel:5550100 >/dev/null
 radio 'outbound to +5550100' emu gsm list
 emu gsm cancel 5550100
 radio 'mCallState=0' ash dumpsys telephony.registry
-emu sms send 5551234 hello from outside
-radio 'address=5551234, body=hello from outside' ash content query --uri content://sms/inbox --projection address:body
-echo "calls and messages arrive"
+# A message in two parts, which Android stores and joins before apps hear of it. The image has no app that keeps it.
+timeout 30 adb -s "$s" logcat -b radio -c || true
+emu sms send 5551234 "$(printf 'word%.0s ' $(seq 40))"
+radio 'Ordered broadcast completed for android.provider.Telephony.SMS_RECEIVED' timeout 30 adb -s "$s" logcat -d -b radio -s GsmInboundSmsHandler
+[ "$(grep -c 'processing EVENT_NEW_SMS' "$out/radio.txt")" -ge 2 ] || { echo "::error::the message wasn't in parts" && exit 1; }
+# ISms.sendTextForSubscriber of the pinned Android 15: the shell has no command for it.
+ash service call isms 5 i32 1 s16 com.android.shell i32 -1 s16 5550100 i32 -1 s16 hello i32 0 i32 0 i32 0 i64 0
+radio 'to \+?5550100: hello' emu sms list
+echo "calls and messages go both ways"
 
 # The console, with adb's own client: the device's name, and no false OK for hardware that isn't there.
 [ "$(timeout 10 adb -s "$s" emu avd name | tr -d '\r' | head -1)" = box ] || { echo "::error::the console doesn't name the AVD" && exit 1; }
