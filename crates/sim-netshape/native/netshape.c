@@ -28,6 +28,9 @@
 //
 // NETSHAPE_HOST_TEST builds the portable core into a host program (native/netshape_test.c): no
 // interposing and none of the Apple-only hooks.
+//
+// NETSHAPE_HOST_APP builds it for `host_app`'s process on this host (netshape_host.c, simee#6177): the socket calls and
+// getaddrinfo, none of the iOS simulator's hooks, and the macros below say what differs there.
 #include <arpa/inet.h>
 #include <dlfcn.h>
 #include <errno.h>
@@ -35,7 +38,7 @@
 #include <limits.h>
 #include <netdb.h>
 #include <netinet/in.h>
-#if defined(__APPLE__) && !defined(NETSHAPE_HOST_TEST)
+#if defined(__APPLE__) && !defined(NETSHAPE_HOST_TEST) && !defined(NETSHAPE_HOST_APP)
 #include <notify.h>
 #endif
 #include <pthread.h>
@@ -53,8 +56,10 @@
 #include <time.h>
 #include <unistd.h>
 
-#if defined(__APPLE__) && !defined(NETSHAPE_HOST_TEST)
+#if defined(__APPLE__) && !defined(NETSHAPE_HOST_TEST) && !defined(NETSHAPE_HOST_APP)
 #define NETSHAPE_INJECTED 1
+#endif
+#if defined(__APPLE__) && !defined(NETSHAPE_HOST_TEST)
 #define DYLD_INTERPOSE(_replacement, _replacee)                                                  \
     __attribute__((used)) static struct {                                                        \
         const void *replacement;                                                                 \
@@ -76,6 +81,24 @@
 #endif
 #ifndef NETSHAPE_PEERNAME // host tests give loopback sockets remote peers
 #define NETSHAPE_PEERNAME(fd, sa, len) getpeername(fd, sa, len)
+#endif
+#ifndef NETSHAPE_LOOPBACK // whether a loopback peer is shaped as a remote one is (host_app's server on this host)
+#define NETSHAPE_LOOPBACK(sa) 0
+#endif
+#ifndef NETSHAPE_ADDR // the address rules and names are matched by
+#define NETSHAPE_ADDR(sa) (sa)
+#endif
+#ifndef NETSHAPE_OWN_NAME // a name that is looked up whatever the profile says
+#define NETSHAPE_OWN_NAME(name) 0
+#endif
+#ifndef NETSHAPE_ASKS_NOBODY // a getaddrinfo whose hints keep it off the network, and name no address
+#define NETSHAPE_ASKS_NOBODY(hints) 0
+#endif
+#ifndef NETSHAPE_NO_NAME // what getaddrinfo answers for a name the profile fails
+#define NETSHAPE_NO_NAME EAI_NONAME
+#endif
+#ifndef NETSHAPE_CLOSED // a descriptor's number is free
+#define NETSHAPE_CLOSED(fd) ((void)0)
 #endif
 #ifndef NETSHAPE_COUNT // host tests count rule matches and socket-type lookups
 #define NETSHAPE_COUNT(what) ((void)0)
@@ -502,6 +525,7 @@ static int same_addr(const struct sockaddr *a, const struct sockaddr_storage *b)
 
 /// Records that `name` resolved to `sa` (most recent wins; a small ring).
 static void learn(const char *name, const struct sockaddr *sa) {
+    if (sa) sa = NETSHAPE_ADDR(sa);
     if (!name || !sa || (sa->sa_family != AF_INET && sa->sa_family != AF_INET6)) return;
     char clean[128];
     snprintf(clean, sizeof clean, "%s", name);
@@ -529,6 +553,7 @@ fill:
 
 static int name_of(const struct sockaddr *sa, char *out, size_t len) {
     int found = 0;
+    sa = NETSHAPE_ADDR(sa);
     pthread_mutex_lock(&g_names_lock);
     for (int i = 0; i < MAX_NAMES && i < g_nnames; i++)
         if (same_addr(sa, &g_names[i].addr)) { snprintf(out, len, "%s", g_names[i].name); found = 1; break; }
@@ -557,6 +582,7 @@ static int net_match(const struct sockaddr *sa, const rule_t *r) {
 /// itself, when known: hosts can share an address, and the names learned for one keep only the last.
 static int match_peer(const struct sockaddr *sa, const char *own) {
     if (!sa) return 0;
+    sa = NETSHAPE_ADDR(sa);
     reload(); // the first connection in a process may come before anything else loaded the rules
     if (!atomic_load_explicit(&g_nrules_hint, memory_order_relaxed)) return 0;
     NETSHAPE_COUNT(matches);
@@ -703,7 +729,10 @@ static uint32_t fd_update(int fd, uint32_t clear, uint32_t set) {
 }
 
 /// A closed or newly created fd starts unshaped.
-static void fd_reset(int fd) { fd_update(fd, ~0u, 0); }
+static void fd_reset(int fd) {
+    NETSHAPE_CLOSED(fd);
+    fd_update(fd, ~0u, 0);
+}
 
 /// Holds a shaped socket's number: until fd_release, a close or reuse we can see waits. Returns 0,
 /// holding nothing, when it isn't shaped (any more).
@@ -744,12 +773,12 @@ static int is_remote(const struct sockaddr *sa) {
     if (!sa) return 0;
     if (sa->sa_family == AF_INET) {
         const struct sockaddr_in *in = (const struct sockaddr_in *)sa;
-        return (ntohl(in->sin_addr.s_addr) >> 24) != 127;
+        return (ntohl(in->sin_addr.s_addr) >> 24) != 127 || NETSHAPE_LOOPBACK(sa);
     }
     if (sa->sa_family == AF_INET6) {
         const struct sockaddr_in6 *in6 = (const struct sockaddr_in6 *)sa;
-        if (IN6_IS_ADDR_LOOPBACK(&in6->sin6_addr)) return 0;
-        if (IN6_IS_ADDR_V4MAPPED(&in6->sin6_addr)) return in6->sin6_addr.s6_addr[12] != 127;
+        if (IN6_IS_ADDR_LOOPBACK(&in6->sin6_addr)) return NETSHAPE_LOOPBACK(sa);
+        if (IN6_IS_ADDR_V4MAPPED(&in6->sin6_addr)) return in6->sin6_addr.s6_addr[12] != 127 || NETSHAPE_LOOPBACK(sa);
         return 1;
     }
     return 0;
@@ -1134,7 +1163,9 @@ static void check_open(int fd) {
         if (rule != fd_rule(st)) fd_update(fd, FD_RULE, (uint32_t)rule << FD_RULE_SHIFT);
         // A connected datagram socket (HTTP/3) needs no ending: send_gate refuses its sends under the right rule.
         if (!(st & FD_DGRAM) && effective(rule).offline) {
+#ifndef NETSHAPE_HOST_APP // there a cut stream ends as one does on a phone in flight mode: a read sees its end
             fd_update(fd, 0, FD_CUT); // first, so a call the shutdown wakes sees it
+#endif
 #ifdef SO_NOSIGPIPE
             int on = 1; // a write we don't hook, or one blocked now, mustn't kill the app
             setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
@@ -1521,6 +1552,7 @@ static int my_dup2(int fd, int to) {
     int r = dup2(fd, to);
     if (r >= 0 && fd != to && to < MAX_FD) atomic_store_explicit(&g_fd[to], 0, memory_order_release);
     else if (holding) fd_release(to);
+    if (r >= 0 && fd != to) NETSHAPE_CLOSED(to);
     return r;
 }
 DYLD_INTERPOSE(my_dup2, dup2)
@@ -1533,15 +1565,20 @@ static int is_literal(const char *node) {
     return inet_pton(AF_INET, node, &a4) == 1 || inet_pton(AF_INET6, node, &a6) == 1;
 }
 
-/// A DNS lookup is one round trip on the shaped link, and fails while the host (or all) is offline.
+/// A DNS lookup is one round trip on the shaped link, and fails while the host (or all) is offline. Returns whether
+/// this one fails.
+static int lookup_fails(const char *node) {
+    profile_t p = effective(match_rule_name(node));
+    if (p.offline || failing(FAIL_DNS, node, NULL, "all")) return 1;
+    sleep_s(p.latency_ms / 1000.0);
+    return 0;
+}
+
 static int my_getaddrinfo(const char *node, const char *service, const struct addrinfo *hints, struct addrinfo **res) {
-    if (node && !is_literal(node)) {
-        profile_t p = effective(match_rule_name(node));
-        if (p.offline || failing(FAIL_DNS, node, NULL, "all")) return EAI_NONAME;
-        sleep_s(p.latency_ms / 1000.0);
-    }
+    if (node && !is_literal(node) && !NETSHAPE_OWN_NAME(node) && !NETSHAPE_ASKS_NOBODY(hints) && lookup_fails(node))
+        return NETSHAPE_NO_NAME;
     int r = getaddrinfo(node, service, hints, res);
-    if (r == 0 && node)
+    if (r == 0 && node && !NETSHAPE_ASKS_NOBODY(hints)) // an address read as text is no name for itself
         for (struct addrinfo *ai = *res; ai; ai = ai->ai_next) learn(node, ai->ai_addr);
     return r;
 }
