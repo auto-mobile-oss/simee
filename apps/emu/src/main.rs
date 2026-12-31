@@ -20,6 +20,7 @@ mod container_hal;
 mod container_net;
 #[cfg(all(unix, boots))]
 mod container_screen;
+#[cfg(all(unix, boots))]
 mod container_sensors;
 // Builds and tests everywhere; only a boot serves it.
 #[cfg_attr(not(hv), allow(dead_code))]
