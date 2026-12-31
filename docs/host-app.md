@@ -412,7 +412,8 @@ processes, and the app ends with its call (#5838 is about one that stays).
 
 ### The sandbox on iOS
 
-The app, the runtime's shader compiler and the process that serves the GPU are each confined, and there is no switch for it: `--no-sandbox` is
+The app, the runtime's shader compiler, the process that serves the GPU and, with `--network`, the runtime's `trustd`, which checks certificates,
+are each confined, and there is no switch for it: `--no-sandbox` is
 refused. Of your files the app reads and writes only its run's folder, which is its home and is gone afterwards. It has no network unless you give
 `--network`, and it can't start or signal another program. The run ends with simee, also when simee is killed; a folder that stays behind then goes
 with the next run.
@@ -433,8 +434,10 @@ wherever a link or an `#include` of the app leads.
 
 - Web views, the on-screen keyboard, share sheets, document and photo pickers, notifications, Face ID and StoreKit need processes that
   aren't there. They answer "not available here" and are listed in `stood_in` as `outside`. `text` types straight into the field.
-- HTTPS fails even with `--network` (`NSURLErrorDomain` -1202), since the process that checks certificates isn't there. Plain HTTP
-  works, tried with a server on 127.0.0.1. An app that keeps App Transport Security on refuses plain HTTP itself.
+- HTTPS needs `--network`. The runtime's own `trustd` then checks certificates, as on a simulator: an expired, self-signed or
+  wrong-name certificate fails (`NSURLErrorDomain` -1202). No certificate you added to a device is there. Plain HTTP works too, but an app
+  that keeps App Transport Security on refuses it itself.
+- The keychain. Its calls fail; with `--network` they answer `errSecUnimplemented` (-4).
 - One screen: light theme, portrait, one window.
 - An `observe` or `screenshot` as the very first step may miss an element that the app names late, a moment after iOS's accessibility libraries
   are loaded. A `tap` on a text waits up to a second for it.

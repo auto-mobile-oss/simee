@@ -386,6 +386,12 @@ fun services(app: App, config: Configuration, stack: Stack, permissions: Permiss
     "content" to Observers().answers,
     "clipboard" to Clipboard().answers,
     "input_method" to inputMethod,
+    // No spell checker, as on a phone where it is turned off: every text field asks.
+    "textservices" to mapOf(
+      "getCurrentSpellChecker" to { _ -> null },
+      "getCurrentSpellCheckerSubtype" to { _ -> null },
+      "isSpellCheckerEnabled" to { _ -> false },
+    ),
     "autofill" to autofill,
     // A phone in flight mode: no network, and none to come. A request is taken, and never fulfilled.
     "connectivity" to

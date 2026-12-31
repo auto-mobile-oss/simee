@@ -52,7 +52,13 @@ fn go(dir: &Path, script: &str, timeout: Duration) -> Result<Outcome> {
     }
     let types = dir.join("types");
     std::fs::create_dir_all(types.join(format!("{}.simdevicetype", pure::MODEL))).expect("the device type");
-    let native = Native { launcher: bin, library: dir.join("app.dylib"), compiler_library: dir.join("compiler.dylib") };
+    let native = Native {
+        launcher: bin,
+        library: dir.join("app.dylib"),
+        compiler_library: dir.join("compiler.dylib"),
+        trust_library: dir.join("trustd.dylib"),
+    };
+    std::fs::write(dir.join("trustd.dylib"), "").expect("a library");
     let app = check_app(&made_app(dir), "27.2").expect("an app");
     let work = dir.join("work");
     let _ = std::fs::remove_dir_all(&work);
@@ -232,6 +238,8 @@ int main(void) {
             program: &program,
             library: &program,
             compiler_library: &program,
+            trust_library: &program,
+            trust_home: &run,
             run: &run,
             compiler_tmp: &run,
             shader_cache: &run,

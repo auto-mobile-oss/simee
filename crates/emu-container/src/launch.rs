@@ -13,7 +13,7 @@
 //! through `127.0.0.1:<adb_port>` on the host, never on the host's other addresses. Its root is a
 //! subordinate id, never the launching user's own uid or the host's root ([`IdMap`]).
 
-use crate::cgroup::{self, Group, Scope};
+use crate::cgroup::{self, Group, Limits, Scope};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -90,6 +90,7 @@ pub struct Spec {
     pub screen: Option<PathBuf>,
     /// A Vulkan driver (an Android HAL module) in place of the image's SwiftShader.
     pub vulkan: Option<PathBuf>,
+    pub limits: Limits,
 }
 
 /// The driver the image's `ro.hardware.vulkan=pastel` names.
@@ -313,6 +314,8 @@ pub struct Plan {
     pub screen: Option<PathBuf>,
     /// [`Spec::vulkan`].
     pub vulkan: Option<PathBuf>,
+    /// [`Spec::limits`].
+    pub limits: Limits,
     pub idmap: IdMap,
     pub helper: Helper,
     pub steps: Vec<Step>,
@@ -616,6 +619,7 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
         rootfs: spec.rootfs.clone(),
         screen: spec.screen.clone(),
         vulkan: spec.vulkan.clone(),
+        limits: spec.limits,
         idmap,
         helper,
         steps,
@@ -922,9 +926,9 @@ pub fn spawn_container(plan: &Plan, script: &str, dir: &Path, stdout: Stdio, std
     if kmsg.exists() {
         reach.push(&kmsg);
     }
-    let argv = plan.scope.argv(&unit, &plan.idmap, unshare_command(&plan.idmap, Some(&plan.helper), script, true, &reach)?);
+    let argv = plan.scope.argv(&unit, plan.limits, &plan.idmap, unshare_command(&plan.idmap, Some(&plan.helper), script, true, &reach)?);
     spawn_in(&plan.idmap, Role::Scoped, argv, Some(&plan.helper), stdout, stderr, |pid| {
-        let group = Group::hand_over(pid, &unit, &plan.idmap)?;
+        let group = Group::hand_over(pid, &unit, plan.limits, &plan.idmap)?;
         let owner = match plan.idmap {
             IdMap::Root { uid, gid } => Some((uid.0, gid.0)),
             IdMap::Rootless { .. } => None,
@@ -1217,6 +1221,7 @@ mod tests {
             adb_auth: AdbAuth::Disabled,
             screen: None,
             vulkan: None,
+            limits: Limits::default(),
         }
     }
 
