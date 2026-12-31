@@ -41,6 +41,7 @@ done
 crates=(
   "crates/emu-diskmath Simee/Diskmath simee.diskmath"
   "crates/emu-virtq Simee/Virtq simee.virtq"
+  "crates/emu-stubproto Simee/Stubproto simee.stubproto"
   "crates/emu-vsockcredit Simee/Vsockcredit simee.vsockcredit"
   "crates/emu-ioapic Simee/Ioapic simee.ioapic"
   "crates/emu-lapic Simee/Lapic simee.lapic"
