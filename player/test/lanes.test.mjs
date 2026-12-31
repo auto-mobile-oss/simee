@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { source } from "./source.mjs";
 
-const { inks, paint } = await source("lanes");
+const { inks, paint, paintParts } = await source("lanes");
 const { fit } = await source("stage");
 const { asPlayerError, PlayerError, visible } = await source("errors");
 const { Events } = await source("events");
@@ -38,6 +38,20 @@ test("each shape of a drawing is painted, and a path's points aren't taken for s
   assert.equal(out("lineTo").length, 3);
   assert.deepEqual(out("arc")[0].slice(1, 4), [9, 9, 3]);
   assert.deepEqual(out("fillText").map((t) => t[1]), ["a lo…"], "cut to its room, and left out where there is none");
+});
+
+test("the video's band tells a foldable's screens apart, and only a foldable's", () => {
+  const part = (t0, t1, display) => ({ t0, t1, display, width: 1, height: 1 });
+  const band = { name: "video", label: "Video", y: 16, height: 28 };
+  const drawn = (...parts) => {
+    const { g, out } = context();
+    paintParts(g, parts, band, (t) => t * 100, 400, theme);
+    return out;
+  };
+  const out = drawn(part(0, 1, "outer"), part(1, 3, "inner"), part(3, 3.1, "outer"), part(5, 6, "inner"));
+  assert.deepEqual(out("fillText").map((t) => t.slice(1, 3)), [["Outer", 6], ["Inner", 106]], "none without room, or off screen");
+  assert.deepEqual(out("fillRect").filter((r) => r[5] === "mutedfg"), [["fillRect", 100, 18, 200, 24, "mutedfg"]]);
+  assert.equal(drawn(part(0, 1, "inner"), part(1, 3, "inner"))("fillText").length, 0);
 });
 
 test("two screens stand side by side in a wide stage and one above the other in a narrow one", () => {

@@ -1,7 +1,7 @@
 // What the browser tests call, as `window.page`. It counts the decoders and frames that are open.
 import * as player from "@simee/player";
 import * as hooks from "@simee/player/react";
-import { createElement, StrictMode, useRef, useState } from "react";
+import { createElement, StrictMode, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 
 const open = { decoders: 0, frames: 0, most: 0 };
@@ -82,4 +82,4 @@ async function mount(options, { wait = true } = {}) {
   return one;
 }
 
-window.page = { player, hooks, react: { createElement, StrictMode, createRoot, useRef, useState }, open, violations, errors, host, sleep, mount, numberIn };
+window.page = { player, hooks, react: { createElement, StrictMode, createRoot, useEffect, useRef, useState }, open, violations, errors, host, sleep, mount, numberIn };

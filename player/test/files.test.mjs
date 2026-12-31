@@ -170,3 +170,30 @@ test("a signed address is signed again once after a 403", async () => {
   assert.equal((await run(() => false).read("a", null, signal)).status, 403);
   assert.equal(signed.length, 4);
 });
+
+test("a track from a host that sends less than was asked for is read to its end", async () => {
+  const v = bytes(1000);
+  let most = 300;
+  const short = (_, range) => {
+    if (!range) return undefined;
+    const end = Math.min(range.start + most, v.length);
+    return new Response(v.slice(range.start, end), { status: 206, headers: { ETag: "x", "Content-Range": `bytes ${range.start}-${Math.max(range.start, end - 1)}/${v.length}` } });
+  };
+  const { files, log } = open({ "a.jsonl": v }, { answer: short });
+  const got = [];
+  assert.equal(await files.stream("a.jsonl", 100, (start, b) => got.push([start, b.length])), true);
+  assert.deepEqual([got, log.length], [[[100, 300], [400, 300], [700, 300]], 3]);
+  most = 0;
+  await refuses(files.stream("a.jsonl", 100, () => {}), "fetch");
+  const other = open({ "a.jsonl": v }, { answer: () => new Response(v.slice(0, 10), { status: 206 }) });
+  await refuses(other.files.stream("a.jsonl", 100, () => {}), "fetch");
+});
+
+test("the manifest and the lists are asked for anew, from a signed address too", async () => {
+  const caches = [];
+  const ask = async (_, { cache }) => (caches.push(cache), new Response("x"));
+  for (const source of [signedSource(async (p) => `https://h.test/${p}?sig=1`, ask), folderSource("https://h.test/r", ask)]) {
+    for (const file of ["manifest.json", "video/index.jsonl", "video.webm"]) await source.read(file, null, new AbortController().signal);
+  }
+  assert.deepEqual(caches, ["no-cache", "no-cache", "default", "no-cache", "no-cache", "default"]);
+});

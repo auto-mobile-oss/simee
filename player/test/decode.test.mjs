@@ -16,8 +16,9 @@ class Index {
   known = new Set();
   #need = [];
   opened = false;
-  constructor(frames = 100) {
+  constructor(frames = 100, time = (n) => Math.round(n * FRAME_NS)) {
     this.frames = frames;
+    this.time = time;
   }
   open() {
     this.#need = this.opened ? [] : [{ file: "list", start: 0, end: null }];
@@ -41,10 +42,12 @@ class Index {
       this.#need = [{ file: `c${chunk}`, start: 0, end: 20 }];
       return undefined;
     }
-    return Float64Array.of(chunk, n % 20, Math.round(n * FRAME_NS), n % 10 === 0 ? 1 : 0, n, 1, 0);
+    return Float64Array.of(chunk, n % 20, this.time(n), n % 10 === 0 ? 1 : 0, n, 1, 0);
   }
   frameAt(t) {
-    return this.#at(Math.min(this.frames - 1, Math.floor((t + 1) / FRAME_NS)));
+    let n = 0;
+    while (n + 1 < this.frames && this.time(n + 1) <= t) n++;
+    return this.#at(n);
   }
   keyframeOf(c, f) {
     return this.#at(c * 20 + Math.floor(f / 10) * 10);
@@ -66,7 +69,7 @@ class Index {
 async function open(t, { index = new Index(), read } = {}) {
   const codecs = new Codecs();
   t.after(codecs.install());
-  const [seen, errors, reads] = [[], [], []];
+  const [seen, errors, reads, jumps] = [[], [], [], []];
   const files = {
     read: async (file, start, end, signal) => {
       reads.push(file);
@@ -76,13 +79,14 @@ async function open(t, { index = new Index(), read } = {}) {
   };
   const video = await Video.open({
     files, index, picture: () => null, onError: (e) => errors.push(e),
-    onFrame: (s) => {
+    onFrame: (s, sought) => {
       assert.equal(s.frame.closed, false);
       seen.push(Math.round(s.tNs / FRAME_NS));
+      jumps.push(sought);
     },
   });
   t.after(() => video.dispose());
-  return { video, codecs, seen, errors, reads, index };
+  return { video, codecs, seen, errors, reads, index, jumps };
 }
 
 const at = (n) => Math.round(n * FRAME_NS);
@@ -119,7 +123,7 @@ test("a seek whose bytes are still on their way is given up for a newer one", as
 /** Plays from the start with an animation frame every `ms`, on a clock that stands still in between. */
 async function play({ video, codecs }, t, { frames, ms = 1000 / 60, rate = 1, gap = () => 0, release }) {
   let now = 1000;
-  t.mock.method(performance, "now", () => now);
+  const clock = t.mock.method(performance, "now", () => now);
   await video.seek(0);
   video.play();
   await settle();
@@ -136,6 +140,8 @@ async function play({ video, codecs }, t, { frames, ms = 1000 / 60, rate = 1, ga
     most = Math.max(most, codecs.openFrames);
   }
   video.pause();
+  // Here: mocks on top of each other aren't undone by the test's end.
+  clock.mock.restore();
   return most;
 }
 
@@ -178,6 +184,117 @@ test("the clock is held while bytes are on their way", async (t) => {
   await settle();
   assert.notEqual(video.tick(at(25), { rate: 1, now: 0, gap: false }), "buffering");
   assert.deepEqual(errors, []);
+});
+
+test("the clock is held while a seek, or a loop, waits for its picture", async (t) => {
+  let arrive;
+  const arrived = new Promise((done) => (arrive = done));
+  const { video, seen, jumps } = await open(t, { read: (file) => file === "c2" && arrived });
+  await video.seek(0);
+  video.play();
+  await settle();
+  const tick = (n) => video.tick(at(n), { rate: 1, now: 0, gap: false });
+  assert.equal(tick(1), "ok");
+  const sought = video.seek(at(45));
+  assert.equal(tick(45), "buffering");
+  await settle(20);
+  assert.equal(tick(45), "buffering");
+  arrive();
+  await sought;
+  await settle();
+  assert.equal(tick(45), "ok");
+  assert.equal(tick(2), "buffering", "the clock went back");
+  await settle(20);
+  assert.equal(tick(2), "ok");
+  assert.deepEqual([seen, jumps], [[0, 1, 45, 2], [true, false, true, true]]);
+});
+
+test("a decoder that was taken away while idle is made again, once for each time", async (t) => {
+  const { video, codecs, errors, seen } = await open(t);
+  await video.seek(at(12));
+  const run = async (from, to) => {
+    for (let n = from; n <= to; n++) {
+      await settle(6);
+      video.tick(at(n), { rate: 1, now: 0, gap: false });
+    }
+  };
+  codecs.reclaim();
+  video.play();
+  await run(13, 20);
+  codecs.reclaim();
+  await run(21, 40);
+  assert.deepEqual([errors, seen.at(-1)], [[], 40]);
+});
+
+test("a decoder that keeps many frames to itself plays all the same", async (t) => {
+  const { video, codecs, seen } = await open(t);
+  codecs.keeps = 8;
+  await video.seek(0);
+  video.play();
+  const end = performance.now() + 5000;
+  for (let n = 1; n < 60 && performance.now() < end; ) {
+    await turn();
+    if (video.tick(at(n), { rate: 1, now: 0, gap: false }) === "ok") n++;
+  }
+  assert.equal(seen.at(-1), 59);
+  assert.ok(codecs.openFrames <= 8, `${codecs.openFrames}`);
+});
+
+test("a decoder that was slow once isn't fed further ahead for it", async (t) => {
+  const { video, codecs, seen } = await open(t);
+  await video.seek(0);
+  codecs.auto = false;
+  video.play();
+  await new Promise((done) => setTimeout(done, 400));
+  codecs.auto = true;
+  codecs.release();
+  for (let n = 1; n < 30; n++) {
+    await settle(6);
+    video.tick(at(n), { rate: 1, now: 0, gap: false });
+    if (n > 8) assert.ok(codecs.openFrames <= 8, `${codecs.openFrames} at ${n}`);
+  }
+  assert.equal(seen.at(-1), 29);
+});
+
+test("the frame beside another is found at its own time where the times are uneven", async (t) => {
+  // A second without a change of the picture, then two frames 1 ms apart, and so on.
+  const time = (n) => Math.floor(n / 2) * 1e9 + (n % 2) * 1e6 + 7;
+  const { video } = await open(t, { index: new Index(60, time) });
+  const walk = async (from, by) => {
+    const all = [];
+    for (let at = from; at !== null; at = await video.beside(at, by)) all.push(at);
+    return all;
+  };
+  const all = Array.from({ length: 60 }, (_, n) => time(n));
+  assert.deepEqual(await walk(all[0], 1), all);
+  assert.deepEqual(await walk(all[59], -1), all.toReversed());
+  assert.deepEqual([await video.beside(5e8, 1), await video.beside(5e8, -1)], [time(2), time(0)], "from between two");
+  assert.equal(await video.beside(0, -1), null, "before the first");
+});
+
+test("a slow drag shows a picture now and then, and not only where it ends", async (t) => {
+  // Each chunk takes longer than the pointer takes to the next one.
+  const have = new Set(["list"]);
+  const read = (file, signal) => !have.has(file) && new Promise((done, fail) => {
+    const timer = setTimeout(() => done(have.add(file)), 300);
+    signal?.addEventListener("abort", () => (clearTimeout(timer), fail(new Error("gone"))));
+  });
+  const { video, seen } = await open(t, { index: new Index(1000), read });
+  let last;
+  for (let n = 0; n < 40; n++) {
+    last = video.seek(at(n * 25));
+    await new Promise((done) => setTimeout(done, 50));
+  }
+  assert.ok(seen.length >= 1, "while it moves");
+  assert.equal((await last).shown.tNs, at(975));
+});
+
+test("a frame that is larger than its file says is a limit", async (t) => {
+  const { video, codecs } = await open(t);
+  codecs.codedWidth = 9000;
+  await assert.rejects(video.seek(0), { code: "limit" });
+  await assert.rejects(video.still(0), { code: "limit" });
+  assert.equal(codecs.openFrames, 0);
 });
 
 test("playing goes on after the end, a flush and a video that grew", async (t) => {

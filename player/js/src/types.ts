@@ -56,6 +56,7 @@ export interface PlayerOptions {
 
 /** Why the picture is flat although 3D was asked for. */
 export type FlatReason = "no-webgpu" | "device-lost" | "no-body" | "gpu-error";
+/** `version`: a newer simee made the recording, or the page's wasm module is another version's than its JavaScript. */
 export type ErrorCode = "fetch" | "missing" | "format" | "version" | "decode" | "limit" | "gpu";
 
 export interface PlayerEvents {
@@ -69,14 +70,18 @@ export interface PlayerEvents {
   error: { code: ErrorCode; message: string };
 }
 
-/** A lane of the timeline, or a list of rows it doesn't draw (`state`, a client's). */
+/** A lane of the timeline, or a list of rows it doesn't draw (`state`, a client's). `video` is there when the recording has one. */
 export interface LaneInfo {
   name: Track | "video";
   label: string;
+  /** Its rows; for `video` how many parts it has. */
   count: number;
   /** Where it is drawn, in CSS pixels from the timeline's top; null when it isn't. */
   place: { y: number; height: number } | null;
 }
+
+/** A stretch of the video in which one screen was recorded. */
+export interface VideoPart { t0: Ns; t1: Ns; display: Display; width: number; height: number }
 
 export interface SelectedRow {
   track: Track;
@@ -111,6 +116,13 @@ export interface PlayerState {
   camera: "auto" | "free" | "script";
   displays: Display[];
   lanes: LaneInfo[];
+  /** The height of the timeline's ruler and the room between two lanes, in CSS pixels. */
+  ruler: number;
+  laneGap: number;
+  /** The video in the order of its time. A foldable's has a part for each time that it was opened or closed. */
+  video: VideoPart[];
+  /** What the lane `perf` draws, from its top, and the color of each: another theme has others. */
+  metrics: { name: string; color: string }[];
   /** The part of the recording that the timeline shows. */
   span: { t0: Ns; t1: Ns; whole: boolean };
   range: { t0: Ns; t1: Ns; loop: boolean } | null;
@@ -161,7 +173,7 @@ export interface Player {
    * the frame is the newer one's. Rejects when the frame can't be shown; the `error` event says so too.
    */
   seek(tNs: Ns): Promise<{ frameTNs: Ns; superseded: boolean }>;
-  /** The frame after or before the one shown. */
+  /** To the start of the frame after or before the one shown. Steps made one after another add up. */
   step(by: 1 | -1): Promise<void>;
   /** 0.25 to 4. */
   setRate(rate: number): void;
@@ -171,12 +183,19 @@ export interface Player {
   setMuted(muted: boolean): void;
   /** `null` goes back to the page's own variables. */
   setTheme(theme: Theme | null): void;
+  /** Shows this part of the recording, and no more. */
   zoomTimeline(t0: Ns, t1: Ns): void;
+  /** Over 1 shows less of the recording: about the playhead, or about the middle when that isn't on screen. */
+  zoomBy(factor: number): void;
   /** The range that `L` plays over and over; null clears it. */
   selectRange(range: { t0: Ns; t1: Ns } | null): void;
+  /** Plays the range over and over, as `L` does; without one the range becomes the whole recording. `state.range.loop` says it. */
+  setLoop(loop: boolean): void;
   /** The lanes not to draw. */
   hideLanes(names: string[]): void;
   select(row: { track: Track; row: number } | null): void;
+  /** A track's last row at or before a time; null before its first, and for a track that the recording doesn't have. */
+  rowAt(track: Track, tNs: Ns): number | null;
   getState(): PlayerState;
   /** Calls `f` after each change of `getState()`. */
   subscribe(f: () => void): () => void;

@@ -35,3 +35,7 @@ test("no path of the machine that built it is in the package", () => {
     assert.doesNotMatch(bytes, /\/(Users|home)\/[a-z][\w-]*\//);
   }
 });
+
+test("the React entry says that it is for the browser, so a server component can import it", () => {
+  assert.match(readFileSync(new URL("../../js/dist/react.js", import.meta.url), "utf8"), /^"use client";\n/);
+});

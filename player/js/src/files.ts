@@ -61,7 +61,7 @@ export function signedSource(sign: (path: string) => Promise<string>, ask?: type
           signed.set(path, (address = sign(path)));
           address.catch(() => signed.delete(path));
         }
-        const r = await (ask ?? fetch)(await address, { signal, headers: headers(range) });
+        const r = await (ask ?? fetch)(await address, { signal, headers: headers(range), cache: grows(path) ? "no-cache" : "default" });
         if (r.status !== 403 || again) return r;
         void r.body?.cancel();
         // Another read may have signed it anew already.
@@ -101,6 +101,7 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+const unplaced = (path: string) => new PlayerError("fetch", `${path}: no usable Content-Range; another origin's server must expose it`);
 const gone = () => new PlayerError("fetch", "the read was given up");
 
 /** A request under way, for all who wait for it. */
@@ -203,6 +204,12 @@ export class Files {
           if (at === from) at = 0;
           else skip = at;
         }
+        const part = r.status === 206 ? rangeOf(r) : undefined;
+        if (r.status === 206 && part?.start !== at) {
+          void r.body?.cancel();
+          throw unplaced(path);
+        }
+        const before = at;
         for await (const piece of this.#pieces(path, r)) {
           const bytes = piece.subarray(Math.min(skip, piece.length));
           skip -= piece.length - bytes.length;
@@ -211,7 +218,9 @@ export class Files {
           at += bytes.length;
           tries = 0;
         }
-        return true;
+        // A host may send less than was asked for: the rest is asked for next.
+        if (!part || at >= part.total) return true;
+        if (at === before) throw new Passing("fetch", `${path}: nothing came from byte ${at} on`);
       } catch (e) {
         if (e instanceof PlayerError && e.code === "missing") return false;
         if (!(e instanceof Passing) || tries >= this.#retry.length) throw e;
@@ -335,7 +344,7 @@ export class Files {
       const range = rangeOf(r);
       if (!range || (r.status === 206 && range.start !== start)) {
         void r.body?.cancel();
-        throw new PlayerError("fetch", `${path}: no usable Content-Range; another origin's server must expose it`);
+        throw unplaced(path);
       }
       const etag = r.headers.get("ETag") ?? undefined;
       if ((known.total ?? range.total) !== range.total || (known.etag ?? etag) !== etag) {
