@@ -205,9 +205,9 @@ mod over_http {
 
     #[test]
     fn a_host_without_the_service_fails_fast_and_says_so() {
-        // A port nobody listens on.
-        let gone = std::net::TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr");
-        let err = refused(&InstanceRole::at(&format!("http://{gone}"), Duration::from_secs(20)));
+        // A port nobody listens on: port 1, which no other test is given. A port just given up can be another's server by the
+        // time curl asks, and curl then exits 1 on what that one says.
+        let err = refused(&InstanceRole::at("http://127.0.0.1:1", Duration::from_secs(20)));
         assert!(err.contains("no instance metadata service answered") && err.contains("isn't an EC2 instance"), "{err}");
         // One that takes the connection and says nothing.
         let srv = Metadata::start(&[(1, at(END))]);
