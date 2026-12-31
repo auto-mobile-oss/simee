@@ -630,7 +630,7 @@ pub fn for_carplay(px: (u32, u32)) -> Option<Arc<Body>> {
 }
 
 /// A generic body for a profile's screen (its density, shape and fold), cached by its key, none for a screen no
-/// device's size ([`SCREEN_MM`]); the
+/// device's size (`SCREEN_MM`); the
 /// reference profiles' bodies are rows of the table. A foldable's hinge is a vertical one turning
 /// through 0-180°: see [`for_profile_hinge`] for any other.
 pub fn for_profile(profile: &Profile) -> Option<Arc<Body>> {
