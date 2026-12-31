@@ -126,27 +126,31 @@ processes (`emu`, an auto-started server) get the same directories, and `identit
 - **Installed iOS runtimes can't be moved.** macOS keeps them in `/System/Library/AssetsV2`, and `simctl runtime add` takes
   no other place, so they stay on the startup disk. Only the downloaded images can go elsewhere (`--download-dir`).
 
-**Per-call overhead** (#202). Measured with `cargo run --release -p simee-api --example api_overhead --
-before=<old simee> after=target/release/simee`: a private `simee serve` and `simee mcp` per binary,
-rounds interleaved, the median of 5 (Apple M3 Max, 16 cores, 2026-11-27, host load 19 to 22):
+**Per-call overhead** (#202). Measured with `scripts/bench/api-call.sh`: a private `simee serve` and `simee mcp`
+each round, the median of 9 rounds, under the quiet-host protocol (Apple M3 Max, 16 cores, macOS 27.3.1, 2026-12-31,
+simee with #6392, aece07c3c):
 
 | µs per call | kept connection | connection per call | MCP (stdio) |
 |---|---|---|---|
-| `identity` (no-op) | 7.2 | 22.2 (33.5 before) | 18.3 |
-| `form_factors` (6 KB) | 49.4 | 66.5 (78.9 before) | 132.4 |
-| `help` (25 KB) | 88.6 | 110.7 (123.2 before) | 211.8 |
-| `devices` (no boot) | 75 560 | 73 930 | 75 210 |
+| `identity` (no-op) | 10.7 | 27.9 | 43.0 |
+| `form_factors` | 7.3 | 22.9 | 173.2 |
+| `help` (about 530 KB) | 89.9 | 108.2 | 1056.2 |
+
+MCP `help` costs far more than the same call on the socket because its output is about 530 KB.
 
 - On a kept connection the server spends under 1 µs on a no-op (parse, dispatch, response line);
   the rest is the socket round trip. A larger result costs building it and writing it
   (`cargo test --release -p simee-api call_overhead -- --ignored --nocapture` splits it up).
 - `help` and `form_factors` without parameters are static, so the server writes their stored bytes
   into the response line: the line is the one a call would serialize to, without rebuilding or
-  cloning the 25 KB table (no published number yet: it is under [not yet measured](benchmarks-pending.md)).
-- A new connection costs about 15 µs more: the connection thread is reused (a thread whose client
+  cloning the table.
+- A new connection costs about 15 to 20 µs more: the connection thread is reused (a thread whose client
   disconnected waits 30 s for the next, at most 8 wait), and its session is still made new for it.
 - MCP adds JSON-RPC framing, the tool result's text and `structuredContent`, and handing each call
   to a worker thread (`cargo test --release -p simee-mcp tool_call_overhead -- --ignored --nocapture`).
+  It also builds the tool's output schema, runs the safety check and writes an audit-log line (on by default).
+  A result over 64 KiB, `help`'s among them, is kept as a file instead of sent inline
+  ([mcp.md](mcp.md#large-results-and-host-files)).
 - `devices` on a host with Android AVDs is the Android listing, not the API: it reads each AVD's
   lock and asks the kernel about the process that holds one. An exact AVD name resolves with one
   `stat` and `device: "booted"` loads only the running AVDs (`docs/benchmarks.md` "Android device
@@ -3202,9 +3206,10 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   before `t_ns` (the first for an earlier time, the last for a later one): `t_ns` is the frame
   shown, `requested_t_ns` the one asked for and `source` says `segments` or `webm`. `display` in the
   answer is the foldable's screen the frame shows, left out when the recording doesn't say it; asked
-  for (`outer` or `inner`), the frame is the last that screen showed by then, and it is an error when
-  the recording never shows that screen, shows it only later, or doesn't say which screen it shows at
-  that time. Over MCP there
+  for (`outer` or `inner`), the frame is the last that screen showed by then. Once the other screen is
+  in use, it is the last that isn't black: an iPhone Duo's screen goes black just before the other takes
+  over. It is an error when the recording never shows that screen, shows it only later, or doesn't say
+  which screen it shows at that time. Over MCP there
   is no `path`: like `screenshot`'s, it would write a file anywhere the server's user can, so the
   frame comes back as an image block (docs/mcp-safety.md). Frames larger than 128 MiB of RGBA are
   refused, and the names in `video/index.jsonl` and the manifest must stay inside the recording. From segments

@@ -109,15 +109,16 @@ fn wanted(api: Option<u32>, sensors: u32) -> impl Iterator<Item = &'static Vendo
     vendor_fix::for_api(api).chain(vendor_fix::WRIST_TILT.iter().filter(move |f| tilts && Some(f.api) == api))
 }
 
-/// `EMU_GUEST_WAITS=stock` leaves the guest's waits for the host as shipped.
+/// `EMU_GUEST_WAITS=sleep` changes the guest's waits for the host. Without it they stay as shipped: with the change apps
+/// crashed more (#6310).
 pub const WAITS_ENV: &str = "EMU_GUEST_WAITS";
 
 /// Whether a boot changes the guest's waits for the host ([`sleeping_waits`]), `var` being [`WAITS_ENV`]'s value.
 pub fn waits_wanted(var: Option<&str>) -> Result<bool, String> {
     match var {
-        None | Some("" | "sleep") => Ok(true),
-        Some("stock") => Ok(false),
-        Some(other) => Err(format!("{WAITS_ENV} is `sleep` (the default) or `stock`, not `{other}`")),
+        None | Some("" | "stock") => Ok(false),
+        Some("sleep") => Ok(true),
+        Some(other) => Err(format!("{WAITS_ENV} is `stock` (the default) or `sleep`, not `{other}`")),
     }
 }
 
@@ -476,8 +477,8 @@ mod tests {
     }
 
     #[test]
-    fn the_guests_waits_sleep_unless_asked_not_to() {
-        assert_eq!([None, Some(""), Some("sleep"), Some("stock")].map(waits_wanted), [Ok(true), Ok(true), Ok(true), Ok(false)]);
+    fn the_guests_waits_are_as_shipped_unless_sleeps_are_asked_for() {
+        assert_eq!([None, Some(""), Some("sleep"), Some("stock")].map(waits_wanted), [Ok(false), Ok(false), Ok(true), Ok(false)]);
         assert!(waits_wanted(Some("no")).expect_err("a typo").contains("EMU_GUEST_WAITS"));
     }
 

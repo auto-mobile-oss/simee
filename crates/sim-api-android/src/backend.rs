@@ -73,7 +73,30 @@ pub const DECLARED: &[(&str, Support, Support, bool)] = &[
     ("logs", Support::Since(30), Support::All, false),
     // `stand_ins` (#5473) reads the same log by the same two paths.
     ("stand_ins", Support::Since(30), Support::All, false),
+    // `locale` (#5160). Native: simee's guest agent hands the framework the languages, or its own again for
+    // right-to-left (`updatePersistentConfiguration`, what Settings calls), and open apps keep running. Stock: adb's
+    // `settings` and `am restart`, which stops every app. The other settings are adb's commands, by stock only.
+    // iOS has one path and refuses `backend`.
+    ("locale", Support::Since(30), Support::All, true),
+    // `car_prepare` (#3354) installs the splits it picked through `install`'s two paths.
+    ("car_prepare", Support::All, Support::All, true),
+    // `ctrlproxy` on Android (#3324): CtrlProxy's APK and accessibility service. Both paths are adb's
+    // `install -r`, `settings` and `dumpsys`: native over simee's own adb client (a device simee's emu
+    // runs), stock through the `adb` binary. The status probe's port forward is the binary's on both.
+    ("ctrlproxy", Support::All, Support::All, true),
 ];
+
+/// The methods whose Android route here is one path, though iOS declares two.
+pub const BYPASSED: [&str; 4] = ["add_media", "clipboard_get", "clipboard_set", "shake"];
+
+/// `simee-api`'s `refuse_on_bypass` for the [`BYPASSED`] methods: a caller who asked for a path is
+/// never answered by another one silently.
+pub fn refuse_on_bypass(method: &str, p: &Value, why: &str) -> Result<(), String> {
+    match p.get("backend").filter(|v| !v.is_null()) {
+        Some(_) if BYPASSED.contains(&method) => Err(format!("`{method}` {why} has one path and takes no `backend`")),
+        _ => Ok(()),
+    }
+}
 
 /// Runs `method` by the `backend` its parameters ask for (`sim_api_core::backend::run`). A method
 /// with no row runs native only and counts as mutating.

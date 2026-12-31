@@ -274,28 +274,24 @@
       "path": "device.displays",
       "type": "list of objects",
       "required": false,
-      "reserved": true,
-      "about": "The screens of a device with two"
+      "about": "The screens of a foldable, `outer` first; absent on a device with one, and where they couldn't be read"
     },
     {
       "path": "device.displays[].height",
       "type": "u32",
       "required": true,
-      "reserved": true,
       "about": "The panel's pixels, held naturally"
     },
     {
       "path": "device.displays[].name",
       "type": "string",
       "required": true,
-      "reserved": true,
       "about": "`inner` or `outer`"
     },
     {
       "path": "device.displays[].width",
       "type": "u32",
       "required": true,
-      "reserved": true,
       "about": "The panel's pixels, held naturally"
     },
     {
