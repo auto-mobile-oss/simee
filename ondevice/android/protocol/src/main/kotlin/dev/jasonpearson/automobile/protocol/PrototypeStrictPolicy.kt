@@ -402,6 +402,7 @@ internal object PrototypeStrictPolicy {
         need("platform_${it.jsonPrimitive.content}")
       }
       if (spec["platform"] != null) need("platform")
+      if (PrototypeOAuth.isOAuth(spec["auth"])) need("platform_auth_oauth")
     }
 
     fun scan(

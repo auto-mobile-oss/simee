@@ -137,6 +137,9 @@ public final class PrototypePlatformRegistry {
             accepted[module.name] = module
         }
         self.modules = accepted
+        if let media = accepted["media"] as? PrototypeMediaModule {
+            (accepted["cast"] as? PrototypeCastModule)?.use(media)
+        }
         parent = nil
         presentationModules = nil
     }
@@ -206,6 +209,12 @@ public final class PrototypePlatformRegistry {
         }
         if let media = modules["media"] as? PrototypeMediaModule {
             let module = media.forPresentation()
+            scoped[module.name] = module
+            owned.append(module)
+        }
+        if let cast = modules["cast"] as? PrototypeCastModule {
+            let module = cast.forPresentation()
+            if let media = scoped["media"] as? PrototypeMediaModule { module.use(media) }
             scoped[module.name] = module
             owned.append(module)
         }
@@ -361,7 +370,8 @@ public final class PrototypePlatformRegistry {
             PrototypeSettingsModule(opener: settings),
             PrototypeBleModule(),
         ] + deviceStatus
-        if let media { modules.append(media) }
+        // The simulated route only (#4091), wherever there are players to cast.
+        if let media { modules += [media, PrototypeCastModule()] }
         if let deviceMedia { modules += PrototypeInjectedMediaModule.all(deviceMedia) }
         if let audioRecorder { modules.append(audioRecorder) }
         if let auth { modules.append(PrototypeAuthModule(store: auth)) }
@@ -421,7 +431,7 @@ public final class PrototypePlatformRegistry {
         }
         if let notifications { modules.append(PrototypeNotificationsModule(client: notifications)) }
         if let webView { modules.append(webView) }
-        if let media { modules.append(media) }
+        if let media { modules += [media, PrototypeCastModule()] }
         return PrototypePlatformRegistry(modules: modules, bundle: bundle)
     }
 

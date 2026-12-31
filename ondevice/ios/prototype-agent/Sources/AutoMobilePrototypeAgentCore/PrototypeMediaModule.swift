@@ -88,6 +88,8 @@ final class PrototypeMediaModule: PrototypePlatformModule {
     private let remote: (any PrototypeRemoteMediaFetching)?
     /// How often a playing player's position is read; nil leaves it to `tick()`.
     private let interval: Duration?
+    /// Milliseconds, for the simulated cast receiver.
+    private let clock: () -> Int
     private var entries: [Entry] = []
     private var data: [String: JSONValue]?
     private var configured = false
@@ -103,8 +105,10 @@ final class PrototypeMediaModule: PrototypePlatformModule {
 
     init(
         engine: any PrototypeVideoEngine, library: PrototypeMediaLibrary,
-        remote: (any PrototypeRemoteMediaFetching)? = nil, interval: Duration? = .milliseconds(250)
+        remote: (any PrototypeRemoteMediaFetching)? = nil, interval: Duration? = .milliseconds(250),
+        clock: @escaping () -> Int = { Int(ProcessInfo.processInfo.systemUptime * 1000) }
     ) {
+        self.clock = clock
         self.engine = engine
         self.library = library
         self.remote = remote
@@ -113,7 +117,9 @@ final class PrototypeMediaModule: PrototypePlatformModule {
 
     /// A fresh copy: the players of one presentation are its own.
     func forPresentation() -> PrototypeMediaModule {
-        PrototypeMediaModule(engine: engine, library: library, remote: remote, interval: interval)
+        PrototypeMediaModule(
+            engine: engine, library: library, remote: remote, interval: interval, clock: clock
+        )
     }
 
     func availability() -> PlatformAvailability { .ready }
@@ -154,6 +160,8 @@ final class PrototypeMediaModule: PrototypePlatformModule {
         var declaredLoop: Bool?
         /// Playing when the app left the foreground, so it goes on when it is back.
         var interrupted = false
+        /// On the simulated cast receiver (#4091), which takes no decoder and plays off screen too.
+        var casting = false
         /// The tracks of the node that drew it last, and the cues of the one that is on.
         var captions: [JSONValue] = []
         var cues: [PrototypeCaptions.Cue] = []
@@ -402,7 +410,7 @@ final class PrototypeMediaModule: PrototypePlatformModule {
 
     private static let decoders = PrototypeMediaPool.maxActiveDecoders
 
-    private var held: Int { entries.count { $0.player != nil } }
+    private var held: Int { entries.count { $0.player != nil && !$0.casting } }
 
     private func resolve(_ entry: Entry) -> PrototypePlayableMedia {
         PrototypePlayableMedia.resolve(entry.source, data: data, urls: remote != nil, library: library)
@@ -414,6 +422,7 @@ final class PrototypeMediaModule: PrototypePlatformModule {
         entry.used = uses
         if let player = entry.player { return player }
         guard entry.error == nil else { return nil }
+        if entry.casting { return receive(entry) }
         let file: PrototypeMediaFile
         let found = resolve(entry)
         entry.found = found
@@ -424,7 +433,7 @@ final class PrototypeMediaModule: PrototypePlatformModule {
         case let .playable(found): file = found
         }
         while held >= Self.decoders {
-            let other = entries.filter { $0.player != nil }.min {
+            let other = entries.filter { $0.player != nil && !$0.casting }.min {
                 (self.rank($0), $0.used) < (self.rank($1), $1.used)
             }
             guard let other else { break }
@@ -443,6 +452,71 @@ final class PrototypeMediaModule: PrototypePlatformModule {
         player.load(file, startMs: entry.picture.positionMs)
         read(entry)
         return entry.player
+    }
+
+    private func receive(_ entry: Entry) -> any PrototypeVideoPlayer {
+        let player = PrototypeCastReceiverPlayer(length: entry.picture.durationMs, now: clock)
+        entry.listener = nil
+        entry.player = player
+        player.setRate(entry.rate)
+        player.setLoop(entry.loop)
+        player.seek(entry.picture.positionMs)
+        read(entry)
+        return player
+    }
+
+    // MARK: Casting (#4091)
+
+    /// Told the player that went away while it was cast.
+    var onCastLost: ((String) -> Void)?
+
+    /// Whether `id`'s source is one a receiver can fetch; nil when there is no such player.
+    func castable(_ id: String) -> Bool? {
+        guard let entry = find(id) else { return nil }
+        // Only an http(s) URL is something a receiver can fetch, whether this device can or not.
+        guard case let .playable(file) = PrototypePlayableMedia.resolve(
+            entry.source, data: data, urls: true, library: PrototypeMediaLibrary()
+        ) else { return false }
+        return !file.url.isFileURL
+    }
+
+    /// Plays `id` on the simulated receiver from here on; returns its position.
+    func startCast(_ id: String) -> Int {
+        guard let entry = find(id) else { return 0 }
+        if entry.casting { return entry.picture.positionMs }
+        let plays = entry.picture.playing || entry.interrupted
+        if full === entry { fill(nil) }
+        drop(entry)
+        if entry.error != nil {
+            entry.error = nil
+            entry.picture.note = nil
+            entry.picture.status = "idle"
+        }
+        entry.casting = true
+        if plays { play(entry) } else { _ = hold(entry) }
+        settle()
+        return entry.picture.positionMs
+    }
+
+    func seekCast(_ id: String, to positionMs: Int) {
+        guard let entry = entries.first(where: { $0.casting && $0.id == id }) else { return }
+        seek(entry, positionMs)
+        settle()
+    }
+
+    /// Brings `id` back to this device, paused when `paused`; returns its position.
+    func endCast(_ id: String, pause paused: Bool) -> Int {
+        guard let entry = entries.first(where: { $0.casting && $0.id == id }) else { return 0 }
+        read(entry)
+        let plays = entry.picture.playing && !paused
+        drop(entry)
+        entry.casting = false
+        let position = entry.picture.positionMs
+        // This app may not be able to play what the receiver could: the player says so again.
+        if held < Self.decoders { _ = hold(entry) }
+        if plays { play(entry) }
+        settle()
+        return position
     }
 
     /// The small window's player is the last to lose its place, and a playing one goes after a paused one.
@@ -480,6 +554,8 @@ final class PrototypeMediaModule: PrototypePlatformModule {
         drop(entry)
         entries.removeAll { $0 === entry }
         if feedPlaying === entry { feedPlaying = nil }
+        // After it is gone, so that ending its session loads nothing for it.
+        if entry.casting { onCastLost?(entry.id) }
     }
 
     private func fail(_ entry: Entry, _ code: PrototypeMediaError, _ note: String) {
@@ -501,7 +577,7 @@ final class PrototypeMediaModule: PrototypePlatformModule {
             entry.player?.seek(0)
         }
         guard let player = hold(entry) else { return }
-        let shown = foreground || small === entry
+        let shown = foreground || small === entry || entry.casting
         entry.interrupted = !shown
         if shown { player.play() }
         read(entry)
@@ -699,7 +775,11 @@ final class PrototypeMediaModule: PrototypePlatformModule {
     func tick() -> Bool {
         let playing = entries.filter(\.picture.playing)
         guard !playing.isEmpty else { return false }
-        playing.forEach(read)
+        for entry in playing {
+            read(entry)
+            // The receiver calls no listener, so its end is found here.
+            if entry.casting, entry.picture.status == "ended" { emit("media.ended", entry) }
+        }
         settle()
         return true
     }
@@ -873,7 +953,7 @@ final class PrototypeMediaModule: PrototypePlatformModule {
             shrink(nil)
         } else {
             let next = leaving()
-            for entry in entries where entry.picture.playing && small !== entry {
+            for entry in entries where entry.picture.playing && small !== entry && !entry.casting {
                 // The system opens the window for a playing one only, and pauses it itself when it opens none.
                 if entry !== next { pause(entry) }
                 entry.interrupted = true

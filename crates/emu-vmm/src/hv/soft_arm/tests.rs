@@ -3,6 +3,8 @@ use std::sync::Mutex;
 use super::*;
 use crate::bus::{Bus, MmioDevice};
 
+mod el0;
+
 const RAM: u64 = 0x4000_0000;
 const DIST: u64 = 0x0800_0000;
 const REDIST: u64 = 0x080a_0000;
@@ -76,7 +78,7 @@ fn enable(board: &mut Board<'_>) {
 #[test]
 fn a_device_line_is_signaled_taken_and_ended() {
     let (hv, cpus, ..) = machine();
-    let mut board = hv.board(&cpus);
+    let mut board = hv.board(&cpus, false);
     enable(&mut board);
     assert_eq!(board.sample().0, None);
     let line = hv.spi(33);
@@ -92,7 +94,7 @@ fn a_device_line_is_signaled_taken_and_ended() {
 #[test]
 fn the_virtual_timer_ends_a_wait() {
     let (hv, cpus, ..) = machine();
-    let mut board = hv.board(&cpus);
+    let mut board = hv.board(&cpus, false);
     enable(&mut board);
     let timer = |op2| emu_a64cpu::reg::number(3, 3, 14, 3, op2);
     // 1 ms, then enable.
@@ -112,7 +114,7 @@ fn host_memory_is_reached_while_it_is_mapped() {
     let owner = || Arc::new(emu_hvf::RamRange::new(blob.clone(), 0, LEN).expect("all of it"));
     hv.shared.mapped.map(owner(), AT).expect("mapped");
     assert!(hv.shared.mapped.map(owner(), AT + 8).is_err(), "something is there");
-    let mut board = hv.board(&cpus);
+    let mut board = hv.board(&cpus, false);
     assert!(board.write(AT + 8, &7u64.to_le_bytes()));
     assert_eq!(blob.read_u64(8).expect("in it"), 7);
     assert_eq!(board.compare_exchange(AT + 8, 8, 7, 9), Some(true));

@@ -173,5 +173,27 @@ pub const fn initrd_addr(size: u64, kernel_end: u64, max: u32, ram: u64) -> Opti
     if at < kernel_end { None } else { Some(at) }
 }
 
+/// Where a guest's user code, run natively, may have pages in its host process (#6234): at or below
+/// `low_top`, and from `high_bottom` to `high_top`. Between them is the process's own stub.
+#[derive(Clone, Copy)]
+pub struct Windows {
+    pub low_top: u64,
+    pub high_bottom: u64,
+    pub high_top: u64,
+}
+
+/// The offset in `ram` of the page a stub maps at `va` for the guest page at physical `pa`. `None`
+/// unless both are page addresses, `va` is in one of the windows and all of the page at `pa` is
+/// RAM. Both come from the guest: `va` from what its code did, `pa` from its page tables.
+pub const fn stub_page(ram: Ram, windows: Windows, va: u64, pa: u64) -> Option<u64> {
+    if va % PAGE != 0 || pa % PAGE != 0 {
+        return None;
+    }
+    if va > windows.low_top && (va < windows.high_bottom || va > windows.high_top) {
+        return None;
+    }
+    ram_offset(ram, pa, PAGE)
+}
+
 #[cfg(test)]
 mod tests;
