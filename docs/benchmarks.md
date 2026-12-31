@@ -2964,10 +2964,10 @@ each round starting one arm later. The guest is API 36's `default` arm64 kernel 
 | The stub alone, on one processor: a trapped call, ns | 28,017 | 7,113 | -75% (-77 to -73) | | |
 | The stub alone, on one processor: a page fault, ns | 70,982 | 57,632 | -24% (-31 to -16) | | |
 
-- **Worse with the traced stub:** a system call and a first touch in the guest, and a trapped call and fault of the stub alone unless both sides share one
-  processor or a fault crosses two.
-- **The stub alone repeats a trap with no work between**, which keeps both sides of the old stub looking for each other. In the guest the kernel's work comes
-  between, and the difference per system call is 2.8 µs, not 9. Read the stub rows as the worst case.
+- **Worse with the traced stub:** a system call and a first touch in the guest, a trapped call and a fault of the stub alone placed by the host, and a
+  call across two processors. Better with everything on one processor, in the guest and alone.
+- **The stub alone repeats a trap with no work between.** In the guest the kernel's work comes between, and tracing adds 2.8 µs to a system call, not 9.
+  The likely reason is that back to back, neither side of the old stub ever stops looking for the other; that was not measured.
 - **The noise:** the traced binaries ran twice in every round. The two differed by no clear change on every row: within 1% on all but the one-processor
   call (-9 to +4) and the two-processor fault (-3 to +5).
 - **No guest run failed and no pair was dropped.** Every native guest run is refused unless `emu` counted at least the system calls and faults the guest

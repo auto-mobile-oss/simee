@@ -116,8 +116,9 @@ How precisely it measures, in run [52955224487](https://github.com/auto-mobile-o
 - **The same binaries twice**, over 30 pairs, differed by at most 0.5% for the guest's system call and first touch, so a
   change of 1% there is a real one. The stub alone is within 1% too, except its one-processor call (-9 to +4%) and
   two-processor fault (-3 to +5%).
-- **Between kinds of runner** the absolute figures differ by 15 to 40% (a guest system call, traced: 33.2 µs on
-  Neoverse-N2, 25.6 µs on Neoverse-V3). Only arms of one job are compared.
+- **Between kinds of runner** the absolute figures differ widely: a guest system call, traced, is 33.2 µs on
+  Neoverse-N2 and 25.6 µs on Neoverse-V3, and a fault of the stub alone on one processor 58 µs and 26 µs. Only arms of
+  one job are compared.
 - **Placement** matters more than anything else: a trapped call through the stub before tracing is 2.4 µs across two
   processors and 28 µs on one. The script measures both, and as the host places them.
 - **What it can't say:** what a whole Android boot costs either way, or anything about a host with 16 KiB pages.
