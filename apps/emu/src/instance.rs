@@ -251,11 +251,16 @@ fn timeouts_var() -> Option<String> {
 }
 
 /// Whether simee's own arm64 CPU runs the guest (`EMU_ARM_CPU=interpreter`), which needs Android's timeouts stretched.
-fn arm_cpu_is_emulated() -> anyhow::Result<bool> {
+pub fn arm_cpu_is_emulated() -> anyhow::Result<bool> {
     #[cfg(hv)]
     return Ok(emu_vmm::hv::arm::cpu()? == emu_vmm::hv::arm::Cpu::Interpreter);
     #[cfg(not(hv))]
     Ok(false)
+}
+
+/// `EMU_ARM_TRIMS`'s value, as given: what isn't a trim is the boot's to refuse.
+pub fn trims_var() -> Option<String> {
+    std::env::var_os(emu_avd::soft_trim::ENV).map(|v| v.to_string_lossy().into_owned())
 }
 
 /// `EMU_GUEST_HEAP`'s value; what isn't UTF-8 is the boot's to refuse.
@@ -737,6 +742,9 @@ impl Instance {
             emu_avd::slow_guest::multiplier(var.as_deref(), emulated)
         };
         plan.stretch_timeouts(times.map_err(anyhow::Error::msg)?, "");
+        if arm_cpu_is_emulated()? {
+            plan.trim_boot(trims_var().as_deref()).map_err(anyhow::Error::msg)?;
+        }
         // Only simee's own x86-64 CPU is emulated: every other guest's heap is the image's.
         if emulated {
             plan.larger_heap(java_heap_var().as_deref()).map_err(anyhow::Error::msg)?;
@@ -755,6 +763,8 @@ impl Instance {
         #[cfg(soft)]
         let sleeps = !emulated
             && plan.sleep_in_waits(&self.avd, std::env::var(emu_avd::vendor_fix::WAITS_ENV).ok().as_deref()).map_err(anyhow::Error::msg)?;
+        #[cfg(soft)]
+        plan.fill_extension_lists(&self.avd);
         // Without a stream the service has nothing to write.
         let log_port = self.logcat.is_some()
             && plan.log_through_a_port(&self.avd, std::env::var(emu_avd::log_port::ENV).ok().as_deref()).map_err(anyhow::Error::msg)?;
@@ -1452,6 +1462,8 @@ pub struct BootPlan {
     /// The Java heap a guest on simee's own CPU starts with ([`BootPlan::larger_heap`]). None on every other CPU, which gets
     /// the image's.
     pub java_heap: Option<JavaHeap>,
+    /// What a guest on simee's own arm64 CPU is told not to do ([`BootPlan::trim_boot`]). Empty on every other CPU.
+    pub trims: Vec<emu_avd::soft_trim::Trim>,
     /// What keeps adb on in an API 36 Wear image (#5275, `emu_avd::watch_adb`): the archive that goes after the ramdisk, or why there is
     /// none (the boot goes on as the image has it). None on other images and for `-debug-boot`, which turns adb on in the framework.
     pub watch_adb: Option<std::result::Result<Vec<u8>, String>>,
@@ -1639,6 +1651,7 @@ impl BootPlan {
             init: None,
             timeouts: None,
             java_heap: None,
+            trims: Vec::new(),
             watch_adb: None,
             ramdisk_props: takes_bootconfig(avd),
             patch_source,
@@ -1904,6 +1917,26 @@ impl BootPlan {
         Ok(changed)
     }
 
+    /// Has the guest's Vulkan driver fill its lists of extensions on every call, in memory (#6310, `emu_avd::vendor_fix::extension_lists`). Whether
+    /// this boot has it: not one as shipped, nor an image with another driver.
+    #[cfg_attr(not(soft), allow(dead_code))]
+    fn fill_extension_lists(&mut self, avd: &Avd) -> bool {
+        if self.unmodified.is_some() {
+            return false;
+        }
+        let patch = emu_avd::vendor_fix::extension_lists(avd, &self.patch_source, &self.over_system()).unwrap_or_else(|why| {
+            eprintln!("emu: apps that start graphics on two threads at once can crash on this boot (#6310): {why}");
+            Default::default()
+        });
+        let changed = self.lay_over_system(patch);
+        if changed {
+            eprintln!(
+                "emu: Android's graphics driver is changed in memory: it no longer tells a thread of a half-filled list of extensions"
+            );
+        }
+        changed
+    }
+
     /// Has the guest's log service write to a port of its own instead of a terminal, in memory (#2720, `emu_avd::log_port`),
     /// `var` being `EMU_GUEST_LOG`'s value. Whether this boot has it: not one as shipped, nor an image with another service.
     #[cfg_attr(not(boots), allow(dead_code))]
@@ -1950,6 +1983,10 @@ impl BootPlan {
         if let Some(heap) = &self.java_heap {
             eprintln!("emu: Java heap: {heap}");
         }
+        if !self.trims.is_empty() {
+            let each: Vec<String> = self.trims.iter().map(|t| format!("{t} (loses {})", t.loses())).collect();
+            eprintln!("emu: simee's own CPU boots without: {}; {}=none keeps the image's", each.join(", "), emu_avd::soft_trim::ENV);
+        }
         match &self.timeouts {
             None => {}
             Some(Timeouts { archive: Err(why), .. }) => eprintln!("emu: Android's timeouts stay as the image has them: {why}"),
@@ -1994,6 +2031,22 @@ impl BootPlan {
             }
         }
         self.timeouts = Some(Timeouts { times, when, archive, own });
+    }
+
+    /// For a guest on simee's own arm64 CPU (#6233): tells it not to do what `emu_avd::soft_trim` lists, `var` being `EMU_ARM_TRIMS`'s
+    /// value. Not on an image that boots as shipped, and not on API 30 and older, which take no bootconfig.
+    pub fn trim_boot(&mut self, var: Option<&str>) -> std::result::Result<(), String> {
+        let trims = emu_avd::soft_trim::parse(var)?;
+        if self.unmodified.is_some() || !self.ramdisk_props {
+            return Ok(());
+        }
+        for trim in &trims {
+            for &(k, v) in trim.bootconfig() {
+                self.bootconfig.set(k, v);
+            }
+        }
+        self.trims = trims;
+        Ok(())
     }
 
     /// For a guest on simee's own x86-64 CPU: starts Android's Java heap larger (#4837, `emu_avd::java_heap`), `var` being
@@ -2307,7 +2360,7 @@ fn intel_hda(avd: &Avd, virtio_snd: bool, hda_override: Option<&str>) -> bool {
 /// The modem of `-phone-number`, `-no-sim` and `-timezone`. The number is an international one
 /// whatever was typed, as stock writes it: `-phone-number 5551234567` shows as `+5551234567`.
 #[cfg_attr(not(boots), allow(dead_code))]
-fn modem_setup(opts: &Opts) -> emu_vmm::telephony::ModemSetup {
+pub fn modem_setup(opts: &Opts) -> emu_vmm::telephony::ModemSetup {
     emu_vmm::telephony::ModemSetup {
         number: opts.guest.phone_number.as_ref().map(|n| format!("+{n}")),
         no_sim: opts.guest.no_sim,
@@ -4170,6 +4223,7 @@ mod tests {
         assert_eq!(p.sleep_in_waits(&avd, Some("stock")), Ok(false));
         assert!(p.sleep_in_waits(&avd, Some("off")).is_err());
         assert!(!p.lay_over_system(Default::default()));
+        assert!(!p.fill_extension_lists(&avd), "no vendor partition to change");
         assert_eq!(system(&p), None);
 
         let patch = |at| emu_avd::vendor_fix::Patch { writes: vec![(at, vec![1])], fixed: vec!["waits"] };
@@ -4727,6 +4781,34 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert!(said(None, true, Some(false)).contains("stretched 10 times (+"));
         assert!(said(None, true, None).contains("10 times if the guest's CPU is emulated"));
         assert_eq!(said(None, true, Some(true)), "", "KVM or no boot");
+    }
+
+    /// #6233: a guest on simee's own arm64 CPU is told what to leave out, by bootconfig; other CPUs aren't.
+    #[test]
+    fn a_boot_on_simees_arm_cpu_leaves_out_its_trims() {
+        let s = sdk("soft-trims");
+        let bc = |p: &BootPlan, k: &str| p.bootconfig.entries().iter().find(|(name, _)| name == k).map(|(_, v)| v.clone());
+        let key = "androidboot.debug.sf.nobootanimation";
+
+        let untouched = plan(&s, "phone");
+        assert_eq!((bc(&untouched, key), untouched.trims.len()), (None, 0), "only the arm interpreter trims");
+
+        let mut p = plan(&s, "phone");
+        p.trim_boot(None).expect("default");
+        assert_eq!(bc(&p, key).as_deref(), Some("1"));
+        assert_eq!(p.trims, emu_avd::soft_trim::DEFAULT);
+
+        let mut none = plan(&s, "phone");
+        none.trim_boot(Some("none")).expect("none");
+        assert_eq!((bc(&none, key), none.trims.len()), (None, 0));
+
+        assert!(plan(&s, "phone").trim_boot(Some("everything")).expect_err("no such trim").contains("EMU_ARM_TRIMS"));
+
+        // An image that boots as shipped keeps its own.
+        let mut shipped = plan(&s, "phone");
+        shipped.unmodified = Some("test".into());
+        shipped.trim_boot(None).expect("accepted");
+        assert_eq!((bc(&shipped, key), shipped.trims.len()), (None, 0));
     }
 
     /// A guest reset builds a new machine config; what the boot before it logged (a panic's

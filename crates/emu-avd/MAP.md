@@ -30,6 +30,7 @@
 - `relocate_tests.rs` (tests of `relocate.rs`: a move stopped at every step)
 - `sdk_device.rs` (the SDK's device definitions for new AVDs of each form factor and the `config.ini` keys avdmanager writes for them)
 - `slow_guest.rs` (`ro.hw_timeout_multiplier` for a guest whose CPU is emulated (#4490): its line in the ramdisk's `build.prop`, and the image's own lines for it, API 37.2's in `vendor` (#5297), made comments over the system disk's in-memory copy)
+- `soft_trim.rs` (what a boot on simee's own arm64 CPU leaves out (#6233): the trims, each a bootconfig entry or boot property, and `EMU_ARM_TRIMS`)
 - `stock_scan.rs` (when a stock-emulator lookup reuses its last host-wide process scan: a TTL and the AVDs' lock files (#256))
 - `suspend.rs` (a guest that may sleep, #5037: `-allow-suspend` and `simee.suspend=allow`, and the vsock driver such a boot gets: the ramdisk archive with the image's own module, one jump made a `nop`, since Linux up to 6.6 stops giving the device receive buffers after about two sleeps)
 - `system_ca.rs` (the CAs declared for an AVD's image in `<avd>/simee/system-ca/` and the patch a boot lays over the system disk: the files in the system ext4 or EROFS (#2279), vbmeta's `HASHTREE_DISABLED`; what `network_inspect` checks first (#713))

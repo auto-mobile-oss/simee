@@ -85,7 +85,7 @@ fn screenshot_parity(device: &str) {
 
 #[test]
 fn help_lists_screenshots_two_backends_on_each_platform() {
-    let help = sim_api::call_method(&mut sim_api::Session::default(), "help", &Value::Null).expect("help");
+    let help = sim_api::call_method(&mut sim_api::Session::default(), "help", &json!({"full": true})).expect("help");
     let shot = help.as_array().expect("list").iter().find(|m| m["method"] == "screenshot").expect("screenshot").clone();
     for platform in ["android", "ios"] {
         assert_eq!(shot["backends"][platform], json!({"native": "all", "stock": "all"}), "{platform}");

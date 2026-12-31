@@ -19,9 +19,9 @@ class Methods:
     def call(self, method: str, params: Optional[Dict[str, Any]] = None) -> Any:
         raise NotImplementedError
 
-    def help(self, *, errors: Optional[bool] = None, **extra: Any) -> Union[List[_r.HelpResultItem], List[_r.HelpResult2Item]]:
-        """List methods with the platforms each supports. `errors: true` lists the error codes instead: [{code, class, retryable, same_device, meaning}], every code a failed call's `error_detail` can carry Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"errors": errors}
+    def help(self, *, errors: Optional[bool] = None, full: Optional[bool] = None, method: Optional[str] = None, **extra: Any) -> Union[List[_r.HelpResultItem], List[_r.HelpResult2Item]]:
+        """List methods with the platforms each supports and the first sentence of each description. `method` answers that method's whole entry (parameters, description, backends, physical devices), `full: true` every method's. `errors: true` lists the error codes instead: [{code, class, retryable, same_device, meaning}], every code a failed call's `error_detail` can carry Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"errors": errors, "full": full, "method": method}
         params.update(extra)
         return self.call("help", {k: v for k, v in params.items() if v is not None})
 
@@ -2705,7 +2705,7 @@ UNWRAPPED = (
 # The hash of what each method takes and answers. `simee.TABLE_HASH` adds them up: one hash of the whole
 # table here would make every two changes to it conflict.
 METHOD_HASHES: Dict[str, int] = {
-    "help": 0x0d7dd486a0d4c661,
+    "help": 0x2e8da6ebdf924652,
     "identity": 0x610956c89d8b9276,
     "host": 0xfed5f303966e4063,
     "devtools": 0x966b3467d90e71b3,

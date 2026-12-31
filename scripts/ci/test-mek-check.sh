@@ -112,3 +112,11 @@ fi
   echo "$fails failed"
   exit 1
 }
+
+# mek's lock-rules reads the lock files ci-ok does when mek gives no answer: every workspace's.
+ours=$(sed -n 's/^ *second: \[\(.*\)\],$/\1/p' "$root/mek/pull-request.js" | tr -d '", ' | sed 's/lock/lock /g' | xargs)
+theirs=$(sed -n 's/^ *for lock in Cargo.lock \(.*\); do$/\1/p' "$root/.github/workflows/ci.yml")
+if [[ -n $ours && $ours == "$theirs" ]]; then echo "ok   mek reads every lock file ci-ok does"; else
+  echo "FAIL mek/pull-request.js's second lock files [$ours] differ from ci.yml's [$theirs]"
+  fails=$((fails + 1))
+fi

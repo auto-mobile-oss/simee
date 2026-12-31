@@ -12,7 +12,7 @@
 //! base64: the response line says `"binary": <len>` and exactly that many bytes follow it
 //! ([`Client::call_binary`], docs/api.md).
 //!
-//! `{"method": "help"}` lists every method with its parameters. Each connection gets its own
+//! `{"method": "help"}` lists every method; `help {method}` gives one's parameters. Each connection gets its own
 //! thread (one a closed connection left waiting, when there is one) and its own service
 //! connection. Device methods need the iOS backend, which exists on
 //! macOS hosts; elsewhere they fail with a clear reason.
