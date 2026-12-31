@@ -785,22 +785,19 @@
       "path": "video.pictures",
       "type": "list of objects",
       "required": false,
-      "reserved": true,
-      "about": "The picture's size and screen over time, each until the next"
+      "about": "The picture's size and screen over time, each until the next. Absent when the size never changed and the screen isn't known"
     },
     {
       "path": "video.pictures[].display",
       "type": "string",
       "required": false,
       "nullable": true,
-      "reserved": true,
-      "about": "Which of `device.displays` it shows"
+      "about": "Which of `device.displays` it shows; absent when that isn't certain"
     },
     {
       "path": "video.pictures[].height",
       "type": "u32",
       "required": true,
-      "reserved": true,
       "about": "Its size in the segments"
     },
     {
@@ -808,49 +805,42 @@
       "type": "object",
       "required": false,
       "nullable": true,
-      "reserved": true,
-      "about": "Where it lies in the WebM's frame"
+      "about": "Where it lies in the WebM's frame, maybe smaller than its size; absent while the video is segments"
     },
     {
       "path": "video.pictures[].rect.height",
       "type": "u32",
       "required": true,
-      "reserved": true,
       "about": "Pixels"
     },
     {
       "path": "video.pictures[].rect.width",
       "type": "u32",
       "required": true,
-      "reserved": true,
       "about": "Pixels"
     },
     {
       "path": "video.pictures[].rect.x",
       "type": "u32",
       "required": true,
-      "reserved": true,
       "about": "Pixels from the left"
     },
     {
       "path": "video.pictures[].rect.y",
       "type": "u32",
       "required": true,
-      "reserved": true,
       "about": "Pixels from the top"
     },
     {
       "path": "video.pictures[].t_ns",
       "type": "u64",
       "required": true,
-      "reserved": true,
-      "about": "From when"
+      "about": "Its first frame's `t`, exactly as the file with the video gives it"
     },
     {
       "path": "video.pictures[].width",
       "type": "u32",
       "required": true,
-      "reserved": true,
       "about": "Its size in the segments"
     },
     {
@@ -906,7 +896,7 @@
       "path": "video.width",
       "type": "u32",
       "required": false,
-      "about": "The first picture's size, pixels; in a ring save, the picture's when the ring began. 0 when it isn't known"
+      "about": "The WebM's frame, pixels. For segments the first picture's size; in a ring save, the picture's when the ring began. 0 when it isn't known"
     },
     {
       "path": "warnings",

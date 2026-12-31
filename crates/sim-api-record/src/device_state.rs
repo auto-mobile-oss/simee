@@ -23,6 +23,7 @@ use super::Recorders;
 use super::logs::STOP_WAIT;
 use crate::stream::Target;
 
+mod android;
 mod ios;
 
 /// A running reader of a device's state.
@@ -43,7 +44,7 @@ pub type Sources = dyn Fn(&Target, Readings) -> Result<Option<Source>, String> +
 /// The host's: each platform's reader is a module of its own.
 pub(super) fn host_sources(target: &Target, into: Readings) -> Result<Option<Source>, String> {
     match target.platform {
-        Platform::Android => Ok(None),
+        Platform::Android => android::source(target, into),
         Platform::Ios => ios::source(target, into),
     }
 }
@@ -63,6 +64,11 @@ pub struct Readings {
 #[derive(Default)]
 struct Staged {
     rows: Coalescer,
+    /// What the source has read and can't say yet whether the hinge moves: a recording that ends
+    /// now has it all the same.
+    pending: Vec<(i64, State)>,
+    /// From when to when the device's state was partly unread; the last may be open (`i64::MAX`).
+    stale: Vec<(i64, i64)>,
     /// The recording has ended: what comes now isn't its.
     closed: bool,
     /// Why the source has said nothing yet, where it should have.
@@ -109,6 +115,39 @@ impl Readings {
         lock(&self.staged).unread = why;
     }
 
+    /// What was read since the last [`Readings::push`] and isn't clear yet, instead of what was given
+    /// here before: a recording that ends or is saved now takes it as it is.
+    pub fn pending(&self, readings: &[(u64, State)]) {
+        let mut staged = lock(&self.staged);
+        if !staged.closed {
+            staged.pending = readings.iter().map(|(t, s)| (self.t(*t), s.clone())).collect();
+        }
+    }
+
+    /// From `mono_ns` a part of the state (the screen's, say) can't be read: rows go on with what was
+    /// known last, and a recording of that time warns.
+    pub fn stale(&self, mono_ns: u64) {
+        let mut staged = lock(&self.staged);
+        if !staged.closed && staged.stale.last().is_none_or(|s| s.1 != i64::MAX) {
+            let t = self.t(mono_ns);
+            staged.stale.push((t, i64::MAX));
+        }
+    }
+
+    /// It is read again: at `Some` time, or so soon that nothing was missed.
+    pub fn fresh(&self, missed_until: Option<u64>) {
+        let mut staged = lock(&self.staged);
+        if staged.closed {
+            return;
+        }
+        if let Some(mut last) = staged.stale.pop_if(|s| s.1 == i64::MAX)
+            && let Some(until) = missed_until
+        {
+            last.1 = self.t(until);
+            staged.stale.push(last);
+        }
+    }
+
     /// The device states that its hinge goes from `min` to `max` degrees: angles pushed later are kept
     /// within them. A source that doesn't say it gets 0 to 360.
     pub fn hinge_range(&self, min: f64, max: f64) {
@@ -119,18 +158,23 @@ impl Readings {
     fn close(&self, end: i64) -> Vec<Row> {
         let mut staged = lock(&self.staged);
         staged.closed = true;
+        for (t, state) in std::mem::take(&mut staged.pending) {
+            staged.rows.push(t, state);
+        }
         staged.rows.finish(end)
     }
 
     /// What to warn of a recording of `from..=until`, `gap` when its rows have one.
     fn warnings(&self, gap: bool, from: i64, until: i64) -> Vec<String> {
-        let (late, unread) = {
-            let staged = lock(&self.staged);
-            (staged.rows.late(from, until), staged.unread.clone().filter(|_| !staged.heard))
-        };
+        let staged = lock(&self.staged);
+        let late = staged.rows.late(from, until);
+        let stale = staged.stale.iter().any(|s| s.0 <= until && s.1 >= from);
+        let unread = staged.unread.as_ref().filter(|_| !staged.heard);
         let gap = gap.then(|| gap_warning("device_state"));
         let none = unread.map(|why| format!("error: device state: {why}"));
-        gap.into_iter().chain(none).chain((late > 0).then(|| format!("late:device_state ({late} readings left out)"))).collect()
+        let late = (late > 0).then(|| format!("late:device_state ({late} readings left out)"));
+        let stale = stale.then(|| "stale:device_state (for a time the device didn't say its screen's state)".to_owned());
+        gap.into_iter().chain(none).chain(late).chain(stale).collect()
     }
 }
 
@@ -277,7 +321,9 @@ impl RingStates {
         let from = now_ns.saturating_sub(window_ns);
         let before = self.rows.partition_point(|r| r.t <= from);
         self.rows.drain(..before.saturating_sub(1));
-        lock(&self.tap.readings.staged).rows.forget_late(from);
+        let mut staged = lock(&self.tap.readings.staged);
+        staged.rows.forget_late(from);
+        staged.stale.retain(|s| s.1 >= from);
     }
 
     /// What ends the source, for the caller to run once it has let go of the lock these are under.
@@ -293,7 +339,14 @@ impl RingStates {
     /// What a save of `from..=until` on the ring's clock writes, those read this moment included.
     pub fn saved(&self, from: i64, until: i64) -> Saved {
         let mut rows = self.rows.clone();
-        rows.extend(lock(&self.tap.readings.staged).rows.clone().finish(until));
+        rows.extend({
+            let staged = lock(&self.tap.readings.staged);
+            let mut unwritten = staged.rows.clone();
+            for (t, state) in &staged.pending {
+                unwritten.push(*t, state.clone());
+            }
+            unwritten.finish(until)
+        });
         let rows = DeviceStates::new(rows).cut(from, until);
         let gap = rows.iter().any(|r| r.state.unknown);
         Saved { rows, source: self.tap.name.clone(), warnings: self.tap.readings.warnings(gap, from, until) }

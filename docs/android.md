@@ -1637,7 +1637,8 @@ The AVD is one of API 35 for the host's architecture, and its system image needn
 without Google Play services, and not the AVD's system image; the AVD gives the name, the screen and a place for the
 device's files (`<avd>/simee/container`, removed by `-wipe-data`). The device is `emulator-<console port>` to adb, which
 needs the host's key, is among the running instances, and has a console that answers `avd name|id|status`, `event`
-(keys, text and the wheel), `ping`, `help` and `kill`. Every other console command says it isn't available, as a container has no sensors, modem, battery or camera
+(keys, text and the wheel), `geo` (a test provider of Android's location service, so an app that looks sees that the
+fix is a mock), `ping`, `help` and `kill`. Every other console command says it isn't available, as a container has no sensors, modem, battery or camera
 of its own. `-memory` and `-cores` limit what the container takes of the host (its control group's `memory.max` and
 `cpu.max`); without them it has no limit, whatever the AVD says, and Android sees the host's memory and processors either way.
 `-dry-run` prints what a boot would run, what it would download first and what the host lacks.
