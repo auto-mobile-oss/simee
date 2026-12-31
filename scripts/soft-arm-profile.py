@@ -3,8 +3,8 @@
 
     scripts/soft-arm-profile.py <dir> [--top N]
 
-<dir> holds what scripts/soft-arm-android.sh leaves under EMU_ARM_SAMPLE: samples, kallsyms,
-modules and android.log. Shares are given by instructions (samples) and by host time (the time
+<dir> holds what scripts/soft-arm-android.sh leaves under EMU_ARM_SAMPLE: samples (and samples.n
+for vCPU n), kallsyms, modules and android.log. Shares are given by instructions (samples) and by host time (the time
 each sampled instruction took, less the clock's own cost).
 """
 
@@ -149,19 +149,25 @@ def main():
     args = parser.parse_args()
     symbols = Symbols((args.dir / "kallsyms").read_text(errors="replace"))
     log = (args.dir / "android.log").read_text(errors="replace")
-    settings, windows = read(args.dir / "samples")
+    # Each vCPU's windows, and the instructions it had run by the end of each.
+    files = [read(path) for path in sorted(args.dir.glob("samples*"))]
+    settings = files[0][0]
+    windows = sorted(
+        ((seconds, so_far, samples, cpu) for cpu, (_, each) in enumerate(files) for seconds, so_far, samples in each),
+        key=lambda window: window[0],
+    )
     spans, end = phases(log, windows[-1][0] if windows else 0.0)
     clock = settings.get("clock_ns", 0.0)
     boot = Totals(clock)
     phase = {name: Totals(clock) for name, _, _ in spans}
     pcs = collections.Counter()
-    previous, instructions = 0.0, 0
-    for seconds, so_far, samples in windows:
-        middle = (previous + seconds) / 2
-        previous = seconds
+    previous, instructions = {}, {}
+    for seconds, so_far, samples, vcpu in windows:
+        middle = (previous.get(vcpu, 0.0) + seconds) / 2
+        previous[vcpu] = seconds
         if middle > end:
             continue
-        instructions = so_far
+        instructions[vcpu] = so_far
         current = next((name for name, a, b in spans if a <= middle < b), spans[-1][0])
         for count, ns, el, burst, kind, word, addresses in samples:
             pc, lr, callers = addresses[0], addresses[1], addresses[2:]
@@ -185,7 +191,7 @@ def main():
             boot.add(keys, count, ns)
             phase[current].add(keys, count, ns)
     every = settings.get("every", 16384)
-    print(f"boot: {end:.0f} s, {instructions / 1e9:.1f} billion instructions interpreted, {boot.count} samples (one in {every:.0f})")
+    print(f"boot: {end:.0f} s, {sum(instructions.values()) / 1e9:.1f} billion instructions interpreted, {boot.count} samples (one in {every:.0f})")
     print(f"time in the sampled steps, scaled: {boot.ns * every / 1e9:.0f} s; mean {boot.ns / boot.count:.1f} ns an instruction")
     print(f"symbols: {len(symbols.rows)}; clock cost taken off each sample: {clock:.1f} ns")
     boot.table("level")

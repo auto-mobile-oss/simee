@@ -3,7 +3,8 @@
 //! at random distances so that no loop of the guest's keeps step with it, is recorded with its
 //! exception level, its word, the kernel's frame-pointer chain and the host time its `step` took.
 //! Samples are summed by stack and written every 30 s, so a boot's phases can be told apart.
-//! `scripts/soft-arm-profile.py` reads the file with the guest's `/proc/kallsyms`.
+//! `scripts/soft-arm-profile.py` reads the files with the guest's `/proc/kallsyms`. Each vCPU has
+//! its own: vCPU 0 writes the file named, vCPU n the same name with `.n` after it.
 //!
 //! The file's lines: `# <key> <value>` for the run; `S <count> <ns> <el> <burst> <class> <word>
 //! <pc> <lr> <caller>...`, addresses in hex; `B <seconds> <instructions>` after each 30 s of them.
@@ -34,9 +35,12 @@ pub(super) struct Sampler {
 }
 
 impl Sampler {
-    /// `None` when the variable isn't set, or its file can't be made.
-    pub(super) fn from_env() -> Option<Sampler> {
-        let path = std::env::var_os(FILE_VAR)?;
+    /// vCPU `idx`'s. `None` when the variable isn't set, or its file can't be made.
+    pub(super) fn from_env(idx: usize) -> Option<Sampler> {
+        let mut path = std::env::var_os(FILE_VAR)?;
+        if idx > 0 {
+            path.push(format!(".{idx}"));
+        }
         let every = std::env::var(EVERY_VAR).ok().and_then(|v| v.parse().ok()).filter(|&n| n > 0).unwrap_or(EVERY);
         let file = match File::create(&path) {
             Ok(file) => file,

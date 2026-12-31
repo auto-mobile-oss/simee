@@ -58,6 +58,9 @@ pub trait Env {
     /// Inner Shareable form, which every other vCPU must make too before this one's next `DSB`
     /// completes. For a caller with translations of its own, too.
     fn tlbi(&mut self, _what: Tlbi, _broadcast: bool) {}
+    /// A `DSB`. A caller with other vCPUs makes what this one broadcast to them happen before
+    /// this vCPU's next instruction: it may do so here or when [`step`] returns.
+    fn dsb(&mut self) {}
     /// `IC`: code at this physical address, or all of it, may have changed. For a translator.
     fn invalidate_code(&mut self, _address: Option<u64>) {}
 }

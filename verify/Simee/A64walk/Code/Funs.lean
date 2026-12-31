@@ -2003,8 +2003,111 @@ def tlb.operand
   let i1 ← asid_of register sixteen
   ok (va, i1)
 
+/-- [simee_emu_a64walk::tlb::BATCH]
+    Source: 'crates/emu-a64walk/src/tlb.rs', lines 50:0-50:28
+    Visibility: public -/
+@[global_simps, irreducible] def tlb.BATCH : Std.Usize := 32#usize
+
+/-- [simee_emu_a64walk::tlb::{impl core::clone::Clone for simee_emu_a64walk::tlb::Batch}::clone]:
+    Source: 'crates/emu-a64walk/src/tlb.rs', lines 56:9-56:14
+    Visibility: public -/
+def tlb.Batch.Insts.CoreCloneClone.clone
+  (self : tlb.Batch) : Result tlb.Batch := do
+  ok self
+
+/-- Trait implementation: [simee_emu_a64walk::tlb::{impl core::clone::Clone for simee_emu_a64walk::tlb::Batch}]
+    Source: 'crates/emu-a64walk/src/tlb.rs', lines 56:9-56:14 -/
+@[reducible]
+def tlb.Batch.Insts.CoreCloneClone : core.clone.Clone tlb.Batch := {
+  clone := tlb.Batch.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [simee_emu_a64walk::tlb::{impl core::marker::Copy for simee_emu_a64walk::tlb::Batch}]
+    Source: 'crates/emu-a64walk/src/tlb.rs', lines 56:16-56:20 -/
+@[reducible]
+def tlb.Batch.Insts.CoreMarkerCopy : core.marker.Copy tlb.Batch := {
+  cloneInst := tlb.Batch.Insts.CoreCloneClone
+}
+
+/-- [simee_emu_a64walk::tlb::{simee_emu_a64walk::tlb::Batch}::new]:
+    Source: 'crates/emu-a64walk/src/tlb.rs', lines 64:4-66:5
+    Visibility: public -/
+def tlb.Batch.new : Result tlb.Batch := do
+  let a := Array.repeat 32#usize tlb.Tlbi.All
+  ok { items := a, len := 0#usize }
+
+/-- [simee_emu_a64walk::tlb::{simee_emu_a64walk::tlb::Batch}::push]:
+    Source: 'crates/emu-a64walk/src/tlb.rs', lines 69:4-80:5
+    Visibility: public -/
+def tlb.Batch.push
+  (self : tlb.Batch) (what : tlb.Tlbi) : Result tlb.Batch := do
+  if self.len = 1#usize
+  then
+    let t ← Array.index_usize self.items 0#usize
+    let b ←
+      match t with
+      | tlb.Tlbi.All => ok true
+      | tlb.Tlbi.Asid _ => ok false
+      | tlb.Tlbi.Address _ _ => ok false
+      | tlb.Tlbi.EveryAsid _ => ok false
+    if b
+    then ok self
+    else
+      let b1 ←
+        match what with
+        | tlb.Tlbi.All => ok true
+        | tlb.Tlbi.Asid _ => ok false
+        | tlb.Tlbi.Address _ _ => ok false
+        | tlb.Tlbi.EveryAsid _ => ok false
+      if b1
+      then
+        let a ← Array.update self.items 0#usize tlb.Tlbi.All
+        ok { items := a, len := 1#usize }
+      else
+        if self.len >= tlb.BATCH
+        then
+          let a ← Array.update self.items 0#usize tlb.Tlbi.All
+          ok { items := a, len := 1#usize }
+        else
+          let a ← Array.update self.items self.len what
+          let i ← self.len + 1#usize
+          ok { items := a, len := i }
+  else
+    let b ←
+      match what with
+      | tlb.Tlbi.All => ok true
+      | tlb.Tlbi.Asid _ => ok false
+      | tlb.Tlbi.Address _ _ => ok false
+      | tlb.Tlbi.EveryAsid _ => ok false
+    if b
+    then
+      let a ← Array.update self.items 0#usize tlb.Tlbi.All
+      ok { items := a, len := 1#usize }
+    else
+      if self.len >= tlb.BATCH
+      then
+        let a ← Array.update self.items 0#usize tlb.Tlbi.All
+        ok { items := a, len := 1#usize }
+      else
+        let a ← Array.update self.items self.len what
+        let i ← self.len + 1#usize
+        ok { items := a, len := i }
+
+/-- [simee_emu_a64walk::tlb::{impl core::default::Default for simee_emu_a64walk::tlb::Batch}::default]:
+    Source: 'crates/emu-a64walk/src/tlb.rs', lines 84:4-86:5
+    Visibility: public -/
+def tlb.Batch.Insts.CoreDefaultDefault.default : Result tlb.Batch := do
+  tlb.Batch.new
+
+/-- Trait implementation: [simee_emu_a64walk::tlb::{impl core::default::Default for simee_emu_a64walk::tlb::Batch}]
+    Source: 'crates/emu-a64walk/src/tlb.rs', lines 83:0-87:1 -/
+@[reducible]
+def tlb.Batch.Insts.CoreDefaultDefault : core.default.Default tlb.Batch := {
+  default := tlb.Batch.Insts.CoreDefaultDefault.default
+}
+
 /-- [simee_emu_a64walk::tlb::covers]:
-    Source: 'crates/emu-a64walk/src/tlb.rs', lines 50:0-52:1
+    Source: 'crates/emu-a64walk/src/tlb.rs', lines 90:0-92:1
     Visibility: public -/
 def tlb.covers (held : tlb.Entry) (va : Std.U64) : Result Bool := do
   let i ← lift (va &&& tlb.COMPARED)
@@ -2014,7 +2117,7 @@ def tlb.covers (held : tlb.Entry) (va : Std.U64) : Result Bool := do
   ok (i3 = held.base)
 
 /-- [simee_emu_a64walk::tlb::answers]:
-    Source: 'crates/emu-a64walk/src/tlb.rs', lines 55:0-57:1
+    Source: 'crates/emu-a64walk/src/tlb.rs', lines 95:0-97:1
     Visibility: public -/
 def tlb.answers
   (held : tlb.Entry) (va : Std.U64) (asid : Std.U16) : Result Bool := do
@@ -2026,7 +2129,7 @@ def tlb.answers
   else ok false
 
 /-- [simee_emu_a64walk::tlb::drops]:
-    Source: 'crates/emu-a64walk/src/tlb.rs', lines 60:0-67:1
+    Source: 'crates/emu-a64walk/src/tlb.rs', lines 100:0-107:1
     Visibility: public -/
 def tlb.drops (what : tlb.Tlbi) (held : tlb.Entry) : Result Bool := do
   match what with
@@ -2039,7 +2142,7 @@ def tlb.drops (what : tlb.Tlbi) (held : tlb.Entry) : Result Bool := do
   | tlb.Tlbi.EveryAsid va => tlb.covers held va
 
 /-- [simee_emu_a64walk::tlb::keep]:
-    Source: 'crates/emu-a64walk/src/tlb.rs', lines 72:0-83:1
+    Source: 'crates/emu-a64walk/src/tlb.rs', lines 112:0-123:1
     Visibility: public -/
 def tlb.keep
   (slot : Option tlb.Entry) (what : tlb.Tlbi) : Result (Option tlb.Entry) := do
@@ -2051,7 +2154,7 @@ def tlb.keep
                  else ok slot
 
 /-- [simee_emu_a64walk::tlb::flush]: loop body 0:
-    Source: 'crates/emu-a64walk/src/tlb.rs', lines 88:4-91:5
+    Source: 'crates/emu-a64walk/src/tlb.rs', lines 128:4-131:5
     Visibility: public -/
 @[rust_loop_body]
 def tlb.flush_loop.body
@@ -2070,7 +2173,7 @@ def tlb.flush_loop.body
   else ok (done slots)
 
 /-- [simee_emu_a64walk::tlb::flush]: loop 0:
-    Source: 'crates/emu-a64walk/src/tlb.rs', lines 88:4-91:5
+    Source: 'crates/emu-a64walk/src/tlb.rs', lines 128:4-131:5
     Visibility: public -/
 @[rust_loop]
 def tlb.flush_loop
@@ -2082,7 +2185,7 @@ def tlb.flush_loop
     (slots, i)
 
 /-- [simee_emu_a64walk::tlb::flush]:
-    Source: 'crates/emu-a64walk/src/tlb.rs', lines 86:0-92:1
+    Source: 'crates/emu-a64walk/src/tlb.rs', lines 126:0-132:1
     Visibility: public -/
 @[reducible]
 def tlb.flush
@@ -2092,7 +2195,7 @@ def tlb.flush
   tlb.flush_loop slots what 0#usize
 
 /-- [simee_emu_a64walk::tlb::hit]:
-    Source: 'crates/emu-a64walk/src/tlb.rs', lines 95:0-100:1
+    Source: 'crates/emu-a64walk/src/tlb.rs', lines 135:0-140:1
     Visibility: public -/
 def tlb.hit
   (slot : Option tlb.Entry) (va : Std.U64) (asid : Std.U16) : Result Bool := do
@@ -2101,7 +2204,7 @@ def tlb.hit
   | some held => tlb.answers held va asid
 
 /-- [simee_emu_a64walk::tlb::lookup]: loop body 0:
-    Source: 'crates/emu-a64walk/src/tlb.rs', lines 105:4-112:1
+    Source: 'crates/emu-a64walk/src/tlb.rs', lines 145:4-152:1
     Visibility: public -/
 @[rust_loop_body]
 def tlb.lookup_loop.body
@@ -2121,7 +2224,7 @@ def tlb.lookup_loop.body
   else ok (done none)
 
 /-- [simee_emu_a64walk::tlb::lookup]: loop 0:
-    Source: 'crates/emu-a64walk/src/tlb.rs', lines 105:4-112:1
+    Source: 'crates/emu-a64walk/src/tlb.rs', lines 145:4-152:1
     Visibility: public -/
 @[rust_loop]
 def tlb.lookup_loop
@@ -2134,7 +2237,7 @@ def tlb.lookup_loop
     i
 
 /-- [simee_emu_a64walk::tlb::lookup]:
-    Source: 'crates/emu-a64walk/src/tlb.rs', lines 103:0-112:1
+    Source: 'crates/emu-a64walk/src/tlb.rs', lines 143:0-152:1
     Visibility: public -/
 @[reducible]
 def tlb.lookup
