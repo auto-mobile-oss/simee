@@ -17,7 +17,8 @@
 //!
 //! The screen shows: nothing (`synthetic`, dark glass), the device's screen as it is when the take
 //! starts (`live`), or a recording's frames at the take's times (`{"recording": id}`, the frame at
-//! or before each time as `recording_frame` finds it), for a recording of this device.
+//! or before each time as `recording_frame` finds it), for a recording of this device. A foldable's
+//! folds as it did when it was recorded, each screen with its own picture (`scene_fold`, #6295).
 //!
 //! A task for a client that has them (`tools::LONG_RUNNING`); one take at a time per process,
 //! a stopping one included until it has ended. `scene_record {status: true}` says how far it is,
@@ -46,6 +47,7 @@ use sim_recording::fmp4::{Fmp4Muxer, Sample, TIMESCALE};
 
 use crate::methods::Session;
 use crate::params::{opt_bool, shot_path_ready};
+use crate::scene_fold::{Shown, Tape};
 use crate::scene_renderer::{self, GpuTake, RenderError, TakeSpec};
 
 /// A keyframe at least this often, seconds.
@@ -370,15 +372,16 @@ pub(crate) fn record(
             .map_err(|e| format!("`output.codec`: {e}; give `output.frames_dir` with `png_depth` 16 for a master an editor can import"))?;
     }
     let mut warnings = Vec::new();
-    let mut take = Take::new(s, p, platform, device, plan, &source, out.size, stand, &mut warnings)?;
+    let mut take = Take::new(s, p, platform, device, plan, out.size, stand, &mut warnings)?;
     // Software refuses these before anything else of the take is worked out, as it always has.
     if out.renderer == Request::Software
         && let Some(refused) = take.unsupported.first()
     {
         return Err(refused.clone());
     }
-    take.poses = poses_of(&mut take, out.fps, frames)?;
-    let needs = Needs { f_number: take.poses.iter().any(|pose| pose.camera.aperture > 0.0), other: None };
+    // Chosen before a picture is read: the recording moves the hinge, never the camera.
+    let poses = poses_of(&take, out.fps, frames)?;
+    let needs = Needs { f_number: poses.iter().any(|pose| pose.camera.aperture > 0.0), other: None };
     let (pick, note) = match renderer::choose(out.renderer, &scene_renderer::have(), needs)? {
         Choice::Run { pick, note, registered } => {
             // A process with no renderer at all is the CLI's normal state: the note, no warning.
@@ -397,6 +400,8 @@ pub(crate) fn record(
     if out.renderer != Request::Software {
         admit_memory_on(&out, available, pick == Pick::Gpu)?;
     }
+    take.show(s, p, &source, &mut warnings)?;
+    take.poses = poses_of(&take, out.fps, frames)?;
     let supersample = if pick == Pick::Gpu { 1 } else { out.supersample.unwrap_or(raster::DEFAULT_SUPERSAMPLE) };
     let mut answer = json!({
         "device": device, "name": &plan.name, "steps": plan.steps, "frames": frames, "fps": out.fps, "duration_ms": plan.total_ms,
@@ -448,7 +453,7 @@ pub(crate) fn record(
         id
     };
     let slot = Slot(id);
-    let result = render(s, take, pick, &out, &source, id, frames, &mut warnings);
+    let result = render(s, take, pick, &out, id, frames, &mut warnings);
     drop(slot);
     let done = result?;
     answer["state"] = json!(if done.rendered == frames { "finished" } else { "stopped" });
@@ -471,11 +476,16 @@ struct Take {
     ask: Ask,
     device: String,
     platform: Platform,
-    track: Track,
+    /// The scene the take starts from.
+    scene: sim_body::scene::Scene,
+    /// Where a foldable's hinge rests, which its first hinge motion sets off from.
+    rest: Option<f32>,
     /// The plan's edits in time order: milliseconds from the start, and the change.
     edits: Vec<(u64, Edit)>,
     /// A screen picture every frame shows, for `live`.
     still: Option<Arc<Frame>>,
+    /// The recording the screens show, and where on its clock the take starts.
+    tape: Option<(Tape, u64)>,
     /// The steps the software renderer can't draw, as the refusal for each: the GPU draws them.
     unsupported: Vec<String>,
     /// The `environment` and `device_finish` steps for this device, in time order: milliseconds
@@ -493,7 +503,6 @@ impl Take {
         platform: Platform,
         device: &str,
         plan: &timeline::Plan,
-        source: &Source,
         size: (u32, u32),
         stand: Option<&Stand>,
         warnings: &mut Vec<String>,
@@ -553,61 +562,63 @@ impl Take {
             let steps: Vec<String> = elsewhere.iter().map(usize::to_string).collect();
             warnings.push(format!("steps {} turn or fold another device; a take draws only {device}", steps.join(", ")));
         }
-        let mut ask =
+        let ask =
             Ask { body: body.clone(), finish, pose: scene.camera, turn: scene.turn(device), size, shown: None, hinge: None, angles: None };
-        let on = json!({"device": device, "platform": platform, "set": p.get("set")});
-        let mut still = None;
+        let device = device.to_owned();
+        Ok(Take { ask, device, platform, scene, rest: None, edits, still: None, tape: None, unsupported, changes, poses: Vec::new() })
+    }
+
+    /// Reads what the screen shows, once the renderer is chosen.
+    fn show(&mut self, s: &mut Session, p: &Value, source: &Source, warnings: &mut Vec<String>) -> Result<(), String> {
+        let Take { ask, device, platform, scene, rest, still, tape, .. } = self;
+        let on = json!({"device": &*device, "platform": &*platform, "set": p.get("set")});
         match source {
             Source::Synthetic => {}
-            Source::Live => match crate::scene_view::screen_frame(s, platform, device, p) {
+            Source::Live => match crate::scene_view::screen_frame(s, *platform, device, p) {
                 (Some(f), _) => {
                     ask.shown = crate::scene_view::shown(s, &on).or(Some((f.width, f.height)));
-                    still = Some(Arc::new(f));
+                    *still = Some(Arc::new(f));
                 }
                 (None, why) => warnings.push(format!("`live` has no screen to show: {}; drawn as dark glass", why.unwrap_or_default())),
             },
             Source::Recording { id, from_ns } => {
-                let manifest = crate::methods::dispatch(s, "recording", &json!({"id": id}))?;
-                recording_of(&manifest, id, device)?;
-                let first = recording_frame(s, id, *from_ns)?;
+                let recording = Tape::open(s, id, device, &ask.body, warnings)?;
+                let first = recording.frame(s, *from_ns)?;
                 ask.shown = Some((first.width, first.height));
+                if recording.fold.is_some() {
+                    // The angle the scene keeps is the device's now (a hinge drag leaves it): only the script moves a recorded one.
+                    scene.hinges.remove(&*device);
+                }
+                *tape = Some((recording, *from_ns));
             }
         }
-        // Where a foldable's hinge rests, which its first hinge motion sets off from.
-        let rest = if body.fold.is_some() { Some(describe::solve(&ask)?.placement.hinge) } else { None };
-        let track = Track::new(scene, device, rest);
-        Ok(Take { ask, device: device.to_owned(), platform, track, edits, still, unsupported, changes, poses: Vec::new() })
+        *rest = if ask.body.fold.is_some() { Some(describe::solve(ask)?.placement.hinge) } else { None };
+        Ok(())
     }
 }
 
 /// Every frame's pose, in order: the track is cheap and sequential, the pictures are what take time.
-fn poses_of(take: &mut Take, fps: u32, frames: u64) -> Result<Vec<Pose>, String> {
+fn poses_of(take: &Take, fps: u32, frames: u64) -> Result<Vec<Pose>, String> {
     let mut poses: Vec<Pose> = Vec::with_capacity(frames as usize);
+    let Take { edits, tape, .. } = take;
+    let mut track = Track::new(take.scene.clone(), &take.device, take.rest);
+    let recorded = |ms: u64| tape.as_ref().and_then(|(tape, from_ns)| tape.angle(recording_ns(*from_ns, ms)));
     let mut next = 0;
     for i in 0..frames {
         let ms = record::frame_ms(i, fps);
-        while next < take.edits.len() && take.edits[next].0 <= ms {
-            let (at, e) = &take.edits[next];
-            take.track.apply(e, *at as f64 / 1000.0).map_err(|m| format!("at {at} ms: {m}"))?;
+        while next < edits.len() && edits[next].0 <= ms {
+            let (at, e) = &edits[next];
+            track.apply(e, *at as f64 / 1000.0, recorded(*at)).map_err(|m| format!("at {at} ms: {m}"))?;
             next += 1;
         }
-        poses.push(take.track.pose(ms as f64 / 1000.0));
+        poses.push(track.pose(ms as f64 / 1000.0, recorded(ms)));
     }
     Ok(poses)
 }
 
-/// Refuses a recording (its `manifest`, as `recording` answers it) of a device other than `device`.
-fn recording_of(manifest: &Value, id: &str, device: &str) -> Result<(), String> {
-    match manifest["device"]["id"].as_str() {
-        Some(of) if of != device => Err(format!("recording {id} is of {of}, not {device}: a take shows its own device's frames")),
-        _ => Ok(()),
-    }
-}
-
-/// The recording's frame at or before `t_ns` on its clock.
-fn recording_frame(s: &mut Session, id: &str, t_ns: u64) -> Result<Frame, String> {
-    let shot = crate::methods::dispatch(s, "recording_frame", &json!({"id": id, "t_ns": t_ns}))?;
-    crate::scene_view::decode(&shot)
+/// `ms` of a take on the clock of the recording it shows from `from_ns` on.
+fn recording_ns(from_ns: u64, ms: u64) -> u64 {
+    from_ns.saturating_add(ms * 1_000_000)
 }
 
 /// `frame` whole and in its own shape on a glass as wide to high as `glass`, black around it: the glass is
@@ -660,7 +671,6 @@ fn render(
     mut take: Take,
     pick: Pick,
     out: &Output,
-    source: &Source,
     id: u64,
     frames: u64,
     warnings: &mut Vec<String>,
@@ -694,23 +704,30 @@ fn render(
     let mut dropped = 0u64;
     let threads = if gpu.is_some() { 1 } else { render_threads() };
     let mut rendered = 0u64;
-    for batch in poses.chunks(threads).enumerate().map(|(n, c)| (n * threads, c)) {
+    let ended = || crate::progress::call_canceled() || !run_lock().as_ref().is_some_and(|r| r.id == id && !r.stop);
+    'take: for batch in poses.chunks(threads).enumerate().map(|(n, c)| (n * threads, c)) {
         let (first, chunk) = batch;
-        if crate::progress::call_canceled() || !run_lock().as_ref().is_some_and(|r| r.id == id && !r.stop) {
+        if ended() {
             break;
         }
-        let mut screens: Vec<Option<Arc<Frame>>> = Vec::with_capacity(chunk.len());
-        for k in 0..chunk.len() {
-            screens.push(match source {
-                Source::Synthetic => None,
-                Source::Live => take.still.clone(),
-                Source::Recording { id: rec, from_ns } => {
-                    let t = from_ns + record::frame_ms((first + k) as u64, out.fps) * 1_000_000;
-                    let frame = recording_frame(s, rec, t)?;
-                    Some(Arc::new(match take.ask.shown {
+        let mut screens: Vec<Shown> = Vec::with_capacity(chunk.len());
+        for (k, pose) in chunk.iter().enumerate() {
+            let Some((tape, from_ns)) = &mut take.tape else {
+                screens.push(Shown::one(take.still.clone()));
+                continue;
+            };
+            let t = recording_ns(*from_ns, record::frame_ms((first + k) as u64, out.fps));
+            screens.push(match tape.fold_at(t, pose.hinge, &ended) {
+                Some(Ok(fold)) => fold,
+                // Ended while it looked for a picture: the frames drawn so far stay, as between batches.
+                Some(Err(e)) if e == crate::scene_fold::CANCELED => break 'take,
+                Some(Err(e)) => return Err(e),
+                None => {
+                    let frame = tape.frame(s, t)?;
+                    Shown::one(Some(Arc::new(match take.ask.shown {
                         Some(glass) => on_glass(frame, glass),
                         None => frame,
-                    }))
+                    })))
                 }
             });
         }
@@ -729,16 +746,15 @@ fn render(
                     g.change(method, params).map_err(|e| format!("at {ms} ms: `{method}`: {e}"))?;
                     changed += 1;
                 }
-                let drawn_one =
-                    g.frame(pose, ms as f64 / 1000.0, screen.as_deref()).map_err(|e: RenderError| e.to_string()).and_then(|master| {
-                        if (master.width, master.height) != out.size {
-                            return Err(format!(
-                                "the GPU renderer drew {}x{}, not the take's {}x{}",
-                                master.width, master.height, out.size.0, out.size.1
-                            ));
-                        }
-                        from_master(&master, png, out.png_depth, prores, out.size)
-                    });
+                let drawn_one = g.frame(pose, ms as f64 / 1000.0, screen).map_err(|e: RenderError| e.to_string()).and_then(|master| {
+                    if (master.width, master.height) != out.size {
+                        return Err(format!(
+                            "the GPU renderer drew {}x{}, not the take's {}x{}",
+                            master.width, master.height, out.size.0, out.size.1
+                        ));
+                    }
+                    from_master(&master, png, out.png_depth, prores, out.size)
+                });
                 let failed = drawn_one.is_err();
                 drawn.push(drawn_one);
                 if failed {
@@ -755,12 +771,12 @@ fn render(
                         scope.spawn(move || {
                             let mut a = ask.clone();
                             a.hinge = pose.hinge;
-                            let solved = describe::solve_with(&a, pose.camera, pose.turn)?;
+                            let solved = screen.solve(&a, pose.camera, pose.turn)?;
                             if deep {
-                                let master = describe::render_deep(&a, &solved, screen.as_deref(), false, out.supersample);
+                                let master = screen.render_deep(&a, &solved, out.supersample);
                                 return from_master(&master, png, out.png_depth, prores, out.size);
                             }
-                            let picture = describe::render_with(&a, &solved, screen.as_deref(), false, out.supersample);
+                            let picture = screen.render(&a, &solved, false, out.supersample);
                             let png = if png { Some(sim_core::frame::encode_png(&picture)?) } else { None };
                             Ok((picture, png, None))
                         })
@@ -808,6 +824,7 @@ fn render(
     {
         bytes = sink.finish()?;
     }
+    warnings.extend(take.tape.as_ref().and_then(|(tape, _)| tape.fold.as_ref()?.warning()));
     // A stopped take's sink is dropped here: its partial file goes with it.
     if dropped > 0 {
         warnings.push(format!("the encoder dropped {dropped} of {frames} frames"));

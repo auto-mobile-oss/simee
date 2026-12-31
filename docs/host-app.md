@@ -213,6 +213,7 @@ errors as on an Android 16 emulator in a test screen that tries each kind.
 | `swipe X,Y X,Y [MS]` | a drag from the first point to the second |
 | `text TEXT` | types into the focused field |
 | `back` | the back button |
+| `network offline`, `network online` | takes the network away or gives it back ([Taking it away](#taking-it-away-and-giving-it-back)); Android, on a network |
 
 Each step's answer waits until the app has drawn what it asked to and its other threads are done, for up to 10 seconds; an
 animation that never stops is given 1.5.
@@ -251,8 +252,39 @@ connections are your computer's; the answer has `network: true`. `--no-network` 
   `/apex/com.android.conscrypt/cacerts`), for a library with its own TLS. On a Mac they see `lo` alone in `getifaddrs`, and
   `android_res_nquery`, the NDK's raw DNS question, finds no network.
 - A `WebView` still loads nothing.
-- The network never changes: a `PendingIntent` that asks or listens for one is sent once, at once, when the Wi-Fi is what was
-  asked for, and never otherwise.
+- A `PendingIntent` that asks or listens for a network is sent once, when the Wi-Fi is what was asked for, and never otherwise.
+
+### Taking it away and giving it back
+
+`network_shape` (`--network-shape` as JSON) says what network the run starts with, and a `network` step changes it for the steps after
+it (#6177):
+
+```
+simee host-app app.apk --no-sandbox --step 'network offline' --step 'tap Refresh' --step 'network online' --step 'tap Refresh'
+```
+
+So far the network is there or gone, and nothing in between:
+
+| Works | Refused by name, not shaped yet |
+|---|---|
+| `network offline`, `network online`, `network none`; `network offline=true` or `=false`; `network_shape: {preset: "offline"}` or `"none"`, and `{offline: true}` | `latency_ms`, `down_kbps`, `up_kbps`, `loss_pct`, `rules`, `fail` (but `{kind: "none"}`), and the presets `3g`, `edge`, `lte`, `lossy` and `very-bad` |
+
+Values are checked as the `network_shape` method checks them, before anything runs, and a run without a network (in the sandbox, or with
+`network: false`) refuses both. A step of a run that shapes has `network: {profile}`, the profile in force after it.
+
+Gone is flight mode. The default network and every other callback that had it get `onLost`; `getActiveNetwork()` is null; the flight-mode
+setting reads 1, Wi-Fi reads off, and `AIRPLANE_MODE_CHANGED`, `CONNECTIVITY_ACTION` and Wi-Fi's broadcasts reach the receivers the app
+registered. The TCP and connected UDP sockets already open are ended, new connections and datagrams fail as unreachable and no name
+resolves, from `java.net`, `java.nio` and the app's own native libraries. Back, the callbacks get `onAvailable` and capabilities with
+`VALIDATED` for a new `Network`.
+
+Where this differs from a phone, or from an emulator under `network_shape {offline: true}` (not yet compared with one):
+
+- 127.0.0.1 is your computer, so it is cut off with the rest, a server the app runs on itself included.
+- A connection held open ends at once, but cleanly: a read sees the end of the stream and a write fails with a broken pipe, where a
+  phone may report the connection as aborted. A response that only its connection's end delimits can so look whole.
+- A datagram still arrives on a socket that was open and connected to nobody.
+- A `ContentObserver` on the flight-mode setting isn't called, and `android_res_nquery` finds no network either way.
 
 ## What stood in for the system
 
@@ -440,6 +472,9 @@ wherever a link or an `#include` of the app leads.
 - HTTPS needs `--network` or `--no-sandbox`. The runtime's own `trustd` then checks certificates, as on a simulator: an expired, self-signed or
   wrong-name certificate fails (`NSURLErrorDomain` -1202). No certificate you added to a device is there. Plain HTTP works too, but an app
   that keeps App Transport Security on refuses it itself.
+- `dns` (`--dns` as JSON) works as on Android: `hosts` answers a name before anyone is asked, and `servers` are asked over UDP for every other
+  name but `localhost` and `.local`. `URLSession`, `NWConnection`, `getaddrinfo` and `DNSServiceGetAddrInfo` go by it. There is no TCP
+  retry for an answer that is cut off, and an app that sends its own DNS packets is not redirected.
 - The keychain. Its calls fail; with `--network` they answer `errSecUnimplemented` (-4).
 - One screen: light theme, portrait, one window.
 - An `observe` or `screenshot` as the very first step may miss an element that the app names late, a moment after iOS's accessibility libraries

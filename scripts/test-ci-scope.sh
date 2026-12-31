@@ -183,13 +183,13 @@ scopes_of = lambda t: sorted(set(re.findall(r"needs\.runner-scope\.outputs\.(\w+
 expect("lint-test starts on mac, desktop_mac, streaming_mac or ondevice (and pr_mac, #4220), never on a push: %s" % run_if,
        scopes_of(run_if) == ["desktop_mac", "mac", "ondevice", "pr_mac", "streaming_mac"] and "github.event_name != 'push'" in run_if)
 # ci-ok wants lint-test for the same scopes through the plan (scripts/ci/ci-plan.sh, tested by scripts/ci/test-ci-plan.sh).
-# The wasm check (#3918) runs for a change that reaches simee-core or simee-body, and gates ci-ok.
+# The wasm check (#3918) runs for a change that reaches simee-core, simee-body or simee-recording, and gates ci-ok.
 wasm_job = cs.ci_blocks(ci_text)["wasm"]
 # The rule is in scripts/ci/job-scope.sh (tested by scripts/ci/test-job-scope.sh): wasm's first step runs it.
 expect("wasm decides in its first step, by job-scope.sh", "job-scope.sh wasm" in wasm_job)
 js = open(os.path.join(cs.ROOT, "scripts/ci/job-scope.sh"), encoding="utf-8").read()
-expect("wasm runs when the change reaches simee-core or simee-body", all(t in js for t in ("reaches simee-core", "reaches simee-body", '$tests == all')))
-expect("wasm checks the website's target", "cargo check --locked -p simee-core -p simee-body --target wasm32-unknown-unknown" in wasm_job)
+expect("wasm runs when the change reaches simee-core, simee-body or simee-recording", all(t in js for t in ("reaches simee-core", "reaches simee-body", "reaches simee-recording", '$tests == all')))
+expect("wasm checks the website's target", "cargo check --locked -p simee-core -p simee-body -p simee-recording --target wasm32-unknown-unknown" in wasm_job)
 expect("ci-ok waits for wasm", " wasm," in next(l for l in cs.ci_blocks(ci_text)["ci-ok"].splitlines() if l.strip().startswith("needs:")))
 expect("ci-ok judges the jobs against runner-scope's plan", "ci-verdict" in cs.ci_blocks(ci_text)["ci-ok"] and "outputs.plan" in cs.ci_blocks(ci_text)["ci-ok"])
 

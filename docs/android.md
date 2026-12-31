@@ -1638,12 +1638,12 @@ without Google Play services, and not the AVD's system image; the AVD gives the 
 device's files (`<avd>/simee/container`, removed by `-wipe-data`). The device is `emulator-<console port>` to adb, which
 needs the host's key, is among the running instances, and has a console that answers `avd name|id|status`, `event`
 (keys, text and the wheel), `geo` (a test provider of Android's location service, so an app that looks sees that the
-fix is a mock), `ping`, `help` and `kill`. Every other console command says it isn't available, as a container has no sensors, modem, battery or camera
-of its own. `-memory` and `-cores` limit what the container takes of the host (its control group's `memory.max` and
+fix is a mock), `ping`, `help` and `kill`. Every other console command says it isn't available, as a container has no modem, battery or camera
+of its own. `sensor` and `rotate` set the sensors a virtual machine has. `-memory` and `-cores` limit what the container takes of the host (its control group's `memory.max` and
 `cpu.max`); without them it has no limit, whatever the AVD says, and Android sees the host's memory and processors either way.
 `-dry-run` prints what a boot would run, what it would download first and what the host lacks.
 AutoMobile's harness drives it on both architectures (`.github/workflows/container-launch.yml`, weekly): what fails there is
-the missing hardware and the image's video encoder, listed in `scripts/ci/x86-harness-expected.tsv`.
+the missing hardware, listed in `scripts/ci/x86-harness-expected.tsv`.
 **Not yet:** app firewall and data usage rules, and choosing it without being asked.
 
 **The screen** is on `display.sock`, as a virtual machine's is, for simee's window, `simee` and any other client. A
@@ -1651,6 +1651,12 @@ program of simee's in the container (`crates/emu-container/native/SimeeScreen.ja
 each frame into a file it shares with emu, so nothing is encoded; it runs its mirror only while a client takes frames. It
 also injects the clients' touches (several fingers too), keys and wheel. It starts when Android has booted, so the
 boot itself isn't shown.
+
+**Sensors.** The image has none, so the container adds a sensors HAL of simee's: `crates/emu-container/native/SimeeSensors.java`,
+which Android's init starts before the framework and which serves `android.hardware.sensors@1.0`, the version that needs no
+shared-memory queue and so no native code. Its sensors and their values are those of a virtual machine (a watch's heart rate and
+wrist gesture and the color sensor aside), from the same service in emu, over a Unix socket (`apps/emu/src/container_sensors.rs`).
+A value crosses when it changes; the HAL repeats a continuous sensor's at the rate its listeners ask for.
 
 **Graphics** are drawn on the CPU by a Vulkan driver inside the guest: the image's SwiftShader, or with `-gpu lavapipe`
 simee's own build of Mesa's lavapipe for Android, which `-container-pull` downloads (about 21 MB, pinned by
@@ -1670,8 +1676,8 @@ The research, environment matrix and the cited Redroid numbers are in
   root: the container's process runs unprivileged), and, for an unprivileged user, `newuidmap` and
   `newgidmap` with a 65,536-id range in `/etc/subuid` and `/etc/subgid`; overlayfs on Linux 5.11
   or newer (`userxattr`); and a way to give the container a network namespace of its own: `ip`,
-  plus `/dev/net/tun`, or root for a veth pair. Reported but not blocking: cgroup memory/cpu/pids controllers, DMA-BUF
-  heaps. Each missing piece prints its fix.
+  plus `/dev/net/tun`, or root for a veth pair. Reported but not blocking: cgroup memory/cpu/pids controllers.
+  Each missing piece prints its fix.
 - **Image.** One pinned image: `redroid/redroid:15.0.0_64only-250627`, by per-architecture
   manifest digest and layer digest (`image.rs`). It is downloaded only when asked (`skopeo copy` of
   the manifest by digest) and every blob is hashed against the pin before it is unpacked.
@@ -1755,8 +1761,11 @@ The research, environment matrix and the cited Redroid numbers are in
   image was unpacked to under `/simee/apex`: the helper's `unpack-apexes` reads each package's ext4
   itself while the image is unpacked, so nothing is mounted and no host root is needed. BPF maps and programs live in the supervisor and no program ever runs:
   Android's per-app firewall rules and data usage do nothing in a container. Raised limits and socket
-  buffers stop at the user's own, and a raised priority or real time is accepted and ignored. Every
-  other call goes on to the kernel. The supervisor is no security boundary: it can do nothing that the
+  buffers stop at the user's own, and a raised priority or real time is accepted and ignored. Android's video
+  codecs take their buffers from a DMA-BUF heap, which only host root may open: with software graphics `/dev/dma_heap/system`
+  is an empty file and the supervisor answers its requests with shared memory; an init rule of simee's
+  (`simee-codecs.rc`) undoes the image's own that turns the codecs off without a real heap. So `screenrecord` and apps' encoders and
+  decoders work. Every other call goes on to the kernel. The supervisor is no security boundary: it can do nothing that the
   container's root can't, and the user namespace is what holds.
 - **Control group (`cgroup.rs`).** init starts no service without a control group that belongs to the
   container's root, so the container starts in a systemd scope of its own with `Delegate=yes`, handed to

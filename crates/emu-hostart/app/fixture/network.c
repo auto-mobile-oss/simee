@@ -81,3 +81,41 @@ JNIEXPORT jstring JNICALL Java_simee_fixture_broadcasts_Online_library(JNIEnv *e
              refused, looked_up("localhost"), looked_up("api.simee.invalid"), looked_up("nobody.invalid"), before, after);
     return (*env)->NewStringUTF(env, all);
 }
+
+// Shaping.kt: a socket the library keeps open while the network goes, and new ones after.
+static int held = -1;
+
+JNIEXPORT jstring JNICALL Java_simee_fixture_broadcasts_Shaping_hold(JNIEnv *env, jobject self, jint port) {
+    struct sockaddr_in at = {.sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    struct timeval wait = {.tv_sec = 1};
+    char line[64] = {0}, said[80];
+    (void)self;
+    held = socket(AF_INET, SOCK_STREAM, 0);
+    if (held < 0 || connect(held, (struct sockaddr *)&at, sizeof at) != 0) {
+        snprintf(said, sizeof said, "errno %d", errno);
+    } else {
+        setsockopt(held, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
+        ssize_t got = send(held, "lib\n", 4, 0) == 4 ? recv(held, line, sizeof line - 1, 0) : -1;
+        line[strcspn(line, "\n")] = 0;
+        snprintf(said, sizeof said, "%s", got > 0 ? line : "nothing");
+    }
+    return (*env)->NewStringUTF(env, said);
+}
+
+JNIEXPORT jstring JNICALL Java_simee_fixture_broadcasts_Shaping_rest(JNIEnv *env, jobject self) {
+    char byte, said[32];
+    (void)self;
+    ssize_t got = recv(held, &byte, 1, 0);
+    if (got == 0) snprintf(said, sizeof said, "end");
+    else snprintf(said, sizeof said, "errno %d", got < 0 ? errno : 0);
+    return (*env)->NewStringUTF(env, said);
+}
+
+JNIEXPORT jstring JNICALL Java_simee_fixture_broadcasts_Shaping_asked(JNIEnv *env, jobject self, jint port) {
+    char tcp[64], udp[64], all[200];
+    (void)self;
+    ask(tcp, sizeof tcp, SOCK_STREAM, port, "lib");
+    ask(udp, sizeof udp, SOCK_DGRAM, port, "lib");
+    snprintf(all, sizeof all, "tcp %s; udp %s; name %d", tcp, udp, looked_up("api.simee.invalid"));
+    return (*env)->NewStringUTF(env, all);
+}

@@ -294,6 +294,7 @@ impl Hypervisor {
             native,
             invalidations: Vec::new(),
             code: Vec::new(),
+            taken: [0; TAKEN],
         }
     }
 
@@ -357,6 +358,7 @@ impl Hypervisor {
                 if now >= report {
                     report = now + every;
                     eprintln!("emu: {}, at pc {:#x} (EL{})", done.line(&clock, now - start), cpu.pc, cpu.pstate.el);
+                    eprintln!("emu: software CPU: interrupts taken by INTID: {}", board.taken_line());
                     if let Some(native) = &native {
                         eprintln!("emu: {}", native.line());
                     }
@@ -449,7 +451,12 @@ struct Board<'a> {
     native: bool,
     invalidations: Vec<(Tlbi, bool)>,
     code: Vec<Option<u64>>,
+    /// How many times each INTID was acknowledged, since the last [`Board::taken_line`].
+    taken: [u64; TAKEN],
 }
+
+/// SGIs, PPIs and SPIs.
+const TAKEN: usize = 32 + SPI_COUNT as usize;
 
 /// Which of the GIC's frames `address` is in, and where.
 enum Frame {
@@ -466,6 +473,14 @@ impl Board<'_> {
         let (dist, redist) = self.gic_at?;
         let within = |base: u64, size: u32| address.checked_sub(base).filter(|&at| at < u64::from(size)).map(|at| at as u32);
         within(dist, DIST_SIZE).map(Frame::Distributor).or_else(|| within(redist, REDIST_STRIDE).map(Frame::Redistributor))
+    }
+
+    /// The INTIDs acknowledged since this was last asked, most often first.
+    fn taken_line(&mut self) -> String {
+        let mut seen: Vec<(u64, usize)> = self.taken.iter().enumerate().filter(|(_, n)| **n != 0).map(|(id, n)| (*n, id)).collect();
+        seen.sort_unstable_by(|a, b| b.cmp(a));
+        self.taken = [0; TAKEN];
+        seen.iter().take(8).map(|(n, id)| format!("{id}: {n}")).collect::<Vec<_>>().join(", ")
     }
 
     /// The interrupt to signal now, and the count at which a timer's line rises.
@@ -591,6 +606,11 @@ impl Env for Board<'_> {
             let mut guard = self.shared.gic();
             let gic = &mut *guard;
             let value = gic.cpu.icc_read(&mut gic.dist, icc);
+            if matches!(icc, IccReg::Iar0 | IccReg::Iar1)
+                && let Some(count) = value.and_then(|id| self.taken.get_mut(id as usize))
+            {
+                *count += 1;
+            }
             // Reading an IAR takes the interrupt.
             self.touched = true;
             return value;

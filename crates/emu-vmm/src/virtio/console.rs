@@ -1130,6 +1130,9 @@ mod tests {
                 assert!(Instant::now() < deadline, "interrupt {n} never came");
                 std::thread::yield_now();
             }
+            // The worker raises the interrupt while it holds its state, and a doorbell rung then is left to it: wait until
+            // it has let go, so that the next one is served here (#6352).
+            drop(lock(&dev.worker.as_ref().expect("running").state));
             irq.ack(INT_USED_RING);
         }
     }

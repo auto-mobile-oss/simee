@@ -438,8 +438,9 @@ pub fn sps_size(sps: &[u8]) -> Option<(u32, u32)> {
         2 => (2, 2 - frame_mbs_only),
         _ => (1, 2 - frame_mbs_only),
     };
-    let width = (width_mbs * 16).checked_sub(unit_x * (left + right))?;
-    let height = ((2 - frame_mbs_only) * height_units * 16).checked_sub(unit_y * (top + bottom))?;
+    let less = |whole: u32, unit: u32, a: u32, b: u32| whole.checked_sub(a.checked_add(b)?.checked_mul(unit)?);
+    let width = less(width_mbs.checked_mul(16)?, unit_x, left, right)?;
+    let height = less(height_units.checked_mul(16 * (2 - frame_mbs_only))?, unit_y, top, bottom)?;
     (width > 0 && height > 0).then_some((width, height))
 }
 
@@ -864,6 +865,9 @@ mod tests {
         assert_eq!(sps_size(&sps), Some((96, 160)));
         assert_eq!(sps_size(&sps[..4]), None, "truncated");
         assert_eq!(sps_size(&[]), None);
+        // 268,435,536 macroblocks wide, which is 1280 pixels in 32 bits.
+        let wide = [0x67, 0x42, 0xc0, 0x1e, 0xf4, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x28, 0x02, 0xdd];
+        assert_eq!(sps_size(&wide), None, "a size past 32 bits");
     }
 
     #[derive(Default)]

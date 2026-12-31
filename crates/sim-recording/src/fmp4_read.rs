@@ -176,8 +176,25 @@ pub fn read_init(init: &[u8]) -> Result<Init> {
 
 /// The samples of a media segment (`styp`, `moof`, `mdat`).
 pub fn read_segment(media: &[u8]) -> Result<Segment> {
+    samples_of(media, media.len(), usize::MAX)
+}
+
+/// [`read_segment`] of a segment of `len` bytes from its `head` alone: its whole boxes before the `mdat`,
+/// which say where each sample is.
+#[cfg(not(target_family = "wasm"))]
+pub fn read_sample_table(head: &[u8], len: usize) -> Result<Segment> {
+    samples_of(head, len, usize::MAX)
+}
+
+/// [`read_segment`] of a file nobody vouches for, which may count a sample for each of its bytes: more than
+/// `max_samples` is an error.
+pub fn read_segment_of(media: &[u8], max_samples: usize) -> Result<Segment> {
+    samples_of(media, media.len(), max_samples)
+}
+
+fn samples_of(head: &[u8], len: usize, max_samples: usize) -> Result<Segment> {
     let mut moof = None;
-    for b in boxes(media) {
+    for b in boxes(head) {
         let (k, body, start) = b?;
         if &k == b"moof" {
             moof = Some((body, start));
@@ -238,6 +255,9 @@ pub fn read_segment(media: &[u8]) -> Result<Segment> {
     if count > trun.len() {
         return Err(Error("trun counts more samples than it holds"));
     }
+    if count > max_samples {
+        return Err(Error("too many samples in a segment"));
+    }
     let mut offset = usize::try_from(i64::try_from(moof_at).unwrap_or(0) + i64::from(data_offset))
         .map_err(|_| Error("trun's data offset is negative"))?;
     let mut ticks = tfdt_ticks;
@@ -256,7 +276,7 @@ pub fn read_segment(media: &[u8]) -> Result<Segment> {
         let size = field(0x200, default_size)? as usize;
         let sample_flags = field(0x400, if i == 0 { first_flags.unwrap_or(default_flags) } else { default_flags })?;
         let _composition_offset = field(0x800, 0)?;
-        if offset.checked_add(size).is_none_or(|end| end > media.len()) {
+        if offset.checked_add(size).is_none_or(|end| end > len) {
             return Err(Error("a sample runs past the end of the segment"));
         }
         samples.push(SampleRef { ticks, duration, keyframe: sample_flags & 0x1_0000 == 0, offset, size });
@@ -283,7 +303,7 @@ pub fn access_unit(init: &Init, media: &[u8], s: &SampleRef) -> Result<Vec<u8>> 
         let len_bytes = body.get(at..at + n).ok_or(Error("a NAL length is cut short"))?;
         let len = len_bytes.iter().fold(0usize, |acc, b| acc << 8 | usize::from(*b));
         at += n;
-        let nal = body.get(at..at + len).ok_or(Error("a NAL unit runs past its sample"))?;
+        let nal = at.checked_add(len).and_then(|end| body.get(at..end)).ok_or(Error("a NAL unit runs past its sample"))?;
         out.extend_from_slice(&[0, 0, 0, 1]);
         out.extend_from_slice(nal);
         at += len;

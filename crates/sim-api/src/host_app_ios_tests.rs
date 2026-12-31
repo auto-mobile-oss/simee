@@ -25,6 +25,8 @@ fn what_an_ios_app_has_not_got_is_refused_by_name() {
         (json!({"app": "/x.app", "install": true}), "`install` is for Android"),
         (json!({"app": "/x.app", "system_image": "/s"}), "`system_image` is for Android"),
         (json!({"app": "/x.app", "steps": ["back"]}), "back"),
+        (json!({"app": "/x.app", "steps": ["network offline"]}), "`network` is for an Android app"),
+        (json!({"app": "/x.app", "network_shape": {"preset": "offline"}}), "`network_shape` is for Android"),
         (json!({"app": "/x.app", "timeout_s": 0}), "`timeout_s` is whole seconds"),
         (json!({"app": "/x.app", "backend": "stock"}), "no stock path"),
     ] {
@@ -95,6 +97,17 @@ fn an_app_that_crashes_before_its_first_screen_didnt_start() {
     let v = answer(&req, &found(), &outcome("", Some(End::Signal(6))), &|_| Err("none".into())).expect("an answer");
     assert_eq!(v["ok"], json!(false));
     assert!(v.get("start_ms").is_none() && v["error"].is_string(), "{v}");
+}
+
+#[test]
+fn an_apps_own_names_need_a_network() {
+    let dns = json!({"hosts": {"api.example.com": "127.0.0.1"}});
+    assert!(Request::parse(&json!({"app": "/x.app", "network": true, "dns": dns})).is_ok());
+    assert!(Request::parse(&json!({"app": "/x.app", "sandbox": false, "dns": dns})).is_ok());
+    for p in [json!({"app": "/x.app", "dns": dns}), json!({"app": "/x.app", "sandbox": false, "network": false, "dns": dns})] {
+        let refused = Request::parse(&p).err().unwrap_or_default();
+        assert!(refused.contains("needs a network"), "{p}: {refused}");
+    }
 }
 
 #[test]

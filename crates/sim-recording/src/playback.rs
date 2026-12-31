@@ -5,17 +5,24 @@
 //!
 //! Nothing here decodes or draws: the desktop's `player.rs` runs its decoder thread over these.
 
+#[cfg(not(target_family = "wasm"))]
+use std::io::{Read, Seek, SeekFrom};
 use std::ops::Range;
+#[cfg(not(target_family = "wasm"))]
 use std::path::{Component, Path, PathBuf};
 
 use crate::fmp4_read;
+#[cfg(not(target_family = "wasm"))]
 use crate::recording::device_state::DeviceStates;
+#[cfg(not(target_family = "wasm"))]
 use crate::recording::{Tracks, Video};
 use crate::timeline::{self, Cursor, Dir, Track};
 use crate::webm;
 
 mod pictures;
-pub use pictures::{glass_at, picture_at, same_shape, segment_pictures};
+#[cfg(not(target_family = "wasm"))]
+pub use pictures::segment_pictures;
+pub use pictures::{glass_at, picture_at, same_shape};
 
 // ----- transport ------------------------------------------------------------------------------
 
@@ -269,6 +276,7 @@ pub fn webm_index(blocks: &[(u64, bool)], offset_ns: u64) -> FrameIndex {
 
 /// A file named by the recording (`index.jsonl`'s `init`, the manifest's `video.file`) inside
 /// `dir`: one plain name, never a path that leaves it.
+#[cfg(not(target_family = "wasm"))]
 fn child(dir: &Path, name: &str) -> Result<PathBuf, String> {
     let mut parts = Path::new(name).components();
     match (parts.next(), parts.next()) {
@@ -291,6 +299,40 @@ pub fn carry_init<'a>(current: &'a mut String, named: Option<&str>) -> &'a str {
     current
 }
 
+/// A line of `video/index.jsonl`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SegmentLine {
+    /// The segment is `seg-<seq, six digits>.m4s`.
+    pub seq: u32,
+    /// Its first frame's time, exact where the file's is cut to a tick.
+    pub t_ns: Option<u64>,
+    /// The init segment it brings, as the file names it: not checked. [`carry_init`] says which one it reads with.
+    pub init: Option<String>,
+}
+
+/// The longest line of `video/index.jsonl` that is read: a segment of 2 s takes a few hundred bytes.
+const MAX_LIST_LINE: usize = 1 << 20;
+
+/// The segments `video/index.jsonl` lists. A line that isn't one is skipped, as the torn last one of a take
+/// that is still written.
+pub fn segment_lines(text: &str) -> impl Iterator<Item = SegmentLine> {
+    let lines = text.lines().filter(|l| l.len() <= MAX_LIST_LINE);
+    lines.filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).filter_map(|line| {
+        let seq = line["seq"].as_u64().and_then(|s| u32::try_from(s).ok())?;
+        Some(SegmentLine { seq, t_ns: line["t_ns"].as_u64(), init: line["init"].as_str().map(str::to_owned) })
+    })
+}
+
+/// What to take off the segments' own times: `video.tfdt_base_ns`, and where that is 0 how far the `first`
+/// segment is past `t_ns`, its time in the list. That is 0 too, but for a ring save whose manifest was lost:
+/// the rebuilt one doesn't know the base (docs/recording-format.md, "A rebuilt manifest").
+pub fn segments_base(tfdt_base_ns: u64, first: &fmp4_read::Segment, timescale: u32, t_ns: Option<u64>) -> u64 {
+    match (tfdt_base_ns, t_ns) {
+        (0, Some(t)) => first.time_ns(0, timescale, t).unwrap_or(0),
+        (base, _) => base,
+    }
+}
+
 /// An `.ffconcat` list of `files` (the runs of one take). `starts_ns[i]` is run `i`'s first
 /// sample's time on the segments' clock; each run but the last gets a `duration` of the gap to
 /// the next run's first sample. Without it ffmpeg starts a run where the previous file's last
@@ -310,8 +352,60 @@ pub fn ffconcat_list(files: &[String], starts_ns: &[Option<u64>]) -> String {
     text
 }
 
+/// The samples of the segment `name` in `video_dir`, its media left unread: a long recording has hundreds of
+/// megabytes of it.
+#[cfg(not(target_family = "wasm"))]
+fn sample_table(video_dir: &Path, name: &str) -> Result<fmp4_read::Segment, String> {
+    let fail = |e: &dyn std::fmt::Display| format!("video/{name}: {e}");
+    let mut file = std::fs::File::open(child(video_dir, name)?).map_err(|e| fail(&e))?;
+    let (head, len) = segment_head(&mut file).map_err(|e| fail(&e))?;
+    fmp4_read::read_sample_table(&head, len).map_err(|e| fail(&e))
+}
+
+/// The boxes of a segment before its `mdat`, and the segment's length.
+#[cfg(not(target_family = "wasm"))]
+fn segment_head(file: &mut (impl Read + Seek)) -> std::io::Result<(Vec<u8>, usize)> {
+    use std::io::{Error, ErrorKind};
+    let len = file.seek(SeekFrom::End(0))?;
+    file.rewind()?;
+    let (mut head, mut at) = (Vec::new(), 0u64);
+    while at < len {
+        let mut header = [0u8; 8];
+        file.read_exact(&mut header)?;
+        let [a, b, c, d, kind @ ..] = header;
+        let size = u64::from(u32::from_be_bytes([a, b, c, d]));
+        if &kind == b"mdat" {
+            // One cut short is a torn segment, whatever its samples say.
+            let whole = match size {
+                0 => true,
+                1 => {
+                    let mut large = [0u8; 8];
+                    file.read_exact(&mut large)?;
+                    at.checked_add(u64::from_be_bytes(large)).is_some_and(|end| end <= len)
+                }
+                _ => at + size <= len,
+            };
+            if !whole {
+                return Err(Error::new(ErrorKind::InvalidData, "its media is cut short"));
+            }
+            break;
+        }
+        // The boxes before the media are small: none has a 64-bit size, or runs to the end of the file.
+        if size < 8 || at + size > len {
+            return Err(Error::new(ErrorKind::InvalidData, "malformed fMP4: a box of an impossible size"));
+        }
+        head.extend_from_slice(&header);
+        let body = head.len();
+        head.resize(body + (size - 8) as usize, 0);
+        file.read_exact(&mut head[body..])?;
+        at += size;
+    }
+    Ok((head, usize::try_from(len).unwrap_or(usize::MAX)))
+}
+
 /// The frame index of the recording in `dir`: its sealed segments while `video/index.jsonl` is
 /// there (as `recording_frame` prefers them), else the WebM.
+#[cfg(not(target_family = "wasm"))]
 pub fn read_index(dir: &Path, video: &Video) -> Result<FrameIndex, String> {
     let video_dir = dir.join("video");
     let index = video_dir.join("index.jsonl");
@@ -319,21 +413,22 @@ pub fn read_index(dir: &Path, video: &Video) -> Result<FrameIndex, String> {
         let text = std::fs::read_to_string(&index).map_err(|e| format!("video/index.jsonl: {e}"))?;
         let read = |name: &str| std::fs::read(child(&video_dir, name)?).map_err(|e| format!("video/{name}: {e}"));
         let mut segments = Vec::new();
-        let mut init_name = String::new();
-        let mut timescale = 0;
-        // A torn last line (a take still writing) is skipped, as `recording_frame` skips it.
-        for line in text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()) {
-            let Some(seq) = line["seq"].as_u64().and_then(|s| u32::try_from(s).ok()) else { continue };
-            let before = init_name.clone();
-            let init = carry_init(&mut init_name, line["init"].as_str());
-            if init != before {
+        let mut current = String::new();
+        let (mut timescale, mut first_ns) = (0, None);
+        for SegmentLine { seq, t_ns, init } in segment_lines(&text) {
+            if segments.is_empty() {
+                first_ns = t_ns;
+            }
+            if segments.is_empty() || init.as_ref().is_some_and(|i| *i != current) {
+                let init = carry_init(&mut current, init.as_deref());
                 timescale = fmp4_read::read_init(&read(init)?).map_err(|e| format!("video/{init}: {e}"))?.timescale;
             }
             let name = format!("seg-{seq:06}.m4s");
-            let segment = fmp4_read::read_segment(&read(&name)?).map_err(|e| format!("video/{name}: {e}"))?;
+            let segment = sample_table(&video_dir, &name)?;
             segments.push((seq, timescale, segment));
         }
-        return Ok(segment_index(&segments, video.tfdt_base_ns));
+        let base_ns = segments.first().map_or(0, |(_, timescale, s)| segments_base(video.tfdt_base_ns, s, *timescale, first_ns));
+        return Ok(segment_index(&segments, base_ns));
     }
     let file = video.file.as_deref().ok_or("the recording has no video yet (no sealed segment and no WebM)")?;
     let path = child(dir, file)?;
@@ -344,6 +439,7 @@ pub fn read_index(dir: &Path, video: &Video) -> Result<FrameIndex, String> {
 
 /// How the device in `dir`'s recording was held: [`DeviceStates::at`] says it for a time. `None` for
 /// a recording without the track.
+#[cfg(not(target_family = "wasm"))]
 pub fn read_device_states(dir: &Path, tracks: &Tracks) -> Result<Option<DeviceStates>, String> {
     let Some(track) = &tracks.device_state else { return Ok(None) };
     DeviceStates::read(&child(dir, &track.file)?).map(Some).map_err(|e| format!("{}: {e}", track.file))
@@ -779,6 +875,34 @@ mod tests {
         let index = read_index(&dir.0, &video(10_250_000_000, 0, None)).unwrap();
         assert_eq!(index.len(), 6, "the torn line is skipped");
         assert_eq!(index.frame_at(0), Some(2));
+    }
+
+    /// Only the sample tables are read: the same samples, from a part of each file.
+    #[test]
+    fn a_segments_index_is_read_without_its_media() {
+        struct Counted(std::io::Cursor<Vec<u8>>, usize);
+        impl Read for Counted {
+            fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.0.read(into)?;
+                self.1 += n;
+                Ok(n)
+            }
+        }
+        impl Seek for Counted {
+            fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+                self.0.seek(to)
+            }
+        }
+        let name = "../sim-recording/testdata/recordings/v1/fold-duo-segments/video/seg-000001.m4s";
+        let media = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(name)).unwrap();
+        let mut file = Counted(std::io::Cursor::new(media.clone()), 0);
+        let (head, len) = segment_head(&mut file).unwrap();
+        assert_eq!(fmp4_read::read_sample_table(&head, len).unwrap(), fmp4_read::read_segment(&media).unwrap());
+        assert!(file.1 < media.len() / 5, "{} of {} bytes read", file.1, media.len());
+        for n in 0..media.len() {
+            let cut = segment_head(&mut std::io::Cursor::new(&media[..n]));
+            assert!(cut.map_or(true, |(head, len)| fmp4_read::read_sample_table(&head, len).is_err()), "cut to {n} bytes");
+        }
     }
 
     #[test]

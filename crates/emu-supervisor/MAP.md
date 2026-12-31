@@ -10,7 +10,7 @@ Answers the system calls Android needs and a container without host root can't m
 - `filter.rs` (the classic BPF program that says which calls wait, and the system call numbers of both architectures; pure)
 - `loops.rs` (loop devices that are only a table of files, for `apexd`; pure)
 - `mounts.rs` (init's `/proc`, `/sys` and `bpf`, an APEX's directory in place of its loop device, and stand-ins for what `/dev` and `/proc/sys` lack)
-- `serve.rs` (the loop that takes one waiting call at a time and answers it: loop devices, BPF, limits, priorities, socket buffers, timers)
+- `serve.rs` (the loop that takes one waiting call at a time and answers it: loop devices, BPF, limits, priorities, socket buffers, DMA-BUF heaps, timers)
 - `start.rs` (starting the supervisor, passing it the filter's listener, and closing the launcher's descriptors)
 - `status.rs` (thread ids and id maps read from `/proc`; pure)
 - `sys.rs` (the crate's only `unsafe`: `seccomp`, its listener's `ioctl`s, `unshare(CLONE_FS)`, `prlimit`, `close_range`, and a TAP device for `emu-container`)

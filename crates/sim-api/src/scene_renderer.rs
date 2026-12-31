@@ -16,9 +16,10 @@ use std::sync::{Arc, OnceLock};
 use serde_json::{Value, json};
 use sim_body::scene::describe::Ask;
 use sim_body::scene::record::Pose;
-use sim_core::frame::{Frame, Frame16};
+use sim_core::frame::Frame16;
 
 use crate::forward::DESKTOP_APP;
+use crate::scene_fold::Shown;
 
 /// What a take asks of a renderer when it opens one.
 pub struct TakeSpec {
@@ -62,8 +63,9 @@ pub trait GpuTake: Send {
     /// A step the take's script calls at its time besides `scene_set` (`environment`, `device_finish`),
     /// for this take's device: drawn from the next frame on.
     fn change(&mut self, method: &str, params: &Value) -> Result<(), String>;
-    /// The picture at `secs` of the take: the pose, and the screen's picture when it shows one.
-    fn frame(&mut self, pose: &Pose, secs: f64, screen: Option<&Frame>) -> Result<Frame16, RenderError>;
+    /// The picture at `secs` of the take: the pose, and what the screen shows, or both screens of a
+    /// recorded fold ([`Shown::glasses`]).
+    fn frame(&mut self, pose: &Pose, secs: f64, shown: &Shown) -> Result<Frame16, RenderError>;
 }
 
 static REGISTERED: OnceLock<Arc<dyn SceneRenderer>> = OnceLock::new();

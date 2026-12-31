@@ -96,10 +96,11 @@ before any other build (not with `--quick`):
 ```bash
 rustup target add wasm32-unknown-unknown   # once
 cargo check -p simee-core --target wasm32-unknown-unknown
+cargo check -p simee-recording --target wasm32-unknown-unknown   # the web player's readers (#6293)
 ```
 
 Without the target they print a `skipped:` line saying to add it. On a failure they print a `fix:`
-line naming the gate. A pull request that can reach `simee-core` or `simee-body` runs the same check
+line naming the gate. A pull request that can reach `simee-core`, `simee-body` or `simee-recording` runs the same check
 in CI's `wasm` job (#3918), so a break fails before the merge; the website's `build` job builds the
 whole site.
 

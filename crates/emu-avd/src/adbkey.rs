@@ -20,6 +20,13 @@ const BITS: usize = 2048;
 
 /// How long a key made here has to stay before it counts as the host's ([`settled`]): longer than adb takes to make one.
 const WATCH: Duration = Duration::from_secs(2);
+/// The looks that have to find the key unchanged, a twentieth of [`WATCH`] apart.
+const LOOKS: u32 = 20;
+
+/// The pause between two looks in [`settled`].
+fn pause() {
+    std::thread::sleep(WATCH / LOOKS);
+}
 
 /// An adb host key: the private key and its `adbkey.pub` line.
 pub struct AdbKey {
@@ -102,11 +109,11 @@ impl AdbKey {
     /// `adbkey.pub` is written too when absent. An adb that was making its own at that moment replaces it, so a new key is
     /// watched for 2 seconds, and the answer is the one that is there in the end (#6052).
     pub fn load_or_create(dir: &Path) -> Result<AdbKey, String> {
-        AdbKey::load_or_create_with(dir, WATCH, AdbKey::generate)
+        AdbKey::load_or_create_with(dir, pause, AdbKey::generate)
     }
 
     /// [`AdbKey::load_or_create`] with the key maker passed in, so a test can skip the prime search.
-    fn load_or_create_with(dir: &Path, watch: Duration, make: impl FnOnce() -> Result<AdbKey, String>) -> Result<AdbKey, String> {
+    fn load_or_create_with(dir: &Path, pause: impl FnMut(), make: impl FnOnce() -> Result<AdbKey, String>) -> Result<AdbKey, String> {
         let path = dir.join("adbkey");
         match std::fs::read_to_string(&path) {
             Ok(pem) => return AdbKey::from_pem(&pem).map_err(|e| format!("{}: {e}", path.display())),
@@ -123,18 +130,18 @@ impl AdbKey {
             return Err(format!("{}: {e}", path.display()));
         }
         let _ = write_new(&dir.join("adbkey.pub"), format!("{}\n", key.public_line()).as_bytes(), 0o644);
-        settled(dir, key, watch)
+        settled(dir, key, pause)
     }
 
     /// Makes sure `dir` has an `adbkey.pub` for a boot to pass to the guest (#5662): from `adbkey` when only that is there,
     /// else as a new pair. True when it wrote one. Without it, a device whose first boot comes before adb's own first use is
     /// not authorized, and an image that takes the key only on its first boot never is.
     pub fn ensure_public(dir: &Path) -> Result<bool, String> {
-        AdbKey::ensure_public_with(dir, WATCH, AdbKey::generate)
+        AdbKey::ensure_public_with(dir, pause, AdbKey::generate)
     }
 
     /// [`AdbKey::ensure_public`] with the key maker passed in, as [`AdbKey::load_or_create_with`] has it.
-    fn ensure_public_with(dir: &Path, watch: Duration, make: impl FnOnce() -> Result<AdbKey, String>) -> Result<bool, String> {
+    fn ensure_public_with(dir: &Path, pause: impl FnMut(), make: impl FnOnce() -> Result<AdbKey, String>) -> Result<bool, String> {
         if matches!(crate::debug_boot::host_key(dir), crate::debug_boot::HostKey::Public(_)) {
             return Ok(false);
         }
@@ -143,7 +150,7 @@ impl AdbKey {
         let key = if private.exists() {
             read_key_settling(&private, 10, Duration::from_millis(50))?
         } else {
-            AdbKey::load_or_create_with(dir, watch, make)?
+            AdbKey::load_or_create_with(dir, pause, make)?
         };
         let public = dir.join("adbkey.pub");
         match write_new(&public, format!("{}\n", key.public_line()).as_bytes(), 0o644) {
@@ -192,18 +199,21 @@ fn read_key_settling(path: &Path, tries: u32, pause: Duration) -> Result<AdbKey,
     Err(last)
 }
 
-/// The key `dir` has once its files stayed the same for `watch`, `key` being the one just written there. adb looks for a key, makes
-/// one, and then writes it over whatever is there by now: a device given `key` before that would never trust the host (#6052).
-fn settled(dir: &Path, mut key: AdbKey, watch: Duration) -> Result<AdbKey, String> {
+/// The key `dir` has once [`LOOKS`] looks in a row, a `pause` before each, found the same one, `key` being the one just written there.
+/// adb looks for a key, makes one, and then writes it over whatever is there by now: a device given `key` before that would never trust
+/// the host (#6052). The pause is the caller's, so a test replaces the key between two looks and not against a clock (#6319).
+fn settled(dir: &Path, mut key: AdbKey, mut pause: impl FnMut()) -> Result<AdbKey, String> {
     let base64 = |line: &str| line.split_whitespace().next().unwrap_or_default().to_owned();
-    let mut since = std::time::Instant::now();
-    while since.elapsed() < watch {
-        std::thread::sleep((watch / 20).max(Duration::from_millis(1)));
+    let mut unchanged = 0;
+    while unchanged < LOOKS {
+        pause();
         // Unreadable for a moment is adb writing it.
         let now = read_key_settling(&dir.join("adbkey"), 10, Duration::from_millis(50))?;
-        if base64(now.public_line()) != base64(key.public_line()) {
+        if base64(now.public_line()) == base64(key.public_line()) {
+            unchanged += 1;
+        } else {
             key = now;
-            since = std::time::Instant::now();
+            unchanged = 0;
         }
     }
     // adb writes the public half after the private one. Without it, or with the replaced key's, it is written here.
@@ -253,18 +263,18 @@ mod tests {
         let never = || -> Result<AdbKey, String> { panic!("the host has a key") };
         // Nothing: the pair is made, and the next boot leaves it alone.
         let dir = scratch("ensure");
-        assert_eq!(AdbKey::ensure_public_with(&dir, Duration::ZERO, || AdbKey::from_pem(PEM)), Ok(true));
+        assert_eq!(AdbKey::ensure_public_with(&dir, || {}, || AdbKey::from_pem(PEM)), Ok(true));
         assert!(public(&dir).starts_with(&line) && dir.join("adbkey").is_file());
-        assert_eq!(AdbKey::ensure_public_with(&dir, Duration::ZERO, never), Ok(false));
+        assert_eq!(AdbKey::ensure_public_with(&dir, || {}, never), Ok(false));
         let _ = std::fs::remove_dir_all(&dir);
         // Only the private key: its public line.
         std::fs::create_dir_all(&dir).expect("dir");
         std::fs::write(dir.join("adbkey"), PEM).expect("adbkey");
-        assert_eq!(AdbKey::ensure_public_with(&dir, Duration::ZERO, never), Ok(true));
+        assert_eq!(AdbKey::ensure_public_with(&dir, || {}, never), Ok(true));
         assert!(public(&dir).starts_with(&line));
         // adb's own is kept as it is.
         std::fs::write(dir.join("adbkey.pub"), "QAAAAB== user@host\n").expect("pub");
-        assert_eq!(AdbKey::ensure_public_with(&dir, Duration::ZERO, never), Ok(false));
+        assert_eq!(AdbKey::ensure_public_with(&dir, || {}, never), Ok(false));
         assert_eq!(public(&dir), "QAAAAB== user@host\n");
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -276,21 +286,19 @@ mod tests {
         // adb has written both halves, or only the private one by the time emu looks.
         for both in [true, false] {
             let dir = scratch(if both { "replaced" } else { "half-replaced" });
-            let writer = {
-                let (dir, adbs) = (dir.clone(), adbs.clone());
-                std::thread::spawn(move || {
-                    while !dir.join("adbkey.pub").is_file() {
-                        std::thread::sleep(Duration::from_millis(1));
-                    }
-                    std::thread::sleep(Duration::from_millis(50));
+            // adb's writes land before the first look.
+            let mut looks = 0;
+            let replace = || {
+                if looks == 0 {
                     std::fs::write(dir.join("adbkey"), ADBS).expect("adbkey");
                     if both {
                         std::fs::write(dir.join("adbkey.pub"), format!("{adbs}\n")).expect("adbkey.pub");
                     }
-                })
+                }
+                looks += 1;
             };
-            assert_eq!(AdbKey::ensure_public_with(&dir, Duration::from_millis(600), || AdbKey::from_pem(PEM)), Ok(true));
-            writer.join().expect("adb");
+            assert_eq!(AdbKey::ensure_public_with(&dir, replace, || AdbKey::from_pem(PEM)), Ok(true));
+            assert_eq!(looks, LOOKS + 1, "the watch starts again at the new key");
             assert_eq!(std::fs::read_to_string(dir.join("adbkey.pub")).expect("adbkey.pub"), format!("{adbs}\n"));
             let _ = std::fs::remove_dir_all(dir);
         }
@@ -322,7 +330,7 @@ mod tests {
     #[test]
     fn a_new_keys_public_half_is_0644() {
         let dir = scratch("modes");
-        let _ = AdbKey::load_or_create_with(&dir, Duration::ZERO, || AdbKey::from_pem(PEM)).expect("make");
+        let _ = AdbKey::load_or_create_with(&dir, || {}, || AdbKey::from_pem(PEM)).expect("make");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

@@ -64,8 +64,6 @@ pub enum Feature {
     Networking,
     /// overlayfs, for a per-device writable layer over the shared image.
     Overlayfs,
-    /// DMA-BUF heaps (or ION): graphics buffers.
-    DmaBufHeaps,
 }
 
 impl Feature {
@@ -81,14 +79,13 @@ impl Feature {
             Feature::SubordinateIds => "subordinate ids",
             Feature::Networking => "networking",
             Feature::Overlayfs => "overlayfs",
-            Feature::DmaBufHeaps => "dma-buf heaps",
         }
     }
 
     /// Whether the container can't run without it. The others degrade it (no resource limits,
     /// graphics may fall back) and are reported without blocking.
     pub fn required(self) -> bool {
-        !matches!(self, Feature::CgroupLimits | Feature::DmaBufHeaps)
+        !matches!(self, Feature::CgroupLimits)
     }
 }
 
@@ -193,7 +190,6 @@ pub fn probe(view: &dyn HostView) -> Report {
             subordinate_ids(view),
             networking(view),
             overlayfs(&release, &filesystems),
-            dma_buf_heaps(view),
         ],
     }
 }
@@ -495,20 +491,6 @@ fn overlayfs(release: &str, filesystems: &str) -> Check {
     }
 }
 
-fn dma_buf_heaps(view: &dyn HostView) -> Check {
-    if view.exists("/dev/dma_heap/system") {
-        ok(Feature::DmaBufHeaps, "/dev/dma_heap/system exists")
-    } else if view.exists("/dev/ion") {
-        ok(Feature::DmaBufHeaps, "/dev/ion exists")
-    } else {
-        missing(
-            Feature::DmaBufHeaps,
-            "no /dev/dma_heap/system and no /dev/ion",
-            "sudo modprobe system_heap (CONFIG_DMABUF_HEAPS_SYSTEM); software rendering may still boot without it",
-        )
-    }
-}
-
 /// The real host.
 pub struct FsView;
 
@@ -807,16 +789,6 @@ mod tests {
     }
 
     #[test]
-    fn dma_buf_heaps_are_advisory_and_ion_counts() {
-        let mut v = FakeView::container_host();
-        v.paths.remove("/dev/dma_heap/system");
-        let r = probe(&v);
-        assert!(!r.get(Feature::DmaBufHeaps).is_some_and(Check::ok));
-        assert!(r.usable());
-        assert!(probe(&v.path("/dev/ion")).get(Feature::DmaBufHeaps).is_some_and(Check::ok));
-    }
-
-    #[test]
     fn overlayfs_missing_blocks() {
         let v = FakeView::container_host().file("/proc/filesystems", "nodev\tbinder\n");
         let r = probe(&v);
@@ -963,7 +935,7 @@ mod tests {
         assert!(text.contains("binder: missing"), "{text}");
         assert!(text.contains("overlayfs: missing"), "{text}");
         assert!(text.contains("(fix: "), "{text}");
-        assert!(!text.contains("dma-buf"), "advisory checks aren't blockers: {text}");
+        assert!(!text.contains("cgroup limits"), "advisory checks aren't blockers: {text}");
     }
 
     #[test]

@@ -72,6 +72,8 @@ pub struct Request<'a> {
     pub app: &'a App,
     pub steps: &'a [Step],
     pub network: bool,
+    /// The run's own names, one `host NAME ADDRESS` or `server ADDRESS:PORT` a line (`sim_core::host_app::dns`).
+    pub dns: Option<&'a str>,
     /// False runs the app's processes unconfined, as this user: only for an app of the caller's own.
     pub sandbox: bool,
     /// An empty directory for this run.
@@ -191,6 +193,7 @@ fn command(req: &Request<'_>) -> Result<Command> {
     c.arg(&control).arg(paths.compiler()).arg(&compiler_library);
     c.arg(paths.trustd()).arg(paths.trust_library).arg(&trust_home).arg(pure::launch_mode(req.sandbox, req.network));
     c.args(pure::environment(&paths, &req.runtime.version, &req.runtime.build).into_iter().map(|(k, v)| format!("{k}={v}")));
+    c.args(req.dns.map(|d| format!("SIMEE_DNS={d}")));
     c.arg("--").arg(&req.app.program);
     Ok(c)
 }
