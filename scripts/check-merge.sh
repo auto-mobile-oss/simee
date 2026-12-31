@@ -2,7 +2,7 @@
 # Pre-push checks for failures scripts/check.sh can't see from the branch alone:
 #
 # 1. lockfiles: every workspace's Cargo.lock still resolves offline (`cargo metadata --locked`).
-#    The desktop/ and website/ workspaces path-depend on crates/, so a new dependency in a crate
+#    The desktop/, website/ and player/ workspaces path-depend on crates/, so a new dependency in a crate
 #    stales desktop/Cargo.lock even when nothing under desktop/ changed (#1157, #1145).
 # 2. merge with main: when origin/main has moved past this branch's base, build the branch merged
 #    with it, so two branches that each pass alone can't break main together: a signature one
@@ -47,7 +47,7 @@ step() {
 lockfile() { (cd "$1" && cargo metadata --locked --format-version 1 >/dev/null); }
 
 step "lockfile" lockfile .
-for ws in desktop website; do
+for ws in desktop website player; do
   [[ -f $ws/Cargo.toml ]] && step "lockfile ($ws)" lockfile "$ws"
 done
 

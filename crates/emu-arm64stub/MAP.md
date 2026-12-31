@@ -6,7 +6,7 @@ Native arm64 user code without KVM (simee#6234, docs/design/arm64-translator.md 
 stub process that runs guest EL0 code, and the supervisor's side of it, which `emu-vmm`'s `hv/soft_arm` uses. The layout, the filters and the parsers build and
 are tested on every host; running a stub needs arm64 Linux, and the `unsafe` is there.
 
-- `asm.rs` (the stub itself and the guest payloads the tests run, in assembly: init, the forker's and mapper's loops, the signal handler)
+- `asm.rs` (the stub itself and the guest payloads the tests run, in assembly: init, the forker's and mapper's loops, a vCPU thread's start)
 - `bpf.rs` (seccomp filters as data: rules of argument conditions compiled to classic BPF, and an evaluator for tests)
 - `demo.rs` (a small kernel that answers a static program's system calls and page faults: the gate's program)
 - `elf.rs` (the stub's own ELF file, and reading a static arm64 program)

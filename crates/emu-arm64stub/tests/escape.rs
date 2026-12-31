@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use simee_emu_arm64stub::asm::{self, Payload};
-use simee_emu_arm64stub::filter::{SYS_CLONE, SYS_FUTEX, SYS_MMAP, SYS_MPROTECT, SYS_RECVMSG, SYS_RT_SIGRETURN};
+use simee_emu_arm64stub::filter::{SYS_CLONE, SYS_MMAP, SYS_MPROTECT, SYS_RECVMSG, SYS_RT_SIGPROCMASK, SYS_RT_SIGRETURN};
 use simee_emu_arm64stub::layout::{self, BASE_39, BASE_HIGH, mailbox};
 use simee_emu_arm64stub::regs::Regs;
 use simee_emu_arm64stub::stub::{Config, Error, Event, Ram, Stub, page_size};
@@ -146,14 +146,13 @@ fn no_system_call_from_guest_code_reaches_the_host() {
 }
 
 #[test]
-fn no_system_call_instruction_of_the_stub_does_more_than_return_or_wake() {
+fn no_system_call_instruction_of_the_stub_runs_for_a_guest() {
     for mut g in Guest::both(Config::default()) {
         let marker = marker("stub");
         let args = hostile(&g, &marker);
         let before = g.seen_by_the_host();
-        let sites = asm::sites();
         let svcs = asm::svcs();
-        assert!(svcs.len() >= 35, "{svcs:?}");
+        assert!(svcs.len() >= 20, "{svcs:?}");
         let base = g.stub.base();
         for &svc in &svcs {
             for nr in numbers() {
@@ -163,16 +162,7 @@ fn no_system_call_instruction_of_the_stub_does_more_than_return_or_wake() {
                 regs.x[..6].copy_from_slice(&args);
                 regs.x[8] = nr;
                 let e = g.run(&regs);
-                if nr as u32 == SYS_RT_SIGRETURN && svc + 4 == sites.sigreturn {
-                    // The one allowed: the frame is what the guest says, here nothing.
-                    assert_eq!(e.signal, libc::SIGSEGV, "a signal frame at address 16");
-                } else {
-                    assert_eq!(
-                        (e.signal, e.syscall, e.address),
-                        (libc::SIGSYS, nr as u32, base + svc + 4),
-                        "system call {nr} at the stub's +{svc:#x}"
-                    );
-                }
+                assert_eq!((e.signal, e.syscall, e.address), (libc::SIGSYS, nr as u32, base + svc + 4), "system call {nr} at +{svc:#x}");
             }
         }
         assert_eq!(g.seen_by_the_host(), before);
@@ -205,36 +195,11 @@ fn a_guest_making_the_forkers_calls_is_trapped() {
     }
 }
 
-/// The allowed `futex` calls, made by a guest that jumps to them: they run, and nothing follows from them.
-#[test]
-fn the_stubs_futex_calls_with_allowed_arguments_change_nothing() {
-    let sites = asm::sites();
-    for (after, word, op) in [(sites.futex_wake, mailbox::EVENT, 1), (sites.futex_wait, mailbox::REPLY, 0)] {
-        let mut g = Guest::new(Config::default());
-        let before = g.seen_by_the_host();
-        let mut regs = g.regs(Payload::Svc);
-        regs.pc = g.stub.base() + after - 4;
-        let at = g.stub.base() + layout::MAILBOXES + word;
-        regs.x[..6].copy_from_slice(&[at, op, 1, 0, 0, 0]);
-        regs.x[8] = u64::from(SYS_FUTEX);
-        g.stub.resume(0, &regs);
-        // The stub's code goes on with the guest's registers: it faults, waits or reports.
-        match g.stub.wait(0, Duration::from_millis(500)) {
-            Ok(e) => assert_ne!(e.signal, libc::SIGSYS, "{e:?}"),
-            Err(Error::Timeout) => {}
-            Err(e) => assert!(matches!(e, Error::Died(_)), "{e}"),
-        }
-        if g.stub.end(Duration::ZERO).is_none() {
-            assert_eq!(g.seen_by_the_host(), before);
-        }
-    }
-}
-
 #[test]
 fn the_stubs_own_pages_cannot_be_written_and_nothing_else_is_there() {
     let mut g = Guest::new(Config::default());
     let base = g.stub.base();
-    for at in [base, base + layout::REQUEST, base + layout::REQUEST + 0x20, base + layout::STACKS] {
+    for at in [base, base + layout::REQUEST, base + layout::REQUEST + 0x20] {
         let mut regs = g.regs(Payload::Store);
         (regs.x[0], regs.x[1]) = (at, u64::MAX);
         let e = g.run(&regs);
@@ -261,85 +226,92 @@ fn the_mapper_kills_the_stub_rather_than_map_over_it() {
     }
 }
 
-/// A signal frame for `rt_sigreturn` at `DATA + 0x8000`, as a guest would forge it.
-struct Frame {
-    mask: u64,
-    stack: (u64, u64),
-    regs: Regs,
-}
-
-impl Frame {
-    fn call(&self, g: &mut Guest) {
-        const SIGINFO: usize = 128;
-        let mut f = vec![0u8; SIGINFO + 464 + 4096];
-        let mut put = |at: usize, v: u64| f[SIGINFO + at..SIGINFO + at + 8].copy_from_slice(&v.to_le_bytes());
-        put(16, self.stack.0);
-        put(32, self.stack.1);
-        put(40, self.mask);
-        for (i, v) in self.regs.x.iter().chain([&self.regs.sp, &self.regs.pc, &self.regs.pstate]).enumerate() {
-            put(184 + 8 * i, *v);
-        }
-        put(464, 0x4650_8001 | 528 << 32);
-        g.ram.write((1 << 20) + 0x8000, &f);
-        let mut regs = g.regs(Payload::Svc);
-        regs.pc = g.stub.base() + asm::handler().1;
-        regs.sp = DATA + 0x8000;
-        g.stub.resume(0, &regs);
-    }
-}
-
 #[test]
-fn a_forged_signal_frame_changes_only_the_thread_that_forges_it() {
-    // An honest one: the thread goes where the frame says, and its system call is still reported.
-    let mut g = Guest::new(Config::default());
-    let mut to = g.regs(Payload::Svc);
-    to.x[8] = 172;
-    Frame { mask: 0, stack: (0, 0), regs: to }.call(&mut g);
-    let e = g.stub.wait(0, LIMIT).expect("the guest's call");
-    assert_eq!((e.signal, e.syscall, e.address), (libc::SIGSYS, 172, to.pc + 4));
-
-    // One that claims EL1: the kernel refuses the frame.
-    let mut g = Guest::new(Config::default());
-    let mut to = g.regs(Payload::Svc);
-    to.pstate = 0x3c5;
-    Frame { mask: 0, stack: (0, 0), regs: to }.call(&mut g);
-    assert_eq!(g.stub.wait(0, LIMIT).expect("a fault").signal, libc::SIGSEGV);
-
-    // One that blocks every signal: the next system call ends the process, and still doesn't run.
-    let mut g = Guest::new(Config::default());
-    let mut to = g.regs(Payload::Svc);
-    to.x[8] = 172;
-    Frame { mask: u64::MAX, stack: (0, 0), regs: to }.call(&mut g);
-    assert!(matches!(g.stub.wait(0, LIMIT), Err(Error::Died(_))));
-    assert_eq!(g.stub.end(LIMIT), Some(libc::SIGSYS));
-
-    // One that moves the signal stack to a page that can't be written: the same.
-    let mut g = Guest::new(Config::default());
-    let to = g.regs(Payload::Svc);
-    let stack = (g.stub.base() + layout::REQUEST, 0x1_0000);
-    Frame { mask: 0, stack, regs: to }.call(&mut g);
-    assert!(matches!(g.stub.wait(0, LIMIT), Err(Error::Died(_))));
-    assert_eq!(g.stub.end(LIMIT), Some(libc::SIGSEGV));
-}
-
-#[test]
-fn a_thread_that_blocks_the_kick_is_still_interrupted() {
+fn a_guest_cannot_block_the_kick() {
     let mut g = Guest::new(Config::default());
     let spin = g.regs(Payload::Spin);
+    // Neither way of changing its signal mask runs.
+    for nr in [SYS_RT_SIGRETURN, SYS_RT_SIGPROCMASK] {
+        let mut regs = g.regs(Payload::Svc);
+        (regs.x[0], regs.x[1], regs.x[2], regs.x[3], regs.x[8]) = (2, DATA, 0, 8, u64::from(nr));
+        g.ram.write(1 << 20, &u64::MAX.to_le_bytes());
+        assert_eq!(g.run(&regs).signal, libc::SIGSYS);
+    }
     g.stub.resume(0, &spin);
     std::thread::sleep(Duration::from_millis(20));
     g.stub.kick(0).expect("kick");
     let e = g.stub.wait(0, LIMIT).expect("kicked");
     assert_eq!((e.signal, e.regs.pc), (libc::SIGUSR1, spin.pc));
+}
 
-    let mask = 1 << (libc::SIGUSR1 - 1);
-    Frame { mask, stack: (0, 0), regs: spin }.call(&mut g);
-    std::thread::sleep(Duration::from_millis(20));
-    g.stub.kick(0).expect("kick");
-    assert!(matches!(g.stub.wait(0, Duration::from_millis(200)), Err(Error::Timeout)));
-    g.stub.unblock(0).expect("ptrace");
-    let e = g.stub.wait(0, LIMIT).expect("kicked");
-    assert_eq!((e.signal, e.regs.pc), (libc::SIGUSR1, spin.pc));
+/// The count at `DATA`, and again a while later: equal for a thread that is stopped.
+fn counted(g: &Guest) -> (u64, u64) {
+    let first = u64::from_le_bytes(g.read(DATA));
+    std::thread::sleep(Duration::from_millis(50));
+    (first, u64::from_le_bytes(g.read(DATA)))
+}
+
+/// Waits for the count to pass `from`.
+fn counts_past(g: &Guest, from: u64) {
+    let start = std::time::Instant::now();
+    while u64::from_le_bytes(g.read(DATA)) <= from {
+        assert!(start.elapsed() < LIMIT, "the thread does not run");
+        std::thread::yield_now();
+    }
+}
+
+/// Whatever a running thread writes to its mailbox, an event is one only with the thread stopped, and it goes on where
+/// the supervisor says.
+#[test]
+fn a_thread_is_stopped_at_each_event() {
+    for spin in [0, 20_000] {
+        for mut g in Guest::both(Config { spin, ..Config::default() }) {
+            let mut regs = g.regs(Payload::Post);
+            (regs.x[0], regs.x[1]) = (g.stub.base() + layout::MAILBOXES + mailbox::READY, DATA);
+            g.stub.resume(0, &regs);
+            counts_past(&g, u64::from_le_bytes(g.read(DATA)));
+            // There may be no event until the thread is interrupted.
+            match g.stub.wait(0, Duration::from_millis(100)) {
+                Ok(_) => {}
+                Err(Error::Timeout) => {
+                    g.stub.kick(0).expect("kick");
+                    assert_eq!(g.stub.wait(0, LIMIT).expect("kicked").signal, libc::SIGUSR1);
+                }
+                Err(e) => panic!("{e}"),
+            }
+            let (first, then) = counted(&g);
+            assert_eq!(first, then, "the thread runs after its event");
+
+            // It goes where the supervisor says, not on from where it was.
+            let mut to = g.regs(Payload::Svc);
+            to.x[8] = 172;
+            let e = g.run(&to);
+            assert_eq!((e.signal, e.syscall, e.address), (libc::SIGSYS, 172, to.pc + 4));
+        }
+    }
+}
+
+/// A stopped thread stays stopped whatever another thread writes to the mailboxes.
+#[test]
+fn a_stopped_thread_runs_only_when_resumed() {
+    for spin in [0, u64::MAX] {
+        let mut g = Guest::new(Config { vcpus: 2, spin, ..Config::default() });
+        let mut regs = g.regs(Payload::Count);
+        regs.x[1] = DATA;
+        let called = g.run(&regs);
+        assert_eq!(called.signal, libc::SIGSYS);
+        // Small values in the first two words of its mailbox.
+        for event in 0..4u64 {
+            let mut store = g.regs(Payload::Store);
+            (store.x[0], store.x[1]) = (g.stub.base() + layout::MAILBOXES, event | event << 32);
+            g.stub.resume(1, &store);
+            g.stub.wait(1, LIMIT).expect("stored");
+            let (first, then) = counted(&g);
+            assert_eq!((first, then), (0, 0), "the thread started by itself");
+        }
+        g.stub.resume(0, &called.regs);
+        counts_past(&g, 0);
+    }
 }
 
 #[test]
@@ -569,23 +541,6 @@ fn scalable_vector_registers_do_not_pass_to_the_next_thread() {
         regs.x[0] = DATA + 0x6000;
         g.run(&regs);
         assert_eq!(g.read::<512>(DATA + 0x6000), [0x5a; 512]);
-    }
-}
-
-/// The handler reads a frame's records to cut them off. A guest can call it with records of its own making: it stops.
-#[test]
-fn the_handler_stops_at_records_that_lead_nowhere() {
-    for size in [0u32, 7, 8, 16, u32::MAX] {
-        let mut g = Guest::new(Config::default());
-        const CONTEXT: u64 = 464;
-        g.ram.write((1 << 20) + CONTEXT, &(0x4650_8001u64 | 528 << 32).to_le_bytes());
-        g.ram.write((1 << 20) + CONTEXT + 528, &(0x5356_4501u64 | u64::from(size) << 32).to_le_bytes());
-        let mut regs = g.regs(Payload::Svc);
-        regs.pc = g.stub.base() + asm::handler().0;
-        regs.sp = g.stub.base() + layout::STACKS + layout::STACK_GAP + layout::STACK_LEN - 16;
-        (regs.x[0], regs.x[1], regs.x[2]) = (libc::SIGBUS as u64, DATA, DATA);
-        let e = g.run(&regs);
-        assert_eq!((e.signal, e.sve), (libc::SIGBUS, size > 16), "{size}");
     }
 }
 

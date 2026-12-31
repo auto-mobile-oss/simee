@@ -19,9 +19,10 @@
 
 // The Android modules below this crate, under their old paths.
 pub(crate) use sim_api_android::{
-    android_app_ops, android_app_state, android_audio_event, android_background, android_compat, android_connectivity, android_content,
-    android_crash, android_display_profile, android_fault, android_hang, android_haptics, android_ime, android_intent, android_keystore,
-    android_logs, android_media_session, android_method_trace, android_motion, android_push_readiness, android_resources,
+    android_app_ops, android_app_state, android_audio_event, android_background, android_car, android_car_prepare, android_clipboard,
+    android_compat, android_connectivity, android_content, android_controls, android_crash, android_ctrlproxy, android_display_profile,
+    android_fault, android_hang, android_haptics, android_ime, android_intent, android_keystore, android_locale, android_logs,
+    android_media, android_media_session, android_method_trace, android_motion, android_push_readiness, android_resources,
     android_screen_lock, android_settings, android_settings_provider, android_stand_ins, android_system, android_transfer, android_users,
     android_vm_profile, android_wake_unlock, integrity,
 };
@@ -41,21 +42,16 @@ pub use sim_api_base::{host_codecs, sdk_arm_ios, sdk_host, settle};
 mod act_around;
 mod add_files;
 mod android;
-mod android_car;
-mod android_car_prepare;
-mod android_clipboard;
-mod android_controls;
-mod android_ctrlproxy;
 mod android_displays;
 mod android_files;
 mod android_fingerprint;
-mod android_locale;
-mod android_media;
 mod android_mem;
 mod android_net;
 mod android_notify;
 mod android_park;
 mod android_state;
+#[cfg(test)]
+mod android_table_tests;
 mod android_test;
 mod android_ui_updates;
 mod apk_check;
@@ -803,10 +799,10 @@ fn serve_connection(stream: Stream, make: &(dyn Fn() -> methods::Session + Send 
     serve_waiting(stream, |m, p| mcp_front::run(mcp_front::front(), m, p, &mut |m, p| methods::call(&mut session, m, p)));
 }
 
-/// Whether a client that goes takes its call with it: one that boots devices (#6042), or one that stores a
-/// runtime in a shared cache (#6104, #6183).
+/// Whether a client that goes takes its call with it: one that boots devices (#6042), one that stores a
+/// runtime in a shared cache (#6104, #6183), or one that waits for a recording's files (#6298).
 fn ends_with_its_client(method: &str, p: &Value) -> bool {
-    matches!(method, "boot" | "boot_many" | "golden_ensure" | "session_open") || stores_runtime(method, p)
+    matches!(method, "boot" | "boot_many" | "golden_ensure" | "session_open" | "recording_files") || stores_runtime(method, p)
 }
 
 /// [`serve_stream`] for the API's connections: a client that goes while a call runs that
@@ -963,16 +959,23 @@ pub fn feed_recording(device: &str, track: &str, mono_ns: u64, line: Value) -> b
     record::feed_line(device, track, mono_ns, line)
 }
 
-/// `simee transcode-worker` (hidden): drains the host's transcode queue in this process.
-pub fn run_transcode_worker() -> Result<i32, String> {
-    record::run_transcode_worker()
+/// `simee transcode-worker` (hidden): drains the host's transcode queue in this process, started for the
+/// recording `id`.
+pub fn run_transcode_worker(id: Option<&str>) -> Result<i32, String> {
+    record::run_transcode_worker(id)
 }
 
-/// Starts `exe transcode-worker` detached, at background priority, when recordings wait and no
+/// This program answers `transcode-worker` with [`run_transcode_worker`]: a call in it that finds a
+/// recording waiting for its transcode may start it again as that worker.
+pub fn offer_transcode_worker() {
+    record::offer_transcode_worker();
+}
+
+/// Starts `exe transcode-worker <id>` detached, at background priority, when recordings wait and no
 /// worker holds the lock: what the foreground `simee record start` does after it stops its take.
 /// Whether a worker was started.
-pub fn spawn_transcode_worker(exe: &std::path::Path) -> std::io::Result<bool> {
-    record::spawn_transcode_worker(exe)
+pub fn spawn_transcode_worker(exe: &std::path::Path, id: &str) -> std::io::Result<bool> {
+    record::spawn_transcode_worker(exe, id)
 }
 
 /// Stops every running stream, each sending its WHIP DELETE, every recording, finishing its
@@ -1395,14 +1398,16 @@ mod tests {
     /// `simee tooling stage --cache-write` that a Ctrl-C ends must not leave its upload running on the server.
     #[cfg(unix)]
     #[test]
-    fn a_client_that_hangs_up_cancels_a_stage_that_stores_and_no_other() {
-        for (params, cancels) in [
-            (json!({"cache_write": true}), true),
-            (json!({"source": "installed"}), true),
-            (json!({"platform": "ios", "cache": "/srv/runtimes"}), true),
-            (json!({"platform": "ios", "cache": "s3://farm/rt"}), false),
-            (json!({"cache_write": false}), false),
-            (json!({}), false),
+    fn a_client_that_hangs_up_cancels_a_stage_that_stores_or_a_wait_for_files_and_no_other() {
+        for (called, params, cancels) in [
+            ("recording_files", json!({"id": "rec-1", "wait_ms": 30_000}), true),
+            ("recording", json!({"id": "rec-1"}), false),
+            ("tooling_stage", json!({"cache_write": true}), true),
+            ("tooling_stage", json!({"source": "installed"}), true),
+            ("tooling_stage", json!({"platform": "ios", "cache": "/srv/runtimes"}), true),
+            ("tooling_stage", json!({"platform": "ios", "cache": "s3://farm/rt"}), false),
+            ("tooling_stage", json!({"cache_write": false}), false),
+            ("tooling_stage", json!({}), false),
         ] {
             let (mut client, server) = std::os::unix::net::UnixStream::pair().expect("a pair");
             let (runs, running) = std::sync::mpsc::channel();
@@ -1410,7 +1415,7 @@ mod tests {
             let served = std::thread::spawn(move || {
                 let mut canceled = None;
                 serve_waiting(server, |method, _| {
-                    assert_eq!(method, "tooling_stage");
+                    assert_eq!(method, called);
                     let before = call_canceled();
                     runs.send(()).expect("the test listens");
                     gone.recv().expect("the client goes");
@@ -1419,11 +1424,11 @@ mod tests {
                 });
                 canceled
             });
-            writeln!(client, "{}", json!({"id": 1, "method": "tooling_stage", "params": params})).expect("sends");
+            writeln!(client, "{}", json!({"id": 1, "method": called, "params": params})).expect("sends");
             running.recv().expect("it runs");
             drop(client);
             hang_up.send(()).expect("the call waits");
-            assert_eq!(served.join().expect("no panic"), Some((false, cancels)), "{params}");
+            assert_eq!(served.join().expect("no panic"), Some((false, cancels)), "{called} {params}");
         }
     }
 

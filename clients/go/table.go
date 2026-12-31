@@ -110,9 +110,9 @@ var methodHashes = [...]uint64{
 	0x2906635dd46655c4, // stream_status
 	0x7b39bc76b3c93c38, // stream_stop
 	0x5cd8550fe4f2b46c, // streams
-	0xe33bfd3e30c13531, // record_start
+	0xbaeab0ce6d6be808, // record_start
 	0x0714c82a88eef8aa, // record_stop
-	0xa8b976af371c913e, // record_status
+	0xf7165baf60643bd7, // record_status
 	0xc2f05cc7e75205af, // record_mark
 	0x1d816824bda89b40, // record_track_append
 	0x6bb14809e4487545, // record_ring
@@ -124,7 +124,10 @@ var methodHashes = [...]uint64{
 	0xea3d6cc973511937, // recording_attach
 	0xa476c1d19bf78b62, // recording_track_import
 	0x62bf5be566aca4c7, // recording_export
-	0xf44e3697118b6996, // recording_delete
+	0x7160e70e811842e7, // recording_files
+	0x875213d4977c8f12, // recording_hold
+	0x9000e84835f279bf, // recording_release
+	0xa13f6f7295d8a48c, // recording_delete
 	0xcb3a7629bb105430, // contrast_check
 	0x1a98cfe97339f6e4, // screenshot_compare
 	0x3490c19137b3076c, // screen_compare

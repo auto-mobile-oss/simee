@@ -2,7 +2,8 @@
 //!
 //! simee doesn't ship or download one: it uses the user's own install (their license choice).
 //! [`locate`] finds it, an explicit `SIMEE_FFMPEG` path first, else `PATH` by [`crate::exe`]'s rules
-//! (so `ffmpeg.exe` on Windows); [`probe`] runs it, bounded by [`PROBE_TIMEOUT`], for its version,
+//! (so `ffmpeg.exe` on Windows) and then the folders package managers install it in, since a process that cron or
+//! launchd starts has a short `PATH`; [`probe`] runs it, bounded by [`PROBE_TIMEOUT`], for its version,
 //! encoders and the options the transcode sets (an older ffmpeg can have the encoders but not an
 //! option, #1617), and [`status`] caches what it learned per path until the file changes. A recording works without ffmpeg (its segments stay
 //! H.264, `transcode_off`); only the transcode and save steps need it, and [`Status::require`] is
@@ -42,7 +43,7 @@ pub const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 pub enum Origin {
     /// The path `SIMEE_FFMPEG` names.
     Env,
-    /// Found on `PATH`.
+    /// Found on `PATH` or in one of [`usual_dirs`].
     Path,
 }
 
@@ -66,7 +67,33 @@ pub fn locate_with(explicit: Option<OsString>, on_path: impl FnOnce() -> Option<
 
 /// [`locate_with`] on this process's environment.
 pub fn locate() -> Option<(PathBuf, Origin)> {
-    locate_with(std::env::var_os(ENV), || crate::exe::find("ffmpeg"))
+    locate_with(std::env::var_os(ENV), || {
+        crate::exe::find("ffmpeg").or_else(|| find_in(&usual_dirs(std::env::consts::OS, |k| std::env::var_os(k))))
+    })
+}
+
+/// The folders package managers put `ffmpeg` in on `os` (a `std::env::consts::OS` value), looked in after `PATH`.
+pub fn usual_dirs(os: &str, var: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
+    let under =
+        |k: &str, rest: &[&str]| var(k).filter(|v| !v.is_empty()).map(|v| rest.iter().fold(PathBuf::from(v), |dir, part| dir.join(part)));
+    match os {
+        // Homebrew's two and MacPorts'.
+        "macos" => ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"].map(PathBuf::from).into(),
+        "windows" => [
+            under("LOCALAPPDATA", &["Microsoft", "WinGet", "Links"]),
+            under("ProgramData", &["chocolatey", "bin"]),
+            under("USERPROFILE", &["scoop", "shims"]),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
+        _ => ["/usr/local/bin", "/usr/bin", "/snap/bin", "/home/linuxbrew/.linuxbrew/bin"].map(PathBuf::from).into(),
+    }
+}
+
+/// The `ffmpeg` in the first of `dirs` that has one.
+fn find_in(dirs: &[PathBuf]) -> Option<PathBuf> {
+    dirs.iter().map(|d| crate::exe::in_dir(d, "ffmpeg", crate::exe::Os::HOST)).find(|p| p.is_file())
 }
 
 /// What `ffmpeg -version` and `-encoders` said.
@@ -267,8 +294,11 @@ pub fn probe_within(path: &Path, origin: Origin, limit: Duration) -> Result<Repo
 pub enum Status {
     /// Probed: it runs. It may still lack an encoder ([`Report::missing`]).
     Found(Report),
-    /// No ffmpeg: nothing on `PATH`, or the `SIMEE_FFMPEG` path doesn't work (`why`).
+    /// No ffmpeg: none found, or no file where `SIMEE_FFMPEG` says (`why`).
     Missing { why: String },
+    /// There is one, and it couldn't be run, didn't answer in time or answered nonsense (`why`): a busy host or an
+    /// upgrade in progress. What it can do isn't known, and may be soon.
+    Unanswered { why: String },
 }
 
 impl Status {
@@ -296,6 +326,7 @@ impl Status {
             Status::Missing { why } => {
                 Err(format!("{why}; {}. The recording is kept as H.264 meanwhile", install_hint_for(std::env::consts::OS)))
             }
+            Status::Unanswered { why } => Err(format!("{why}. The recording is kept as H.264 meanwhile")),
         }
     }
 }
@@ -366,12 +397,25 @@ pub fn status() -> Status {
 /// The status for a located binary, `probe` doing the work.
 pub fn status_with(located: Option<(PathBuf, Origin)>, probe: impl FnOnce(&Path, Origin) -> Result<Report, String>) -> Status {
     match located {
-        None => Status::Missing { why: format!("ffmpeg isn't installed (none on PATH, and {ENV} isn't set)") },
+        None => {
+            Status::Missing { why: format!("ffmpeg isn't installed (none on PATH or in the usual install folders, and {ENV} isn't set)") }
+        }
         Some((path, origin)) => match probe(&path, origin) {
             Ok(r) => Status::Found(r),
-            Err(why) => Status::Missing { why: format!("{why} ({})", if origin == Origin::Env { ENV } else { "PATH" }) },
+            Err(why) => {
+                let why = if origin == Origin::Env { format!("{why} ({ENV})") } else { why };
+                if is_there(&path) { Status::Unanswered { why } } else { Status::Missing { why } }
+            }
         },
     }
+}
+
+/// Whether the program at `path` exists; a bare name is one on `PATH`. Unless that is certain, it does.
+fn is_there(path: &Path) -> bool {
+    if path.parent().is_some_and(|dir| dir.as_os_str().is_empty()) {
+        return path.to_str().is_none_or(|name| crate::exe::find(name).is_some());
+    }
+    path.try_exists().unwrap_or(true)
 }
 
 #[cfg(test)]
@@ -536,6 +580,22 @@ mod tests {
         assert_eq!(cache.0.len(), 1, "one entry per path");
     }
 
+    /// A process that cron or launchd starts has a short `PATH`: the package managers' folders come after it.
+    #[test]
+    fn the_usual_install_folders_are_looked_in() {
+        let none = |_: &str| None;
+        assert!(usual_dirs("macos", none).contains(&PathBuf::from("/opt/homebrew/bin")));
+        assert!(usual_dirs("linux", none).contains(&PathBuf::from("/usr/local/bin")));
+        assert!(usual_dirs("windows", none).is_empty());
+        let windows = usual_dirs("windows", |k| (k == "LOCALAPPDATA").then(|| "base".into()));
+        assert_eq!(windows, [Path::new("base").join("Microsoft").join("WinGet").join("Links")]);
+        let dir = crate::scratch::Scratch::new("simee-ffmpeg-folders");
+        let bin = crate::exe::in_dir(dir.path(), "ffmpeg", crate::exe::Os::HOST);
+        assert_eq!(find_in(&[dir.join("absent"), dir.to_path_buf()]), None);
+        std::fs::write(&bin, b"").expect("a file");
+        assert_eq!(find_in(&[dir.join("absent"), dir.to_path_buf()]), Some(bin));
+    }
+
     #[test]
     fn install_hints_are_per_host() {
         assert!(install_hint_for("macos").contains("brew install ffmpeg"));
@@ -586,6 +646,12 @@ mod tests {
             let started = Instant::now();
             let e = probe_within(&bin, Origin::Path, Duration::from_millis(200)).expect_err("hung");
             assert!(e.contains("didn't answer within") && started.elapsed() < Duration::from_secs(10), "{e} after {:?}", started.elapsed());
+            // There is an ffmpeg, so what it can do isn't known: not the same as none.
+            let hung = status_with(Some((bin.clone(), Origin::Path)), |p, o| probe_within(p, o, Duration::from_millis(200)));
+            assert!(matches!(&hung, Status::Unanswered { why } if why.contains("didn't answer within")), "{hung:?}");
+            assert!(!hung.require().expect_err("hung").contains("install ffmpeg"));
+            std::fs::remove_file(&bin).expect("uninstalled");
+            assert!(matches!(status_with(Some((bin, Origin::Path)), probe), Status::Missing { .. }), "it is gone");
             let _ = std::fs::remove_dir_all(&dir);
         }
     }

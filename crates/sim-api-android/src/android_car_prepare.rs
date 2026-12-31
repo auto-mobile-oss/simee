@@ -17,7 +17,7 @@ use sim_core::apk_splits;
 use crate::params::{need_str, str_param, strings};
 
 /// What the plan asks of the phone.
-pub(crate) trait Phone {
+pub trait Phone {
     /// The ABI the phone runs (`arm64-v8a`).
     fn abi(&self) -> Result<String, String>;
     /// Its density in dpi, as text (`440`).
@@ -32,14 +32,14 @@ pub(crate) trait Phone {
 
 /// What `car_prepare` was asked, read before any device is touched.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Request {
+pub struct Request {
     pub dir: PathBuf,
     pub abi: Option<String>,
     pub locales: Vec<String>,
     pub density: Option<String>,
 }
 
-pub(crate) fn request(p: &Value) -> Result<Request, String> {
+pub fn request(p: &Value) -> Result<Request, String> {
     let dir = need_str(p, "dir")?;
     let locales = match p.get("locales") {
         None | Some(Value::Null) => vec!["en-US".to_owned()],
@@ -70,7 +70,7 @@ fn step(name: &str, status: &str, detail: String) -> Value {
 
 /// Runs the plan against `phone`: select, check the signer, install. Fails before any change when
 /// a part the phone can't run without is missing or a signer differs.
-pub(crate) fn plan(phone: &impl Phone, req: &Request) -> Result<Value, String> {
+pub fn plan(phone: &impl Phone, req: &Request) -> Result<Value, String> {
     let names = listing(&req.dir)?;
     if names.is_empty() {
         return Err(format!(
@@ -215,17 +215,64 @@ impl Phone for OnDevice<'_> {
 }
 
 /// Answers `car_prepare` for the running device `d`.
-pub(crate) fn call(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {
+pub fn call(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {
     let req = request(p)?;
     let phone = OnDevice { adb: d.adb(android)?, android, d, p };
     plan(&phone, &req)
 }
 
+/// What the tests here and `simee-api`'s table test build their bundles with.
+#[cfg(any(test, feature = "testing"))]
+pub mod testing {
+    use super::*;
+    use sim_core::apk_sign::testing::signed_apk;
+
+    /// An APK whose manifest says `version`, signed by `key`: the block goes before the directory.
+    pub fn signed_with_version(version: &str, key: &[u8]) -> Vec<u8> {
+        let mut apk = sim_core::install_identity::testing::apk(ANDROID_AUTO, version);
+        let at = apk.len() - 22;
+        let cd = u32::from_le_bytes(apk[at + 16..at + 20].try_into().expect("offset")) as usize;
+        let block = block_of(key);
+        apk.splice(cd..cd, block.iter().copied());
+        let at = apk.len() - 22 + 16;
+        apk[at..at + 4].copy_from_slice(&((cd + block.len()) as u32).to_le_bytes());
+        apk
+    }
+
+    /// A bundle directory: a base APK whose manifest says `version`, and the splits, signed with `key`.
+    pub fn bundle(tag: &str, key: &[u8], version: &str) -> (sim_core::scratch::Scratch, Request) {
+        let dir = sim_core::scratch::Scratch::short(tag);
+        std::fs::write(dir.join("base.apk"), signed_with_version(version, key)).expect("base");
+        for name in ["split_config.arm64_v8a.apk", "split_config.en.apk", "split_config.hdpi.apk", "split_config.xhdpi.apk"] {
+            std::fs::write(dir.join(name), signed_apk(key)).expect(name);
+        }
+        let req = Request { dir: dir.to_path_buf(), abi: None, locales: vec!["en-US".into()], density: None };
+        (dir, req)
+    }
+
+    pub fn statuses(out: &Value) -> Vec<(String, String)> {
+        out["steps"]
+            .as_array()
+            .expect("steps")
+            .iter()
+            .map(|s| (s["step"].as_str().expect("step").into(), s["status"].as_str().expect("status").into()))
+            .collect()
+    }
+
+    /// The signing block of a v2/v3 APK signed by `key`.
+    pub fn block_of(key: &[u8]) -> Vec<u8> {
+        let apk = signed_apk(key);
+        let at = apk.len() - 22;
+        let cd = u32::from_le_bytes(apk[at + 16..at + 20].try_into().expect("offset")) as usize;
+        let len = apk_sign::block_len(&apk[cd - 24..cd]).expect("block") as usize;
+        apk[cd - len..cd].to_vec()
+    }
+}
+
 #[cfg(test)]
 mod car_prepare {
+    use super::testing::{block_of, bundle, statuses};
     use std::cell::{Cell, RefCell};
-
-    use sim_core::apk_sign::testing::signed_apk;
 
     use super::*;
 
@@ -235,27 +282,6 @@ mod car_prepare {
         signing: Signing,
         installs: Cell<usize>,
         next_version: String,
-    }
-
-    /// The signing block of a v2/v3 APK signed by `key`.
-    fn block_of(key: &[u8]) -> Vec<u8> {
-        let apk = signed_apk(key);
-        let at = apk.len() - 22;
-        let cd = u32::from_le_bytes(apk[at + 16..at + 20].try_into().expect("offset")) as usize;
-        let len = apk_sign::block_len(&apk[cd - 24..cd]).expect("block") as usize;
-        apk[cd - len..cd].to_vec()
-    }
-
-    /// An APK whose manifest says `version`, signed by `key`: the block goes before the directory.
-    fn signed_with_version(version: &str, key: &[u8]) -> Vec<u8> {
-        let mut apk = sim_core::install_identity::testing::apk(ANDROID_AUTO, version);
-        let at = apk.len() - 22;
-        let cd = u32::from_le_bytes(apk[at + 16..at + 20].try_into().expect("offset")) as usize;
-        let block = block_of(key);
-        apk.splice(cd..cd, block.iter().copied());
-        let at = apk.len() - 22 + 16;
-        apk[at..at + 4].copy_from_slice(&((cd + block.len()) as u32).to_le_bytes());
-        apk
     }
 
     impl Fake {
@@ -292,26 +318,6 @@ mod car_prepare {
             *self.installed.borrow_mut() = Some(self.next_version.clone());
             Ok(json!({"backend_used": "fake"}))
         }
-    }
-
-    /// A bundle directory: a base APK whose manifest says `version`, and the splits, signed with `key`.
-    fn bundle(tag: &str, key: &[u8], version: &str) -> (sim_core::scratch::Scratch, Request) {
-        let dir = sim_core::scratch::Scratch::short(tag);
-        std::fs::write(dir.join("base.apk"), signed_with_version(version, key)).expect("base");
-        for name in ["split_config.arm64_v8a.apk", "split_config.en.apk", "split_config.hdpi.apk", "split_config.xhdpi.apk"] {
-            std::fs::write(dir.join(name), signed_apk(key)).expect(name);
-        }
-        let req = Request { dir: dir.to_path_buf(), abi: None, locales: vec!["en-US".into()], density: None };
-        (dir, req)
-    }
-
-    fn statuses(out: &Value) -> Vec<(String, String)> {
-        out["steps"]
-            .as_array()
-            .expect("steps")
-            .iter()
-            .map(|s| (s["step"].as_str().expect("step").into(), s["status"].as_str().expect("status").into()))
-            .collect()
     }
 
     #[test]
@@ -374,40 +380,5 @@ mod car_prepare {
         assert_eq!(request(&json!({"dir": "/x"})).expect("default").locales, ["en-US"]);
         assert!(request(&json!({})).is_err());
         assert!(request(&json!({"dir": "/x", "locales": 3})).expect_err("number").contains("list of language tags"));
-    }
-
-    /// The install goes through `backend::run` and the fake adb: stock ran `install-multiple` with
-    /// the picked files, and the answer says so.
-    #[cfg(unix)]
-    #[test]
-    fn the_install_runs_through_the_backend_seam() {
-        use sim_android::testing::{fake_adb, fake_emulator};
-
-        use crate::methods::{Session, call};
-
-        let root = sim_core::scratch::Scratch::short("cp-seam");
-        let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
-        std::fs::create_dir_all(&image).expect("image dir");
-        std::fs::write(image.join("system.img"), b"s").expect("system.img");
-        std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").expect("props");
-        let mut android = sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
-        android.running_dir = Some(root.join("running"));
-        android.create("phone", "system-images;android-36;google_apis;x86_64", None).expect("create");
-        let adb = fake_adb(&android);
-        let _emulator = fake_emulator(&android, "phone");
-        adb.android_auto(None);
-        let mut s = Session::with_android(android);
-        let (bundle, _) = bundle("cp-seam-apks", b"key", "14.3.0");
-        let p = json!({"device": "phone", "platform": "android", "dir": bundle.to_string_lossy(), "abi": "arm64-v8a", "density": "xhdpi", "backend": "stock"});
-        let out = call(&mut s, "car_prepare", &p).expect("prepare");
-        assert_eq!(out["backend_used"], "stock", "{out}");
-        assert_eq!(statuses(&out), [("signer".into(), "already-done".into()), ("install-splits".into(), "applied".into())]);
-        let calls = adb.calls();
-        assert!(
-            calls.iter().any(|c| c.starts_with("install-multiple") && c.contains("base.apk") && c.contains("split_config.arm64_v8a.apk")),
-            "{calls:?}"
-        );
-        let err = call(&mut s, "car_prepare", &json!({"device": "phone", "platform": "android"})).expect_err("no dir");
-        assert!(err.contains("dir"), "{err}");
     }
 }

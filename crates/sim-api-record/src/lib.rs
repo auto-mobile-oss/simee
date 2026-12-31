@@ -1,6 +1,7 @@
 //! Recordings (`record_start`, `record_stop`, `record_status`, `record_mark`, `recordings`,
 //! `recording`, `recording_delete`; #1040, epic #1031, and the read side, `recording_events` and
-//! `recording_frame`: #1050; design: docs/design/record-playback.md sections 3 and 6).
+//! `recording_frame`: #1050; copying one, `recording_files` and its holds: #6298 (`files`); design:
+//! docs/design/record-playback.md sections 3 and 6).
 //!
 //! A take is a subscription to the device's shared encoder ([`sim_encode::hub`]: a stream to the
 //! same device shares its encode, and a second recorder adds none), muxed into 2 s fMP4 segments
@@ -51,6 +52,8 @@ mod export_tests;
 mod export_webm;
 mod feed;
 mod files;
+#[cfg(test)]
+mod files_tests;
 #[cfg(test)]
 mod format_tests;
 mod frame;
@@ -113,7 +116,7 @@ use owner::{Guard, OwnerCache, Role, Server};
 use take::{Setup, Take};
 
 /// The record methods, in the table's order.
-pub const METHODS: [&str; 15] = [
+pub const METHODS: [&str; 18] = [
     "record_start",
     "record_stop",
     "record_status",
@@ -128,6 +131,9 @@ pub const METHODS: [&str; 15] = [
     "recording_attach",
     client_tracks::IMPORT,
     "recording_export",
+    "recording_files",
+    "recording_hold",
+    "recording_release",
     "recording_delete",
 ];
 
@@ -180,12 +186,15 @@ pub const UNCOUNTED: &str = "_uncounted";
 pub use client_tracks::{CLIENT_TRACK_METHODS, check_once};
 pub use decoder::{Codec, FfmpegPipe, RecordingDecoder, SHOWN_BEFORE, VideoStream, host_codec};
 pub use events::{as_source, note_input};
+pub use files::hold_ttl_s;
 pub use frame::cut_out;
 pub use logs::{Format as LogFormat, LogSource, LogSources};
 pub use ring::RingUsage;
 pub use sim_recording::recording::client::rows_of as client_rows;
 pub use stock::SHUTDOWN_WAIT;
-pub use worker::{run_foreground as run_transcode_worker, spawn_detached as spawn_transcode_worker, startup_scan};
+pub use worker::{
+    offer as offer_transcode_worker, run_foreground as run_transcode_worker, spawn_detached as spawn_transcode_worker, startup_scan,
+};
 
 /// Hands a line this process saw (an event, a flow) to whoever records `device`: this process's
 /// recorders, or the owner's in another process through `record_feed`. Never waits for the owner;
@@ -341,6 +350,8 @@ pub struct Options {
     logs: bool,
     /// Whether to record the device's audio (#1057).
     audio: bool,
+    /// How long after its end it is held for whoever started it (#6298).
+    hold_s: Option<u64>,
 }
 
 impl Options {
@@ -396,6 +407,7 @@ pub fn options(p: &Value) -> Result<Options, String> {
         },
         logs: opt_bool(p, "logs")?.unwrap_or(true),
         audio: opt_bool(p, "audio")?.unwrap_or(false),
+        hold_s: files::hold_s(p)?,
     };
     encoder_config(&options).validate().map_err(|e| e.to_string())?;
     Ok(options)
@@ -460,6 +472,10 @@ pub(crate) struct Recorders {
     screens: std::sync::RwLock<Arc<stock::Opener>>,
     /// Whether a finished take starts the transcode worker (off under test).
     transcode_worker: bool,
+    /// What starts one for a recording that `recording_files` finds waiting: [`worker::start`]; a test's own.
+    start_worker: std::sync::RwLock<files::StartWorker>,
+    /// When it last did, by recording.
+    worker_started: Mutex<HashMap<String, Instant>>,
     lookup: Arc<ServeLookup>,
     /// The quota, or why `SIMEE_RECORDINGS_QUOTA` can't be read.
     limits: Result<Limits, String>,
@@ -483,6 +499,8 @@ pub(crate) struct Recorders {
     audio_sources: std::sync::RwLock<Arc<audio::AudioSources>>,
     /// What starts the reader of a device's state (its hinge, lit screen, rotation; #6295).
     device_state_sources: std::sync::RwLock<Arc<device_state::Sources>>,
+    /// What says which two screens a foldable has for a stock take, which reads no device state (#6295).
+    device_displays: std::sync::RwLock<Arc<device_state::Displays>>,
     /// The Android devices recorded here whose guest rotations become events (#1344).
     rotations: Mutex<HashMap<String, sim_android::display::RotationWatch>>,
     /// Tests: this process is a one-shot caller.
@@ -613,6 +631,8 @@ impl Recorders {
             stopping: Mutex::default(),
             screens: std::sync::RwLock::new(Arc::new(stock::host_screen)),
             transcode_worker: !hermetic,
+            start_worker: std::sync::RwLock::new(Arc::new(if hermetic { |_: &RecordingStore, _: &str, _| {} } else { worker::start })),
+            worker_started: Mutex::default(),
             lookup,
             limits,
             owned: Mutex::default(),
@@ -627,6 +647,11 @@ impl Recorders {
                 device_state::no_sources
             } else {
                 device_state::host_sources
+            })),
+            device_displays: std::sync::RwLock::new(Arc::new(if hermetic {
+                device_state::no_displays
+            } else {
+                device_state::host_displays
             })),
             rotations: Mutex::default(),
             #[cfg(test)]
@@ -909,7 +934,10 @@ impl Recorders {
             client_tracks::APPEND => self.track_append(p),
             client_tracks::IMPORT => self.track_import(p),
             "recording_export" => self.export(p),
-            "recording_delete" => self.delete(need_id(p)?),
+            "recording_files" => self.files(p),
+            "recording_hold" => self.hold(p),
+            "recording_release" => self.release(p),
+            "recording_delete" => self.delete(need_id(p)?, opt_bool(p, "force")?.unwrap_or(false)),
             other => Err(format!("unknown record method `{other}`")),
         }
     }
@@ -996,9 +1024,10 @@ impl Recorders {
             .map_err(io("recording"))?;
         let (id, dir) = (recording.manifest.id.clone(), recording.dir.clone());
         let discard = |why: String| {
-            let _ = self.store.delete(&target.udid, &id);
+            let _ = self.store.delete_held(&target.udid, &id);
             why
         };
+        let hold = self.hold_from_start(&target.udid, &id, options.hold_s).map_err(discard)?;
         let keep = options.keep.unwrap_or(recording.manifest.keep);
         if keep != recording.manifest.keep {
             self.store.update(&target.udid, &id, |m| m.keep = keep).map_err(|e| discard(format!("manifest: {e}")))?;
@@ -1114,6 +1143,9 @@ impl Recorders {
         if options.audio {
             started["audio"] = json!(true);
         }
+        if let Some(hold) = hold {
+            started["hold"] = hold;
+        }
         if !shared {
             started["reason"] = json!("no other consumer is using this device's encoder yet");
         }
@@ -1202,20 +1234,20 @@ impl Recorders {
                         take.set_lease_until(Some(now + lease));
                     }
                 }
-                return Ok(status::live(&take, now));
+                return Ok(self.with_files(status::live(&take, now)));
             }
             if let Some(take) = self.stock_take(id) {
                 if let Some(token) = str_param(p, "lease_token") {
                     self.renew_stock(&take, token)?;
                 }
-                return Ok(self.stock_status(&take));
+                return Ok(self.with_files(self.stock_status(&take)));
             }
             let manifest = self.read(id)?.1;
-            return Ok(status::of_manifest(&manifest, manifest.state.is_live()));
+            return Ok(self.with_files(status::of_manifest(&manifest, manifest.state.is_live())));
         }
-        let mut takes: Vec<Value> = self.takes_on(p, lookup)?.iter().map(|t| status::live(t, now)).collect();
+        let mut takes: Vec<Value> = self.takes_on(p, lookup)?.iter().map(|t| self.with_files(status::live(t, now))).collect();
         // A stock take is the device's too (#4189).
-        takes.extend(self.stock_on(&self.device_names(p, lookup)).iter().map(|t| self.stock_status(t)));
+        takes.extend(self.stock_on(&self.device_names(p, lookup)).iter().map(|t| self.with_files(self.stock_status(t))));
         let ring = lookup(p, false).ok().and_then(|t| self.ring_of(&t.udid)).map_or_else(|| json!("off"), |r| r.status());
         Ok(json!({"ring": ring, "takes": takes}))
     }
@@ -1329,7 +1361,10 @@ impl Recorders {
         if p.get(UNCOUNTED) != Some(&Value::Bool(true)) {
             self.count_rows(&device, &mut manifest);
         }
-        serde_json::to_value(manifest).map_err(|e| e.to_string())
+        let mut out = serde_json::to_value(manifest).map_err(|e| e.to_string())?;
+        // Not the manifest's: its file can't say what is sealed after it.
+        out["files_cursor"] = self.files_cursor(&device, id);
+        Ok(out)
     }
 
     /// Puts the true counts of the client tracks in the manifest of a running recording, whose file is
@@ -1346,7 +1381,7 @@ impl Recorders {
         }
     }
 
-    fn delete(&self, id: &str) -> Result<Value, String> {
+    fn delete(&self, id: &str, force: bool) -> Result<Value, String> {
         let (device, manifest) = self.read(id)?;
         if self.take(id).is_some() || manifest.state.is_live() {
             return Err(format!(
@@ -1354,7 +1389,11 @@ impl Recorders {
                 manifest.state
             ));
         }
-        self.store.delete(&device, id).map_err(|e| e.to_string())?;
+        let deleted = if force { self.store.delete_held(&device, id) } else { self.store.delete(&device, id) };
+        deleted.map_err(|e| match e.kind() {
+            std::io::ErrorKind::ResourceBusy => format!("{e}, or delete it all the same with `force: true`"),
+            _ => e.to_string(),
+        })?;
         Ok(json!({"deleted": id}))
     }
 

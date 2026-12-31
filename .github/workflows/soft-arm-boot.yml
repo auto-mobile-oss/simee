@@ -10,6 +10,9 @@ on:
       seconds:
         description: How long each whole boot may take
         default: "20000"
+      cores:
+        description: The vCPU counts to boot with, a JSON list
+        default: '["4"]'
   pull_request:
     paths:
       - .github/workflows/soft-arm-boot.yml
@@ -19,7 +22,9 @@ on:
       - docs/research/arm64-translator/guest-bench.c
       - crates/emu-a64*/**
       - crates/emu-arm64stub/**
+      - crates/emu-stubproto/**
       - crates/emu-gicv3/**
+      - crates/emu-shootdown/**
       - crates/emu-vmm/src/hv/**
 
 concurrency:
@@ -105,6 +110,7 @@ jobs:
       fail-fast: false
       matrix:
         native: ["0", "1"]
+        cores: ${{ fromJSON(inputs.cores) }}
     env:
       ANDROID_AVD_HOME: ${{ github.workspace }}/target/avd
     steps:
@@ -127,13 +133,14 @@ jobs:
       - name: Boot Android
         run: |
           export ANDROID_HOME=$RUNNER_TEMP/sdk ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk
-          scripts/soft-arm-android.sh target/dist/emu soft "$SECONDS_A_BOOT"
+          scripts/soft-arm-android.sh target/dist/emu soft "$SECONDS_A_BOOT" -cores "$CORES"
         env:
+          CORES: ${{ matrix.cores }}
           EMU_ARM_NATIVE: ${{ matrix.native }}
           SECONDS_A_BOOT: ${{ inputs.seconds }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: soft-arm-android-log-native-${{ matrix.native }}
+          name: soft-arm-android-log-native-${{ matrix.native }}-cores-${{ matrix.cores }}
           path: target/soft-arm-boot/android.log
           if-no-files-found: ignore

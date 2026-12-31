@@ -374,19 +374,26 @@ fn touches_tear(changed: &[String]) -> bool {
     })
 }
 
+/// Its own files, and the web player's 3D scene, which the desktop draws (#3655), and the manifest it inherits from.
 fn touches_desktop(changed: &[String]) -> bool {
-    changed.iter().any(|f| f.starts_with("desktop/"))
+    changed.iter().any(|f| f.starts_with("desktop/") || f.starts_with("player/scene/") || f == "player/Cargo.toml")
+}
+
+fn touches_player(changed: &[String]) -> bool {
+    changed.iter().any(|f| f.starts_with("player/"))
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 26] = [
+pub const SHARED_LABELS: [&str; 31] = [
     "script tests",
     "fmt",
     "fmt (Cmd enum)",
     "fmt (desktop)",
     "fmt (tear)",
+    "fmt (player)",
     "desktop lockfile",
     "website lockfile",
+    "player lockfile",
     "tear lockfile",
     "sim-core, sim-body, sim-recording (wasm32-unknown-unknown)",
     "clippy",
@@ -405,6 +412,9 @@ pub const SHARED_LABELS: [&str; 26] = [
     "desktop rustdoc",
     "desktop rustdoc (private items)",
     "desktop tests",
+    "player clippy",
+    "player clippy (wasm32-unknown-unknown)",
+    "player tests",
     "tear clippy",
 ];
 
@@ -483,6 +493,11 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         ("fmt", "cargo", &["fmt", "--all", "--check"][..]),
         ("fmt (desktop)", "rustfmt", &["--check", "--edition", "2024", "desktop/src/main.rs"]),
         ("fmt (tear)", "rustfmt", &["--check", "--edition", "2024", "tear/src/main.rs"]),
+        (
+            "fmt (player)",
+            "rustfmt",
+            &["--check", "--edition", "2024", "player/core-web/src/lib.rs", "player/scene/src/lib.rs", "player/scene-web/src/lib.rs"],
+        ),
     ] {
         steps.push(if host.neutral_elsewhere { skip(label, NEUTRAL_SKIP) } else { step(label, program, args) });
     }
@@ -494,11 +509,11 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
     } else {
         skip("fmt (Cmd enum)", "bash not installed")
     });
-    // desktop/ and website/ are their own workspaces linking root crates: a dependency change there
+    // desktop/, website/ and player/ are their own workspaces linking root crates: a dependency change there
     // leaves their Cargo.lock stale though neither directory changed (#1636). Builds nothing. All
-    // three are checked in ci.yml's `checks` too; where `neutral_elsewhere` they are skipped here (the
+    // four are checked in ci.yml's `checks` too; where `neutral_elsewhere` they are skipped here (the
     // first one pays for fetching the crates outside the root workspace: ~50 s on Windows).
-    for dir in ["desktop", "website", "tear"] {
+    for dir in ["desktop", "website", "player", "tear"] {
         let manifest = format!("{dir}/Cargo.toml");
         if host.neutral_elsewhere {
             steps.push(skip(&format!("{dir} lockfile"), NEUTRAL_SKIP));
@@ -768,6 +783,29 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
             steps.push(note("desktop tests", MAC_ONLY_TESTS_NOTE));
         }
     }
+    // The web player's Rust, a workspace of its own: linted and tested for this host, and linted for the browser. Its
+    // wasm build, its size and its JavaScript are CI's player.yml.
+    if mode != Mode::Quick && (mode == Mode::All || touches_player(changed)) {
+        let wasm = format!("player clippy ({WASM_TARGET})");
+        let player = |label: &str, args: &[&str]| {
+            let args: Vec<&str> = [args[0], "--locked", "--manifest-path", "player/Cargo.toml"].iter().chain(&args[1..]).copied().collect();
+            step(label, "cargo", &args)
+        };
+        if host.os == "windows" {
+            for label in ["player clippy", &wasm, "player tests"] {
+                steps.push(skip(label, "a web package: CI's player workflow checks it on Linux"));
+            }
+        } else {
+            steps.push(player("player clippy", &["clippy", "--workspace", "--all-targets", "--quiet", "--", "-D", "warnings"]));
+            steps.push(if have.targets.iter().any(|t| t == WASM_TARGET) {
+                let web = ["clippy", "-p", "simee-player-core-web", "-p", "simee-player-scene-web"];
+                player(&wasm, &[&web[..], &["--target", WASM_TARGET, "--quiet", "--", "-D", "warnings"]].concat())
+            } else {
+                skip(&wasm, &format!("rustup target add {WASM_TARGET}"))
+            });
+            steps.push(player("player tests", &["test", "--workspace", "--quiet"]));
+        }
+    }
     // tear/ is a workspace of its own no other clippy covers: lint it, `--locked` (which also fails on a
     // stale lock), without running a model (#3778). Windows builds Android devices only.
     if mode != Mode::Quick && (mode == Mode::All || touches_tear(changed)) {
@@ -822,6 +860,7 @@ pub fn fix_hint(label: &str) -> Option<&'static str> {
         "sim-core, sim-body, sim-recording (wasm32-unknown-unknown)" => Some(WASM_FIX),
         "desktop lockfile" => Some(LOCK_FIX_DESKTOP),
         "website lockfile" => Some(LOCK_FIX_WEBSITE),
+        "player lockfile" => Some(LOCK_FIX_PLAYER),
         "tear lockfile" => Some(LOCK_FIX_TEAR),
         "fmt (tear)" => Some(FMT_FIX_TEAR),
         "tear clippy" => Some(CLIPPY_FIX_TEAR),
@@ -832,6 +871,7 @@ pub fn fix_hint(label: &str) -> Option<&'static str> {
 /// [`fix_hint`] for a stale `desktop/Cargo.lock` or `website/Cargo.lock` (#1636).
 const LOCK_FIX_DESKTOP: &str = "a root crate's dependencies changed and desktop/Cargo.lock didn't follow: run 'cargo update --workspace --manifest-path desktop/Cargo.toml' (or any cargo build there) and commit the lock; CI's --locked jobs fail on it";
 const LOCK_FIX_WEBSITE: &str = "a root crate's dependencies changed and website/Cargo.lock didn't follow: run 'cargo update --workspace --manifest-path website/Cargo.toml' (or any cargo build there) and commit the lock; CI's --locked jobs fail on it";
+const LOCK_FIX_PLAYER: &str = "a root crate's dependencies changed and player/Cargo.lock didn't follow: run 'cargo update --workspace --manifest-path player/Cargo.toml' (or any cargo build there) and commit the lock; CI's --locked jobs fail on it";
 const LOCK_FIX_TEAR: &str = "a root crate's dependencies changed and tear/Cargo.lock didn't follow: run 'cargo update --workspace --manifest-path tear/Cargo.toml' (or any cargo build there) and commit the lock; the Tear nightly's --locked build fails on it";
 /// [`fix_hint`] for a failed `tear/` clippy, which `--locked` also makes fail on a stale lock (#3778).
 const CLIPPY_FIX_TEAR: &str = "tear/ didn't lint or build: fix the warning above, or if it says the lock needs updating run 'cargo metadata --format-version 1 --manifest-path tear/Cargo.toml >/dev/null' and commit tear/Cargo.lock (reproduce with 'cargo clippy --locked --manifest-path tear/Cargo.toml --all-targets -- -D warnings')";
@@ -1133,8 +1173,17 @@ mod tests {
     /// the same answer on every host is left to it, and nothing else.
     #[test]
     fn neutral_elsewhere_skips_only_what_the_checks_job_runs() {
-        const NEUTRAL: [&str; 7] =
-            ["fmt", "fmt (desktop)", "fmt (tear)", "desktop lockfile", "website lockfile", "tear lockfile", "macOS test list"];
+        const NEUTRAL: [&str; 9] = [
+            "fmt",
+            "fmt (desktop)",
+            "fmt (tear)",
+            "fmt (player)",
+            "desktop lockfile",
+            "website lockfile",
+            "player lockfile",
+            "tear lockfile",
+            "macOS test list",
+        ];
         let checks = std::fs::read_to_string(repo_root().join("scripts/ci/checks.sh")).expect("scripts/ci/checks.sh");
         let elsewhere = Host { neutral_elsewhere: true, ..in_ci("windows") };
         let steps = plan(Mode::All, &elsewhere, &all_tools(), &[]);
@@ -1446,8 +1495,10 @@ mod tests {
                 "fmt",
                 "fmt (desktop)",
                 "fmt (tear)",
+                "fmt (player)",
                 "desktop lockfile",
                 "website lockfile",
+                "player lockfile",
                 "tear lockfile",
                 "clippy",
                 "macOS test list",
@@ -1689,7 +1740,7 @@ mod tests {
     #[test]
     fn the_desktop_and_website_lock_files_are_checked_on_every_build() {
         for mode in [Mode::Changed, Mode::Quick, Mode::All] {
-            for dir in ["desktop", "website", "tear"] {
+            for dir in ["desktop", "website", "player", "tear"] {
                 let label = format!("{dir} lockfile");
                 let steps = plan(mode, &linux(), &all_tools(), &files(&["crates/emu-avd/Cargo.toml"]));
                 let manifest = format!("{dir}/Cargo.toml");
@@ -1709,6 +1760,36 @@ mod tests {
         }
         let docs = plan(Mode::Changed, &linux(), &all_tools(), &files(&["docs/a.md"]));
         assert!(!labels(&docs).contains(&"desktop lockfile"), "a docs-only change builds nothing");
+    }
+
+    /// #6293: player/ is linted, for this host and the browser, and tested when it changed, not for a crate's change
+    /// (player.yml builds those after the merge); its 3D scene is the desktop's too (#3655). Windows leaves it to CI.
+    #[test]
+    fn the_player_is_checked_when_it_changed() {
+        let ours = |mode, host: &Host, have: &Tools, file: &str| -> Vec<(String, bool)> {
+            plan(mode, host, have, &files(&[file]))
+                .iter()
+                .filter_map(|s| match s {
+                    Planned::Run(s) => Some((s.label.clone(), true)),
+                    Planned::Skip { label, .. } => Some((label.clone(), false)),
+                    Planned::Note { .. } => None,
+                })
+                .filter(|(l, _)| l.starts_with("player ") && l != "player lockfile")
+                .collect()
+        };
+        let named = |wasm| {
+            [("player clippy".to_owned(), true), (format!("player clippy ({WASM_TARGET})"), wasm), ("player tests".to_owned(), true)]
+        };
+        let (all, none) = (all_tools(), Tools { targets: vec![], ..all_tools() });
+        assert_eq!(ours(Mode::Changed, &linux(), &all, "player/js/src/index.ts"), named(true));
+        assert_eq!(ours(Mode::Changed, &linux(), &none, "player/js/src/index.ts"), named(false), "no wasm target: said, not silent");
+        assert_eq!(ours(Mode::All, &mac_host(), &all, "crates/sim-core/src/lib.rs"), named(true));
+        assert!(ours(Mode::Changed, &linux(), &all, "crates/sim-core/src/lib.rs").is_empty());
+        assert!(ours(Mode::Quick, &linux(), &all, "player/Cargo.toml").is_empty());
+        assert!(ours(Mode::Changed, &windows(), &all, "player/Cargo.toml").iter().all(|(_, ran)| !ran));
+        let desktop = |file| labels(&plan(Mode::Changed, &linux(), &all, &files(&[file]))).contains(&"desktop clippy");
+        assert!(desktop("player/scene/src/gpu.rs") && desktop("player/Cargo.toml") && !desktop("player/Cargo.lock"));
+        assert!(!desktop("player/scene-web/src/lib.rs"));
     }
 
     /// #3778: tear/ is its own workspace no other step formats; main.rs's `mod`s pull every model in.
