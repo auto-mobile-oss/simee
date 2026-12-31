@@ -420,9 +420,6 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "keep" => Bool,
         // recording_attach (#1045): a perf record to take in, and the range it covers on the recording clock.
         "record_id" => Str,
-        // recording_hold and record_start (#6298): how long a program holds a recording for its copy.
-        "ttl_s" if method == "recording_hold" => Int,
-        "hold_s" => Int,
         "t0_ns" | "t1_ns" => Int,
         // recording_export (#1069): `range` is {from_ns?, to_ns?}.
         "range" => Obj,
@@ -1672,7 +1669,6 @@ mod tests {
             (_, "device_snapshot") => text(crate::device_snapshot::params(p)),
             (_, "stream_start") => text(crate::stream::settings(p)),
             (_, "record_start") => text(crate::record::options(p)),
-            (_, "recording_hold") => text(crate::record::hold_ttl_s(p)),
             (_, "frames") => text(crate::frames::window(p)),
             (_, m) if crate::scene_view::METHODS.contains(&m) => text(crate::scene_view::options(p)),
             (_, "plan_runs") => text(crate::plan_runs::parse(p)),

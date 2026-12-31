@@ -736,40 +736,6 @@ fn until_called(fake: &Fake, method: &str, n: usize) {
 }
 
 #[test]
-fn waits_for_a_recordings_files_leave_workers_for_other_calls() {
-    let rig = Rig::new();
-    let gate = rig.fake.gate("recording_files");
-    let ask = |wait_ms: u64| {
-        let args = json!({"id": "rec-20261130T121500-a3f9", "since": 3, "wait_ms": wait_ms});
-        rig.send_modern("tools/call", json!({"name": "recording_files", "arguments": args}), false)
-    };
-    let waits = || -> Vec<u64> { rig.fake.called("recording_files").iter().map(|p| p["wait_ms"].as_u64().expect("a number")).collect() };
-    let first: Vec<u64> = (0..Waits::LONG + 2)
-        .map(|n| {
-            let id = ask(30_000);
-            until_called(&rig.fake, "recording_files", n + 1);
-            id
-        })
-        .collect();
-    let mut expected = vec![30_000; Waits::LONG];
-    expected.extend([Waits::SHORT_MS; 2]);
-    assert_eq!(waits(), expected);
-    assert!(rig.fake.called("recording_files").iter().all(|p| p["since"] == 3), "the rest of the call is as it was");
-    // A worker is left for something else.
-    assert_eq!(rig.modern("tools/call", json!({"name": "devices", "arguments": {}}))["result"]["resultType"], "complete");
-    gate.release();
-    let mut left = first;
-    while !left.is_empty() {
-        let answered = rig.next_message().expect("a response in time");
-        left.retain(|id| answered["id"] != *id);
-    }
-    // Their places are free again, and a short wait takes none.
-    rig.response(ask(5));
-    rig.response(ask(30_000));
-    assert_eq!(waits()[Waits::LONG + 2..], [5, 30_000]);
-}
-
-#[test]
 fn a_client_that_hangs_up_cancels_its_calls_and_tasks() {
     let rig = Rig::new();
     let gate = rig.fake.gate("boot");

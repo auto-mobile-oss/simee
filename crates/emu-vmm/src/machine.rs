@@ -41,6 +41,10 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
     }
     crate::launch::mark("machine setup started");
     let cpu = arm::cpu()?;
+    if cpu == arm::Cpu::Interpreter && cfg.cpus > 1 {
+        eprintln!("emu: simee's own arm64 CPU runs one vCPU for now, not {}", cfg.cpus);
+        cfg.cpus = 1;
+    }
     let vm = Arc::new(Hypervisor::on(cpu, cfg.cpus)?);
     vm.use_api_level(cfg.api_level);
     if cfg.launched.is_some() {

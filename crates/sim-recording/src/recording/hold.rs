@@ -89,13 +89,12 @@ impl Hold {
     }
 }
 
-/// `` `web player` until 2026-12-30 19:00:00 UTC ``, as a refusal names it. Its id stays with who took it:
-/// it is what lets go of the hold.
+/// `` `hold-…` (its label) until 2026-12-30 19:00:00.000 UTC ``, as a refusal names it.
 impl std::fmt::Display for Hold {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.label {
-            Some(label) => write!(f, "`{label}`")?,
-            None => write!(f, "a program that gave no label")?,
+        write!(f, "`{}`", self.id)?;
+        if let Some(label) = &self.label {
+            write!(f, " ({label})")?;
         }
         match self.until_unix_ms() {
             Some(until) => write!(f, " until {} UTC", datetime_ms(i64::try_from(until).unwrap_or(i64::MAX))),
@@ -277,7 +276,7 @@ fn refresh(dir: &Path, live: bool, now: u64) -> io::Result<Holds> {
     holds.ended.drain(..holds.ended.len().saturating_sub(MAX_ENDED));
     if was.as_ref() != Some(&holds) && write(dir, &holds).is_ok() {
         for h in &over {
-            serve_log::warn("sim_recording", &format!("simee: {}: the hold of {h} ended without a release", dir.display()));
+            serve_log::warn("sim_recording", &format!("simee: {}: the hold {h} ended without a release", dir.display()));
         }
     }
     Ok(holds)

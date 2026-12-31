@@ -5,8 +5,6 @@
 #   scripts/test-cargo-recover.sh
 # shellcheck disable=SC2016 # fixture logs hold rustc's backticks literally
 set -uo pipefail
-# The caller's build folder: the forced corruption below must only ever clean the one made here.
-unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR
 here=$(cd "$(dirname "$0")" && pwd)
 tool=$here/cargo-recover.sh
 work=$(mktemp -d "${TMPDIR:-/tmp}/test-cargo-recover.XXXXXX")

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value, json};
 
 use crate::audit::{self, Entry};
-use crate::backend::{Backend, Executor, Waits};
+use crate::backend::{Backend, Executor};
 use crate::drain::{Drain, Held, SHUTTING_DOWN};
 use crate::keeper::{self, Keeper};
 use crate::outputs::{self, Outputs};
@@ -105,7 +105,6 @@ struct Inner {
     backend: Arc<dyn Backend>,
     sink: Sink,
     executor: Executor,
-    waits: Waits,
     tasks: Tasks,
     timing: Timing,
     /// The tools this server serves, until a client picks its own.
@@ -187,7 +186,6 @@ impl Server {
                 backend: Arc::new(Keeper::new(backend, timing.session)),
                 sink,
                 executor: Executor::new(),
-                waits: Waits::default(),
                 tasks: Tasks::default(),
                 timing,
                 toolsets,
@@ -867,7 +865,7 @@ impl Inner {
     fn run_call(&self, call: Call, ctx: &Ctx, progress: Option<Value>, ctl: &Ctl) -> Result<Value, RpcError> {
         let era = ctx.era;
         let verdict = self.safety.check(&*self.backend, &call.client, &call.name, &call.args);
-        let mut prepared = match verdict {
+        let prepared = match verdict {
             Verdict::Go(prepared) => prepared,
             Verdict::Refuse(message) => return Ok(call.refused(&self.safety, message, era)),
             Verdict::Confirm(confirmation, prepared) => match self.confirmation(&confirmation, &call, ctx, ctl) {
@@ -910,10 +908,6 @@ impl Inner {
             Some(beat) => ctl.clone().on_step(beat.steps()),
             None => ctl.clone(),
         };
-        let (_waiting, shorter) = self.waits.enter(&call.name, prepared.args.as_ref().unwrap_or(&call.args));
-        if shorter.is_some() {
-            prepared.args = shorter;
-        }
         let result = ctl.run_blocking(|| {
             let outputs = ctx.output_schemas().then_some(&*self.outputs);
             call.run(&self.safety, &self.drain, self.backend.clone(), (&self.pages, outputs), &prepared, era)

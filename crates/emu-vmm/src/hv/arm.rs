@@ -55,7 +55,7 @@ impl Hypervisor {
         Ok(match cpu {
             Cpu::Native => Hypervisor::Native(Arc::new(native::Hypervisor::new(cpus)?)),
             Cpu::Interpreter => {
-                let hv = Arc::new(soft_arm::Hypervisor::with(soft_arm::native_options()?, cpus));
+                let hv = Arc::new(soft_arm::Hypervisor::with(soft_arm::native_options()?));
                 hv.host_memory_goes_here();
                 Hypervisor::Soft(hv)
             }

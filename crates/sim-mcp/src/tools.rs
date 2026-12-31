@@ -234,8 +234,6 @@ pub const LONG_RUNNING: &[&str] = &[
     "reclaim",
     // A recording's export may transcode or copy a long recording (design: record-playback.md, section 6).
     "recording_export",
-    // Waits up to 30 s for a file after its cursor; the first listing of a long recording may hash gigabytes (#6298).
-    "recording_files",
     // A replay waits up to its timeout_s (30 s by default) for the server's answer.
     "network_replay",
     // A recording or replay of the motion sensors runs up to 60 s (#191).

@@ -1366,7 +1366,7 @@ fn ffmpeg(status: &sim_core::ffmpeg::Status) -> Option<Item> {
                 item.note = Some(format!("doesn't know the transcode's {options} option(s), so it is too old; recordings stay H.264"));
             }
         }
-        Status::Missing { why } | Status::Unanswered { why } => {
+        Status::Missing { why } => {
             item.extra.insert("found".into(), json!(false));
             item.extra.insert("usable".into(), json!(false));
             item.note = status.require().err().or_else(|| Some(why.clone()));

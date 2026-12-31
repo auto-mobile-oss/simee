@@ -155,7 +155,7 @@ impl Source<'_> {
         };
         let ffmpeg = match ffmpeg_status() {
             ffmpeg::Status::Found(found) => found.path,
-            ffmpeg::Status::Missing { why } | ffmpeg::Status::Unanswered { why } => {
+            ffmpeg::Status::Missing { why } => {
                 write_frames(&picked, sink)?;
                 warnings.push(format!(
                     "audio_dropped: the recording's sound needs ffmpeg to go into an MP4 and {why}; {}",
@@ -308,7 +308,7 @@ impl Source<'_> {
     fn need_ffmpeg(&self, because: &str) -> Result<ffmpeg::Report, String> {
         match ffmpeg_status() {
             ffmpeg::Status::Found(found) => Ok(found),
-            ffmpeg::Status::Missing { why } | ffmpeg::Status::Unanswered { why } => Err(format!(
+            ffmpeg::Status::Missing { why } => Err(format!(
                 "unsupported: this recording needs ffmpeg to become an MP4 ({because}) and {why}; {}",
                 ffmpeg::install_hint_for(std::env::consts::OS)
             )),

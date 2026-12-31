@@ -16,8 +16,6 @@
 //! A foldable's video goes from one screen to the other (`video.pictures`, #6295): `display` asks for the
 //! last frame that screen showed at or before `t_ns`, and the answer names the frame's screen. The bars
 //! the transcode put around a smaller picture are cut off, so both sources answer with the same picture.
-//! An iPhone Duo's screen goes black just before the other takes over: of a screen no longer in use the last
-//! frame that isn't black is given ([`last_lit`]).
 //!
 //! The last [`CACHE_FRAMES`] decoded frames are kept in the process, so stepping through a GOP
 //! decodes it once.
@@ -33,7 +31,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sim_core::ffmpeg;
 use sim_core::frame::{Frame, encode_png};
-use sim_recording::fmp4::{TIMESCALE, ticks_to_ns};
 use sim_recording::fmp4_read::{self, Init};
 use sim_recording::playback::{glass_at, picture_at, segment_pictures, segments_base};
 use sim_recording::recording::{Picture, Rect, Video};
@@ -54,15 +51,6 @@ pub(super) const MAX_FRAME_BYTES: usize = 128 << 20;
 /// most bytes they may hold together (large frames keep fewer).
 const WEBM_WINDOW: usize = 8;
 const MAX_HELD_BYTES: usize = 256 << 20;
-/// The most frames looked back over for one that isn't black: a second or two of a fold, as a scene's glass does.
-const MAX_LOOKS: usize = 120;
-/// The most reads for them, each of which may start ffmpeg: those frames at eight a read, and eight single ones
-/// from the cache.
-const MAX_READS: usize = 24;
-/// A screen black for longer than this when the other took over was off, not folding, ns.
-const FOLD_BLACK_NS: u64 = 3_000_000_000;
-/// One pixel in this many, each way, is read to tell whether a frame is black ([`sim_core::duo::lit`]).
-const BLACK_STEP: usize = 8;
 
 /// The bytes of an RGBA frame, `None` where that overflows `usize`.
 fn frame_bytes(width: u32, height: u32) -> Option<usize> {
@@ -131,7 +119,7 @@ pub(super) fn passthrough(version: &str) -> [&'static str; 2] {
 pub(super) fn ffmpeg_path(status: &ffmpeg::Status) -> Result<(&Path, &str), String> {
     match status {
         ffmpeg::Status::Found(r) => Ok((r.path.as_path(), r.version.as_str())),
-        ffmpeg::Status::Missing { why } | ffmpeg::Status::Unanswered { why } => {
+        ffmpeg::Status::Missing { why } => {
             Err(format!("unsupported: this build has no H.264 decoder and {why}; {}", ffmpeg::install_hint_for(std::env::consts::OS)))
         }
     }
@@ -241,47 +229,11 @@ pub(super) fn last_at_or_before(times_ns: &[u64], at_ns: u64) -> usize {
     times_ns.partition_point(|&t| t <= at_ns).saturating_sub(1)
 }
 
-/// Frames that follow one another, each with its time; the last is the one asked for.
-type Window = Vec<(Arc<Frame>, u64)>;
-
-/// The last frame of `window` that isn't black, else of the ones before it back to `from_ns`, which `before`
-/// reads up to a time. The last frame itself where all of them are black, the screen was black since before
-/// `dark_ns`, the look back gets too long ([`MAX_LOOKS`], [`MAX_READS`]) or what is before can't be read.
-fn last_lit(
-    window: Window,
-    from_ns: u64,
-    dark_ns: u64,
-    step_ns: u64,
-    mut before: impl FnMut(u64) -> Result<Window, String>,
-) -> Result<(Arc<Frame>, u64), String> {
-    let last = window.last().cloned().ok_or("the decoder gave no frame")?;
-    let (mut window, mut looks) = (window, 0);
-    for reads in 1.. {
-        for (frame, t_ns) in window.iter().rev().filter(|(_, t)| *t >= from_ns) {
-            if sim_core::duo::lit(&frame.rgba, frame.width as usize, frame.height as usize, frame.width as usize * 4, BLACK_STEP) {
-                return Ok((frame.clone(), *t_ns));
-            }
-            looks += 1;
-            if looks == MAX_LOOKS || *t_ns < dark_ns {
-                return Ok(last);
-            }
-        }
-        let Some(earliest) = window.first().map(|(_, t)| *t).filter(|t| *t > from_ns && reads < MAX_READS) else { break };
-        let Ok(earlier) = before(earliest.saturating_sub(step_ns)) else { break };
-        window = earlier;
-        // A video that begins later answers with its first frame again.
-        if window.last().is_none_or(|(_, t)| *t >= earliest) {
-            break;
-        }
-    }
-    Ok(last)
-}
-
-/// The last frames of `video.webm` up to the one at or before `pts_ns` (its presentation time), and their times:
+/// The last frame of `video.webm` at or before `pts_ns` (its presentation time), and its time:
 /// ffmpeg seeks to the Cue's Cluster and decodes a millisecond past `pts_ns` (so a frame the
 /// rounded `pts_time` puts there isn't lost), and the frame picked is the last one shown at or
 /// before `pts_ns`.
-fn webm_frames(status: &ffmpeg::Status, file: &Path, info: &webm::Info, pts_ns: u64) -> Result<Vec<(Frame, u64)>, String> {
+fn webm_frame(status: &ffmpeg::Status, file: &Path, info: &webm::Info, pts_ns: u64) -> Result<(Frame, u64), String> {
     let (path, version) =
         ffmpeg_path(status).map_err(|e| e.replace("this build has no H.264 decoder and ", "the WebM needs ffmpeg and "))?;
     let video = info.video.as_ref().ok_or("the WebM has no video track")?;
@@ -296,7 +248,7 @@ fn webm_frames(status: &ffmpeg::Status, file: &Path, info: &webm::Info, pts_ns: 
         .args(passthrough(version))
         .args(["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]);
     let keep = held_frames(video.width, video.height, WEBM_WINDOW)?;
-    let (frames, total, log) = run_ffmpeg(command, None, (video.width, video.height), keep)?;
+    let (mut frames, total, log) = run_ffmpeg(command, None, (video.width, video.height), keep)?;
     if frames.is_empty() {
         return Err("ffmpeg decoded no frame at that time".into());
     }
@@ -305,7 +257,7 @@ fn webm_frames(status: &ffmpeg::Status, file: &Path, info: &webm::Info, pts_ns: 
     let times = showinfo_times(&log);
     let kept = times.get(total - frames.len()..total).ok_or("ffmpeg didn't say when the frames are")?;
     let at = last_at_or_before(kept, webm_clock(pts_ns.saturating_sub(start)));
-    Ok(frames.into_iter().zip(kept.iter().map(|t| start + t)).take(at + 1).collect())
+    Ok((frames.swap_remove(at), start + kept[at]))
 }
 
 /// The `display` parameter: `outer` or `inner`.
@@ -338,28 +290,6 @@ fn glass_time(pictures: &[Picture], display: &str, t_ns: u64, step_ns: u64) -> R
         }
         None => "the recording doesn't say which screen its video shows at every time: leave out `display`".to_owned(),
     })
-}
-
-/// The frame at `at_ns`, which is [`glass_time`]'s for `display`: of a screen that isn't the one in use at
-/// `t_ns`, its last that isn't black. A black frame of the screen in use is what it showed.
-fn shown_frame(
-    pictures: &[Picture],
-    display: Option<&str>,
-    t_ns: u64,
-    at_ns: u64,
-    step_ns: u64,
-    mut read: impl FnMut(u64) -> Result<Window, String>,
-) -> Result<(Arc<Frame>, u64), String> {
-    let mut window = read(at_ns)?;
-    match display.filter(|d| matches!(glass_at(pictures, d, t_ns), Some(Some(_)))) {
-        Some(display) => {
-            // Its last time in use may be several pictures, when it was turned.
-            let until = pictures.partition_point(|p| p.t_ns <= at_ns);
-            let its = pictures[..until].iter().rev().take_while(|p| p.display.as_deref() == Some(display));
-            last_lit(window, its.last().map_or(at_ns, |p| p.t_ns), at_ns.saturating_sub(FOLD_BLACK_NS), step_ns, read)
-        }
-        None => window.pop().ok_or_else(|| "the decoder gave no frame".into()),
-    }
 }
 
 /// The part of `frame` inside `rect`; `None` when that is all of it, or isn't in it.
@@ -456,14 +386,12 @@ impl Recorders {
                 pictures => pictures.unwrap_or_default(),
             };
             let at = display.map_or(Ok(t_ns), |d| glass_time(&pictures, d, t_ns, 1))?;
-            let read = |at| self.segment_frames(id, &dir, video, at);
-            let (frame, shown) = shown_frame(&pictures, display, t_ns, at, 1, read)?;
+            let (frame, shown) = self.segment_frame(id, &dir, video, at)?;
             (frame, shown, "segments", picture_at(&pictures, shown).cloned())
         } else if let Some(file) = webm {
             // Its times are whole milliseconds, and so are the steps between its frames.
             let at = display.map_or(Ok(t_ns), |d| glass_time(&video.pictures, d, t_ns, 1_000_000))?;
-            let read = |at| self.webm_frames(id, &file, video, at);
-            let (frame, shown) = shown_frame(&video.pictures, display, t_ns, at, 1_000_000, read)?;
+            let (frame, shown) = self.webm_frame(id, &file, video, at)?;
             let picture = picture_at(&video.pictures, shown);
             let frame = picture.and_then(|p| p.rect.as_ref()).and_then(|r| cut_out(&frame, r)).map_or(frame, Arc::new);
             (frame, shown, "webm", picture.cloned())
@@ -484,43 +412,34 @@ impl Recorders {
         Ok(result)
     }
 
-    /// The frame the segments show at `t_ns` and those decoded with it.
-    fn segment_frames(&self, id: &str, dir: &Path, video: &Video, t_ns: u64) -> Result<Window, String> {
+    fn segment_frame(&self, id: &str, dir: &Path, video: &Video, t_ns: u64) -> Result<(Arc<Frame>, u64), String> {
         let index = read_index(dir)?;
-        // A take's index has its times in whole nanoseconds, up to a tick later than the samples' own. A ring save's
-        // are the samples', so which segment it is only the samples say.
-        let tick = ticks_to_ns(1, TIMESCALE) + 1;
-        let mut at = index.partition_point(|e| e.t_ns <= t_ns.saturating_add(tick)).saturating_sub(1);
+        let at = index.partition_point(|e| e.t_ns <= t_ns).saturating_sub(1);
+        let entry = index.get(at).ok_or("the recording has no sealed segment yet")?;
         let video_dir = dir.join("video");
         let read = |name: &str| {
             let path = inside(&video_dir, name)?;
             std::fs::read(path).map_err(|e| format!("video/{name}: {e}"))
         };
-        let read_init = |e: &IndexEntry| fmp4_read::read_init(&read(e.init.as_deref().unwrap_or("init.mp4"))?).map_err(|e| e.to_string());
+        let init = fmp4_read::read_init(&read(entry.init.as_deref().unwrap_or("init.mp4"))?).map_err(|e| e.to_string())?;
+        let media = read(&format!("seg-{:06}.m4s", entry.seq))?;
+        let segment = fmp4_read::read_segment(&media).map_err(|e| e.to_string())?;
         let mut base_ns = video.tfdt_base_ns;
-        let (init, media, segment) = loop {
-            let entry = index.get(at).ok_or("the recording has no sealed segment yet")?;
-            let init = read_init(entry)?;
-            let media = read(&format!("seg-{:06}.m4s", entry.seq))?;
+        // Off by more than a tick: a rebuilt manifest, which doesn't say what to take off.
+        if base_ns == 0 && segment.time_ns(0, init.timescale, entry.t_ns).is_some_and(|off| off > 12_000) {
+            let first = &index[0];
+            let read_init =
+                |e: &IndexEntry| fmp4_read::read_init(&read(e.init.as_deref().unwrap_or("init.mp4"))?).map_err(|e| e.to_string());
+            let media = read(&format!("seg-{:06}.m4s", first.seq))?;
             let segment = fmp4_read::read_segment(&media).map_err(|e| e.to_string())?;
-            // Off by more than a tick: a rebuilt manifest, which doesn't say what to take off.
-            if base_ns == 0 && segment.time_ns(0, init.timescale, entry.t_ns).is_some_and(|off| off > 12_000) {
-                let first = &index[0];
-                let media = read(&format!("seg-{:06}.m4s", first.seq))?;
-                let segment = fmp4_read::read_segment(&media).map_err(|e| e.to_string())?;
-                base_ns = segments_base(0, &segment, read_init(first)?.timescale, Some(first.t_ns));
-            }
-            if at == 0 || segment.time_ns(0, init.timescale, base_ns).is_some_and(|first| first <= t_ns) {
-                break (init, media, segment);
-            }
-            at -= 1;
-        };
+            base_ns = segments_base(0, &segment, read_init(first)?.timescale, Some(first.t_ns));
+        }
         let time = |i: usize| segment.time_ns(i, init.timescale, base_ns).unwrap_or(0);
         // The last sample at or before the time; an earlier time shows the first.
         let target = (0..segment.samples.len()).rev().find(|&i| time(i) <= t_ns).unwrap_or(0);
         let shown = time(target);
         if let Some(frame) = self.cache().get(id, shown) {
-            return Ok(vec![(frame, shown)]);
+            return Ok((frame, shown));
         }
         let key = (0..=target).rev().find(|&i| segment.samples[i].keyframe).unwrap_or(0);
         let aus = (key..=target)
@@ -529,30 +448,32 @@ impl Recorders {
         // Large frames keep fewer, as a WebM seek's do: a size from the file is checked before a decode.
         let keep = aus.len().min(held_frames(init.width, init.height, CACHE_FRAMES)?);
         let decode = *self.decode.lock().unwrap_or_else(|p| p.into_inner());
-        let frames = decode(&init, &aus, keep)?;
+        let mut frames = decode(&init, &aus, keep)?;
         if frames.len() != keep {
             return Err(format!("the decoder gave {} frames for {keep} asked", frames.len()));
         }
-        let window: Window = frames.into_iter().enumerate().map(|(n, f)| (Arc::new(f), time(target + 1 - keep + n))).collect();
-        let mut cache = self.cache();
-        for (frame, t) in &window {
-            cache.put(id, *t, frame.clone());
+        let mut shared = Vec::with_capacity(keep);
+        while let Some(f) = frames.pop() {
+            shared.push(Arc::new(f));
         }
-        Ok(window)
+        shared.reverse();
+        let mut cache = self.cache();
+        for (n, frame) in shared.iter().enumerate() {
+            cache.put(id, time(target + 1 - keep + n), frame.clone());
+        }
+        let last = shared.pop().ok_or("the decoder gave no frame")?;
+        Ok((last, shown))
     }
 
-    /// The frame the WebM shows at `t_ns` and those decoded with it.
-    fn webm_frames(&self, id: &str, file: &Path, video: &Video, t_ns: u64) -> Result<Window, String> {
+    fn webm_frame(&self, id: &str, file: &Path, video: &Video, t_ns: u64) -> Result<(Arc<Frame>, u64), String> {
         let info = webm::parse(File::open(file).map_err(|e| format!("{}: {e}", file.display()))?)
             .map_err(|e| format!("{}: {e}", file.display()))?;
         let pts = webm::time_of(t_ns, video.offset_ns);
-        let frames = webm_frames(&(self.ffmpeg)(), file, &info, pts)?;
-        let window: Window =
-            frames.into_iter().map(|(frame, shown)| (Arc::new(frame), webm::recording_time(shown, video.offset_ns))).collect();
-        if let Some((frame, shown)) = window.last() {
-            self.cache().put(id, *shown, frame.clone());
-        }
-        Ok(window)
+        let (frame, shown_pts) = webm_frame(&(self.ffmpeg)(), file, &info, pts)?;
+        let shown = webm::recording_time(shown_pts, video.offset_ns);
+        let frame = Arc::new(frame);
+        self.cache().put(id, shown, frame.clone());
+        Ok((frame, shown))
     }
 }
 
@@ -690,76 +611,6 @@ mod tests {
         assert_eq!((glass_time(&gap, "inner", 92, 1), glass_time(&gap, "outer", 99, 1)), (Ok(92), Ok(99)));
         assert!(glass_time(&[picture(0, None)], "inner", 50, 10).unwrap_err().contains("doesn't say which screen"));
         assert!(glass_time(&[], "inner", 50, 10).unwrap_err().contains("doesn't say which screen"));
-    }
-
-    /// Frames 10 ns apart from 100 on, eight read at a time, those in `lit` not black.
-    fn window(lit: &'static [u64]) -> impl Fn(u64) -> Result<Window, String> {
-        move |at| {
-            let last = (at.max(100) - 100) / 10;
-            let frame = |t: u64| Arc::new(Frame { width: 1, height: 1, rgba: vec![if lit.contains(&t) { 200 } else { 0 }, 0, 0, 255] });
-            Ok((last.saturating_sub(7)..=last).map(|n| (frame(100 + n * 10), 100 + n * 10)).collect())
-        }
-    }
-
-    #[test]
-    fn a_screen_no_longer_in_use_shows_its_last_frame_that_isnt_black() {
-        let picture = |t_ns, display: &str| Picture { t_ns, display: Some(display.into()), ..Default::default() };
-        // The inner screen from 200 on, turned at 250, and the outer one from 300 on.
-        let pictures = [picture(100, "outer"), picture(200, "inner"), picture(250, "inner"), picture(300, "outer")];
-        let at = |lit: &'static [u64], display: Option<&str>, t| {
-            let time = display.map_or(Ok(t), |d| glass_time(&pictures, d, t, 1)).unwrap();
-            shown_frame(&pictures, display, t, time, 1, window(lit)).unwrap().1
-        };
-        assert_eq!(at(&[100, 280, 290], Some("inner"), 350), 290);
-        assert_eq!(at(&[100, 210], Some("inner"), 350), 210, "from before the turn, windows earlier");
-        assert_eq!(at(&[100, 190], Some("inner"), 350), 290, "all black: the last, not the other screen's");
-        assert_eq!(at(&[100], Some("inner"), 270), 270, "the screen in use is black");
-        assert_eq!(at(&[100], None, 290), 290);
-        assert_eq!(at(&[], Some("outer"), 220), 190, "back to the video's first frame");
-    }
-
-    #[test]
-    fn the_look_back_for_a_frame_that_isnt_black_ends() {
-        let mut read = 0;
-        let mut before = |at| {
-            read += 1;
-            window(&[100])(at)
-        };
-        let last = before(100_000).unwrap();
-        assert_eq!(last_lit(last, 100, 0, 1, before).unwrap().1, 100_000);
-        assert_eq!(read, MAX_LOOKS / 8);
-    }
-
-    /// Black frames at `times`, after a lit one at 1 s, read one at a time.
-    fn after_a_lit_one(times: &[u64]) -> (u64, usize) {
-        const S: u64 = 1_000_000_000;
-        let mut read = 0;
-        let mut before = |at: u64| {
-            read += 1;
-            let t = times.iter().copied().filter(|t| *t <= at).max().unwrap_or(S);
-            Ok(vec![(Arc::new(Frame { width: 1, height: 1, rgba: vec![if t == S { 200 } else { 0 }, 0, 0, 255] }), t)])
-        };
-        let picture = |t_ns, display: &str| Picture { t_ns, display: Some(display.into()), ..Default::default() };
-        let pictures = [picture(S, "inner"), picture(90 * S, "outer")];
-        let shown = shown_frame(&pictures, Some("inner"), 95 * S, 90 * S - 1, 1, &mut before).unwrap().1;
-        (shown, read)
-    }
-
-    #[test]
-    fn a_screen_that_was_off_before_the_fold_stays_black() {
-        const S: u64 = 1_000_000_000;
-        let locked: Vec<u64> = (2..90).map(|s| s * S).collect();
-        assert_eq!(after_a_lit_one(&locked), (89 * S, 4), "black for 88 s, and looked at for three");
-        assert_eq!(after_a_lit_one(&[20 * S]), (20 * S, 1), "its one black frame is 70 s old");
-        assert_eq!(after_a_lit_one(&[89 * S]).0, S, "a still picture until the fold, however old");
-        let single: Vec<u64> = (0..100).map(|n| 89 * S + n * 1_000_000).collect();
-        assert_eq!(after_a_lit_one(&single), (89 * S + 99_000_000, MAX_READS), "each read may start ffmpeg");
-    }
-
-    #[test]
-    fn a_black_frame_is_given_when_what_is_before_it_cannot_be_read() {
-        let last = window(&[])(300).unwrap();
-        assert_eq!(last_lit(last, 100, 0, 1, |_| Err("video/seg-000001.m4s: gone".into())).unwrap().1, 300);
     }
 
     #[test]

@@ -2,17 +2,13 @@
  * scripts/soft-arm-bench.sh). Static; it runs as a guest's /init, and on a host as an ordinary
  * program, for the same work's time there.
  *
- *   SCALE=<n>         the CPU phase's work, in units of the same size
- *   CALLS=<n>         how many system calls the system call phase makes
- *   FAULT_ROUNDS=<n>  how many times the fault phase touches its 8,192 pages
- *   ONLY=trap         the system call and first touch phases alone (scripts/bench/arm64-trap.sh)
+ *   SCALE=<n>  the CPU phase's work, in units of the same size
  */
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/reboot.h>
@@ -134,11 +130,6 @@ static void switches(int n) {
     waitpid(child, NULL, 0);
 }
 
-static int number(const char *name, int otherwise) {
-    const char *value = getenv(name);
-    return value ? atoi(value) : otherwise;
-}
-
 static void idle(int seconds) {
     say("begin", "idle");
     sleep(seconds);
@@ -156,18 +147,14 @@ int main(void) {
             dup2(console, 2);
         }
     }
-    const char *only = getenv("ONLY");
-    int trap = only && !strcmp(only, "trap");
-    if (!trap)
-        cpu(number("SCALE", 20));
-    calls(number("CALLS", 20000));
-    faults(number("FAULT_ROUNDS", 2));
-    if (!trap) {
-        protects(2000);
-        forks(20);
-        switches(2000);
-        idle(10);
-    }
+    const char *scale = getenv("SCALE");
+    cpu(scale ? atoi(scale) : 20);
+    calls(20000);
+    faults(2);
+    protects(2000);
+    forks(20);
+    switches(2000);
+    idle(10);
     puts("BENCH done all");
     fflush(stdout);
     if (init) {

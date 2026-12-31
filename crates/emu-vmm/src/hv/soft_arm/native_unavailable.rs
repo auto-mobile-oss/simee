@@ -48,7 +48,7 @@ pub(super) fn unpacked(_word: u64) -> Option<(u32, i32)> {
 pub(super) enum Native {}
 
 impl Native {
-    pub(super) fn new(ram: Arc<NativeRam>, _mem: Arc<GuestRam>, _options: Options, _vcpus: usize) -> anyhow::Result<Native> {
+    pub(super) fn new(ram: Arc<NativeRam>, _mem: Arc<GuestRam>, _options: Options) -> anyhow::Result<Native> {
         match *ram {}
     }
 
@@ -68,11 +68,7 @@ impl Native {
         match *self {}
     }
 
-    pub(super) fn forget(&mut self) {
-        match *self {}
-    }
-
-    pub(super) fn line(&self, _idx: usize) -> String {
+    pub(super) fn line(&self) -> String {
         match *self {}
     }
 }

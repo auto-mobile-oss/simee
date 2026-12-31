@@ -12,8 +12,8 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 root="$tmp/r"
 src="$root/crates/sim-core/src"
-mkdir -p "$src/e" "$root/crates/sim-core/tests" "$root/crates/other/src" "$root/apps/app/src" "$root/crates/other/tests" "$root/player/core-web/src"
-touch "$root/crates/sim-core/Cargo.toml" "$root/crates/other/Cargo.toml" "$root/apps/app/Cargo.toml" "$root/player/core-web/Cargo.toml"
+mkdir -p "$src/e" "$root/crates/sim-core/tests" "$root/crates/other/src" "$root/apps/app/src" "$root/crates/other/tests"
+touch "$root/crates/sim-core/Cargo.toml" "$root/crates/other/Cargo.toml" "$root/apps/app/Cargo.toml"
 printf 'pub mod a;\npub mod b;\npub mod c;\npub mod d;\npub mod e;\npub mod f;\npub use c::Thing;\n' >"$src/lib.rs"
 # a <-> b is a cycle (a three-line file, b four); a's doc line names crate::z, which is no edge.
 printf '//! see crate::c in prose\nuse crate::b::B;\nfn f() { let _ = "crate::c"; }\n' >"$src/a.rs"
@@ -29,7 +29,6 @@ printf 'use crate::e::x;\n' >"$src/f_tests.rs"
 printf 'use sim_core::{c, e::x};\nfn f() {}\n' >"$root/crates/other/src/lib.rs"
 printf 'use sim_core::a;\n' >"$root/crates/other/tests/t.rs"
 printf 'fn main() { let _ = sim_core::c::Thing; }\n' >"$root/apps/app/src/main.rs"
-printf 'use sim_core::c;\n' >"$root/player/core-web/src/lib.rs"
 
 run() { SIMEE_CORE_ROOT="$root" python3 -I "$here/sim-core-modules.py" "$@"; }
 fail() {
@@ -51,7 +50,7 @@ check 'r["modules"]["f"]["test_only_uses"]' '["e"]'
 check 'r["modules"]["f"]["lines"]' '4'
 check 'r["modules"]["f"]["test_lines"]' '1'
 check 'r["modules"]["c"]["used_by"]' '["b", "e", "f"]'
-check 'r["modules"]["c"]["crates"]' '["apps/app", "crates/other", "player/core-web"]'
+check 'r["modules"]["c"]["crates"]' '["apps/app", "crates/other"]'
 check 'r["modules"]["e"]["crates"]' '["crates/other"]'
 check 'r["modules"]["a"]["crates"]' '["crates/other"]'
 check 'r["cycles"]' '[{"crates": ["crates/other"], "id": "a", "lines": 7, "modules": ["a", "b"], "test_lines": 0, "used_by_outside": [], "uses_outside": ["c"]}]'

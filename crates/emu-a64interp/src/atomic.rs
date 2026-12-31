@@ -135,12 +135,7 @@ fn atomic<E: Env>(cx: &mut Cx<'_, E>, op: Op, size: Size, acquire: bool, release
     let old = loop {
         let old = cx.load(span)?;
         if compare && old != expected {
-            // A pair is read in two halves, which another vCPU may write in between: it is
-            // answered only if the 16 bytes were those, which storing them back says.
-            if bytes < 16 || cx.env.compare_exchange(span.first, bytes, old, old) != Some(false) {
-                break old;
-            }
-            continue;
+            break old;
         }
         let new = if compare { operand } else { combine(op, size, old, operand) };
         match cx.env.compare_exchange(span.first, bytes, old, new) {

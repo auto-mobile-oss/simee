@@ -248,7 +248,7 @@ if [ -f Cargo.toml ] && [ "${SIMEE_SETUP_WARM:-1}" != 0 ]; then
     warn "clippy warm pass had errors (see /tmp/warm-clippy.log)"
   scripts/low-disk.sh prune
 fi
-for ws in desktop website player; do
+for ws in desktop website; do
   if [ -f "$ws/Cargo.toml" ]; then
     (cd "$ws" && cargo fetch --locked >/dev/null 2>&1) || warn "$ws fetch failed"
   fi

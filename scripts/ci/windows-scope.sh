@@ -35,8 +35,8 @@ if [[ ! -s "$1" || ! -r "$2" || ${WINDOWS_LABEL:-} == true ]]; then
   echo "windows=true"
   exit 0
 fi
-# What is left once docs, website, desktop, player and Markdown are set aside.
-rest=$(grep -vE '^(docs|website|desktop|player)/|\.md$' "$1" || true)
+# What is left once docs, website, desktop and Markdown are set aside.
+rest=$(grep -vE '^(docs|website|desktop)/|\.md$' "$1" || true)
 # File calls, then code that builds, compares or prints paths.
 paths='std::fs::|(^|[^[:alnum:]_])fs::(write|rename|copy|read|create|remove|set_perm|open)|File::(open|create|options)|OpenOptions|\.canonicalize\('
 paths+='|is_absolute\(|(^|[^[:alnum:]_])(PathBuf([^[:alnum:]_]|$)|Path::new\()|strip_prefix\(|temp_dir\(|\.display\(\)'

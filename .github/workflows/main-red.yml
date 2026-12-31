@@ -14,7 +14,6 @@ on:
       - CI
       - Windows
       - Website
-      - Web player
       - Linux x86 boot
       - MCP conformance
       - KVM arm64

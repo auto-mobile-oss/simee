@@ -11,8 +11,6 @@
 //!   track doesn't have it.
 //! - **The display** is the lit screen. While the Duo closes, both are lit until about the sweep's end, and
 //!   the inner one counts until then.
-//! - **Its two screens' pixels** are their framebuffers', which the recorded pictures come from: the device type
-//!   itself names only the outer one's.
 //! - **The rotation** is the lit screen's interface orientation, held through a fold
 //!   ([`Facing`](sim_core::duo::Facing)): the two screens' readings and their swap come up to a second apart.
 //! - **The screen** (on, locked, off) is SpringBoard's lock and blanking states.
@@ -330,8 +328,6 @@ mod host {
         fn folding(&mut self, now: bool);
         /// Whether a turn waits to be believed.
         fn holding(&self) -> bool;
-        /// The outer and the inner screen's pixels, held naturally; `None` while one has no picture yet.
-        fn panels(&self) -> Option<((u32, u32), (u32, u32))>;
         /// SpringBoard's pid and how many seconds it has run, and where the hinge rested at the first look.
         fn springboard(&self) -> (Option<(i32, u64)>, AtRest);
     }
@@ -547,14 +543,9 @@ mod host {
             let rest_by = Instant::now() + self.waits.rest_read;
             let mut fast_until = Instant::now();
             let mut locked_at = Instant::now();
-            let mut panels = None;
             loop {
                 let at = mono_ns();
                 device.look().into_iter().for_each(|change| tracker.add(at, change));
-                if panels.is_none() {
-                    panels = device.panels();
-                    panels.into_iter().for_each(|(outer, inner)| self.into.displays(outer, inner));
-                }
                 if locked_at.elapsed() >= LOOK {
                     locked_at = Instant::now();
                     tracker.add(mono_ns(), Change::Screen(device.screen()));
@@ -643,7 +634,7 @@ mod host {
     struct Simulator {
         udid: String,
         device: Device,
-        screens: Screens<sim_coresim::Display>,
+        screens: Screens,
         /// The device is reached through it.
         _context: Context,
     }
@@ -659,10 +650,10 @@ mod host {
                 if device.state() != DeviceState::Booted {
                     return Ok(Found::Folds(Err("not booted".to_owned())));
                 }
-                Ok(Found::Folds(displays(&device).map(|ports| {
-                    let screens = Screens::new(device.info().device_type_id, main_size(&device), ports);
-                    Box::new(Simulator { udid: udid.to_owned(), device, screens, _context: context }) as Box<dyn Duo>
-                })))
+                Ok(Found::Folds(
+                    Screens::open(&device)
+                        .map(|screens| Box::new(Simulator { udid: udid.to_owned(), device, screens, _context: context }) as Box<dyn Duo>),
+                ))
             })
         }
     }
@@ -674,10 +665,7 @@ mod host {
         }
 
         fn look(&mut self) -> Option<Change> {
-            autoreleasepool(|| {
-                self.screens.settle(|| displays(&self.device));
-                self.screens.look()
-            })
+            autoreleasepool(|| self.screens.look())
         }
 
         fn screen(&self) -> Option<Screen> {
@@ -690,10 +678,6 @@ mod host {
 
         fn holding(&self) -> bool {
             self.screens.facing.holding()
-        }
-
-        fn panels(&self) -> Option<((u32, u32), (u32, u32))> {
-            autoreleasepool(|| self.screens.panels())
         }
 
         fn springboard(&self) -> (Option<(i32, u64)>, AtRest) {
@@ -729,55 +713,11 @@ mod host {
         }
     }
 
-    /// The main display and the other built-in one, as the device's ports are now.
-    fn displays(device: &Device) -> Result<(sim_coresim::Display, sim_coresim::Display), String> {
-        let (outer, inner) = device.builtin_displays().map_err(|e| e.to_string())?;
-        Ok((outer, inner.ok_or("the inner screen isn't there")?))
-    }
-
-    /// The outer screen's pixels, as the device type has them.
-    fn main_size(device: &Device) -> (u32, u32) {
-        let size = device.device_type().map(|t| (t.screen_width.round() as u32, t.screen_height.round() as u32));
-        size.ok().filter(|(w, h)| *w > 0 && *h > 0).unwrap_or(duo::OUTER_PX)
-    }
-
-    /// A built-in screen; the tests have some of their own.
-    trait Glass {
-        /// `None` while it has no surface.
-        fn pixels(&self) -> Option<(u32, u32)>;
-        fn seed(&self) -> u32;
-        fn lit(&self) -> bool;
-        fn turn(&self) -> Option<Rotation>;
-    }
-
-    impl Glass for sim_coresim::Display {
-        fn pixels(&self) -> Option<(u32, u32)> {
-            self.size().ok()
-        }
-
-        fn seed(&self) -> u32 {
-            self.seed()
-        }
-
-        fn lit(&self) -> bool {
-            self.lit()
-        }
-
-        fn turn(&self) -> Option<Rotation> {
-            self.ui_orientation().map(|ui| ui.rotation())
-        }
-    }
-
     /// The Duo's two screens, and which of them its recorded picture shows.
-    struct Screens<G> {
+    struct Screens {
         device_type_id: String,
-        /// The outer screen's pixels.
-        main: (u32, u32),
-        outer: G,
-        inner: G,
-        /// `outer` is known to be the outer screen. Only its size tells the two apart: just after a boot, before
-        /// it has a surface, the service's first screen counts as the main one, and that may be the inner one.
-        settled: bool,
+        outer: sim_coresim::Display,
+        inner: sim_coresim::Display,
         /// The surfaces' change counters at the last look: which screen is lit takes reading pixels.
         seeds: Option<(u32, u32)>,
         /// `None` until one of them alone was lit.
@@ -791,14 +731,15 @@ mod host {
         told: Option<(Display, Option<u16>)>,
     }
 
-    impl<G: Glass> Screens<G> {
-        fn new(device_type_id: String, main: (u32, u32), (outer, inner): (G, G)) -> Screens<G> {
-            Screens {
+    impl Screens {
+        fn open(device: &Device) -> Result<Screens, String> {
+            let (outer, inner) = device.builtin_displays().map_err(|e| e.to_string())?;
+            let inner = inner.ok_or("the inner screen isn't there")?;
+            let device_type_id = device.info().device_type_id;
+            Ok(Screens {
                 device_type_id,
-                main,
                 outer,
                 inner,
-                settled: false,
                 seeds: None,
                 lit: None,
                 facing: Facing::default(),
@@ -806,37 +747,11 @@ mod host {
                 turned: None,
                 rest: None,
                 told: None,
-            }
+            })
         }
 
-        /// Opens the screens again until the outer one has its size; nothing is said of them before.
-        fn settle(&mut self, open: impl FnOnce() -> Result<(G, G), String>) {
-            let (w, h) = self.main;
-            let fits = |outer: &G| outer.pixels().is_some_and(|size| size == (w, h) || size == (h, w));
-            if self.settled {
-                return;
-            }
-            if !fits(&self.outer)
-                && let Ok((outer, inner)) = open()
-            {
-                (self.outer, self.inner) = (outer, inner);
-            }
-            self.settled = fits(&self.outer);
-        }
-
-        fn of(&self, screen: duo::Screen) -> &G {
+        fn of(&self, screen: duo::Screen) -> &sim_coresim::Display {
             if screen == duo::Screen::Inner { &self.inner } else { &self.outer }
-        }
-
-        fn panels(&self) -> Option<((u32, u32), (u32, u32))> {
-            if !self.settled {
-                return None;
-            }
-            let upright = |glass: &G| {
-                let stored = glass.pixels()?;
-                Some(duo::stored_turn(&self.device_type_id, stored).turned(stored))
-            };
-            Some((upright(&self.outer)?, upright(&self.inner)?))
         }
 
         /// Whether the hinge moves, or did until a moment ago: a turn read then is a fold's until it lasts.
@@ -849,9 +764,6 @@ mod host {
 
         /// The screen in use and its rotation, when either changed.
         fn look(&mut self) -> Option<Change> {
-            if !self.settled {
-                return None;
-            }
             let seeds = (self.outer.seed(), self.inner.seed());
             if self.seeds != Some(seeds) {
                 let (outer, inner) = (self.outer.lit(), self.inner.lit());
@@ -863,11 +775,11 @@ mod host {
                 self.lit = if outer == inner { self.lit } else { Some(duo::active(outer, inner)) };
             }
             let lit = self.lit?;
-            let rotation = self.of(lit).turn().and_then(|turn| {
-                let (screen, turn) = self.facing.look(lit, turn, Instant::now());
+            let rotation = self.of(lit).ui_orientation().and_then(|ui| {
+                let (screen, turn) = self.facing.look(lit, ui.rotation(), Instant::now());
                 self.turned = Some((screen, turn));
                 // The inner screen is stored a quarter turn from upright.
-                let stored = duo::stored_turn(&self.device_type_id, self.of(screen).pixels()?);
+                let stored = duo::stored_turn(&self.device_type_id, self.of(screen).size().ok()?);
                 u16::try_from(turn.then(stored.inverse()).degrees()).ok()
             });
             let display = if lit == duo::Screen::Inner { Display::Inner } else { Display::Outer };

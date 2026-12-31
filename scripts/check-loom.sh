@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# The loom models. The frame ring's seqlock (#2285): every schedule passes, and with either side's
-# fences taken out the model must find a torn frame, so a model that stopped looking fails too. The
-# vCPUs' TLB shootdown (#6227): every schedule passes.
+# The loom model of the frame ring's seqlock (#2285): every schedule passes, and with either side's
+# fences taken out the model must find a torn frame, so a model that stopped looking fails too.
 #
 #   scripts/check-loom.sh
 #
@@ -12,7 +11,6 @@ export CARGO_TARGET_DIR=${LOOM_TARGET_DIR:-target/loom}
 test_with() { RUSTFLAGS="--cfg loom $1" cargo test --locked --release -p simee-seqlock --test ring; }
 
 test_with ""
-RUSTFLAGS="--cfg loom" cargo test --locked --release -p simee-emu-shootdown --test handshake
 log=$(mktemp "${TMPDIR:-/tmp}/simee-loom-XXXXXX")
 trap 'rm -f "$log"' EXIT
 for missing in no_writer_fence no_reader_fences; do

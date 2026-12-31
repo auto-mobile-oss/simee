@@ -154,11 +154,4 @@ inductive tlb.Tlbi where
 | Address : Std.U64 → Std.U16 → tlb.Tlbi
 | EveryAsid : Std.U64 → tlb.Tlbi
 
-/-- [simee_emu_a64walk::tlb::Batch]
-    Source: 'crates/emu-a64walk/src/tlb.rs', lines 57:0-61:1
-    Visibility: public -/
-structure tlb.Batch where
-  items : Array tlb.Tlbi 32#usize
-  len : Std.Usize
-
 end simee.a64walk

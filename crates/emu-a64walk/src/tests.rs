@@ -368,22 +368,3 @@ fn any_register_and_descriptor_ends_within_four_reads() {
         assert!(noise.1 <= 4);
     }
 }
-
-#[test]
-fn a_batch_keeps_every_operation_or_drops_everything() {
-    let address = |i: u64| Tlbi::Address { va: i << 12, asid: 1 };
-    let mut batch = Batch::new();
-    assert_eq!(batch.len, 0);
-    for i in 0..BATCH as u64 {
-        batch.push(address(i));
-    }
-    assert_eq!(batch.items[..batch.len], (0..BATCH as u64).map(address).collect::<Vec<_>>());
-    batch.push(address(99));
-    assert_eq!(batch.items[..batch.len], [Tlbi::All]);
-    batch.push(address(100));
-    assert_eq!(batch.items[..batch.len], [Tlbi::All], "it covers everything already");
-    let mut batch = Batch::new();
-    batch.push(address(0));
-    batch.push(Tlbi::All);
-    assert_eq!(batch.items[..batch.len], [Tlbi::All]);
-}

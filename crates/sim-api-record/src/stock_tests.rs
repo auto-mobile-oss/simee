@@ -197,47 +197,6 @@ fn record_stock_runs_screenrecord_with_the_bitrate_size_and_limit() {
     assert_eq!(started["segment_s"], 180);
 }
 
-/// A foldable's stock take has its two screens. Its video keeps one size through a fold, so which one shows isn't
-/// said, though its shape is the outer one's here.
-#[test]
-fn a_foldables_stock_take_has_its_screens_and_names_no_picture() {
-    let displays = |m: &Value| -> Vec<Value> {
-        let all = m["device"]["displays"].as_array().cloned().unwrap_or_default();
-        all.iter().map(|d| json!([d["name"], d["width"], d["height"]])).collect()
-    };
-    let foldable = |rig: &Rig| {
-        let two = |_: &Target| crate::device_state::two_displays((640, 480), (2208, 1840));
-        *rig.rec.device_displays.write().unwrap() = Arc::new(two);
-    };
-    let want = [json!(["outer", 640, 480]), json!(["inner", 2208, 1840])];
-    let rig = Rig::new();
-    foldable(&rig);
-    let (started, _) = rig.start(json!({"backend": "stock"}));
-    assert_eq!(displays(&rig.call("recording", json!({"id": started["id"]})).unwrap()), want);
-
-    let Some(rig) = with_ffmpeg() else { return };
-    foldable(&rig);
-    let (started, _) = rig.start(json!({"backend": "stock"}));
-    let m = rig.call("record_stop", json!({"id": started["id"]})).unwrap();
-    assert_eq!((displays(&m), &m["video"]["pictures"]), (want.to_vec(), &Value::Null));
-    let shot = rig.call("recording_frame", json!({"id": started["id"], "t_ns": 0, "display": "outer"}));
-    assert!(shot.unwrap_err().contains("doesn't say which screen"));
-}
-
-/// The video's first frame is put at the clock's zero, so what is slow comes before it.
-#[test]
-fn a_stock_takes_clock_starts_after_its_screens_were_read() {
-    let rig = Rig::new();
-    let slow = |_: &Target| {
-        crate::skip_ahead(60_000_000_000);
-        Vec::new()
-    };
-    *rig.rec.device_displays.write().unwrap() = Arc::new(slow);
-    let (started, _) = rig.start(json!({"backend": "stock"}));
-    let status = rig.call("record_status", json!({"id": started["id"]})).unwrap();
-    assert!(status["t_ns"].as_u64().unwrap() < 60_000_000_000, "{status}");
-}
-
 #[test]
 fn record_stock_chains_the_next_file_when_one_reaches_the_time_limit() {
     let rig = Rig::new();
@@ -300,25 +259,6 @@ fn record_stock_stop_sends_sigint_then_pulls_and_reads_back() {
     let again = rig.call("record_stop", json!({"id": id})).unwrap();
     assert_eq!(again["backend_used"], "stock");
     assert_eq!(again["state"], "complete");
-}
-
-#[test]
-fn record_stock_with_the_transcode_off_is_final_as_segments() {
-    let Some(rig) = with_ffmpeg() else { return };
-    for (preset, off) in [("off", true), ("fast", false)] {
-        let (started, _) = rig.start(json!({"backend": "stock", "lease_s": 0, "video": {"transcode": preset}}));
-        let id = started["id"].as_str().unwrap();
-        let m: Manifest = serde_json::from_value(rig.call("record_stop", json!({"id": id})).unwrap()).unwrap();
-        assert_eq!((m.transcode_off, crate::transcode::is_pending(&m)), (off, !off), "{preset}");
-        let files = || rig.call("recording_files", json!({"id": id})).unwrap();
-        // Another thread may be sealing the files.
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while off && files()["final"] == json!(false) {
-            assert!(Instant::now() < deadline, "it never became final");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(files()["final"], json!(off), "{preset}");
-    }
 }
 
 /// The fixture's duration on the recording's timeline, in nanoseconds: what one pulled file adds.

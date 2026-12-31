@@ -5,6 +5,6 @@
 - **Platforms:** Android, iOS
 - **Physical devices:** yes
 - **MCP toolsets:** `record`
-- **Parameters:** `id, force?`
+- **Parameters:** `id`
 
-Delete a recording and its files; one that is still running is refused (stop it first), and one that a program holds for a copy (recording_hold) is too, saying whose hold it is and until when, unless force is true
+Delete a recording and its files; one that is still running is refused (stop it first)

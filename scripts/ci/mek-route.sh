@@ -44,7 +44,7 @@ checks() {
     windows-cross-lint) echo "windows-cross-lint" ;;
     wasm) echo "wasm" ;;
     ondevice-android) echo "ondevice-android" ;;
-    checks) echo "checks-text checks-shell checks-fmt checks-fmt-files checks-lock-desktop checks-lock-website checks-lock-player checks-lock-tear checks-python-tests checks-python-lint checks-go-fmt checks-go-test" ;;
+    checks) echo "checks-text checks-shell checks-fmt checks-fmt-files checks-lock-desktop checks-lock-website checks-lock-tear checks-python-tests checks-python-lint checks-go-fmt checks-go-test" ;;
     script-tests) echo "script-tests" ;;
     *) ;;
   esac

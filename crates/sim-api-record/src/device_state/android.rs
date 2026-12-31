@@ -34,7 +34,6 @@ use sim_android::logcat::LogcatHandle;
 use sim_core::error_detail;
 use sim_core::fold::{FoldState, Hinge, StockPosture};
 use sim_core::foreground::Foreground;
-use sim_recording::recording::DeviceDisplay;
 use sim_recording::recording::device_state::{Display, Posture, Screen, Src, State};
 
 use super::{Readings, Source};
@@ -94,40 +93,13 @@ pub(super) fn source(target: &Target, into: Readings) -> Result<Option<Source>, 
     source_on(Android::from_env(), target, into, Path::Auto)
 }
 
-/// The hinge of a foldable's AVD, and its two screens in pixels where it has two: the one it shows folded and
-/// the one it unfolds to. Only the AVD's files are read.
-type Folds = (Hinge, Option<((u32, u32), (u32, u32))>);
-
-/// `None` for a device without a hinge; one whose AVD can't be found has none to ask for either.
-fn folds(android: &Android, udid: &str) -> Option<Folds> {
-    let avd = android.avd_device(udid).ok()?.avd?;
-    let hinge = Hinge::from_config(|k| avd.get(k).map(str::to_owned))?;
-    let (width, height, _) = avd.lcd();
-    let screens = hinge.folded.map(|outer| ((outer.width, outer.height), (width, height)));
-    Some((hinge, screens))
-}
-
-/// A foldable's two screens, none for another device.
-///
-/// Emu draws the folded guest scaled into the inner screen (a Pixel Fold's 1080x2092 at 949x1840), so its
-/// pictures have the outer screen's shape and not its pixels: shape is what names a picture.
-pub(super) fn displays(target: &Target) -> Vec<DeviceDisplay> {
-    displays_on(&Android::from_env(), target)
-}
-
-fn displays_on(android: &Android, target: &Target) -> Vec<DeviceDisplay> {
-    let screens = folds(android, &target.udid).and_then(|(_, screens)| screens);
-    screens.map(|(outer, inner)| super::two_displays(outer, inner)).unwrap_or_default()
-}
-
 fn source_on(android: Android, target: &Target, into: Readings, path: Path) -> Result<Option<Source>, String> {
-    let Some((hinge, screens)) = folds(&android, &target.udid) else {
+    // Only the AVD's files are read here. One that can't be found has no hinge to ask for either.
+    let avd = android.avd_device(&target.udid).ok().and_then(|d| d.avd);
+    let Some(hinge) = avd.and_then(|avd| Hinge::from_config(|k| avd.get(k).map(str::to_owned))) else {
         return Ok(None);
     };
     into.hinge_range(f64::from(hinge.range.0), f64::from(hinge.range.1));
-    if let Some((outer, inner)) = screens {
-        into.displays(outer, inner);
-    }
     let shared = Arc::new(Shared::default());
     let (tell, told) = channel();
     // Held by both threads: it closes when the last one ends.

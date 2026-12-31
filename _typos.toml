@@ -4,8 +4,6 @@
 [files]
 extend-exclude = [
   "Cargo.lock",
-  # Integrity hashes in base64.
-  "package-lock.json",
   # ProtoViewer's third-party notices: other projects' words.
   "ondevice/android/protoviewer/notices.json",
   "ondevice/android/protoviewer/license-config/licenses/LicenseRef-*.json",

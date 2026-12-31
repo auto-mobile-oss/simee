@@ -25,13 +25,8 @@ pub(crate) fn execute<E: Env>(cx: &mut Cx<'_, E>, insn: &Insn) -> Ran {
             }
             Ok(Done::Then(if event { Step::WaitForEvent } else { Step::WaitForInterrupt }))
         }
-        (Dmb | Isb | Sb, _) => {
+        (Dmb | Dsb | Isb | Sb, _) => {
             fence();
-            Ok(Done::Next)
-        }
-        (Dsb, _) => {
-            fence();
-            cx.env.dsb();
             Ok(Done::Next)
         }
         (Clrex, _) => {

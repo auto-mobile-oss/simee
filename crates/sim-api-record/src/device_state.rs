@@ -17,7 +17,7 @@ use sim_core::platform::Platform;
 use sim_recording::recording::device_state::{Coalescer, DeviceStates, FILE, Row, State};
 use sim_recording::recording::feed::gap_warning;
 use sim_recording::recording::track::{DiskSink, TrackSink, append_row};
-use sim_recording::recording::{DeviceDisplay, DeviceStateTrack, RecordingStore};
+use sim_recording::recording::{DeviceStateTrack, RecordingStore};
 
 use super::Recorders;
 use super::logs::STOP_WAIT;
@@ -49,28 +49,6 @@ pub(super) fn host_sources(target: &Target, into: Readings) -> Result<Option<Sou
     }
 }
 
-/// What says which two screens a device has where no source reads it (a stock take); empty for one with one.
-pub(super) type Displays = dyn Fn(&Target) -> Vec<DeviceDisplay> + Send + Sync;
-
-/// The host's: only Android has a stock take.
-pub(super) fn host_displays(target: &Target) -> Vec<DeviceDisplay> {
-    match target.platform {
-        Platform::Android => android::displays(target),
-        Platform::Ios => Vec::new(),
-    }
-}
-
-/// None (the default under test).
-pub(super) fn no_displays(_: &Target) -> Vec<DeviceDisplay> {
-    Vec::new()
-}
-
-/// A foldable's two screens as the manifest's `device.displays` has them: their pixels, held naturally.
-pub(super) fn two_displays(outer: (u32, u32), inner: (u32, u32)) -> Vec<DeviceDisplay> {
-    let display = |name: &str, (width, height)| DeviceDisplay { name: name.into(), width, height, ..Default::default() };
-    vec![display("outer", outer), display("inner", inner)]
-}
-
 /// No source (the default under test).
 pub(super) fn no_sources(_: &Target, _: Readings) -> Result<Option<Source>, String> {
     Ok(None)
@@ -86,8 +64,6 @@ pub struct Readings {
 #[derive(Default)]
 struct Staged {
     rows: Coalescer,
-    /// The device's two screens, once the source has said them.
-    displays: Vec<DeviceDisplay>,
     /// What the source has read and can't say yet whether the hinge moves: a recording that ends
     /// now has it all the same.
     pending: Vec<(i64, State)>,
@@ -178,19 +154,6 @@ impl Readings {
         lock(&self.staged).rows.set_range(min, max);
     }
 
-    /// The device has two screens of so many pixels, held naturally: what tells apart the parts of its video.
-    pub fn displays(&self, outer: (u32, u32), inner: (u32, u32)) {
-        let mut staged = lock(&self.staged);
-        if !staged.closed {
-            staged.displays = two_displays(outer, inner);
-        }
-    }
-
-    /// The screens it said, none for a device with one.
-    fn said_displays(&self) -> Vec<DeviceDisplay> {
-        lock(&self.staged).displays.clone()
-    }
-
     /// The rows left of a recording that ended at `end` on its clock.
     fn close(&self, end: i64) -> Vec<Row> {
         let mut staged = lock(&self.staged);
@@ -279,18 +242,6 @@ pub(super) struct Track {
     error: Option<String>,
     /// A row says the device couldn't be read.
     gap: bool,
-    /// The manifest names the device's screens.
-    named: bool,
-}
-
-/// What a take's track leaves for its manifest.
-#[derive(Default)]
-pub(super) struct Ended {
-    /// `tracks.device_state`: none without a row.
-    pub track: Option<DeviceStateTrack>,
-    /// `device.displays`: empty for a device with one screen, or where they weren't read.
-    pub displays: Vec<DeviceDisplay>,
-    pub warnings: Vec<String>,
 }
 
 impl Track {
@@ -315,18 +266,8 @@ impl Track {
         }
     }
 
-    /// Names the device's screens in the manifest once the source has said them, so that a recording cut off
-    /// later has them. The take's end does it too, so a write that fails here is only tried again.
-    fn name_displays(&mut self) {
-        let displays = if self.named { Vec::new() } else { self.tap.readings.said_displays() };
-        if !displays.is_empty() {
-            self.named = self.store.update(&self.device, &self.id, |m| m.device.displays = displays).is_ok();
-        }
-    }
-
     /// Once a second: writes what has settled by `now_ns` on the recording clock.
     pub fn tick(&mut self, now_ns: i64) {
-        self.name_displays();
         let rows = self.tap.settled(now_ns);
         self.write(&rows);
         if let Some(sink) = self.sink.as_mut() {
@@ -334,8 +275,9 @@ impl Track {
         }
     }
 
-    /// Ends the source, and the file of a take that ended at `end_ns` on its clock.
-    pub fn finish(mut self, end_ns: i64) -> Ended {
+    /// Ends the source, and the file of a take that ended at `end_ns` on its clock: the manifest's
+    /// entry (none without a row), and what to warn of.
+    pub fn finish(mut self, end_ns: i64) -> (Option<DeviceStateTrack>, Vec<String>) {
         let stopped = self.tap.stop.run();
         let rows = self.tap.readings.close(end_ns);
         self.write(&rows);
@@ -346,8 +288,7 @@ impl Track {
         let mut warnings = self.tap.readings.warnings(self.gap, 0, end_ns);
         warnings.extend(stopped);
         warnings.extend(self.error.take().map(|e| format!("error: {FILE}: {e}")));
-        let track = self.sink.as_ref().map(|s| self.entry(s.lines()));
-        Ended { track, displays: self.tap.readings.said_displays(), warnings }
+        (self.sink.as_ref().map(|s| self.entry(s.lines())), warnings)
     }
 
     fn entry(&self, count: u64) -> DeviceStateTrack {
@@ -408,16 +349,13 @@ impl RingStates {
         });
         let rows = DeviceStates::new(rows).cut(from, until);
         let gap = rows.iter().any(|r| r.state.unknown);
-        let displays = self.tap.readings.said_displays();
-        Saved { rows, displays, source: self.tap.name.clone(), warnings: self.tap.readings.warnings(gap, from, until) }
+        Saved { rows, source: self.tap.name.clone(), warnings: self.tap.readings.warnings(gap, from, until) }
     }
 }
 
 /// The device states of a ring's save, on the saved recording's clock.
 pub(super) struct Saved {
     rows: Vec<Row>,
-    /// The device's screens, for the saved manifest's `device.displays`.
-    pub displays: Vec<DeviceDisplay>,
     source: String,
     pub warnings: Vec<String>,
 }
@@ -447,18 +385,7 @@ impl Recorders {
     pub(super) fn device_state_track(&self, target: &Target, id: &str, dir: &Path, origin_mono_ns: u64) -> Result<Option<Track>, String> {
         let tap = self.device_state_tap(target, origin_mono_ns)?;
         let (store, device) = (self.store.clone(), target.udid.clone());
-        Ok(tap.map(|tap| {
-            let (dir, id) = (dir.to_owned(), id.to_owned());
-            let mut track = Track { tap, dir, store, device, id, sink: None, error: None, gap: false, named: false };
-            track.name_displays();
-            track
-        }))
-    }
-
-    /// The two screens of a foldable whose state no source reads.
-    pub(super) fn displays_of(&self, target: &Target) -> Vec<DeviceDisplay> {
-        let displays = self.device_displays.read().unwrap_or_else(|p| p.into_inner()).clone();
-        displays(target)
+        Ok(tap.map(|tap| Track { tap, dir: dir.to_owned(), store, device, id: id.to_owned(), sink: None, error: None, gap: false }))
     }
 
     /// Starts reading `target`'s state for a ring whose clock began at `origin_mono_ns`.

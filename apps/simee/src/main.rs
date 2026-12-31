@@ -3059,10 +3059,7 @@ enum Cmd {
     External(Vec<String>),
     /// Drains the host's transcode queue in this process (what a foreground `record start` starts, detached, when it stops).
     #[command(hide = true)]
-    TranscodeWorker {
-        /// The recording it is started for: the only one it marks as not to be transcoded, on a host without ffmpeg.
-        id: Option<String>,
-    },
+    TranscodeWorker,
     /// Serve the JSON-lines API on a unix socket, or a named pipe on Windows (default `$SIMEE_SOCKET`, else `$SIMEE_STATE_DIR/simee.sock` when set, else `$TMPDIR/simee.sock` or `\\.\pipe\simee-<sid>`).
     Serve {
         #[arg(long)]
@@ -3847,7 +3844,6 @@ fn real_main() -> Result<()> {
         return Ok(sim_api::host_codecs::serve()?);
     }
     sim_api::host_codecs::offer();
-    sim_api::offer_transcode_worker();
     let args = help_for_method(help_for_exec(std::env::args_os()));
     let argv: Vec<_> = args.clone().into_iter().collect();
     let namespace = namespace::requested(&argv, std::env::var_os(sim_core::namespace::ENV));
@@ -3937,8 +3933,8 @@ fn real_main() -> Result<()> {
             sim_mcp::daemon::remove_registered();
             std::process::exit(served?);
         }
-        Cmd::TranscodeWorker { id } => {
-            let code = sim_api::run_transcode_worker(id.as_deref()).map_err(anyhow::Error::msg)?;
+        Cmd::TranscodeWorker => {
+            let code = sim_api::run_transcode_worker().map_err(anyhow::Error::msg)?;
             std::process::exit(code);
         }
         Cmd::McpAudit(audit) => {
@@ -4494,8 +4490,8 @@ impl record_cli::Api for RecordApi<'_> {
         self.0.call_server(method, params)
     }
 
-    fn transcode_worker(&mut self, id: &str) -> Result<bool> {
-        Ok(sim_api::spawn_transcode_worker(&std::env::current_exe()?, id)?)
+    fn transcode_worker(&mut self) -> Result<bool> {
+        Ok(sim_api::spawn_transcode_worker(&std::env::current_exe()?)?)
     }
 
     fn server(&mut self) -> Result<()> {
@@ -6741,7 +6737,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
         }
         Cmd::Serve { .. }
-        | Cmd::TranscodeWorker { .. }
+        | Cmd::TranscodeWorker
         | Cmd::Call { .. }
         | Cmd::Mcp { .. }
         | Cmd::McpAudit(_)

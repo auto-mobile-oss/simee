@@ -400,7 +400,7 @@ command takes `--json`, except `watch`. Details in [streaming.md](streaming.md).
 ## Recordings
 
 ```bash
-simee record start booted [--fps 30] [--max-size 1280] [--bitrate 2500000] [--quality low|medium|high] [--max-duration S] [--audio] [--no-keep] [--hold S]   # records here until Ctrl-C (or S seconds), then stops and prints the id
+simee record start booted [--fps 30] [--max-size 1280] [--bitrate 2500000] [--quality low|medium|high] [--max-duration S] [--audio] [--no-keep]   # records here until Ctrl-C (or S seconds), then stops and prints the id
 simee record start booted --detach [--lease 120]                                         # a running `simee serve` holds it; prints the id and lease token
 simee record status <id> [--lease-token T]     # state, time, segments written; with the token it renews the lease
 simee record status --device booted            # every recording running on the device (in the process asked)
@@ -414,10 +414,7 @@ simee recording events <id> --track events|logs|network|perf|signposts [--source
 simee recording frame <id> <t_ns> [-o out.png] [--display outer|inner] [--max-size N]   # the screen at or before that time (nanoseconds on the recording clock)
 simee recording export <id> --format har|perfetto|automobile_plan|webm|mp4|bundle [-o out] [--from-ns N] [--to-ns N] [--reveal]
                                                   # the flows as HAR, the timeline as a Perfetto trace for ui.perfetto.dev, the input as an AutoMobile plan, the video as a WebM (a range is a keyframe-aligned copy; never redacted) or as one H.264 MP4 any player opens, or a bundle: a tar of the manifest, the tracks and the video, attachments only with --reveal; redacted unless --reveal; a recording still running is refused
-simee recording files <id> [--since CURSOR] [--wait-ms N] [--json]   # what can be copied now, while it records or after, then the cursor to go on from, or that it is all
-simee recording hold <id> [--ttl S] [--label L] [--renew HOLD]   # keep it from being pruned or deleted while you copy it (default 1 hour)
-simee recording release <id> <hold>            # let go of it when the copy is done
-simee recording rm <id> [--force]              # delete (a running one is refused, and one that is held unless --force)
+simee recording rm <id>                        # delete (a running one is refused)
 ```
 
 A recording is a directory under `<perf root>/recordings/<device>/<id>/` (the perf root is `$SIMEE_PERF_DIR`, else `$SIMEE_STATE_DIR/perf`, else `~/.simee/perf`, or `%LOCALAPPDATA%\simee\perf` on Windows):

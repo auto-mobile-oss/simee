@@ -65,7 +65,7 @@ const DEVICE_LINE: u64 = RAM + 0x30_0000;
 const SAYS: &str = "abFrP4TI";
 
 fn run(native: Option<Options>, device_line: bool) -> String {
-    let hv = Arc::new(Hypervisor::with(native, 1));
+    let hv = Arc::new(Hypervisor::with(native));
     let ram = hv.guest_ram(RAM, 8 << 20).expect("ram");
     hv.map_ram(&ram);
     hv.create_gic(DIST, REDIST);

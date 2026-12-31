@@ -76,23 +76,6 @@ class Patch(unittest.TestCase):
                          ([{'op': 'replace', 'path': '/data/a/0/b', 'value': 'Hello 4'}], 'Hello 4'))
         self.assertEqual(bench.change({'state': {'minutes': 3}}, '/state/minutes', 1)[1], '21')
 
-    def test_a_new_app_finishes_starting_before_its_first_patch(self):
-        did, texts = [], ['Hi 1', 'Hi 2', 'Hi 3']
-
-        class Server:
-            def call(self, method, params):
-                did.append((params['action'], params.get('base_revision')))
-                return {'revision': len(did), 'screen': {'texts': texts[:len(did) - 2]}}, [len(did)]
-
-        pause = lambda s: did.append(('pause', s))
-        _, spans = bench.patch_new_app(Server(), {'id': 'a', 'state': {'t': 'Hi'}}, [], '/state/t', pause)
-        self.assertEqual(did, [('show', None), ('pause', bench.STARTED_S), ('patch', 1), ('patch', 3), ('patch', 4)])
-        self.assertEqual(spans, [5])
-        self.assertGreater(bench.STARTED_S, 0.6)
-        did, texts = [], ['Hi']
-        with self.assertRaises(SystemExit):
-            bench.patch_new_app(Server(), {'id': 'a', 'state': {'t': 'Hi'}}, [], '/state/t', pause)
-
     def test_every_spec_has_what_its_patch_changes(self):
         for name, where in bench.CHANGED.items():
             with open(os.path.join(bench.SPECS, name + '.json')) as f:

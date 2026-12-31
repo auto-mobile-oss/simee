@@ -22,10 +22,8 @@ use emu_rammap::Windows;
 use super::mirror::{self, Fault, Host, Mapping, Pages, Translated};
 use super::native_options::Options;
 
-/// Address spaces that keep a stub, over all vCPUs, and the fewest one vCPU keeps. The least
-/// lately run is ended for another.
+/// Address spaces that keep a stub. The least lately run is ended for another.
 const SPACES: usize = 256;
-const FEWEST_SPACES: usize = 64;
 /// Instructions the interpreter runs after a fault on memory no stub can have, before guest code
 /// goes native again: whatever reached it likely reaches it again.
 const BURST: u64 = 20_000;
@@ -194,23 +192,19 @@ impl Tables<'_> {
     }
 }
 
-/// Guest user code's host side for one vCPU: the stubs and what they have. A stub is a TLB of the
-/// guest's, so each vCPU has its own, made and run on its thread, which `ptrace` requires; the
-/// threads of one guest process that run on two vCPUs run in two stubs over the same guest RAM.
+/// Guest user code's host side: the stubs and what they have.
 pub(super) struct Native {
     ram: Arc<NativeRam>,
     mem: Arc<GuestRam>,
     config: Config,
     windows: Windows,
     spaces: Vec<Space>,
-    /// The most of them.
-    keep: usize,
     turn: u64,
     counts: Counts,
 }
 
 impl Native {
-    pub(super) fn new(ram: Arc<NativeRam>, mem: Arc<GuestRam>, options: Options, vcpus: usize) -> anyhow::Result<Native> {
+    pub(super) fn new(ram: Arc<NativeRam>, mem: Arc<GuestRam>, options: Options) -> anyhow::Result<Native> {
         anyhow::ensure!(stub::page_size() == mirror::PAGE, "native user code needs a host with 4 KiB pages");
         let config = Config { vcpus: 1, base: layout::BASE_HIGH, spin: options.spin, no_pac: true };
         let task_top = stub::task_top();
@@ -220,8 +214,7 @@ impl Native {
             high_bottom: layout::high_bottom(config.base),
             high_top: task_top - layout::MAP_MAX,
         };
-        let keep = (SPACES / vcpus.max(1)).max(FEWEST_SPACES);
-        Ok(Native { ram, mem, config, windows, spaces: Vec::new(), keep, turn: 0, counts: Counts::default() })
+        Ok(Native { ram, mem, config, windows, spaces: Vec::new(), turn: 0, counts: Counts::default() })
     }
 
     /// Whether the CPU is where native code can take over.
@@ -236,7 +229,7 @@ impl Native {
         let at = match self.spaces.iter().position(|s| s.ttbr == ttbr && s.asid == asid) {
             Some(at) => at,
             None => {
-                if self.spaces.len() >= self.keep
+                if self.spaces.len() >= SPACES
                     && let Some((oldest, _)) = self.spaces.iter().enumerate().min_by_key(|(_, s)| s.used)
                 {
                     self.spaces.swap_remove(oldest);
@@ -418,15 +411,10 @@ impl Native {
         }
     }
 
-    /// Ends every stub: the vCPU was turned off.
-    pub(super) fn forget(&mut self) {
-        self.spaces.clear();
-    }
-
-    pub(super) fn line(&self, idx: usize) -> String {
+    pub(super) fn line(&self) -> String {
         let c = &self.counts;
         format!(
-            "native user code: vcpu{idx}: {} entries, {} system calls, {} faults mapped, {} the guest's, {} elsewhere, {} interrupts, \
+            "native user code: {} entries, {} system calls, {} faults mapped, {} the guest's, {} elsewhere, {} interrupts, \
              {} other stops; {} stubs made, {} alive, {} ended for failing; {} invalidations ({} of everything); \
              {:.2} s in all, {:.2} s mapping, {:.2} s looking again, {:.2} s making stubs",
             c.entries,
