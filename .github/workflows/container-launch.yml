@@ -8,6 +8,8 @@ on:
     paths:
       - .github/workflows/container-launch.yml
       - scripts/ci/container-boot.sh
+      - scripts/ci/container-display.py
+      - apps/emu/src/container*.rs
       - crates/emu-container/**
       - crates/emu-supervisor/**
       - crates/emu-ext4/src/read.rs
@@ -44,7 +46,7 @@ jobs:
           # A systemd of the user's own, for the container's control group: the runner has no login session.
           sudo loginctl enable-linger "$USER"
           for _ in $(seq 50); do [ -S "/run/user/$UID/systemd/private" ] && break; sleep 0.2; done
-          # The container's root is another user, who must reach the helper.
+          # Root's container is another user, who must reach the helper; a user's needs no such thing.
           chmod o+x "$HOME"
       - name: Build
         run: |
@@ -86,10 +88,8 @@ jobs:
           # A systemd of the user's own, for the container's control group: the runner has no login session.
           sudo loginctl enable-linger "$USER"
           for _ in $(seq 50); do [ -S "/run/user/$UID/systemd/private" ] && break; sleep 0.2; done
-          # The container's root is another user, who must reach the helper.
-          chmod o+x "$HOME"
       - name: Build
-        run: cargo build --locked --release -p simee-emu-container --bins --examples
+        run: cargo build --locked --release -p simee-emu
       - name: Boot Android
         run: scripts/ci/container-boot.sh "$RUNNER_TEMP/out"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -106,6 +106,7 @@ fn plan_in(dir: &Path, rootfs: PathBuf) -> (Plan, IdMap, bool) {
         props: vec![],
         adb_port: free_port(),
         adb_auth: AdbAuth::Disabled,
+        screen: None,
     };
     match launch::plan(&spec, &FsView, idmap.clone(), helper()) {
         Ok(p) => (p, idmap, true),
@@ -152,7 +153,18 @@ fn run(p: &Plan, argv: &[String], net: bool) -> (bool, String, String) {
         let (c, n) = launch::spawn_container(p, &script, run_dir(p), Stdio::piped(), Stdio::piped()).expect("spawn");
         (c, Some(n))
     } else {
-        (launch::spawn_isolated(&p.idmap, &script, Some(&p.helper), Stdio::piped(), Stdio::piped()).expect("spawn"), None)
+        (
+            launch::spawn_isolated(
+                &p.idmap,
+                &script,
+                Some(&p.helper),
+                &[&p.state_dir, &p.rootfs, &p.helper.program],
+                Stdio::piped(),
+                Stdio::piped(),
+            )
+            .expect("spawn"),
+            None,
+        )
     };
     // Hold the control pipe open until the container is done, as `Container` does: `pivot` treats a
     // pipe with no writer as a dead launcher, and `wait_with_output` would close it at once.
@@ -270,6 +282,44 @@ fn real_host_mounts_pivots_and_leaves_no_path_to_the_host() {
     assert_eq!(proc_line("Uid:"), Some(vec!["0"; 4]), "{stdout}");
     assert_eq!(proc_line("Gid:"), Some(vec!["0"; 4]), "{stdout}");
     assert_eq!(proc_line("Groups:"), Some(vec![]), "no host groups: {stdout}");
+}
+
+/// Everything the container needs under a directory only the user may enter, as a home directory is
+/// on Ubuntu: the image, the device's state, the kernel log's pipe and the helper itself.
+#[test]
+fn real_host_a_user_starts_a_container_from_a_private_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    if !enabled() || FsView.euid() == 0 {
+        return;
+    }
+    let tmp = tmp("private");
+    let home = tmp.join("home");
+    let rootfs = home.join("cache/rootfs");
+    let sh = shell_rootfs(&rootfs);
+    let program = home.join("bin/simee-container-helper");
+    std::fs::create_dir_all(home.join("bin")).expect("mkdir");
+    std::fs::copy(helper().program, &program).expect("copy");
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    let (mut p, _, net) = plan_in(&home, rootfs);
+    // As in an AVD in a home directory: the log and its pipe are in a closed directory, inside another, that also
+    // holds the device's.
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    std::fs::write(home.join("kmsg"), "").expect("the pipe's place");
+    // The plan names the helper once more, in its last line.
+    p.helper.program = program;
+    if !probe(&FsView).get(simee_emu_container::probe::Feature::Binder).is_some_and(|c| c.ok()) {
+        p = without_binder(&p);
+    }
+    let argv = vec![sh, "-c".into(), INSPECT.into()];
+    for turn in ["first", "again, over the state it left"] {
+        let (ok, stdout, stderr) = run(&p, &argv, net);
+        assert!(ok && stdout.contains("started"), "{turn}: {stdout}\n{stderr}");
+        // The root's options still name the directories it was made from; nothing is mounted at them.
+        let under = |l: &str| l.split_whitespace().nth(5).is_some_and(|at| Path::new(at).starts_with(&home));
+        assert!(!stdout.lines().any(under), "{turn}: a mount of the user's is left: {stdout}");
+    }
+    let mode = std::fs::metadata(&home).expect("home").permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700, "the user's directory is as it was");
 }
 
 /// The listening TCP sockets on `port` in this namespace's `/proc/net/tcp{,6}`, as the local
@@ -412,7 +462,18 @@ fn real_host_launcher_child() {
         let (c, n) = launch::spawn_container(&p, &script, run_dir(&p), Stdio::null(), Stdio::inherit()).expect("spawn");
         (c, Some(n))
     } else {
-        (launch::spawn_isolated(&p.idmap, &script, Some(&p.helper), Stdio::null(), Stdio::inherit()).expect("spawn"), None)
+        (
+            launch::spawn_isolated(
+                &p.idmap,
+                &script,
+                Some(&p.helper),
+                &[&p.state_dir, &p.rootfs, &p.helper.program],
+                Stdio::null(),
+                Stdio::inherit(),
+            )
+            .expect("spawn"),
+            None,
+        )
     };
     println!("LAUNCHED {}", child.id());
     // The thread that started the container must outlive it (the parent-death signal follows it).
@@ -591,7 +652,7 @@ fn real_host_unpacks_an_apex_with_the_containers_owners() {
     let argv: Vec<String> =
         helper().argv(&["unpack-apexes".into(), rootfs.display().to_string()]).iter().map(|a| launch::quote(a)).collect();
     let script = format!("set -eu\nread -r _go\nexec {}\n", argv.join(" "));
-    let out = launch::spawn_isolated(&idmap, &script, Some(&helper()), Stdio::piped(), Stdio::piped())
+    let out = launch::spawn_isolated(&idmap, &script, Some(&helper()), &[&rootfs, &helper().program], Stdio::piped(), Stdio::piped())
         .expect("spawn")
         .wait_with_output()
         .expect("wait");

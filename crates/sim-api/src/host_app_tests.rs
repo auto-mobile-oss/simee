@@ -138,6 +138,12 @@ fn an_app_is_online_only_without_the_sandbox() {
         assert!(network(p).expect_err("refused").contains("sandbox: false"));
     }
     assert!(network(json!({"apk": "/a", "network": "on"})).is_err());
+    // `dns` is for a run with a network.
+    let dns = json!({"hosts": {"a.test": "127.0.0.1"}});
+    assert!(network(json!({"apk": "/a", "sandbox": false, "dns": dns})).is_ok());
+    for p in [json!({"apk": "/a", "dns": dns}), json!({"apk": "/a", "sandbox": false, "network": false, "dns": dns})] {
+        assert!(network(p).expect_err("refused").contains("needs a network"));
+    }
 }
 
 /// The answer over a fake runtime, past the parts that read a system image.

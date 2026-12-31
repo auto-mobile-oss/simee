@@ -8,7 +8,7 @@
 //! What a renderer does with the state is here too, so the API and the desktop solve one camera:
 //! [`camera`] (the pose as matrices for a slot), [`frame`] (a device's body placed and framed,
 //! where its screen lands), [`pick`] (the screen pixel a point of the slot lands on), [`raster`]
-//! (a software render of it) and [`describe`] (what `scene_describe` answers, `scene_render` draws
+//! (a software render of it), [`glasses`] (a foldable's two screens, a picture each) and [`describe`] (what `scene_describe` answers, `scene_render` draws
 //! and `scene_locate` finds for one device).
 //!
 //! The camera has a lens (#2156): `lens_mm`, `focus` and `f_number` ([`camera`]'s module docs).
@@ -23,6 +23,7 @@ pub mod describe;
 pub mod ease;
 pub mod envmap;
 pub mod frame;
+pub mod glasses;
 pub mod layout;
 pub mod motion;
 pub mod pick;

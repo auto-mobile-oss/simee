@@ -1,0 +1,5 @@
+{"t":300000000,"bytes_in":5120,"bytes_out":240,"end":420000000,"headers":{"accept":"*/*"},"method":"GET","seq":1,"status":200,"ttfb_ms":20.0,"url":"https://api.example.com/v1/items?page=1"}
+{"t":800000000,"bytes_in":0,"bytes_out":240,"end":830000000,"headers":{"accept":"*/*"},"method":"GET","seq":2,"status":101,"ttfb_ms":20.0,"url":"wss://api.example.com/v1/feed"}
+{"t":1500000000,"bytes_in":90,"bytes_out":240,"end":1590000000,"headers":{"accept":"*/*"},"method":"GET","seq":3,"status":404,"ttfb_ms":20.0,"url":"https://api.example.com/v1/missing"}
+{"t":800000000,"bytes_in":4096,"bytes_out":240,"closed":true,"end":2400000000,"headers":{"accept":"*/*"},"method":"GET","seq":2,"status":101,"ttfb_ms":20.0,"url":"wss://api.example.com/v1/feed"}
+{"t":25

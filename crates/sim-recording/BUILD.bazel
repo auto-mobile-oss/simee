@@ -12,5 +12,6 @@ simee_library(
     ],
     integration = {
         "corpus": "tests/corpus.rs",
+        "schema": "tests/schema.rs",
     },
 )

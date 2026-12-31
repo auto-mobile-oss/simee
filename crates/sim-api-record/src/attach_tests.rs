@@ -101,6 +101,9 @@ fn an_attached_signpost_collection_is_drawn_in_the_perfetto_export() {
     let mine = commit("signposts.perfetto-trace", json!({"source": "signposts"}));
     let attached = rig.call("recording_attach", json!({"id": id, "record_id": mine.id})).unwrap();
     assert_eq!(attached["attached"]["source"], "signposts");
+    let m = manifest(&rig, &id);
+    let fields = crate::format_tests::check_file(&rig.rec.store.dir(&m.device.id, &m.id).unwrap(), crate::format_tests::MANIFEST);
+    assert!(fields.contains("attachments[].source"));
     let answer = export();
     assert_eq!((&answer["rows"]["signposts"], &answer["warnings"]), (&json!(1), &json!([])));
     let merged = sim_core::perfetto::read(&std::fs::read(&out).unwrap()).unwrap();
@@ -402,6 +405,7 @@ fn samples_at_1_hz_for_ten_seconds_land_as_ten_rows_per_metric_at_the_right_time
     assert_eq!(live.tracks.perf.as_ref().map(|p| p.file.as_str()), Some("perf/samples.jsonl"), "named as soon as it has a row");
     let stopped = rig.call("record_stop", json!({"id": id})).unwrap();
     assert_eq!(stopped["state"], "complete");
+    crate::format_tests::check(&rig.rec.store.dir(&live.device.id, &id).unwrap());
     let rows = perf_rows(&rig, &id);
     for metric in ["frames.fps", "frames.long"] {
         let mine: Vec<&Value> = rows.iter().filter(|r| r["m"] == metric).collect();

@@ -5,10 +5,10 @@ use std::time::{Duration, Instant};
 
 /// How long after a failed start or a timeout the device's helper isn't tried again (each try may
 /// build it).
-pub(crate) const RETRY_AFTER: Duration = Duration::from_secs(30);
+pub const RETRY_AFTER: Duration = Duration::from_secs(30);
 
 /// A helper: `sim_coresim::LaunchctlHelper`, or a test's stand-in.
-pub(crate) trait Ask {
+pub trait Ask {
     /// Whether it can still be asked (it hasn't exited).
     fn alive(&mut self) -> bool;
     /// `launchctl`'s output for `args`; `Ok(None)` when it leaves the call to `launchctl`.
@@ -17,7 +17,7 @@ pub(crate) trait Ask {
 
 /// Why a call on a helper failed. Either way the helper is dropped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Failure {
+pub enum Failure {
     /// It didn't answer in time, so it may be wedged with its device: a new helper would time out
     /// too, so the slot backs off like after a failed start.
     Timeout,
@@ -26,9 +26,9 @@ pub(crate) enum Failure {
 }
 
 /// One device's helper, if one runs, and when its last start failed or it last timed out.
-pub(crate) struct Slot<H> {
-    pub(crate) helper: Option<H>,
-    pub(crate) failed_at: Option<Instant>,
+pub struct Slot<H> {
+    pub helper: Option<H>,
+    pub failed_at: Option<Instant>,
 }
 
 impl<H> Default for Slot<H> {
@@ -39,7 +39,7 @@ impl<H> Default for Slot<H> {
 
 /// `args` on `slot`'s helper, started with `start` when there is none (or it has exited) and no
 /// start failed in the last [`RETRY_AFTER`] before `now`. `None`: the call is `launchctl`'s.
-pub(crate) fn through<H: Ask>(
+pub fn through<H: Ask>(
     slot: &mut Slot<H>,
     start: impl FnOnce() -> Result<H, String>,
     args: &[String],
@@ -80,7 +80,7 @@ pub(crate) fn through<H: Ask>(
 
 /// `args` with `env` added: through `helper` when the helper serves the call and no variables
 /// are passed, else (or when `helper` leaves it) through `spawn`.
-pub(crate) fn route(
+pub fn route(
     args: &[String],
     env: &[(String, String)],
     helper: impl FnOnce(&[String]) -> Option<(String, String)>,
