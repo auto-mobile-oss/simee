@@ -144,10 +144,12 @@ impl Mmu {
     }
 }
 
-/// What `word` decodes to, in the slot it hashes to.
+/// What `word`, fetched from `pc`, decodes to. The slot comes from the address, not the word: code
+/// that runs together sits together, so a loop's instructions never take each other's slots, as a
+/// hash of the words would have them, and the word still tells whether the slot is the one.
 #[inline]
-pub(crate) fn decode(decoded: &mut [Decoded; 1 << DECODED_BITS], word: u32) -> &Decoded {
-    let slot = &mut decoded[(word.wrapping_mul(0x9e37_79b1) >> (32 - DECODED_BITS)) as usize];
+pub(crate) fn decode(decoded: &mut [Decoded; 1 << DECODED_BITS], pc: u64, word: u32) -> &Decoded {
+    let slot = &mut decoded[((pc >> 2) as usize) & ((1 << DECODED_BITS) - 1)];
     if slot.word != word || slot.unit == Unit::Empty {
         *slot = classify(word);
     }
@@ -244,7 +246,8 @@ impl<E: Env> Cx<'_, E> {
             return self.untranslated(va, access);
         }
         let tlb = &mut *self.mmu;
-        tlb.sync(self.cpu);
+        // The registers were compared at this instruction's fetch, and no instruction changes them
+        // between its accesses.
         let kind = access.reach as usize * 4 + usize::from(access.unprivileged) * 2 + usize::from(self.cpu.pstate.pan);
         let (kind, page_at, near) = (kind % KINDS, va & !0xfff, ((va >> 12) as usize) % RECENT);
         let held = &tlb.recent[kind][near];
@@ -338,7 +341,24 @@ impl<E: Env> Cx<'_, E> {
 
     /// The `size` bytes (at most 16) at `va`, as the one or two physical pieces they are, with the
     /// alignment rules: `aligned` says the instruction needs its address aligned to `size`.
+    #[inline]
     pub(crate) fn span(&mut self, va: u64, size: u8, kind: Kind, unprivileged: bool, aligned: bool) -> Result<Span, Exception> {
+        // An access aligned to its size lies in one page, and fails no alignment rule: if a recent
+        // translation covers it, that is all there is to do.
+        if va & (u64::from(size.max(1)) - 1) == 0 && self.cpu.sys.sctlr & sctlr::M != 0 {
+            let access = self.access(kind, unprivileged);
+            let tlb = &*self.mmu;
+            let kind = access.reach as usize * 4 + usize::from(access.unprivileged) * 2 + usize::from(self.cpu.pstate.pan);
+            let held = &tlb.recent[kind % KINDS][((va >> 12) as usize) % RECENT];
+            if held.page == va & !0xfff && held.epoch == tlb.epoch {
+                return Ok(Span { va, size, first: held.address | (va & 0xfff), second: None });
+            }
+        }
+        self.span_slowly(va, size, kind, unprivileged, aligned)
+    }
+
+    #[inline(never)]
+    fn span_slowly(&mut self, va: u64, size: u8, kind: Kind, unprivileged: bool, aligned: bool) -> Result<Span, Exception> {
         let misaligned = va & (u64::from(size.max(1)) - 1) != 0;
         let write = !matches!(kind, Kind::Read);
         if misaligned && (aligned || self.cpu.sys.sctlr & sctlr::A != 0) {
@@ -362,7 +382,29 @@ impl<E: Env> Cx<'_, E> {
     }
 
     /// Reads a span, zero-extended.
+    #[inline]
     pub(crate) fn load(&mut self, span: Span) -> Result<u128, Exception> {
+        // The sizes of most accesses, in one piece, as constants.
+        if span.second.is_none() {
+            match span.size {
+                8 => {
+                    let mut bytes = [0; 8];
+                    let ok = self.env.read(span.first, &mut bytes);
+                    return if ok { Ok(u128::from(u64::from_le_bytes(bytes))) } else { Err(self.external(span.va, Kind::Read)) };
+                }
+                4 => {
+                    let mut bytes = [0; 4];
+                    let ok = self.env.read(span.first, &mut bytes);
+                    return if ok { Ok(u128::from(u32::from_le_bytes(bytes))) } else { Err(self.external(span.va, Kind::Read)) };
+                }
+                _ => {}
+            }
+        }
+        self.load_slowly(span)
+    }
+
+    #[inline(never)]
+    fn load_slowly(&mut self, span: Span) -> Result<u128, Exception> {
         let mut bytes = [0; 16];
         let size = usize::from(span.size.min(16));
         let split = span.second.map_or(size, |(_, at)| usize::from(at).min(size));
@@ -373,7 +415,26 @@ impl<E: Env> Cx<'_, E> {
         if ok { Ok(u128::from_le_bytes(bytes)) } else { Err(self.abort(span.va, EXTERNAL, false, Kind::Read)) }
     }
 
+    #[inline]
     pub(crate) fn store(&mut self, span: Span, value: u128) -> Result<(), Exception> {
+        if span.second.is_none() {
+            match span.size {
+                8 => {
+                    let ok = self.env.write(span.first, &(value as u64).to_le_bytes());
+                    return if ok { Ok(()) } else { Err(self.external(span.va, Kind::Write)) };
+                }
+                4 => {
+                    let ok = self.env.write(span.first, &(value as u32).to_le_bytes());
+                    return if ok { Ok(()) } else { Err(self.external(span.va, Kind::Write)) };
+                }
+                _ => {}
+            }
+        }
+        self.store_slowly(span, value)
+    }
+
+    #[inline(never)]
+    fn store_slowly(&mut self, span: Span, value: u128) -> Result<(), Exception> {
         let bytes = value.to_le_bytes();
         let size = usize::from(span.size.min(16));
         let split = span.second.map_or(size, |(_, at)| usize::from(at).min(size));

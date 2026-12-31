@@ -107,7 +107,7 @@ pub fn step<E: Env>(cpu: &mut CpuState, mmu: &mut Mmu, env: &mut E) -> Step {
         Ok(word) => word,
         Err(e) => return take(cx.cpu, e),
     };
-    let decoded = mmu::decode(decoded, word);
+    let decoded = mmu::decode(decoded, cx.cpu.pc, word);
     let ran = execute(&mut cx, decoded.unit, &decoded.insn);
     match ran {
         Ok(Done::Next) => {
