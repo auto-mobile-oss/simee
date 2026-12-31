@@ -20,14 +20,14 @@ pub(crate) use sim_api_record::CLIENT_TRACK_METHODS;
 pub(crate) use sim_api_record::FEED;
 #[cfg(all(test, unix))]
 pub(crate) use sim_api_record::hold_live_for_test;
-#[cfg(test)]
-pub(crate) use sim_api_record::options;
 pub use sim_api_record::{Codec, FfmpegPipe, LogFormat, LogSource, LogSources, RecordingDecoder, VideoStream, as_source, host_codec};
 pub(crate) use sim_api_record::{
-    OWNER_ROUTED, audio, auto_attach, has_live_owner, host_usage, is_method, ring_usage, run_transcode_worker, running,
-    spawn_transcode_worker, startup_scan, stop_all,
+    OWNER_ROUTED, audio, auto_attach, has_live_owner, host_usage, is_method, offer_transcode_worker, ring_usage, run_transcode_worker,
+    running, spawn_transcode_worker, startup_scan, stop_all,
 };
 pub use sim_api_record::{UNCOUNTED, check_once, client_rows};
+#[cfg(test)]
+pub(crate) use sim_api_record::{hold_ttl_s, options};
 
 /// This process, as the recordings see it.
 pub(crate) struct ApiHost;
@@ -35,14 +35,24 @@ pub(crate) struct ApiHost;
 /// The one [`ApiHost`]: takes, rings and the owner's socket outlive a call.
 pub(crate) static HOST: ApiHost = ApiHost;
 
+/// A session for a request no dispatcher ran, on the iOS device set `p` names (else this process's), as the
+/// dispatcher sets it: a new session's is the default set (#6350).
+pub(crate) fn session_for(p: &Value) -> Session {
+    let mut s = Session::default();
+    let set = crate::methods::device_set(&s, p);
+    s.ios.use_set(set);
+    s
+}
+
 impl Host for ApiHost {
     fn lookup(&self, p: &Value, screen: bool) -> Result<Target, String> {
-        crate::stream::lookup(&mut Session::default(), p, screen)
+        crate::stream::lookup(&mut session_for(p), p, screen)
     }
 
     fn frame_sampler(&self) -> Box<FrameSampler> {
         let mut session = Session::default();
-        Box::new(move |unix_ms: u64, window_s: f64, devices: &[String], sink: &dyn SeriesSink| {
+        Box::new(move |unix_ms: u64, window_s: f64, devices: &[String], set: Option<&str>, sink: &dyn SeriesSink| {
+            session.ios.use_set(Ok(set.map(str::to_owned)));
             crate::frames::record_devices(&mut session, unix_ms, window_s, devices, sink);
         })
     }

@@ -13,13 +13,13 @@
 # one); the script tests (scripts/script-tests.sh) when a script, a workflow or a hook changed (CI's checks job runs them on every change:
 # docs/development.md "What a pull request runs"); rustfmt; sim-core for wasm32-unknown-unknown, as the website builds it, when that std is
 # installed (`rustup target add wasm32-unknown-unknown`; a skip line otherwise); that desktop/'s and
-# website/'s Cargo.lock still match the root crates they link (`cargo metadata --locked`); clippy for this host; rustdoc with warnings denied, plain as CI runs it and then with private items; clippy for the other platform's target when its std is
+# website/'s (and player/'s and tear/'s) Cargo.lock still match the root crates they link (`cargo metadata --locked`); clippy for this host; rustdoc with warnings denied, plain as CI runs it and then with private items; clippy for the other platform's target when its std is
 # installed (macOS code from Linux: `rustup target add aarch64-apple-darwin`, and the reverse),
 # and for x86_64-pc-windows-msvc when its std is (CI's windows-cross-lint; a skip line otherwise),
 # which type-checks code this host never compiles; the tests (nextest if installed) of the crates the
 # change can reach (ci-scope's `tests=`; the whole workspace with --all, SIMEE_CHECK_ALL_TESTS=1, or
 # when the scope can't be computed or names no crate);
-# the desktop workspace when desktop/ changed (or with --all), and from Linux its macOS code
+# the web player's workspace when player/ changed; the desktop workspace when desktop/ or the 3D scene in player/scene (or player/Cargo.toml, which it inherits from) changed (or with --all), and from Linux its macOS code
 # type-checked too when clang is installed. A change that touches only docs
 # runs the linters and nothing else.
 # Changed files are those since the merge base with origin/main, plus uncommitted ones.
@@ -62,6 +62,7 @@ fix_hint() {
     "sim-core, sim-body, sim-recording (wasm32-unknown-unknown)") echo 'the website builds sim-core and sim-body for wasm (the 3D device view, #3655), and the web player sim-recording (#6293): gate a module that needs threads, files, processes or OS entropy with cfg(not(target_family = "wasm")) on its mod line in the lib.rs of crates/sim-core, crates/sim-body or crates/sim-recording, as recording is, and so the modules that use it' ;;
     "desktop lockfile") echo 'a root crate'"'"'s dependencies changed and desktop/Cargo.lock didn'"'"'t follow: run '"'"'cargo update --workspace --manifest-path desktop/Cargo.toml'"'"' (or any cargo build there) and commit the lock; CI'"'"'s --locked jobs fail on it' ;;
     "website lockfile") echo 'a root crate'"'"'s dependencies changed and website/Cargo.lock didn'"'"'t follow: run '"'"'cargo update --workspace --manifest-path website/Cargo.toml'"'"' (or any cargo build there) and commit the lock; CI'"'"'s --locked jobs fail on it' ;;
+    "player lockfile") echo 'a root crate'"'"'s dependencies changed and player/Cargo.lock didn'"'"'t follow: run '"'"'cargo update --workspace --manifest-path player/Cargo.toml'"'"' (or any cargo build there) and commit the lock; CI'"'"'s --locked jobs fail on it' ;;
     "tear lockfile") echo 'a root crate'"'"'s dependencies changed and tear/Cargo.lock didn'"'"'t follow: run '"'"'cargo update --workspace --manifest-path tear/Cargo.toml'"'"' (or any cargo build there) and commit the lock; the Tear nightly'"'"'s --locked build fails on it' ;;
     "fmt (tear)") echo 'a file under tear/src isn'"'"'t rustfmt-clean: run '"'"'rustfmt --edition 2024 tear/src/main.rs'"'"' (it follows every model'"'"'s mod) and commit' ;;
     "tear clippy") echo 'tear/ didn'"'"'t lint or build: fix the warning above, or if it says the lock needs updating run '"'"'cargo metadata --format-version 1 --manifest-path tear/Cargo.toml >/dev/null'"'"' and commit tear/Cargo.lock (reproduce with '"'"'cargo clippy --locked --manifest-path tear/Cargo.toml --all-targets -- -D warnings'"'"')' ;;
@@ -327,10 +328,12 @@ step "fmt (Cmd enum)" scripts/lint.sh cmd-enum
 step "fmt (desktop)" rustfmt --check --edition 2024 desktop/src/main.rs
 # tear/ is a third workspace; its models are mods of main.rs, which rustfmt follows (#3778).
 step "fmt (tear)" rustfmt --check --edition 2024 tear/src/main.rs
-# desktop/ and website/ are their own workspaces linking root crates: a dependency change there
+step "fmt (player)" rustfmt --check --edition 2024 player/core-web/src/lib.rs player/scene/src/lib.rs player/scene-web/src/lib.rs
+# desktop/, website/ and player/ are their own workspaces linking root crates: a dependency change there
 # leaves their Cargo.lock stale though neither directory changed (#1636). Builds nothing.
 step "desktop lockfile" cargo metadata --locked --format-version 1 --manifest-path desktop/Cargo.toml
 step "website lockfile" cargo metadata --locked --format-version 1 --manifest-path website/Cargo.toml
+step "player lockfile" cargo metadata --locked --format-version 1 --manifest-path player/Cargo.toml
 step "tear lockfile" cargo metadata --locked --format-version 1 --manifest-path tear/Cargo.toml
 # The website builds sim-core for wasm (#1604): a module not gated off it breaks only that build.
 # One crate, seconds warm, so before the workspace's clippy.
@@ -478,7 +481,7 @@ if [[ $(uname -s) == Darwin ]]; then
 fi
 # The desktop is its own workspace with a large dependency (Rune): only when it changed. CI builds
 # it on every pull request, which catches a shared crate's change breaking it.
-if [[ $mode != quick ]] && touches '^desktop/'; then
+if [[ $mode != quick ]] && touches '^(desktop/|player/(scene/|Cargo\.toml$))'; then
   step "desktop clippy" bash -c 'cd desktop && cargo clippy --all-targets --quiet -- -D warnings'
   # The desktop's macOS-only code (the menu bar, IOSurface, the window's own drag) type-checked
   # from Linux (#1557): its tests still run only on a Mac (CI's lint-test). clang assembles
@@ -500,6 +503,20 @@ if [[ $mode != quick ]] && touches '^desktop/'; then
   if [[ $(uname -s) != Darwin ]]; then
     printf 'check: %-40snote: its macOS-only tests (the window'"'"'s own drag) did not run here: CI'"'"'s lint-test runs them\n' "desktop tests"
   fi
+fi
+# The web player's Rust, a workspace of its own: linted, documented and tested for this host (with the scene's compositor, which no
+# other clippy denies a warning in), and linted for the browser. Its wasm build,
+# its size and its JavaScript are CI's player.yml (player/build.sh runs them here).
+if [[ $mode != quick ]] && touches '^player/'; then
+  step "player clippy" cargo clippy --locked --manifest-path player/Cargo.toml --workspace --all-targets --all-features --quiet -- -D warnings
+  if installed_target wasm32-unknown-unknown; then
+    step "player clippy (wasm32-unknown-unknown)" cargo clippy --locked --manifest-path player/Cargo.toml -p simee-player-core-web -p simee-player-scene-web -p simee-scene --target wasm32-unknown-unknown --quiet -- -D warnings
+  else
+    printf 'check: %-40sskipped: rustup target add %s\n' "player clippy (wasm32-unknown-unknown)" wasm32-unknown-unknown
+  fi
+  step "player rustdoc" env RUSTDOCFLAGS="-D warnings" cargo doc --locked --manifest-path player/Cargo.toml --workspace --all-features --no-deps --quiet
+  step "player rustdoc (private items)" env RUSTDOCFLAGS="-D warnings" cargo doc --locked --manifest-path player/Cargo.toml --workspace --all-features --no-deps --document-private-items --quiet
+  step "player tests" cargo test --locked --manifest-path player/Cargo.toml --workspace --all-features --quiet
 fi
 # tear/ is a workspace of its own no other clippy covers: lint it, `--locked` (which also fails on a
 # stale lock), without running a model (#3778). Its own files, a crate, or the root manifests changed.

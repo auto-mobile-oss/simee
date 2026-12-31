@@ -56,6 +56,24 @@
   "state": "complete",
   "synthetic": true,
   "tracks": {
+    "client": [
+      {
+        "color": "#3366ff",
+        "count": 10,
+        "file": "client/agent.jsonl",
+        "label": "Agent",
+        "name": "agent",
+        "redacted_fields": 1
+      },
+      {
+        "color": "#22aa66",
+        "count": 5,
+        "file": "client/steps.jsonl",
+        "label": "Test steps",
+        "name": "steps",
+        "redacted_fields": 0
+      }
+    ],
     "events": {
       "count": 4,
       "file": "events.jsonl"

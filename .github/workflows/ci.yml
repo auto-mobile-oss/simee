@@ -1494,6 +1494,13 @@ jobs:
           cd desktop && cargo clippy --locked --target aarch64-apple-darwin
           --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]'
           --config 'env.CC_aarch64_apple_darwin="clang"' --config 'env.LIBSQLITE3_SYS_USE_PKG_CONFIG="1"' --all-targets --profile ci -- -D warnings
+      # The desktop's 3D renderer, in the player's workspace (player/scene): the clippy above denies no warning in it.
+      # Its player/target isn't in the cache entry.
+      - if: steps.scope.outputs.run == 'true' && (steps.scope.outputs.desktop == 'true')
+        run: >-
+          cd player && cargo clippy --locked --target aarch64-apple-darwin
+          --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]'
+          --config 'env.CC_aarch64_apple_darwin="clang"' --config 'env.LIBSQLITE3_SYS_USE_PKG_CONFIG="1"' -p simee-scene --features compose --all-targets --profile ci -- -D warnings
       # Trim `target` before the entry is saved (#4251): an entry saved after a partial restore keeps
       # the crates of the lockfile and features before. `ci-setup prune` deletes what the job's own
       # cargo commands, run again as `--message-format=json` (all fresh, so nothing builds), no
@@ -1776,6 +1783,23 @@ jobs:
         run: cd desktop && cargo nextest run --locked --profile ci --cargo-profile ci --hide-progress-bar
       - if: ${{ !cancelled() && matrix.part == 'apps' && needs.runner-scope.outputs.desktop_mac == 'true' }}
         run: scripts/ci/flaky-report.sh desktop/target/nextest/ci/junit.xml
+      # The 3D view's renderer is the desktop's too, in the player's workspace (player/scene): the same checks. Its
+      # offscreen tests draw on Metal, or say SKIP on a runner with no GPU adapter. Built in player/target, which the desktop's cache entry leaves out.
+      - if: ${{ !cancelled() && matrix.part == 'apps' && needs.runner-scope.outputs.desktop_mac == 'true' }}
+        shell: bash scripts/ci/mac-grant.sh {0}
+        run: cd player && cargo clippy --locked --profile ci -p simee-scene --all-targets --features compose -- -D warnings
+      - if: ${{ !cancelled() && matrix.part == 'apps' && needs.runner-scope.outputs.desktop_mac == 'true' }}
+        shell: bash scripts/ci/mac-grant.sh {0}
+        run: |
+          cd player
+          export RUSTDOCFLAGS='-D warnings'
+          cargo doc --locked --profile ci -p simee-scene --no-deps --features compose
+          cargo doc --locked --profile ci -p simee-scene --no-deps --features compose --document-private-items
+      - if: ${{ !cancelled() && matrix.part == 'apps' && needs.runner-scope.outputs.desktop_mac == 'true' }}
+        shell: bash scripts/ci/mac-grant.sh {0}
+        run: cd player && cargo nextest run --locked --profile ci --cargo-profile ci -p simee-scene --hide-progress-bar
+      - if: ${{ !cancelled() && matrix.part == 'apps' && needs.runner-scope.outputs.desktop_mac == 'true' }}
+        run: scripts/ci/flaky-report.sh player/target/nextest/ci/junit.xml
       # As in post-merge-desktop-linux.yml, before the entry is saved (#1977).
       - if: ${{ matrix.part == 'apps' && needs.runner-scope.outputs.desktop_mac == 'true' && runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.desktop-cache.outputs.cache-hit != 'true' }}
         name: Leave simee's crates out of the cache
@@ -2063,7 +2087,7 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           # A diff that can't be read (no first parent) counts as a change.
-          if changed=$(git diff-tree -r --no-renames --name-only HEAD^1 HEAD -- Cargo.lock desktop/Cargo.lock tear/Cargo.lock website/Cargo.lock) && [ -z "$changed" ]; then
+          if changed=$(git diff-tree -r --no-renames --name-only HEAD^1 HEAD -- Cargo.lock desktop/Cargo.lock player/Cargo.lock tear/Cargo.lock website/Cargo.lock) && [ -z "$changed" ]; then
             echo "changed=false" >>"$GITHUB_OUTPUT"
           else
             echo "changed=true" >>"$GITHUB_OUTPUT"
@@ -2092,7 +2116,24 @@ jobs:
           tools: lock-rules
       - if: steps.mek-lock-rules.outputs.result == 'none'
         run: |
-          lock-rules --base HEAD^1 --lock Cargo.lock --lock desktop/Cargo.lock --lock tear/Cargo.lock --lock website/Cargo.lock --warn duplicate --warn source --github
+          # A lock file this pull request adds has nothing on main to be compared with, and lock-rules stops at one. So it is
+          # compared with an empty one, in a repository made for that: the rules see each crate in it as added.
+          git rev-parse --verify --quiet 'HEAD^1^{commit}' # without it every lock file would look new
+          locks=()
+          for lock in Cargo.lock desktop/Cargo.lock player/Cargo.lock tear/Cargo.lock website/Cargo.lock; do
+            if git cat-file -e "HEAD^1:$lock"; then locks+=(--lock "$lock"); continue; fi
+            echo "::notice::$lock is new: compared with an empty lock file, not with main"
+            empty=$(mktemp -d)
+            git init -q "$empty"
+            mkdir -p "$empty/$(dirname "$lock")"
+            echo 'version = 4' >"$empty/$lock"
+            git -C "$empty" add "$lock"
+            git -C "$empty" -c user.name=ci -c user.email=ci@localhost commit -q -m empty
+            cp "$lock" "$empty/$lock"
+            (cd "$empty" && lock-rules --lock "$lock" --warn duplicate --warn source --github)
+            lock-rules stale --lock "$lock" --with Cargo.lock --github
+          done
+          lock-rules --base HEAD^1 "${locks[@]}" --warn duplicate --warn source --github
           lock-rules stale --lock desktop/Cargo.lock --with Cargo.lock --github
       # The verdict (https://github.com/kaeawc/ci-verdict, #4116): red for a job that failed or was
       # canceled, and for one `runner-scope`'s plan (scripts/ci/ci-plan.sh) wanted that was skipped or

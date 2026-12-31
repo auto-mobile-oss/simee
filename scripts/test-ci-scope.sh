@@ -53,6 +53,15 @@ cases = [
     ("ondevice/android/auto-mobile-sdk/src/debug/kotlin/dev/jasonpearson/automobile/sdk/DebugInspectorAccess.kt", {"ondevice"}),  # source alone: no `linux` (#4008)
     ("desktop/src/a11y_audit.rs", {"desktop", "desktop_mac"}),
     ("desktop/src/empty_state.rs", {"desktop", "desktop_mac", "linux"}),  # no `linux`: the gate skips clippy and the tests for it
+    ("player/core-web/src/lib.rs", set()),  # player.yml builds it
+    ("player/js/src/index.ts", set()),
+    ("player/Cargo.lock", {"desktop", "desktop_mac"}),  # what the scene's own steps, beside the desktop's, build with
+    ("player/.config/nextest.toml", {"desktop", "desktop_mac"}),
+    ("player/Cargo.toml", {"desktop", "desktop_mac"}),  # what player/scene inherits
+    ("player/scene/src/lib.rs", {"desktop", "desktop_mac"}),  # the scene the desktop draws
+    ("player/scene/src/gpu/compositor.rs", {"desktop", "desktop_mac"}),
+    ("player/scene/Cargo.toml", {"desktop", "desktop_mac"}),
+    ("player/scene-web/src/lib.rs", set()),
     ("website/src/main.rs", set()),  # nor `lint` or `linux`: a separate workspace
     ("desktop/Cargo.lock", {"desktop", "desktop_mac"}),
     ("desktop/.config/nextest.toml", {"desktop", "desktop_mac"}),
@@ -256,6 +265,49 @@ expect("desktop smoke: a missing crate is named", smoke.count(line) == 1 and
        ["crates/sim-core;" in e for e in cs.desktop_smoke_errors(smoke_crates, smoke_local, smoke.replace(line, ""))] == [True])
 expect("desktop smoke: a crate that is gone is named",
        ["crates/gone," in e for e in cs.desktop_smoke_errors(smoke_crates, smoke_local, smoke.replace(line, line + line.replace("sim-core", "gone")))] == [True])
+
+for path in ("player/Cargo.toml", "player/scene/**"):
+    expect("desktop smoke: the 3D scene's %s is named" % path, [("add %s to" % path) in e for e in cs.desktop_smoke_errors(
+        smoke_crates, smoke_local, smoke.replace('      - "%s"\n' % path, ""))] == [True])
+with tempfile.TemporaryDirectory() as root:
+    # What the desktop builds only through the 3D scene of the player's workspace counts.
+    write(root, "Cargo.toml", '[workspace]\nmembers = ["crates/*"]\n')
+    for name in ("app", "drawn", "below", "web"):
+        write(root, "crates/%s/Cargo.toml" % name, '[package]\nname = "simee-%s"\n' % name)
+        write(root, "crates/%s/src/lib.rs" % name, "")
+    write(root, "crates/drawn/Cargo.toml", '[package]\nname = "simee-drawn"\n[dependencies]\nsimee-below = { path = "../below" }\n')
+    write(root, "player/Cargo.toml", '[workspace]\nmembers = ["scene"]\n[workspace.dependencies]\ndrawn = { package = "simee-drawn", path = "../crates/drawn" }\n'
+          'web = { package = "simee-web", path = "../crates/web" }\n')
+    write(root, "player/scene/Cargo.toml", '[package]\nname = "simee-scene"\n[dependencies]\ndrawn.workspace = true\n')
+    desktop = '[package]\nname = "desktop"\n[dependencies]\nsimee-app = { path = "../crates/app" }\n'
+    write(root, "desktop/Cargo.toml", desktop)
+    got = cs.at_root(root, lambda: cs.desktop_deps(cs.workspace()))
+    expect("desktop: without the scene, its own crates: %s" % sorted(got), got == {"simee-app"})
+    write(root, "desktop/Cargo.toml", desktop + 'simee-scene = { path = "../player/scene", features = ["compose"] }\n')
+    got = cs.at_root(root, lambda: cs.desktop_deps(cs.workspace()))
+    expect("desktop: the scene's crates count: %s" % sorted(got), got == {"simee-app", "simee-drawn", "simee-below"})
+
+# player.yml's push paths hold every crate the web player builds, whichever of its manifests names it.
+player_yml = cs.read(cs.PLAYER_YML)
+def player_errors(text):
+    return cs.push_path_errors(cs.PLAYER_YML, "the web player", smoke_crates, cs.player_deps(smoke_crates), text)
+expect("player: the paths are complete", player_errors(player_yml) == [])
+expect("player: a missing crate is named",
+       ["crates/sim-body;" in e for e in player_errors(player_yml.replace('      - "crates/sim-body/**"\n', ""))] == [True])
+expect("player: a change to how CI builds it runs it, on a pull request too",
+       all(player_yml.count('      - "%s"\n' % p) == 2 for p in (".github/actions/rust-toolchain/**", ".cargo/config.toml")))
+with tempfile.TemporaryDirectory() as root:
+    write(root, "Cargo.toml", '[workspace]\nmembers = ["crates/*"]\n')
+    for name in ("one", "two", "three", "four", "below", "unused"):
+        write(root, "crates/%s/Cargo.toml" % name, '[package]\nname = "simee-%s"\n' % name)
+        write(root, "crates/%s/src/lib.rs" % name, "")
+    write(root, "crates/two/Cargo.toml", '[package]\nname = "simee-two"\n[dependencies]\nsimee-below = { path = "../below" }\n')
+    write(root, "player/Cargo.toml", '[workspace]\nmembers = ["web"]\n[workspace.dependencies]\none = { package = "simee-one", path = "../crates/one" }\n')
+    write(root, "player/web/Cargo.toml", '[package]\nname = "web"\n[dependencies]\none.workspace = true\ntwo = { package = "simee-two", path = "../../crates/two" }\n'
+          "[target.'cfg(not(target_family = \"wasm\"))'.dependencies]\nthree = { package = \"simee-three\", path = \"../../crates/three\" }\n"
+          '[dev-dependencies.simee-four]\npath = "../../crates/four"\n')
+    got = cs.at_root(root, lambda: cs.player_deps(cs.workspace()))
+    expect("player: its crates' own manifests count: %s" % sorted(got), got == {"simee-" + n for n in ("one", "two", "three", "four", "below")})
 
 # `mac`: `lint` narrowed to what the Mac can tell apart from Linux. Over a synthetic workspace: `base`
 # is depended on by `dispatch` (a module declared once per platform, so the Mac keeps all its

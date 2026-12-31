@@ -936,6 +936,7 @@ def cmd_check():
     profile_errors, local = desktop_profile_errors(crates)
     errors += profile_errors
     errors += desktop_smoke_errors(crates, local, read(DESKTOP_SMOKE))
+    errors += push_path_errors(PLAYER_YML, "the web player", crates, player_deps(crates), read(PLAYER_YML))
     # `changes` runs every job when a name a job uses points at no file (or an include can't be
     # read); every pull request ran everything that way from late November to 2026-12-08, so
     # it fails here.
@@ -1162,7 +1163,8 @@ def closure(crates, start, dev=False):
 
 
 def desktop_deps(crates):
-    names = set()
+    """The workspace crates the desktop builds: its path dependencies, those of the 3D scene in player/scene, and theirs."""
+    names = scene_deps(crates) if draws_scene() else set()
     for h, lines in toml_sections(read("desktop/Cargo.toml")):
         if h in ("dependencies", "build-dependencies") or re.match(r"target\..*\.dependencies$", h):
             for ln in lines:
@@ -1175,7 +1177,53 @@ def desktop_deps(crates):
     return out
 
 
+SCENE = "player/scene/Cargo.toml"
+# What the scene's own lints and tests, beside the desktop's in CI, read outside player/scene.
+SCENE_SHARED = ("player/Cargo.toml", "player/Cargo.lock", "player/.config/nextest.toml")
+
+
+def draws_scene():
+    """Whether the desktop draws with the scene crate of the player's workspace (#6293)."""
+    return re.search(r'^simee-scene\s*=\s*\{[^}]*path\s*=\s*"\.\./player/scene"', read(DESKTOP), re.M) is not None
+
+
+def scene_deps(crates):
+    """The workspace crates player/scene names, through its workspace's `[workspace.dependencies]`."""
+    by_dir = {c.dir: n for n, c in crates.items()}
+    shared = {}
+    for h, lines in toml_sections(read("player/Cargo.toml")):
+        if h == "workspace.dependencies":
+            for ln in lines:
+                m = re.match(r'([A-Za-z0-9_-]+)\s*=\s*\{[^}]*path\s*=\s*"([^"]+)"', ln)
+                if m:
+                    shared[m.group(1)] = by_dir.get(os.path.normpath(os.path.join("player", m.group(2))))
+    out = set()
+    for h, lines in toml_sections(read(SCENE)):
+        if re.search(r"^(target\..*\.)?(build-)?dependencies$", h):
+            out |= {shared.get(m.group(1)) for m in (re.match(r"([A-Za-z0-9_-]+)", ln) for ln in lines) if m}
+    return out - {None}
+
+
+def player_deps(crates):
+    """The workspace crates the web player builds: those its workspace's manifest and its crates' own name by path,
+    in any dependency table, and theirs."""
+    by_dir = {c.dir: n for n, c in crates.items()}
+    manifests = ["player/Cargo.toml"] + sorted(f for f in walk_files("player") if re.fullmatch(r"player/[^/]+/Cargo\.toml", f))
+    out = set()
+    for f in manifests:
+        for h, lines in toml_sections(read(f)):
+            if not re.search(r"(^|\.)(dev-|build-)?dependencies($|\.)", h):
+                continue
+            for ln in lines:
+                for path in re.findall(r'\bpath\s*=\s*"([^"]+)"', ln):
+                    name = by_dir.get(os.path.normpath(os.path.join(os.path.dirname(f), path)))
+                    if name:
+                        out |= closure(crates, name)
+    return out
+
+
 DESKTOP = "desktop/Cargo.toml"
+PLAYER_YML = ".github/workflows/player.yml"
 
 
 def desktop_profile_errors(crates):
@@ -1188,6 +1236,8 @@ def desktop_profile_errors(crates):
         m = re.match(r'profile\.ci\.package\."?([A-Za-z0-9_-]+)"?$', h)
         if m:
             named[m.group(1)] = any(re.match(r"opt-level\s*=\s*0$", ln) for ln in lines)
+    if draws_scene():
+        local = local | {"simee-scene"}
     errors = []
     for n in sorted(local - set(named)):
         errors.append("%s: the desktop builds %s; add [profile.ci.package.%s] with opt-level = 0" % (DESKTOP, n, n))
@@ -1195,7 +1245,7 @@ def desktop_profile_errors(crates):
         errors.append("%s: [profile.ci.package.%s] names a package the desktop doesn't build from this workspace" % (DESKTOP, n))
     for n in sorted(k for k, zero in named.items() if not zero and k in local):
         errors.append("%s: [profile.ci.package.%s] should set opt-level = 0" % (DESKTOP, n))
-    return errors, local
+    return errors, local - {"simee-scene"}
 
 
 DESKTOP_SMOKE = ".github/workflows/windows-desktop-smoke.yml"
@@ -1203,13 +1253,22 @@ DESKTOP_SMOKE = ".github/workflows/windows-desktop-smoke.yml"
 
 def desktop_smoke_errors(crates, local, text):
     """The desktop's Windows smoke run starts for a push that changes any workspace crate the desktop builds: each
-    of `local` (desktop_deps) is in its push paths. A path of a crate that is gone fails too."""
+    of `local` (desktop_deps) is in its push paths, and the scene's files are. A path of a crate that is gone fails too."""
+    push = text.split("\n  pull_request:", 1)[0]
+    scene = ["player/Cargo.toml", "player/scene/**"] if draws_scene() else []
+    return push_path_errors(DESKTOP_SMOKE, "the desktop", crates, local, text) + [
+        "%s: the desktop draws with player/scene; add %s to the push paths" % (DESKTOP_SMOKE, p)
+        for p in scene if '      - "%s"\n' % p not in push]
+
+
+def push_path_errors(workflow, who, crates, local, text):
+    """`local`, the workspace crates `who` builds, against the crates `workflow`'s push paths name."""
     push = text.split("\n  pull_request:", 1)[0]
     listed = set(re.findall(r'^ +- "crates/([A-Za-z0-9_-]+)/\*\*"$', push, re.M))
     needed = {os.path.basename(crates[n].dir) for n in local}
-    errors = ["%s: the desktop builds crates/%s; add it to the push paths" % (DESKTOP_SMOKE, d) for d in sorted(needed - listed)]
+    errors = ["%s: %s builds crates/%s; add it to the push paths" % (workflow, who, d) for d in sorted(needed - listed)]
     dirs = {os.path.basename(c.dir) for c in crates.values()}
-    return errors + ["%s: the push paths name crates/%s, which doesn't exist" % (DESKTOP_SMOKE, d) for d in sorted(listed - dirs)]
+    return errors + ["%s: the push paths name crates/%s, which doesn't exist" % (workflow, d) for d in sorted(listed - dirs)]
 
 
 REFERENCED = re.compile(r'"(?:\.\./)*((?:docs|scripts)/[A-Za-z0-9_./-]+)"')
@@ -1218,10 +1277,10 @@ REFERENCED = re.compile(r'"(?:\.\./)*((?:docs|scripts)/[A-Za-z0-9_./-]+)"')
 BAZEL = re.compile(r"(^|/)(BUILD\.bazel|MODULE\.bazel(\.lock)?|\.bazelrc|\.bazelversion|\.bazelignore|user\.bazelrc)$|^bazel/")
 # Paths no job here reads: docs, the rest of .github (other workflows, templates, configs: only
 # its actions and this workflow run here, and the linters that read them all run on every
-# change), the website (its own workspace and workflow, website.yml), tear/ (no pull request job
+# change), the website and the web player (each its own workspace and workflow, website.yml and player.yml), tear/ (no pull request job
 # builds it: the models run nightly, `checks` runs its fmt and lockfile), local tooling, the script
 # and docs linters' configs, and scripts nothing below names.
-NONE = re.compile(r"^(docs/|website/|\.github/(?!actions/|workflows/ci\.yml$)|\.githooks/|\.local/|LICENSE$|\.gitignore$"
+NONE = re.compile(r"^(docs/|website/|player/|\.github/(?!actions/|workflows/ci\.yml$)|\.githooks/|\.local/|LICENSE$|\.gitignore$"
                   r"|Makefile$|bacon\.toml$|rustfmt\.toml$|\.editorconfig$|\.shellcheckrc$|\.yamllint\.yml$"
                   r"|lychee\.toml$|_typos\.toml$|ondevice/|tear/)|\.md$|^scripts/|" + BAZEL.pattern)
 # Scripts only the `checks` job (the linters) runs: it runs on every change, so they reach no scoped job.
@@ -1623,6 +1682,11 @@ def tree_scopes(paths):
                 # time, which no module tree shows: a file that names a `simee command runs `linux`.
                 if p.startswith("desktop/src/") and p.endswith(".rs") and names_simee_command(read(p)):
                     hit.add("linux")
+        elif p in SCENE_SHARED or p.startswith("player/scene/"):
+            # The 3D scene the desktop shares with the web player and the website (#3655), and the workspace manifest its
+            # dependencies and lints come from.
+            if not p.endswith(".md"):
+                hit |= {"desktop", "desktop_mac"}
         elif owner:
             if not (p.endswith(".md") or BAZEL.search(p)):
                 if p.endswith(".rs") and p in on_mac:

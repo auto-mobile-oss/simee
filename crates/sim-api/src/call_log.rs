@@ -158,7 +158,7 @@ fn fields(method: &str, p: &Value, ended: Option<(Duration, &Result<Value, Strin
         f.push(("device", device.into()));
     }
     let owner = text("owner");
-    let session = owner.and_then(|o| o.strip_prefix(crate::session_broker::OWNER));
+    let session = owner.and_then(|o| o.strip_prefix(crate::lease::OWNER));
     if let Some(session) = session.or_else(|| text("session").filter(|_| crate::session_broker::is_method(method))) {
         f.push(("session", session.into()));
     } else if let Some(owner) = owner {

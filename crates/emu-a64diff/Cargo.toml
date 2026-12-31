@@ -12,7 +12,7 @@ publish = false
 [lib]
 doctest = false
 
-[dev-dependencies]
+[dependencies]
 emu-a64cpu = { workspace = true }
 emu-a64dec = { workspace = true }
 emu-a64interp = { workspace = true }

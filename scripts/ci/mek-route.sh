@@ -40,11 +40,11 @@ checks() {
     linux) echo "linux-tests" ;;
     linux-lint) echo "linux-lint linux-doc linux-lint-codecs?" ;;
     linux-tls-off) echo "linux-tls-off" ;;
-    mac-cross-lint) echo "mac-lint:lint mac-doc:lint mac-lint-desktop:desktop" ;;
+    mac-cross-lint) echo "mac-lint:lint mac-doc:lint mac-lint-desktop:desktop mac-lint-scene:desktop" ;;
     windows-cross-lint) echo "windows-cross-lint" ;;
     wasm) echo "wasm" ;;
     ondevice-android) echo "ondevice-android" ;;
-    checks) echo "checks-text checks-shell checks-fmt checks-fmt-files checks-lock-desktop checks-lock-website checks-lock-tear checks-python-tests checks-python-lint checks-go-fmt checks-go-test" ;;
+    checks) echo "checks-text checks-shell checks-fmt checks-fmt-files checks-lock-desktop checks-lock-website checks-lock-player checks-lock-tear checks-python-tests checks-python-lint checks-go-fmt checks-go-test" ;;
     script-tests) echo "script-tests" ;;
     *) ;;
   esac

@@ -25,8 +25,13 @@ pub(crate) fn execute<E: Env>(cx: &mut Cx<'_, E>, insn: &Insn) -> Ran {
             }
             Ok(Done::Then(if event { Step::WaitForEvent } else { Step::WaitForInterrupt }))
         }
-        (Dmb | Dsb | Isb | Sb, _) => {
+        (Dmb | Isb | Sb, _) => {
             fence();
+            Ok(Done::Next)
+        }
+        (Dsb, _) => {
+            fence();
+            cx.env.dsb();
             Ok(Done::Next)
         }
         (Clrex, _) => {
@@ -334,7 +339,7 @@ fn zero<E: Env>(cx: &mut Cx<'_, E>, value: u64) -> Result<(), Exception> {
 fn address_translation<E: Env>(cx: &mut Cx<'_, E>, va: u64, write: bool, unprivileged: bool) {
     let access = cx.access(if write { Kind::Write } else { Kind::Read }, unprivileged);
     // PAN doesn't apply without FEAT_PAN2.
-    let found = without_pan(cx, |cx| cx.translate(va, access));
+    let found = without_pan(cx, |cx| cx.translate_page(va, access));
     // Bit 11 is RES1.
     cx.cpu.sys.par = match found {
         Ok(mapped) => {

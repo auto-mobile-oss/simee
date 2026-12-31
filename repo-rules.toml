@@ -17,7 +17,8 @@ allow = [
   { files = "crates/emu-whpx/**", why = "the Windows Hypervisor Platform" },
   { files = "crates/emu-supervisor/{src/sys,tests/real_kernel}.rs", why = "Linux containers: the seccomp filter and its listener, a thread's own mount namespace, another process's limits, a TAP device; its test makes Android's calls" },
   { files = "crates/emu-x86run/**", why = "simee's own x86-64 CPU: the code cache's two mappings, vCPU areas, entering translated code, its fault handler, raw guest memory" },
-  { files = "crates/emu-a64diff/tests/{common/mod,host,host_flow,host_fp,host_general}.rs", why = "runs instructions on the host's arm64 CPU with `asm!`, from a JIT page of its own for most, with a signal handler for the refused ones, to compare the interpreter with it" },
+  { files = "crates/emu-a64run/**", why = "simee's own arm64 CPU: the code cache's executable memory, the vCPU's area and entering translated code" },
+  { files = "crates/emu-a64diff/tests/{common/mod,common/executor,host,host_faults,host_flow,host_fp,host_general}.rs", why = "runs instructions on the host's arm64 CPU with `asm!`, from a JIT page of its own for most, with a signal handler for the refused ones, to compare the interpreter with it" },
   { files = "crates/emu-arm64stub/**", why = "native arm64 guest user code without KVM: the stub's assembly, its process and seccomp filters, guest RAM shared with it, and ptrace" },
   { files = "crates/emu-elfload/**", why = "an app's native libraries in host ART's process: mapping and running their code, JNI, and the C functions they call" },
   { files = "crates/emu-gfxstream/**", why = "the renderer's FFI" },
@@ -52,7 +53,7 @@ why = "use `[lints] workspace = true`; a crate with its own lint table must be l
 files = ["**/Cargo.toml"]
 pattern = '^\[lints\.'
 allow = [
-  { files = "crates/{sim-coresim,emu-hvf,emu-kvm,emu-supervisor,emu-whpx,emu-x86run,emu-a64diff,emu-arm64stub,emu-elfload,emu-gfxstream,sim-winpipe,sim-hostclock,sim-encode,emu-sparse,sim-camera}/Cargo.toml", why = "an unsafe boundary crate sets its own lints" },
+  { files = "crates/{sim-coresim,emu-hvf,emu-kvm,emu-supervisor,emu-whpx,emu-x86run,emu-a64diff,emu-a64run,emu-arm64stub,emu-elfload,emu-gfxstream,sim-winpipe,sim-hostclock,sim-encode,emu-sparse,sim-camera}/Cargo.toml", why = "an unsafe boundary crate sets its own lints" },
   { files = "crates/emu-hostart/Cargo.toml", why = "denies `unsafe` for the crate and allows it in one module, `sandbox_linux.rs`" },
   { files = "apps/emu/Cargo.toml", why = "an unsafe boundary: `shutdown_signals` and the console control handler" },
   { files = "{desktop,website}/Cargo.toml", why = "a separate workspace with its own lints (desktop/ has the zero-copy bridge)" },
@@ -67,6 +68,7 @@ at = [
   { file = "desktop/Cargo.toml", pattern = '^rust-version = "(.+)"' },
   { file = "website/Cargo.toml", pattern = '^rust-version = "(.+)"' },
   { file = "tear/Cargo.toml", pattern = '^rust-version = "(.+)"' },
+  { file = "player/Cargo.toml", pattern = '^rust-version = "(.+)"' },
 ]
 
 # scripts/verify.sh translates with the Aeneas release verify/aeneas-release names, and verify/'s Lean
@@ -89,10 +91,11 @@ at = [
 
 [[agree]]
 id = "rune-rev"
-why = "bump every Rune rev together, in desktop/ and website/"
+why = "bump every Rune rev together, in desktop/, website/ and player/"
 at = [
   { file = "desktop/Cargo.toml", pattern = 'rune.*rev = "([0-9a-f]+)"' },
   { file = "website/Cargo.toml", pattern = 'rune.*rev = "([0-9a-f]+)"' },
+  { file = "player/Cargo.toml", pattern = 'rune.*rev = "([0-9a-f]+)"' },
 ]
 
 # CI installs a tool with a version, and scripts/cloud-env-setup.sh installs that one, so a cloud
@@ -242,13 +245,13 @@ allow = [
 [[require]]
 id = "map-exists"
 why = "every crate has a MAP.md, one bullet per module"
-dirs = ["crates/*", "apps/*", "desktop", "website", "tear", "xtask", "scripts"]
+dirs = ["crates/*", "apps/*", "desktop", "website", "player", "player/{core-web,scene,scene-web}", "tear", "xtask", "scripts"]
 file = "MAP.md"
 
 [[mention]]
 id = "map-linked"
 why = "AGENTS.md's Map links each crate's MAP.md; add a one-line entry"
-files = ["crates/*/MAP.md", "apps/*/MAP.md", "{desktop,website,tear,xtask,scripts}/MAP.md"]
+files = ["crates/*/MAP.md", "apps/*/MAP.md", "player/*/MAP.md", "{desktop,website,player,tear,xtask,scripts}/MAP.md"]
 in = "AGENTS.md"
 as = '\]\(([^()\s]+/MAP\.md)\)'
 
@@ -257,6 +260,7 @@ id = "map"
 why = "describe the module in its crate's MAP.md: a bullet `- `name`: what it does` in sorted place"
 files = [
   "crates/*/src/*.rs", "crates/*/src/*/**", "apps/*/src/*.rs", "apps/*/src/*/**",
+  "player/*/src/*.rs", "player/*/src/*/**",
   "{desktop,website,tear,xtask}/src/*.rs", "{desktop,website,tear,xtask}/src/*/**",
 ]
 in = "{crate}/MAP.md"
@@ -265,7 +269,7 @@ from = "{crate}/src"
 suffixes = [".rs"]
 exist = { as = '^- `(?:docs/[^`]*|([^`\s:*]*(?:\.\w+|/))(?:[`\s:]|$))', from = ["{crate}/src", "{crate}", "{crate}/native", "{crate}/tests", "{crate}/examples"] }
 allow = [
-  { files = "{crates/*,apps/*,desktop,website,tear,xtask}/src/{lib,main,mod,build}.rs", why = "the crate itself" },
+  { files = "{crates/*,apps/*,player/*,desktop,website,tear,xtask}/src/{lib,main,mod,build}.rs", why = "the crate itself" },
   { files = "crates/sim-core/src/gesture.rs", why = "named only as ctrlproxy/gesture.rs, another file" },
 ]
 

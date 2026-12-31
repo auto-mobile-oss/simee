@@ -10,6 +10,7 @@ simee_library(
     deps = [
         "//crates/emu-a64cpu:simee-emu-a64cpu",
         "//crates/emu-a64interp:simee-emu-a64interp",
+        "//crates/emu-a64run:simee-emu-a64run",
         "//crates/emu-a64walk:simee-emu-a64walk",
         "//crates/emu-diskmath:simee-emu-diskmath",
         "//crates/emu-fdt:simee-emu-fdt",
@@ -25,6 +26,7 @@ simee_library(
         "//crates/emu-pipeframe:simee-emu-pipeframe",
         "//crates/emu-proto:simee-emu-proto",
         "//crates/emu-rammap:simee-emu-rammap",
+        "//crates/emu-shootdown:simee-emu-shootdown",
         "//crates/emu-sparse:simee-emu-sparse",
         "//crates/emu-ticks:simee-emu-ticks",
         "//crates/emu-virtq:simee-emu-virtq",

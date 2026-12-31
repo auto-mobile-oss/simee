@@ -3,7 +3,7 @@
 //! still ([`fixed_panel`]), whether the camera looks from behind ([`facing_back`]), where the
 //! stage lays the flat screen ([`stage`]) and the camera solved against all of it ([`solve`]).
 //!
-//! The desktop's 3D view draws with these (`desktop/src/scene`), and the API describes and renders
+//! The desktop's 3D view draws with these (`desktop/src/scene`, `player/scene`), and the API describes and renders
 //! a device's scene with them (`scene_describe`, `scene_render`), so a client's projection is the
 //! window's for a body alone in a slot of the same size. Pure: a body, its mesh and numbers.
 

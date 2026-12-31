@@ -104,6 +104,37 @@ again in the child, in the host's kernel, not to the supervisor). Neither the se
 were within 10%. The SVE test failed with the frame's truncation removed (run
 [52797008557](https://github.com/auto-mobile-oss/simee/actions/runs/52797008557)).
 
+### A trapped call before and after tracing
+
+`scripts/bench/arm64-trap.sh` measures the cost of a trapped call and a fault for the stub before tracing (5c2caede04), the
+traced one, and the traced one a second time, and for interpreted guest code. The hosted figures, from six runners, are in
+[benchmarks.md](../benchmarks.md#linux-arm64-without-kvm-what-a-trapped-system-call-and-a-page-fault-cost-in-native-guest-code-6234).
+The figures above this heading are of the signal handler design.
+
+How precisely it measures, in run [52955224487](https://github.com/auto-mobile-oss/simee/actions/runs/52955224487):
+
+- **The same binaries twice**, over 30 pairs, differed by at most 0.5% for the guest's system call and first touch, so a
+  change of 1% there is a real one. The stub alone is within 1% too, except its one-processor call (-9 to +4%) and
+  two-processor fault (-3 to +5%).
+- **A second run** of all six jobs ([52976676386](https://github.com/auto-mobile-oss/simee/actions/runs/52976676386),
+  other runners) put the change from before to traced within 1 point of the first on every guest row, and within 10 points
+  on the stub rows.
+- **The one-processor call** of the stub is its least steady value: in both runs a runner or two had it over the 0.10
+  budget (up to 0.27).
+- **Between kinds of runner** the absolute figures differ widely: a guest system call, traced, is 33.2 µs on
+  Neoverse-N2 and 25.6 µs on Neoverse-V3, and a fault of the stub alone on one processor 58 µs and 26 µs. Only arms of
+  one job are compared.
+- **Placement** matters more than anything else: a trapped call through the stub before tracing is 2.4 µs across two
+  processors and 28 µs on one. The script measures both, and as the host places them.
+- **What it can't say:** what a whole Android boot costs either way, or anything about a host with 16 KiB pages.
+
+```bash
+scripts/bench/arm64-trap.sh --image <sdk>/system-images/android-36/default/arm64-v8a
+```
+
+On a Mac, `--container <id>` runs it in an arm64 Linux container under the Mac's own quiet gate; `--build-only` and
+`--no-build` build ahead of a quiet time.
+
 ## The interpreter's speed
 
 The first kernel boot on the board (#6233) ran 21 million guest instructions a second. A `sample` of it showed the
@@ -133,12 +164,110 @@ The rate moves with the host's load; cycles per instruction much less. What is l
 translations' lookup, the memory `Env` and the integer unit, about 80 cycles together: an interpreter's ceiling is close,
 and a translator is the next large step.
 
+**Which extensions the guest is offered (2026-12-31).** `emu-a64cpu`'s `ID_AA64ISAR0_EL1` already offers AES with PMULL,
+SHA-1, SHA-2 with SHA-512, CRC32, LSE, RDM, SHA-3, SM3, SM4, DotProd and FHM, and `ISAR1` LRCPC2, SB, BF16 and I8MM, each
+decoded and run by `emu-a64interp` and compared with the host's CPU by `emu-a64diff` on arm64. A guest that reads these
+registers (the kernel derives `/proc/cpuinfo`'s `Features` and the hwcaps from them) takes its hardware paths: one
+instruction for a SHA-256 block step, an AES round or a CRC32 of eight bytes, not a table or bit loop in guest code. What
+the guest doesn't get is FEAT_MOPS (its memory copy and set instructions), which the decoder refuses on purpose (above); no guest boot
+log was read for this note, so which of those paths the image takes is not measured here.
+
+What each of those instructions costs the host is the remaining lever. Host time per instruction in `--release`, on a
+shared x86-64 Linux VM (not a publishable benchmark), from the `--ignored` tests `crc_speed` and `aesmc_speed`:
+
+| instruction | before | after |
+|---|---|---|
+| `CRC32CX` | 89 ns (eight shifts a byte) | 20 ns (a table lookup a byte) |
+| `AESMC` | 182 ns (GF(2^8) multiply loops) | 25 ns (product tables) |
+
 To reproduce:
 
 ```bash
 cargo build --profile dist -p simee-emu-vmm --example boot_kernel
 EMU_ARM_CPU=interpreter /usr/bin/time -l target/dist/examples/boot_kernel \
   <image>/kernel-ranchu <image>/ramdisk.img 1 console=ttyAMA0 earlycon=pl011,0x9000000 panic=-1
+```
+
+### Kernel-like programs, and what the next round changed
+
+A boot is 94% the guest's EL1 kernel, so the interpreter is measured on kernel-like code:
+`crates/emu-a64interp/tests/ips.rs` runs hand-written programs (`tests/ips/*.S`) with stage 1 on, 4 KiB pages in
+the kernel's half of the address space, over an `Env` that copies like a board's. They are straight-line integer
+code, 64 KiB copies by pairs of general and 128-bit registers, a pointer chain over 4,096 pages (more than the
+TLB's 1,024 slots) and over 2 MiB blocks, calls with frames, exclusives and LSE atomics, system registers and
+interrupt masking, a TLB invalidation by address with its barriers and a run of accesses, system calls from EL0 with
+a full register save and restore around them, and a blend of a list walk, a lock and counters. Each run also checks
+the registers and all of RAM at the end against what the interpreter before the change computed, so a faster
+interpreter that computes something else fails.
+
+`scripts/a64-ips-compare.sh <base>` builds the base and the head, runs them alternately and prints the median of
+each program. Measured on 2026-12-31 on a 4 vCPU Xeon VM at 2.4 GHz (a shared VM, load average under 1: not a
+publishable benchmark), 9 alternating rounds, `--release`, base `d6c403881`, millions of guest instructions a second:
+
+| program | before | after | ratio |
+|---|---|---|---|
+| straight-line integer code | 12.3 | 28.6 | 2.33 |
+| copy by pairs of general registers | 7.9 | 20.8 | 2.63 |
+| copy by 128-bit registers | 9.1 | 20.8 | 2.29 |
+| pointer chain, 4 KiB pages | 8.6 | 15.7 | 1.83 |
+| pointer chain, 2 MiB blocks | 9.0 | 21.2 | 2.36 |
+| calls with frames | 11.9 | 35.2 | 2.96 |
+| exclusives and atomics | 12.0 | 30.3 | 2.52 |
+| system registers | 19.2 | 42.9 | 2.23 |
+| TLBI by address, then accesses | 5.3 | 26.9 | 5.08 |
+| system calls from EL0 | 9.1 | 31.3 | 3.44 |
+| kernel blend | 12.8 | 35.3 | 2.76 |
+| harmonic mean | 9.6 | 25.8 | 2.69 |
+
+The same on a hosted `ubuntu-24.04-arm` runner (a shared VM, Neoverse-V3; `a64-ips.yml`, 7 alternating rounds, pull
+request 6393, so not a publishable benchmark), millions of guest instructions a second:
+
+| program | before | after | ratio |
+|---|---|---|---|
+| straight-line integer code | 51.5 | 98.7 | 1.92 |
+| copy by pairs of general registers | 21.7 | 53.8 | 2.48 |
+| copy by 128-bit registers | 23.6 | 43.7 | 1.85 |
+| pointer chain, 4 KiB pages | 22.9 | 37.2 | 1.62 |
+| pointer chain, 2 MiB blocks | 23.8 | 46.9 | 1.97 |
+| calls with frames | 33.6 | 86.9 | 2.59 |
+| exclusives and atomics | 34.3 | 70.5 | 2.06 |
+| system registers | 53.4 | 99.9 | 1.87 |
+| TLBI by address, then accesses | 10.5 | 58.3 | 5.55 |
+| system calls from EL0 | 27.3 | 58.8 | 2.15 |
+| kernel blend | 35.4 | 80.5 | 2.27 |
+| harmonic mean | 25.5 | 60.3 | 2.36 |
+
+What `perf` (a host profile of the programs) and `callgrind` (host instructions per guest instruction) showed, and
+what changed:
+
+- **Nothing was decided twice.** The decoded word now also holds which unit runs it, so the dispatch no longer matches
+  its feature and operands again; the cache is indexed by the instruction's address, where it had been by a hash of
+  the word, which put two of a 16-instruction loop's words in one slot and decoded them again on every pass. The
+  cached instruction is run in place, not copied out of the cache.
+- **The translation registers were compared with a call of `bcmp`**, 5 words at each access; they are compared once
+  per instruction, at its fetch, by value.
+- **The recent translations** (`Recent`) went from 90 bytes to 32 and from 256 to 64 entries for each kind of access,
+  so the table fits the host's L1 cache, and an access aligned to its size with a recent translation takes no other
+  step (no alignment or permission code). The page of the last fetch has its own entry.
+- **Loads and stores of 4 and 8 bytes** are one `Env` call of a constant size, which a board's memory turns into one
+  move; other sizes take the old path.
+- **TLBI by address** flushed all 1,024 slots; a page's entries can only be in the slot its number names, so one
+  slot is checked. Pages larger than 4 KiB (blocks, 16 KiB pages) are in a list of 8 that any address in them
+  finds, where each 4 KiB of a block had walked the tables on its own.
+
+Tried and left: a 4,096-slot TLB (the pointer chain, which is exactly that many pages, went from 14.5 to 21
+million a second, and nothing else moved: a number for this program alone, and 4 times the table to flush) and a
+smaller result type for an instruction (no change).
+
+Still ahead of a translator: after these changes straight-line integer code costs about 225 host instructions for each
+guest instruction, about 90 of them to fetching and dispatching, and the interpreter reads the word from memory at every fetch. Skipping the fetch needs `IC` to be
+trusted to invalidate, which is the translator's design, not this one's.
+
+To reproduce:
+
+```bash
+cargo test --release -p simee-emu-a64interp --test ips -- --ignored --nocapture   # one build
+scripts/a64-ips-compare.sh origin/main 9                                          # before and after
 ```
 
 ## Native user code on the board
@@ -223,6 +352,56 @@ started:
   page was mapped and nothing was invalidated, while these went on at about 700 a second. That the memory is the GPU's
   blobs is a guess. A process that keeps touching such memory runs nearly all of its time interpreted.
 - So how long a whole boot takes either way is still not known.
+
+## Where an Android first boot's time goes (#6233)
+
+`soft-arm-boot.yml`'s `android` job, API 36 `default`, `EMU_ARM_NATIVE=1`, a first boot with empty data, on shared
+`ubuntu-24.04-arm` runners (so not publishable numbers: the same boot took 3238 s on one runner and 3529 s on another, and the
+fastest of the runs below ran the interpreter at 20.7 million instructions a second against 15.7 on the others). The guest's
+instruction count to `boot completed` is the steadier measure: the phases before `system_server` repeat to within 0.1 G
+instructions from run to run, the last phase (System UI, the home screen) moves by several G. Runs 52955718370 (no logcat),
+52966485153, 52968940129, 52976576431 and 52984738589; `scripts/soft-arm-phases.py` reads the logcat that `soft-arm-android.sh`
+now keeps.
+
+| phase (guest clock) | seconds | G instructions |
+|---|---|---|
+| kernel and first stage | 27 | 0.6 |
+| init to `vold`'s first keystore call | 96 | 1.7 |
+| `vold` sets up `/data` (first boot: metadata and file encryption, `e2fsck`) | 165 | 2.5 |
+| `apexd` decompresses 47 compressed APEX files to `/data/apex` and mounts them | 286 | 4.4 |
+| init to zygote; zygote to `surfaceflinger`; HAL services (about 70, a service every 2 to 3 s) | 250 | 4.2 |
+| zygote's preload, until `system_server` starts | 140 | 3.4 |
+| package manager's scan of 228 system packages (nothing cached) | 281 | 1.5 + 0.9 |
+| first-boot dexopt: `dex2oat` for 20 packages in updatable modules, 91 others skipped after a check | 505 to 664 | 8.0 to 10.4 |
+| the rest of `system_server`, System UI, home screen, `boot completed` | 800 to 1000 | 3.7 to 12 |
+
+With the boot animation the run to `boot completed` took 51.0 and 55.0 G instructions (3238 and 3529 s) in two runs; without it,
+35.4 to 44.3 G (1772 to 2799 s) in seven, a median of 38.9 G. `bootanim` ran from 897 s to 3093 s: its frames reach the graphics stack, and
+a native boot's interpreted work on memory no stub can have (the renderer's blobs) was 262,000 faults of 20,000 instructions
+each, a tenth of the boot, during that time.
+
+**Four vCPUs** (`-cores 4`, what `soft-arm-boot.yml` boots with since the several-vCPU CPU landed; run 53005662580, six boots each, one
+runner each, same code): without the trim `boot completed` came at 838 to 1176 s, median 1135 s, and vCPU 0 ran 9.3 G
+instructions (median); with it, at 1015 to 1052 s, median 1030 s, and 7.8 G. About 9 % of the time and 16 % of vCPU 0's
+instructions, with a much narrower spread. The single-vCPU phases above were measured before that CPU and are an hour-long boot;
+four vCPUs took the boot to a quarter of an hour (runs 52998913946 and 53005662580 are the first to record it).
+
+Tried and found to change nothing:
+
+- **`pm.dexopt.first-boot` (and `boot-after-ota`, `boot-after-mainline-update`) set to `extract`.** The ART service did use it
+  (`actualCompilerFilter=extract`), and the dexopt phase still took 8.0 G instructions in all three runs. What costs is the
+  start of 20 `dex2oat` processes and a binder round trip for each of the 111 packages, not the verification.
+- **`ro.zygote.disable_gl_preload=true`.** `system_server` started 0.9 G instructions sooner, and the last phase took about as
+  much more: each app loads the driver itself.
+- `qemu-props` (the boot properties pipe) can't carry either: the guest's SELinux lets it set only `vendor.` names (`Unable
+  to set property 'vendor.pm.dexopt.first-boot' ... SELinux permission check failed`). A property of another name goes in the
+  ramdisk's `build.prop`, as `emu_avd::slow_guest`'s does.
+
+Where the instructions that no trim reaches go: `/data`'s encryption and `apexd`'s decompression (7 G, a third of what runs before
+`system_server`) are the image's `fstab` and `apexd`, which emu doesn't change. `-create-avd`'s golden user data
+([farm-android.md](../farm-android.md#golden-user-data-per-system-image)) skips both, and the package scan and the dexopt, for
+every AVD after the first of an image. Turning encryption or `dm-verity` off would save more, and are security features: not
+done here (#6233's follow-up).
 
 ## Not measured
 

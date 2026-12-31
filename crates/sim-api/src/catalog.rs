@@ -134,11 +134,14 @@ pub fn effect(method: &str) -> Option<Effect> {
         // writes a new recording, as a start does.
         "record_ring" => Set,
         "record_save" => Act,
-        "record_status" | "recordings" | "recording" | "recording_frame" => Read,
+        "record_status" | "recordings" | "recording" | "recording_frame" | "recording_files" => Read,
         // Rows leave redacted; `reveal` raises the call to Danger (`call_effect`, as `network_flows`).
         "recording_events" => Read,
         // Replaces whatever host file is at the caller's path (like `export`); `reveal` writes secrets too (`call_effect`).
         "recording_export" => Danger,
+        // Each call without `hold` is another hold; a released one stays released (#6298).
+        "recording_hold" => Act,
+        "recording_release" => Set,
         "recording_delete" => Destroy,
         // The performance store: reads, opening a record on the host, and deleting. Retention reads
         // with no parameters; with them it prunes at once what the new limits drop (`records_gb: 0`
@@ -449,7 +452,7 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if crate::inspect::reveals_secrets(method, params) {
         return Some(Effect::Danger);
     }
-    if method == "farm_ceiling" && !crate::farm::sets_limits(params) {
+    if method == "farm_ceiling" && !sets_farm_limits(params) {
         return Some(Effect::Read);
     }
     if method == "screenshot_compare" && !crate::compare::baseline::records(params) {
@@ -1015,6 +1018,13 @@ pub const CORE: &[&str] = &[
     "appearance",
     "location",
 ];
+
+/// Whether `farm_ceiling` with these parameters sets a limit; with none given it only reads them.
+pub fn sets_farm_limits(p: &serde_json::Value) -> bool {
+    ["ceiling", "android", "ios", "android_vcpus", "android_boots", "ios_boots", "by_form_factor", "sleep_hold"]
+        .iter()
+        .any(|k| p.get(k).is_some_and(|v| !v.is_null()))
+}
 
 #[cfg(test)]
 mod tests {

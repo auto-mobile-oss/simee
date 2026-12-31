@@ -159,7 +159,7 @@ fn device() -> String {
 
 #[test]
 fn help_says_which_platforms_have_each_memory_tool() {
-    let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+    let help = call(&mut Session::default(), "help", &json!({"full": true})).expect("help");
     let find = |m: &str| help.as_array().and_then(|a| a.iter().find(|x| x["method"] == m)).cloned();
     for m in ["mem_leaks", "mem_heap", "mem_vmmap"] {
         assert_eq!(find(m).expect(m)["platforms"], json!(["android", "ios"]), "{m}");

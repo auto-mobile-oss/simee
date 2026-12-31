@@ -24,6 +24,7 @@ const { rust, desktop, ondevice, reach } = await plan({
     "docs/design/**",
     "docs/reference/**",
     "docs/research/**",
+    "player/**",
     "tear/**",
     "verify/**",
     "website/**",
@@ -42,9 +43,10 @@ const { rust, desktop, ondevice, reach } = await plan({
         ...shared,
       ],
     },
-    // The desktop workspace and the root crates it links: mac-cross-lint's desktop clippy.
+    // The desktop workspace, the root crates it links and the 3D scene it draws with (player/scene, and the manifest that crate
+    // inherits from; `nothing` above takes no path from a check that names it): mac-cross-lint's desktop clippy.
     desktop: {
-      paths: [".cargo/**", "Cargo.lock", "Cargo.toml", "crates/**", "desktop/**", "rust-toolchain.toml", ...shared],
+      paths: [".cargo/**", "Cargo.lock", "Cargo.toml", "crates/**", "desktop/**", "player/Cargo.lock", "player/Cargo.toml", "player/scene/**", "rust-toolchain.toml", ...shared],
     },
     // scripts/ci/windows-scope.sh: the Windows test jobs run for a Windows-only file (sim-winpipe, emu-whpx, or a
     // path naming windows outside docs, website and desktop). No job here reads it; it stays because
@@ -121,7 +123,7 @@ const jobs = [
   }),
   // wasm
   check({ report: "wasm", when: rust && (has("simee-core") || has("simee-body") || has("simee-recording")), target: "wasm32-unknown-unknown", packages: ["simee-core", "simee-body", "simee-recording"] }),
-  // mac-cross-lint (root workspace, then the desktop's)
+  // mac-cross-lint (root workspace, then the desktop's and its 3D scene's)
   lint({ report: "mac-lint", when: rust, ...mac }),
   // `docs`, not `rustdoc`: with a `cfg`, mek's `rustdoc` takes its own `with-cfg` for rustdoc and fails (2026-12-26).
   docs({ report: "mac-doc", when: rust, ...mac }),
@@ -129,6 +131,18 @@ const jobs = [
     report: "mac-lint-desktop",
     when: desktop,
     workspace: "desktop",
+    target: "aarch64-apple-darwin",
+    cfg: ["simee_no_apple_sdk"],
+    env: { CC_aarch64_apple_darwin: "clang", LIBSQLITE3_SYS_USE_PKG_CONFIG: "1" },
+    profile: "ci",
+  }),
+  // The desktop's 3D renderer, in the player's workspace: the desktop's clippy denies no warning in it.
+  lint({
+    report: "mac-lint-scene",
+    when: desktop,
+    workspace: "player",
+    packages: ["simee-scene"],
+    features: ["simee-scene/compose"],
     target: "aarch64-apple-darwin",
     cfg: ["simee_no_apple_sdk"],
     env: { CC_aarch64_apple_darwin: "clang", LIBSQLITE3_SYS_USE_PKG_CONFIG: "1" },
@@ -168,6 +182,7 @@ const MAC_CRATES = [
   "simee-coresim",
   "simee-emu",
   "simee-emu-a64diff",
+  "simee-emu-a64run",
   "simee-emu-avd",
   "simee-emu-container",
   "simee-emu-elfload",
@@ -214,10 +229,10 @@ for (const i of longestFirst) {
 await Promise.all([
   // Needs no machine, so its check comes first: `mek-route` reads any check as the sign that mek is at work.
   repoRules({ report: "repo-rules" }),
-  // ci.yml's lock-rules job, which mek owns: duplicates and sources warn, in all four lock files, and
+  // ci.yml's lock-rules job, which mek owns: duplicates and sources warn, in every lock file, and
   // desktop/Cargo.lock stays in step with the root one (`lock-rules stale`) when a lockfile changed.
   lockRules({
-    second: ["desktop/Cargo.lock", "tear/Cargo.lock", "website/Cargo.lock"],
+    second: ["desktop/Cargo.lock", "player/Cargo.lock", "tear/Cargo.lock", "website/Cargo.lock"],
     stale: "desktop/Cargo.lock",
   }),
   ...jobs,
@@ -257,9 +272,10 @@ await Promise.all([
       { function: "textLint", report: "checks-text", tools: ["typos"] },
       { function: "shellLint", report: "checks-shell", tools: ["shellcheck", "shfmt", "actionlint", "yamllint"] },
       { function: "format", report: "checks-fmt" },
-      { function: "format", report: "checks-fmt-files", files: ["desktop/src/main.rs", "tear/src/main.rs"] },
+      { function: "format", report: "checks-fmt-files", files: ["desktop/src/main.rs", "tear/src/main.rs", "player/core-web/src/lib.rs", "player/scene/src/lib.rs", "player/scene-web/src/lib.rs"] },
       { function: "check", report: "checks-lock-desktop", locked: true, workspace: "desktop" },
       { function: "check", report: "checks-lock-website", locked: true, workspace: "website" },
+      { function: "check", report: "checks-lock-player", locked: true, workspace: "player" },
       { function: "check", report: "checks-lock-tear", locked: true, workspace: "tear" },
       { function: "pythonTest", report: "checks-python-tests", paths: ["clients/python/tests"] },
       { function: "pythonLint", report: "checks-python-lint", workspace: "clients/python" },

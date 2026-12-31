@@ -4,7 +4,7 @@
 //!
 //! The screen texture is the flat view's own picture: the view keeps the flat screen element
 //! where it always is and lays an effect slot over the stage that asks Rune for a backdrop copy
-//! (`El::effect_backdrop`). The compositor ([`gpu::Scene`]) renders the body into its own MSAA and
+//! (`El::effect_backdrop`). The compositor ([`Scene`]) renders the body into its own MSAA and
 //! depth targets, sampling the screen element's rect of that copy, and draws the result into the
 //! slot, which hides the flat screen. So whatever the flat view shows (an iOS IOSurface sampled
 //! in place, Android's frames, a turned panel, an iPhone Duo's screen in use) is on the body,
@@ -32,15 +32,13 @@
 #![cfg_attr(feature = "hot", allow(dead_code))]
 
 mod camera;
-pub mod environment;
+pub mod envfx;
 pub mod follow;
-mod gpu;
-mod gputime;
-mod layout;
 mod motion;
 pub mod pane_env;
 mod pick;
 pub mod script;
+mod windows;
 
 pub use sim_body::hinge;
 pub use sim_body::screen_hold;
@@ -57,28 +55,28 @@ use sim_body::body::{self, Body, Detail, Display};
 use sim_body::environment::Quality;
 use sim_core::form_factor::FormFactor;
 use sim_core::rotation::Rotation;
+// The renderer is a crate of its own, for the web player and the website too (#6293): plain data in, nothing of the app's.
+pub use simee_scene::environment;
+pub use simee_scene::gpu::compositor::Scene;
+use simee_scene::gpu::{self, Mate, compositor::MARK};
+#[cfg(test)]
+pub use simee_scene::margins::{companion_rect, screen_rect, screen_rect_sides};
+pub use simee_scene::margins::{inner_right, shares};
 
 pub use camera::{Camera, Preset, Studio, Turn};
-use gpu::Mate;
-pub use gpu::Scene;
-#[cfg(test)]
-pub use gpu::project;
 pub use motion::{DURATION, Motion};
 pub use pick::Target;
 use pick::{Pick, Surface};
 // The body's placement, the stage's margins and the screen's roll are the API's too (#156): one
 // rule for the window and for `scene_describe`/`scene_render`.
 #[cfg(test)]
-pub use sim_body::scene::frame::fixed_panel;
-pub use sim_body::scene::frame::{Placement, fit, margin, place};
+pub use sim_body::scene::frame::margin;
+pub use sim_body::scene::frame::{Placement, place};
 // The roll the shader and the picker apply; the window's own code reaches it through `pick`.
 #[cfg(test)]
 pub use sim_body::scene::frame::frame_uv;
 
 use crate::{Input, State};
-
-/// The slot's `El::effect` mark.
-const MARK: u32 = 152;
 
 /// What ⌘3 says where no compositor draws the scene (live Rust editing runs without one).
 pub const UNAVAILABLE: &str = "The 3D view needs the scene's compositor, which live Rust editing (the hot feature) runs without";
@@ -283,7 +281,7 @@ pub struct Live {
     /// The 3D device view's switch, and the view itself.
     pub view3d: Toggle,
     /// The environment the 3D view lights the device with (#1378).
-    pub envfx: environment::Live,
+    pub envfx: envfx::Live,
     /// The 3D view's hinge of the selected foldable, and its angles on their way to the device
     /// ([`Hinge`], #154).
     pub hinge: Hinge,
@@ -644,7 +642,7 @@ pub fn shows_back(s: &State) -> bool {
 /// scrolls, pinches and rotations on it move the camera ([`View`]).
 /// It tells the compositor where that screen is in the same frame: the stage's padding (`inset`,
 /// points), the screen's aspect ratio and the body's [`bleed`], from which the view lays out the
-/// stage's margin and centers the screen in what's left ([`screen_rect_sides`]).
+/// stage's margin and centers the screen in what's left (`margins::screen_rect_sides`).
 pub fn slot(inset: f32, aspect: f32, [kx, ky]: [f32; 2], view: &View) -> El {
     let cursor = if view.grabbing() {
         Cursor::Grabbing
@@ -691,7 +689,7 @@ pub fn slot(inset: f32, aspect: f32, [kx, ky]: [f32; 2], view: &View) -> El {
 /// The scene as it is drawn now, for a slot of `size` points: what the pointer's rays are cast
 /// into. None with the 3D view off.
 pub fn pick(s: &State, size: [f32; 2]) -> Option<Pick> {
-    gpu::pick(s, size)
+    windows::pick(s, size)
 }
 
 /// A press on the drawn screen that the device has until it lets go: the scene as it was drawn
@@ -875,68 +873,6 @@ fn mate_of(c: &Companion, level: impl Fn(&Body) -> Detail) -> Option<Mate> {
     Some(Mate::new(body, placement, aspect(c.size), level))
 }
 
-/// The flat screen inside a slot at `rect` (`[x, y, w, h]`, device pixels) with `scale` device
-/// pixels per point, from the slot's payload `[inset, aspect, bleed x, bleed y]`: the largest
-/// rect of the screen's aspect inside the stage's margin, centered, as the view lays it out. The
-/// margin on each side is the stage's padding (`inset`, points) or the body's bleed past the
-/// screen face on at 1:1 ([`bleed`], a share of the screen's width or height), whichever is
-/// wider ([`margin`]): so the 3D view's face-on body fits the slot at 1:1 at any size.
-#[cfg(test)]
-pub fn screen_rect(rect: [f32; 4], scale: f32, data: [f32; 4]) -> [f32; 4] {
-    screen_rect_sides(rect, scale, data, data[2])
-}
-
-/// `screen_rect` with the right margin made for `right` (a share of the screen, as the payload's
-/// `bleed x` is for the left): a pair's stage reaches farther on one side (#506).
-pub fn screen_rect_sides(rect: [f32; 4], scale: f32, [inset, aspect, left, up]: [f32; 4], right: f32) -> [f32; 4] {
-    let (pl, pr, py) = margins(rect, scale, inset, [left, right, up]);
-    // Equal sides take one margin twice, as a body alone always has (to the bit).
-    let across = if pl == pr { rect[2] - 2.0 * pl } else { rect[2] - pl - pr };
-    fit([rect[0] + pl, rect[1] + py, across, rect[3] - 2.0 * py], aspect)
-}
-
-/// The flat screen of a pair's second device ([`Companion`]): the largest rect of its `aspect`
-/// inside the stage's right margin, centered, as the view lays it out (`view::right_margin` is
-/// the margin's one child). The scene samples this rect for the second body's screen, so it is the
-/// view's own layout, not a second guess at it; a test holds the two together.
-pub fn companion_rect(rect: [f32; 4], scale: f32, [inset, _, left, up]: [f32; 4], right: f32, aspect: f32) -> [f32; 4] {
-    let (_, pr, py) = margins(rect, scale, inset, [left, right, up]);
-    fit([rect[0] + rect[2] - pr, rect[1] + py, pr, rect[3] - 2.0 * py], aspect)
-}
-
-/// The stage's margin on the left, the right and down, device pixels: the padding or the share
-/// [`shares`] takes of the stage, whichever is wider. A pair's right margin is the share of what
-/// the left leaves ([`inner_right`]), so a left held to the padding doesn't leave the right
-/// margin wider than the head unit needs.
-fn margins(rect: [f32; 4], scale: f32, inset: f32, bleed: [f32; 3]) -> (f32, f32, f32) {
-    let pad = inset * scale;
-    let [ml, mr, my] = shares(bleed);
-    let pl = pad.max(rect[2] * ml);
-    let pr = if bleed[0] == bleed[1] { pad.max(rect[2] * mr) } else { pad.max((rect[2] - pl) * inner_right(bleed[1])) };
-    (pl, pr, pad.max(rect[3] * my))
-}
-
-/// The share of the stage that remains once the left margin is laid that a pair's right margin
-/// takes: `right / (1 + right)` (a screen filling the rest has `right` of its width at its right).
-pub fn inner_right(right: f32) -> f32 {
-    let right = if right.is_finite() { right.max(0.0) } else { 0.0 };
-    right / (1.0 + right)
-}
-
-/// The share of the stage's width each side's margin takes, and of its height the margin down,
-/// from the bleed `[left, right, up]`: a screen filling the rest has `left` of its own width of
-/// room at its left and `right` at its right, so the margins are `left / (1 + left + right)` and
-/// `right / (1 + left + right)`. With equal sides that is [`margin`], exactly.
-pub fn shares([left, right, up]: [f32; 3]) -> [f32; 3] {
-    if left == right {
-        return [margin(left), margin(right), margin(up)];
-    }
-    let clean = |b: f32| if b.is_finite() { b.max(0.0) } else { 0.0 };
-    let (left, right) = (clean(left), clean(right));
-    let whole = 1.0 + left + right;
-    [left / whole, right / whole, margin(up)]
-}
-
 /// How far the selected device's body reaches past its screen, as shares of the screen's width
 /// (left and right) and height (up), face on at 1:1 with its frame upright: `[left, right, up]`,
 /// all 0 with no body (the 3D view off). A body alone reaches the same on both sides, its widest;
@@ -976,9 +912,10 @@ pub fn fit_bleed(s: &State) -> [f32; 2] {
     [(left + right) / 2.0, up]
 }
 
-/// What the scene is cleared to: the stage's color (the window is always dark).
-pub fn background() -> Color {
-    rune::tok::theme(true).bg
+/// What the scene is cleared to, linear: the stage's color (the window is always dark).
+fn background() -> [f32; 3] {
+    let bg = rune::tok::theme(true).bg;
+    [bg.r, bg.g, bg.b]
 }
 
 fn aspect((w, h): (u32, u32)) -> f32 {
@@ -1080,9 +1017,9 @@ pub fn hinge_angle(s: &State) -> Option<f32> {
 }
 
 #[cfg(test)]
-pub use gpu::drawn;
-#[cfg(test)]
 pub use hinge::face_source;
+#[cfg(test)]
+pub use windows::{drawn, project};
 
 /// The selected foldable's hinge at rest at `angle` (held to its range): a headless scene's pose.
 pub fn rest_hinge(s: &mut State, angle: f32) {

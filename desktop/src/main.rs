@@ -2124,7 +2124,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     // A foldable's hinge: its motion's frames, and its angle to and from the device (#154).
     changed |= scene::poll_hinge(s, t, tx);
-    changed |= scene::environment::poll(s, t, tx);
+    changed |= scene::envfx::poll(s, t, tx);
     scene::script::pin(s, t);
     changed |= look::poll(s, t);
     // Screenshot previews: a frame for every step of a slide, a wake at the next expiry.
@@ -2464,7 +2464,7 @@ const CHROME_W: f32 = panes::SIDEBAR_DEFAULT + 32.0 + panes::INSPECTOR_DEFAULT;
 /// window budgets on top, so the screen is drawn at the size it has without one. With the 3D view
 /// on, `bleed` is the body's reach past its screen ([`scene::bleed`], zero otherwise) and the
 /// margin each side is the band or that share of the screen, whichever is wider
-/// ([`scene::screen_rect_sides`]): the window budgets that instead, so the 3D view shows the screen at
+/// (`scene::screen_rect_sides`): the window budgets that instead, so the 3D view shows the screen at
 /// the size the flat view does. A landscape tablet's screen (2560x1600 is 1216 points wide at
 /// that height) would make the window wider than a laptop's display, so a tablet's wide screen is
 /// shown shorter instead, as far as fits [`MAX_WINDOW_W`], and so is a `paired` device's, with its companion's
@@ -2776,7 +2776,7 @@ scene_sets![
     recordings::SCENES,
     requests::SCENES,
     resources::SCENES,
-    scene::environment::SCENES,
+    scene::envfx::SCENES,
     settings_window::SCENES,
     share::SCENES,
     shortcuts::SCENES,
@@ -4010,7 +4010,7 @@ mod tests {
         rt.poll = Some(poll);
         rt.frame(0.0);
         rt.frame(1.0 / 60.0);
-        let (hud, hinge) = (hinge_el(&rt, scene::environment::HUD_KEY).target, hinge_el(&rt, "hinge-controls").target);
+        let (hud, hinge) = (hinge_el(&rt, scene::envfx::HUD_KEY).target, hinge_el(&rt, "hinge-controls").target);
         assert!(hud[1] + hud[3] <= hinge[1], "the HUD {hud:?} is above the hinge controls {hinge:?}");
         assert_eq!(hud[0], hinge[0], "and in the same column");
         let mut s = init();
@@ -4020,7 +4020,7 @@ mod tests {
             rt.frame(0.0);
             rt
         };
-        assert!(rt.find("hinge-controls").is_none() && rt.find(scene::environment::HUD_KEY).is_some());
+        assert!(rt.find("hinge-controls").is_none() && rt.find(scene::envfx::HUD_KEY).is_some());
     }
 
     /// #1485: the record button sits above a foldable's hinge controls in 3D, and at its own inset
@@ -6453,7 +6453,7 @@ mod tests {
             rt.poll = Some(poll);
             rt.frame(0.0);
             rt.frame(1.0 / 60.0);
-            let (hud, bar) = (hinge_el(&rt, scene::environment::HUD_KEY).target, hinge_el(&rt, record::BAR_KEY).target);
+            let (hud, bar) = (hinge_el(&rt, scene::envfx::HUD_KEY).target, hinge_el(&rt, record::BAR_KEY).target);
             let (beside, above) = (hud[0] + hud[2] <= bar[0], hud[1] + hud[3] <= bar[1]);
             assert!(beside || above, "the caption {hud:?} clears the record bar {bar:?} at {size:?}");
             assert!(hud[0] >= 0.0 && hud[0] + hud[2] <= size.0, "the caption {hud:?} stays on the stage at {size:?}");

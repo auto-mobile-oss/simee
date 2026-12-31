@@ -18,7 +18,7 @@ use sim_core::logline::{self, Clocks, Joiner, LogLine, LogcatFormat, STAGING_BYT
 use sim_recording::recording::LogTrack;
 use sim_recording::recording::track::TrackSink;
 
-use sim_core::platform::Platform;
+use crate::stream::Target;
 
 /// How a source prints its lines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,11 +48,12 @@ pub struct LogSource {
     pub stop: Box<dyn FnOnce() + Send>,
 }
 
-/// What starts a device's log sources (by its id and platform) when a recording wants its logs.
-pub type LogSources = dyn Fn(&str, Platform) -> Result<Vec<LogSource>, String> + Send + Sync;
+/// What starts a device's log sources when a recording wants its logs. It gets the whole [`Target`]: a
+/// simulator is found only in its own device set (#6350).
+pub type LogSources = dyn Fn(&Target) -> Result<Vec<LogSource>, String> + Send + Sync;
 
 /// No source (the default under test): a recording's logs track stays empty.
-pub(crate) fn no_sources(_: &str, _: Platform) -> Result<Vec<LogSource>, String> {
+pub(crate) fn no_sources(_: &Target) -> Result<Vec<LogSource>, String> {
     Ok(Vec::new())
 }
 

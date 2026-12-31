@@ -15,6 +15,7 @@ pub(crate) struct Target {
 impl<E: Env> Cx<'_, E> {
     /// The base register, with the stack pointer's alignment check (Arm ARM D1.3, "SP alignment
     /// checking").
+    #[inline(always)]
     pub(crate) fn base(&self, rn: Reg) -> Result<u64, Exception> {
         let value = integer::read(self.cpu, true, rn);
         let check = if self.cpu.pstate.el == 0 { sctlr::SA0 } else { sctlr::SA };
@@ -24,6 +25,7 @@ impl<E: Env> Cx<'_, E> {
         Ok(value)
     }
 
+    #[inline(always)]
     pub(crate) fn target(&self, addr: Addr) -> Result<Target, Exception> {
         let plain = |address| Target { address, writeback: None };
         Ok(match addr {
@@ -48,6 +50,7 @@ impl<E: Env> Cx<'_, E> {
 }
 
 /// A loaded value of `size`, extended to the register's width.
+#[inline(always)]
 fn widen(value: u128, size: Size, signed: bool, sf: bool) -> u64 {
     let unused = 64 - 8 * size.bytes().min(8);
     let value = value as u64;
@@ -116,6 +119,7 @@ pub(crate) fn execute<E: Env>(cx: &mut Cx<'_, E>, insn: &Insn) -> Ran {
     Ok(Done::Next)
 }
 
+#[inline(always)]
 fn writeback<E>(cx: &mut Cx<'_, E>, to: Option<(Reg, u64)>) {
     if let Some((rn, value)) = to {
         integer::write(cx.cpu, true, rn, value);

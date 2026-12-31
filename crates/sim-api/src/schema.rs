@@ -420,6 +420,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "keep" => Bool,
         // recording_attach (#1045): a perf record to take in, and the range it covers on the recording clock.
         "record_id" => Str,
+        // recording_hold and record_start (#6298): how long a program holds a recording for its copy.
+        "ttl_s" if method == "recording_hold" => Int,
+        "hold_s" => Int,
         "t0_ns" | "t1_ns" => Int,
         // recording_export (#1069): `range` is {from_ns?, to_ns?}.
         "range" => Obj,
@@ -769,7 +772,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // storage, reclaim and storage_mark (#1495)
         "kinds" => Strings,
         "unused_days" => Int,
-        "orphaned" | "broken" | "errors" => Bool,
+        "orphaned" | "broken" | "errors" | "full" => Bool,
         // reclaim's trim (#2751)
         "trim" if method == "reclaim" => Bool,
         // reclaim's dedupe (#2750)
@@ -1472,7 +1475,10 @@ mod tests {
         assert_eq!(schema("recording_frame")["properties"]["display"]["enum"], json!(["outer", "inner"]));
         assert_eq!(tap["properties"]["device"]["description"], "UDID, name or `booted`");
         assert_eq!(schema("devices").get("required"), None, "every parameter is optional");
-        assert_eq!(schema("help"), json!({"type": "object", "properties": {"errors": {"type": "boolean"}}}));
+        assert_eq!(
+            schema("help"),
+            json!({"type": "object", "properties": {"method": {"type": "string"}, "full": {"type": "boolean"}, "errors": {"type": "boolean"}}})
+        );
         assert_eq!(schema("identity"), json!({"type": "object", "properties": {}}));
     }
 
@@ -1669,6 +1675,7 @@ mod tests {
             (_, "device_snapshot") => text(crate::device_snapshot::params(p)),
             (_, "stream_start") => text(crate::stream::settings(p)),
             (_, "record_start") => text(crate::record::options(p)),
+            (_, "recording_hold") => text(crate::record::hold_ttl_s(p)),
             (_, "frames") => text(crate::frames::window(p)),
             (_, m) if crate::scene_view::METHODS.contains(&m) => text(crate::scene_view::options(p)),
             (_, "plan_runs") => text(crate::plan_runs::parse(p)),

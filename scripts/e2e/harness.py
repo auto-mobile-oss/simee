@@ -971,7 +971,7 @@ def main() -> int:
     try:
         wait_socket(sock, 30)
         c = Client(sock)
-        help_rows = c.call("help", {}, 30)
+        help_rows = c.call("help", {"full": True}, 30)
         help_by = {r["method"]: r for r in help_rows}
         meta["methods"] = len(help_rows)
         if not args.ios_runtime and "ios" in plats:

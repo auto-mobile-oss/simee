@@ -203,16 +203,17 @@ if ! git diff --no-renames --name-status -z "$sha" HEAD >"$diff"; then
   exit 0
 fi
 # Why a changed path (status from `git diff --name-status`) rules out reusing the cache, if it does.
-# `desktop/`, `website/` and `tear/` are workspaces of their own, which no job caching here builds
-# unless a `desktop/target` is among the target dirs.
+# `desktop/`, `website/`, `player/` and `tear/` are workspaces of their own, which no job caching here builds
+# unless a `desktop/target` is among the target dirs: then it builds `desktop/` and `player/scene`.
 desktop_cached=0
 for dir in "${targets[@]}"; do
   [[ $dir == desktop/target ]] && desktop_cached=1
 done
 disqualifies() {
   case "$2" in
-    desktop/*) [[ $desktop_cached -eq 1 ]] || return 0 ;;
-    website/* | tear/*) return ;;
+    # The desktop builds the 3D scene of player/scene too, which inherits from player/Cargo.toml.
+    desktop/* | player/scene/* | player/Cargo.toml) [[ $desktop_cached -eq 1 ]] || return 0 ;;
+    website/* | player/* | tear/*) return ;;
     *) ;;
   esac
   case "$2" in

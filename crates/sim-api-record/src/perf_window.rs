@@ -9,6 +9,7 @@
 //! store's sampler (`SIMEE_PERF_SAMPLE`): the store gets nothing from it, and a recording needs no
 //! store. The copy is a copy: the store keeps its own retention and is only read.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Weak;
 use std::time::Duration;
@@ -58,19 +59,23 @@ pub(super) fn spawn(host: &'static dyn Host, recorders: Weak<Recorders>) {
             drop(rec);
             if !devices.is_empty() {
                 let unix_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-                sample(unix_ms, EVERY.as_secs_f64(), &devices, &sink);
+                for (set, devices) in devices {
+                    sample(unix_ms, EVERY.as_secs_f64(), &devices, set.as_deref(), &sink);
+                }
             }
         }
     });
 }
 
 impl Recorders {
-    /// The devices this process's takes record, each once.
-    fn recording_devices(&self) -> Vec<String> {
-        let mut devices: Vec<String> = self.takes().values().map(|t| t.device.clone()).collect();
-        devices.sort();
-        devices.dedup();
-        devices
+    /// The devices this process's takes record, each once, by the iOS device set they are in (`None`: the
+    /// default one, and every Android device): a simulator is found only in its own (#6350).
+    pub(super) fn recording_devices(&self) -> BTreeMap<Option<String>, Vec<String>> {
+        let mut devices: BTreeMap<Option<String>, BTreeSet<String>> = BTreeMap::new();
+        for t in self.takes().values() {
+            devices.entry(t.set.clone()).or_default().insert(t.device.clone());
+        }
+        devices.into_iter().map(|(set, devices)| (set, devices.into_iter().collect())).collect()
     }
 }
 

@@ -399,7 +399,7 @@ fn reset_to_baseline_keeps_the_driver_enabled_and_bound() {
 
 #[test]
 fn help_lists_android() {
-    let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+    let help = call(&mut Session::default(), "help", &json!({"full": true})).expect("help");
     let row = help.as_array().and_then(|a| a.iter().find(|x| x["method"] == "ctrlproxy")).expect("ctrlproxy");
     // iOS is listed too where the host runs its backend (macOS).
     assert!(row["platforms"].as_array().is_some_and(|p| p.contains(&json!("android"))), "{row}");

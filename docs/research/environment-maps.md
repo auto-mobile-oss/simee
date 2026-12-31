@@ -245,7 +245,7 @@ them there), a new `scene/envmap.rs`, with unit tests:
 - a check, as `BACKDROP_TAPS` has today, that the WGSL constants (mip count, roughness step) equal
   the Rust ones.
 
-**GPU passes in the desktop**, in a new `desktop/src/scene/gpu/envmap.rs` beside `gpu/target.rs`
+**GPU passes in the renderer**, in a new `player/scene/src/gpu/envmap.rs` beside `gpu/compositor.rs`
 rather than in `gpu.rs` (2,300 lines already): the cube texture and its per-face, per-mip views,
 the capture, prefilter and SH pipelines, and the cache keyed by the re-capture key. `gpu.rs` grows a
 cube texture and a 9x1 SH texture in the frame's bind group at High; Low and Medium bind a 1x1 cube

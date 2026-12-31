@@ -4,15 +4,18 @@
 //! Pure and shared: `sim-api` cannot depend on `sim-mcp`, so the rules live here. [`RULES`] is a
 //! version a later change to them bumps, so an export says which rules it was made with.
 
-use serde_json::Value;
+use std::collections::HashMap;
+
+use serde_json::{Map, Value};
 
 use crate::dirs::address_shown;
 
 /// The version of these rules; an export records it beside its `redacted` state.
-pub const RULES: u32 = 12;
+pub const RULES: u32 = 13;
 
-/// Words that make a key's value a secret (matched anywhere in the key, whatever its case).
-const SECRET_KEYS: &[&str] = &[
+/// Words that make a key's value a secret (matched anywhere in the key, whatever its case), and that start one in
+/// text: `password=hunter2`, `Authorization: Bearer x`, `"token": "x"`.
+const SECRET_WORDS: [&str; 15] = [
     "password",
     "passwd",
     "passcode",
@@ -24,14 +27,15 @@ const SECRET_KEYS: &[&str] = &[
     "authorization",
     "credential",
     "cookie",
+    "access_key",
     "private_key",
     "privatekey",
     "bearer",
 ];
 
-/// Words that start a secret in text: `password=hunter2`, `Authorization: Bearer x`.
-const SECRET_WORDS: &[&str] =
-    &["password", "passwd", "secret", "token", "api_key", "apikey", "api-key", "authorization", "bearer", "access_key", "private_key"];
+/// How many strings deep JSON inside a string of JSON is still read by its keys. Every level escapes its quotes
+/// once more, so what is deeper goes through the word rule alone ([`mask_words`]).
+const MAX_TEXT_DEPTH: usize = 8;
 
 /// What stands for a removed value.
 pub const REDACTED: &str = "[redacted]";
@@ -124,6 +128,7 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
     ("focus_navigate", "label", "the text of the element to focus: what the screen shows, not what is typed"),
     ("focus_navigate", "text", "the text of the element to focus: what the screen shows, not what is typed"),
     ("recording", "label", "a name that picks a recording"),
+    ("recording_hold", "label", "whose hold it is, shown to whoever finds the recording held"),
     ("share_sheet", "label", "the target to pick: what the sheet shows, not what is typed"),
     ("recording_events", "q", "a search term over events that are redacted where they are read (docs/design/record-playback.md)"),
     ("plan_runs", "plan", "the name of the plan whose runs to list, not a plan's text"),
@@ -327,7 +332,16 @@ fn scrub(value: &mut Value, depth: usize) {
 
 pub fn is_secret_key(key: &str) -> bool {
     let key = key.to_ascii_lowercase();
-    SECRET_KEYS.iter().any(|w| key.contains(w))
+    SECRET_WORDS.iter().any(|w| names(&key, w))
+}
+
+/// Whether the lowercase `key` has `word` in it. A `tokenizer` has no token, but a `tokenizer_key` and a `tokenizer_auth` are secrets.
+fn names(key: &str, word: &str) -> bool {
+    key.match_indices(word).any(|(i, _)| {
+        let rest = &key[i + word.len()..];
+        let tokenizer = word == "token" && (rest.starts_with("izer") || rest.starts_with("iser"));
+        !tokenizer || key.contains("key") || key.contains("auth")
+    })
 }
 
 /// `text` cut to `max` characters, saying how long it was.
@@ -338,57 +352,448 @@ pub fn clip(text: &str, max: usize) -> String {
     }
 }
 
-/// `text` with the secrets in it masked: the value after `password=`, `token:`, `Bearer `, and
-/// the user and password of a URL.
+/// `text` with the secrets in it masked: in JSON the values of secret keys, at any depth and in JSON inside
+/// its strings; in any other text the value after `password=`, `"token":`, `Cookie:` or `Bearer `, a quoted
+/// one to its closing quote, and the user and password of a URL.
 pub fn scrub_string(text: &str) -> String {
-    mask_userinfo(&mask_words(text))
+    scrub_text(text, 0)
+}
+
+fn scrub_text(text: &str, depth: usize) -> String {
+    let json = if depth < MAX_TEXT_DEPTH { mask_json(text, depth) } else { None };
+    json.unwrap_or_else(|| mask_userinfo(&mask_words(text)))
+}
+
+/// `text` with its secrets masked when it is JSON; as it was written when there are none.
+fn mask_json(text: &str, depth: usize) -> Option<String> {
+    let json = text.trim();
+    if !json.starts_with(['{', '[', '"']) || !json.ends_with(['}', ']', '"']) {
+        return None;
+    }
+    let mut value: Value = serde_json::from_str(json).ok()?;
+    let changed = mask_value(&mut value, depth + 1);
+    // The word rule sees what the walk doesn't: a key that is there twice.
+    Some(if changed { mask_words(&value.to_string()) } else { mask_words(text) })
+}
+
+/// Masks the values of secret keys in `value` and the secrets in its other strings, which are `depth` strings
+/// deep. Whether anything changed.
+fn mask_value(value: &mut Value, depth: usize) -> bool {
+    let mut changed = false;
+    match value {
+        Value::Object(map) => {
+            let shown = |key: &str| mask_userinfo(&mask_words(key));
+            if map.keys().any(|k| shown(k) != *k) {
+                rename_keys(map, shown);
+                changed = true;
+            }
+            for (key, v) in map.iter_mut() {
+                if !holds_secret(key, v) {
+                    changed |= mask_value(v, depth);
+                } else if v != REDACTED {
+                    *v = REDACTED.into();
+                    changed = true;
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|v| changed |= mask_value(v, depth)),
+        Value::String(s) => {
+            let masked = scrub_text(s, depth);
+            changed = masked != *s;
+            *s = masked;
+        }
+        _ => {}
+    }
+    changed
+}
+
+/// Gives every key of `map` its `name`. Of keys that get the same one, the later have ` (2)`, ` (3)` after it: no value is lost.
+fn rename_keys(map: &mut Map<String, Value>, name: impl Fn(&str) -> String) {
+    let mut taken: HashMap<String, usize> = HashMap::new();
+    let mut named = Map::new();
+    for (key, value) in std::mem::take(map) {
+        let name = name(&key);
+        let mut unique = name.clone();
+        if named.contains_key(&unique) {
+            // Goes on from the last number this name got, so that many of them don't each try them all.
+            let count = taken.entry(name.clone()).or_insert(1);
+            while named.contains_key(&unique) {
+                *count += 1;
+                unique = format!("{name} ({count})");
+            }
+        }
+        named.insert(unique, value);
+    }
+    *map = named;
+}
+
+/// Whether `key` is a secret's and `value` can be one: `has_password: true` isn't, nor is a count of tokens
+/// (`input_tokens: 512`).
+fn holds_secret(key: &str, value: &Value) -> bool {
+    match value {
+        Value::Null | Value::Bool(_) => false,
+        Value::Number(_) => is_secret_number(key),
+        _ => is_secret_key(key),
+    }
+}
+
+fn is_secret_number(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    SECRET_WORDS.iter().any(|w| names(&key, w) && (*w != "token" || key.ends_with("token") || key.ends_with("code")))
 }
 
 fn is_delimiter(b: u8) -> bool {
     b.is_ascii_whitespace() || matches!(b, b'&' | b',' | b';' | b'"' | b'\'' | b')' | b'}' | b']' | b'<' | b'>')
 }
 
+/// A quote in text: the character, the backslashes before each, which say how many strings deep it is, and how many
+/// there are together (`"""`).
+#[derive(Clone, Copy, PartialEq)]
+struct Quote {
+    mark: u8,
+    level: usize,
+    run: usize,
+}
+
+/// How the start of a private key reads.
+const PEM: &str = "-----BEGIN";
+
+/// The most backslashes before a quote, and quotes together, whose closing one is looked for past what is then masked: four
+/// strings deep, and one more than `"""`. Quotes that find none all differ in one of the two, so this bounds how often the
+/// same text is read for them.
+const MAX_LEVEL_AHEAD: usize = 15;
+const MAX_RUN_AHEAD: usize = 4;
+
+/// The name that a secret word is in, and what follows it.
+#[derive(Clone, Copy, Default)]
+struct Name {
+    end: usize,
+    /// Where the quote after a quoted key ends.
+    quote: Option<usize>,
+    /// Where what follows the name, that quote and blanks starts.
+    next: usize,
+    /// Where the name starts, no earlier than the text before it was passed.
+    start: usize,
+    /// Whether it is a quoted key, and a secret's.
+    secret_key: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The bytes [`Scan`] read on this thread, those it read again among them.
+    static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts bytes read, for the test that they are in proportion to the text.
+#[cfg(test)]
+fn stepped(bytes: usize) {
+    STEPS.with(|steps| steps.set(steps.get() + bytes));
+}
+
+#[cfg(not(test))]
+fn stepped(_: usize) {}
+
+/// Text read from its start, for [`mask_words`]. The time it takes is in proportion to the text's length, because each step
+/// passes what it read, or remembers it ([`Scan::name`], [`Scan::count`], [`Scan::cookies`]), or reads what only one word
+/// comes before. A new step has to do one of these.
+struct Scan<'a> {
+    text: &'a str,
+    bytes: &'a [u8],
+    /// The quotes (and their level) open at `counted`: those seen an odd number of times, the latest last.
+    open: Vec<(u8, usize)>,
+    counted: usize,
+    /// The last name asked for: a name may have many words in it.
+    name: Name,
+    /// Up to where [`Scan::cookies`] found no `=`.
+    no_cookies: usize,
+}
+
+impl Scan<'_> {
+    fn while_at(&self, from: usize, wanted: impl Fn(u8) -> bool) -> usize {
+        let mut i = from;
+        while self.bytes.get(i).is_some_and(|b| wanted(*b)) {
+            i += 1;
+        }
+        stepped(i - from + 1);
+        i
+    }
+
+    fn blanks(&self, i: usize) -> usize {
+        self.while_at(i, |b| b == b' ' || b == b'\t')
+    }
+
+    fn line_end(&self, i: usize) -> usize {
+        self.while_at(i, |b| b != b'\n' && b != b'\r')
+    }
+
+    /// The name that the word ending at `i` is in. The text before `passed` was passed before that word was found.
+    fn name(&mut self, i: usize, passed: usize) -> Name {
+        if self.name.end < i {
+            let end = self.while_at(i, |b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'$') || b >= 0x80);
+            let quote = self.quote(end).map(|(_, end)| end);
+            let start = self.text[passed..end].rfind(['"', '\'']).map_or(passed, |quote| passed + quote + 1);
+            let secret_key = quote.is_some() && is_secret_key(&self.text[start..end]);
+            self.name = Name { end, quote, next: self.blanks(quote.unwrap_or(end)), start, secret_key };
+        }
+        self.name
+    }
+
+    /// The quote that starts at `i`, and where it ends.
+    fn quote(&self, i: usize) -> Option<(Quote, usize)> {
+        let mark_at = self.while_at(i, |b| b == b'\\');
+        let mark = *self.bytes.get(mark_at).filter(|b| matches!(b, b'"' | b'\''))?;
+        let level = mark_at - i;
+        let mut end = mark_at + 1;
+        let mut run = 1;
+        // As many backslashes and the same mark again.
+        while self.bytes.get(end..=end + level).is_some_and(|next| next[level] == mark && next[..level].iter().all(|b| *b == b'\\')) {
+            end += level + 1;
+            run += 1;
+        }
+        stepped(end - i);
+        Some((Quote { mark, level, run }, end))
+    }
+
+    /// Where what follows `quote` ends, and where its closing quote does; without one, `Err` with where the line (or
+    /// with `lines` the text) ends. A quote inside it has more backslashes, and one that ends the text around it fewer.
+    fn closing(&self, quote: Quote, from: usize, lines: bool) -> Result<(usize, usize), usize> {
+        let found = self.find_closing(quote, from, lines);
+        stepped(found.map_or_else(|cut| cut, |(_, end)| end) - from);
+        found
+    }
+
+    fn find_closing(&self, quote: Quote, from: usize, lines: bool) -> Result<(usize, usize), usize> {
+        let (mut slashes, mut run, mut first, mut last) = (0, 0, from, from);
+        for (i, b) in self.bytes.iter().enumerate().skip(from) {
+            if *b == b'\\' {
+                slashes += 1;
+                continue;
+            }
+            let own = slashes % (2 * quote.level + 2);
+            slashes = 0;
+            if *b == quote.mark && own <= quote.level {
+                let start = i - own;
+                (run, first) = if run > 0 && start == last { (run + 1, first) } else { (1, start) };
+                last = i + 1;
+                if run == quote.run || own < quote.level {
+                    return Ok((first, last));
+                }
+            } else if matches!(b, b'\n' | b'\r') && !lines {
+                return Err(i);
+            }
+        }
+        Err(self.bytes.len())
+    }
+
+    /// The end of the private key that starts at `i`: after its last line, or the text's.
+    fn pem(&self, i: usize) -> Option<usize> {
+        let key = self.text[i..].starts_with(PEM).then(|| &self.text[i..])?;
+        let last = key.find("-----END").map(|end| end + 8);
+        Some(last.and_then(|end| key[end..].find("-----").map(|dashes| i + end + dashes + 5)).unwrap_or(self.text.len()))
+    }
+
+    /// The value in the quotes that start at `i`, without them; `None` when they hold nothing.
+    fn quoted(&mut self, i: usize, word: usize, is_key: bool) -> Option<(usize, usize)> {
+        let (quote, inside) = self.quote(i)?;
+        let next = self.bytes.get(inside);
+        let blank = next.is_some_and(u8::is_ascii_whitespace);
+        let ends = blank || next.is_none_or(|b| matches!(b, b',' | b';' | b')' | b'}' | b']'));
+        // `""`, or the quote around `"password:"`.
+        if ends && (quote.run % 2 == 0 || quote.run == 1 && !is_key && self.is_open(quote, word)) {
+            return None;
+        }
+        let start = self.while_at(inside, |b| b.is_ascii_whitespace());
+        // Looked for to its end only when no quote closes it: the text after is then passed.
+        let pem = self.text[start..].starts_with(PEM);
+        let ahead = quote.level <= MAX_LEVEL_AHEAD && quote.run <= MAX_RUN_AHEAD;
+        match self.closing(quote, inside, ahead && (pem || quote.run > 2)) {
+            Ok((end, _)) => Some((inside, end)),
+            // `unexpected token: " at 5` has none.
+            Err(_) if ahead && blank && quote.run == 1 && !pem => None,
+            // One that was cut, or that goes on after its line. Of such a value only the first line is masked, unless it is a
+            // private key or in `"""`: a quote on a later line is as likely another's, and the lines between would be lost.
+            Err(cut) => {
+                let end = self.pem(start).unwrap_or_else(|| self.line_end(start));
+                // Past the bound on quotes, all that was read is passed: here the line, also after a private key's end.
+                Some((inside, if ahead { end } else { end.max(cut) }))
+            }
+        }
+    }
+
+    /// Counts the quotes up to `at`, which is no earlier than the last place asked for.
+    fn count(&mut self, at: usize) {
+        stepped(at - self.counted);
+        let mut slashes = 0;
+        for b in &self.bytes[self.counted..at] {
+            match b {
+                b'\\' => slashes += 1,
+                b'"' | b'\'' => {
+                    let seen = (*b, slashes.min(16));
+                    match self.open.iter().position(|q| *q == seen) {
+                        Some(i) => drop(self.open.remove(i)),
+                        None => self.open.push(seen),
+                    }
+                    slashes = 0;
+                }
+                _ => slashes = 0,
+            }
+        }
+        self.counted = at;
+    }
+
+    /// Whether `quote` is open at `at`.
+    fn is_open(&mut self, quote: Quote, at: usize) -> bool {
+        self.count(at);
+        self.open.contains(&(quote.mark, quote.level.min(16)))
+    }
+
+    /// The end of the unquoted word at `i`.
+    fn word(&self, i: usize, ends: impl Fn(u8) -> bool) -> usize {
+        if self.text[i..].starts_with(REDACTED) {
+            return i + REDACTED.len();
+        }
+        let end = self.while_at(i, |b| !ends(b));
+        // The backslashes before a quote are the quote's.
+        let quoted = matches!(self.bytes.get(end), Some(b'"' | b'\''));
+        if quoted { i + self.text[i..end].trim_end_matches('\\').len() } else { end }
+    }
+
+    /// The end of the JSON object or array at `i` in text that isn't whole JSON, or where it was cut: the end of
+    /// the text with `lines`, else of its line. `None` when a bracket is only a bracket.
+    fn container(&self, i: usize, lines: bool) -> Option<usize> {
+        let bracket = |i: usize| matches!(self.bytes.get(i), Some(b'{' | b'['));
+        if !bracket(i) {
+            return None;
+        }
+        let first = self.while_at(i + 1, |b| if lines { b.is_ascii_whitespace() } else { b == b' ' });
+        if !bracket(first) && self.quote(first).is_none() && !self.bytes.get(first).is_some_and(u8::is_ascii_digit) {
+            return None;
+        }
+        let (mut at, mut depth) = (i, 0usize);
+        while let Some(b) = self.bytes.get(at) {
+            stepped(1);
+            match b {
+                b'{' | b'[' => depth += 1,
+                b'}' | b']' => depth -= 1,
+                b'\n' | b'\r' if !lines => return Some(at),
+                b'\\' | b'"' | b'\'' => {
+                    let Some((quote, inside)) = self.quote(at) else {
+                        // Backslashes that no quote follows.
+                        at = self.while_at(at, |b| b == b'\\');
+                        continue;
+                    };
+                    // `""` is an empty string.
+                    at =
+                        if quote.run % 2 == 0 { inside } else { self.closing(quote, inside, lines).map_or_else(|cut| cut, |(_, end)| end) };
+                    continue;
+                }
+                _ => {}
+            }
+            at += 1;
+            if depth == 0 {
+                break;
+            }
+        }
+        Some(at)
+    }
+
+    /// The end of the header value `a=1; b=2` at `i`: its line's, or the quote's around it. `word` is where its name is.
+    fn cookies(&mut self, i: usize, word: usize) -> Option<usize> {
+        if i < self.no_cookies {
+            return None;
+        }
+        let first = self.word(i, |b| b.is_ascii_whitespace() || matches!(b, b'"' | b'\''));
+        if !self.text[i..first].contains('=') && !self.text[i..first].ends_with(';') {
+            self.no_cookies = first;
+            return None;
+        }
+        self.count(word);
+        let Some((mark, level)) = self.open.last().copied() else { return Some(self.line_end(i)) };
+        let quote = Quote { mark, level, run: 1 };
+        let mut from = i;
+        loop {
+            match self.closing(quote, from, false) {
+                Err(end) => return Some(end),
+                // A quoted value (`a='x y'`) is part of it.
+                Ok((end, inside)) if self.text[..end].ends_with('=') => match self.closing(quote, inside, false) {
+                    Ok((_, end)) => from = end,
+                    Err(_) => return Some(end),
+                },
+                Ok((end, _)) => return Some(end),
+            }
+        }
+    }
+}
+
+/// Masks the value after each of [`SECRET_WORDS`]: `word=x`, `Bearer x`, and after a quoted key with one in it,
+/// `"word": "x"` or `\"my_words\":\"x\"`, by the rule for JSON's keys ([`holds_secret`]).
 fn mask_words(text: &str) -> String {
     let lower = text.to_ascii_lowercase();
-    let bytes = text.as_bytes();
-    let blanks = |mut i: usize| {
-        while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
-            i += 1;
-        }
-        i
-    };
-    let word_end = |mut i: usize| {
-        while i < bytes.len() && !is_delimiter(bytes[i]) {
-            i += 1;
-        }
-        i
-    };
+    let mut scan = Scan { text, bytes: text.as_bytes(), open: Vec::new(), counted: 0, name: Name::default(), no_cookies: 0 };
+    // Where each word is next, so that the text is searched once for each.
+    let mut next = SECRET_WORDS.map(|w| lower.find(w));
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
-    while let Some((start, len)) = SECRET_WORDS.iter().filter_map(|w| lower[at..].find(w).map(|i| (at + i, w.len()))).min() {
-        let end_of_word = start + len;
+    loop {
+        for (place, word) in next.iter_mut().zip(SECRET_WORDS) {
+            if place.is_some_and(|p| p < at) {
+                *place = lower[at..].find(word).map(|p| at + p);
+            }
+        }
+        let Some((start, word)) = next.iter().zip(SECRET_WORDS).filter_map(|(p, w)| Some(((*p)?, w))).min_by_key(|(p, _)| *p) else {
+            break;
+        };
+        let end_of_word = start + word.len();
+        let before = at;
         out.push_str(&text[at..end_of_word]);
         at = end_of_word;
-        // The value follows after blanks and `=` or `:`; for `Bearer x` after the blanks alone.
-        let mut i = blanks(end_of_word);
-        let separated = bytes.get(i).is_some_and(|b| matches!(b, b'=' | b':'));
-        if separated {
-            i = blanks(i + 1);
-            while bytes.get(i).is_some_and(|b| matches!(b, b'"' | b'\'')) {
-                i += 1;
-            }
-        } else if !(lower[start..end_of_word] == *"bearer" && i > end_of_word) {
+        // The value follows after blanks and `=` or `:`, or after a quoted key and those; for `Bearer x` after the blanks alone.
+        let name = scan.name(end_of_word, before);
+        let is_key = name.quote.is_some();
+        let mut i = if is_key || name.end == end_of_word { name.next } else { end_of_word };
+        let separated = scan.bytes.get(i).is_some_and(|b| matches!(b, b'=' | b':'));
+        if is_key && !name.secret_key {
+            // `"tokenizer": "bert"`.
+            continue;
+        } else if separated {
+            // `=>`, `==` and `:=` too.
+            i = scan.blanks(scan.while_at(i, |b| matches!(b, b'=' | b':' | b'>')));
+        } else if is_key || word != "bearer" || i == end_of_word {
             // `tokens`, `token_count`: a word that only starts like one.
             continue;
         }
-        out.push_str(&text[end_of_word..i]);
-        let mut end = word_end(i);
-        // A scheme in front of the credential (`Authorization: Bearer x`) takes the next word too.
-        if matches!(&lower[i..end], "bearer" | "basic" | "token") && bytes.get(end) == Some(&b' ') {
-            end = word_end(end + 1);
-        }
-        if end > i {
-            out.push_str(REDACTED);
+        // The value; empty when there is none. A bare one after a quoted key is quoted, so that JSON stays JSON.
+        let mut bare = true;
+        let (value, end) = if separated && scan.quote(i).is_some() {
+            bare = false;
+            scan.quoted(i, start, is_key).unwrap_or((i, i))
+        } else if let Some(end) = separated.then(|| scan.container(i, is_key).or_else(|| scan.pem(i))).flatten() {
+            (i, end)
+        } else {
+            let mut end = scan.word(i, is_delimiter);
+            let shown = &lower[i..end];
+            let number = shown.starts_with(|c: char| c.is_ascii_digit() || c == '-') && shown.parse::<f64>().is_ok();
+            // `case "password": return x` is source.
+            let source = is_key && matches!(shown, "return" | "break" | "continue" | "throw");
+            let count = number && is_key && !is_secret_number(&text[name.start..name.end]);
+            if separated && (matches!(shown, "null" | "true" | "false") || source || count) {
+                end = i;
+            }
+            // A scheme in front of the credential (`Authorization: Bearer x`) takes the next word too.
+            if matches!(shown, "bearer" | "basic" | "token") && scan.bytes.get(end) == Some(&b' ') {
+                end = scan.word(end + 1, is_delimiter);
+            }
+            if word == "cookie"
+                && let Some(cookies) = scan.cookies(i, start)
+            {
+                end = end.max(cookies);
+            }
+            (i, end)
+        };
+        out.push_str(&text[at..value]);
+        if end > value {
+            let quote = name.quote.filter(|_| bare).map_or("", |end| &text[name.end..end]);
+            out.extend([quote, REDACTED, quote]);
         }
         at = end;
     }
@@ -575,10 +980,7 @@ fn mask_home_field(value: &mut Value, home: &Home, route: bool) {
         Value::Array(items) => items.iter_mut().for_each(|v| mask_home_field(v, home, route)),
         Value::Object(map) => {
             if map.keys().any(|k| needs_home_mask(k, home)) {
-                *map = std::mem::take(map)
-                    .into_iter()
-                    .map(|(k, v)| (if needs_home_mask(&k, home) { mask_home_as(&k, home, false) } else { k }, v))
-                    .collect();
+                rename_keys(map, |k| if needs_home_mask(k, home) { mask_home_as(k, home, false) } else { k.to_owned() });
             }
             for (k, v) in map.iter_mut() {
                 mask_home_field(v, home, route || is_route_key(k));
@@ -617,6 +1019,32 @@ pub fn redact_log_row(row: &Value) -> Value {
     }
     mask_home_in(&mut out, Home::host());
     out
+}
+
+/// One line of a recording's `client/<name>.jsonl` (#6296) as it leaves the host: at any depth, the value of
+/// a secret key removed and every other string through [`scrub_string`] (not cut: a transcript is
+/// text to read), and home folders masked. What the client marked secret was never written. An `id` or
+/// `parent` that had to change is one mark per value, so that rows still find each other.
+pub fn redact_client_row(row: &Value) -> Value {
+    let mut out = row.clone();
+    mask_value(&mut out, 0);
+    mask_home_in(&mut out, Home::host());
+    for name in ["id", "parent"] {
+        if let (Some(Value::String(was)), Some(Value::String(now))) = (row.get(name), out.get_mut(name))
+            && was != now
+        {
+            *now = stand_in(was);
+        }
+    }
+    out
+}
+
+/// A mark that is the same for the same `value`, while this process runs: its key is random, so the value can't be
+/// found by trying.
+fn stand_in(value: &str) -> String {
+    use std::hash::{BuildHasher as _, RandomState};
+    static KEY: std::sync::OnceLock<RandomState> = std::sync::OnceLock::new();
+    format!("[redacted:{:016x}]", KEY.get_or_init(RandomState::new).hash_one(value))
 }
 
 #[cfg(test)]

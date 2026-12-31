@@ -64,7 +64,7 @@ and print a `skipped:` line saying what to install when the target or clang is m
 
 CI runs all three in the `mac-cross-lint` job on `ubuntu-latest` (#2858), whenever `lint` or
 `desktop` is in scope: the workspace clippy above, `cargo doc` with the same flags and
-`RUSTDOCFLAGS='-D warnings'`, and the desktop's clippy. A macOS compile error or a broken
+`RUSTDOCFLAGS='-D warnings'`, and the clippy of the desktop and of its 3D scene (`player/scene`). A macOS compile error or a broken
 rustdoc link shows there with no macOS queue, and a pull request's `lint-test` runs no rustdoc
 (main's and the nightly run's still do, on the build with aws-lc's C and CryptoKit). The job is in
 `ci-ok`. What it can't see is the Mac's: `--no-default-features` leaves out `tls` and `inspect`
@@ -104,20 +104,50 @@ line naming the gate. A pull request that can reach `simee-core`, `simee-body` o
 in CI's `wasm` job (#3918), so a break fails before the merge; the website's `build` job builds the
 whole site.
 
-## Stale `desktop/` and `website/` lock files
+## Stale `desktop/`, `website/` and `player/` lock files
 
-`desktop/` and `website/` are their own workspaces with their own `Cargo.lock`, and both link root
+`desktop/`, `website/` and `player/` are their own workspaces with their own `Cargo.lock`, and all link root
 crates. A dependency change in a root crate (a new line in `crates/emu-avd/Cargo.toml`) leaves
 their locks stale without touching either directory, and CI's `--locked` jobs then fail (#1636).
 `scripts/check.sh` and `cargo xtask check` run, on every push that builds (`--quick` too):
 
 ```bash
-cargo metadata --locked --format-version 1 --manifest-path desktop/Cargo.toml   # and website/
+cargo metadata --locked --format-version 1 --manifest-path desktop/Cargo.toml   # and website/, player/
 ```
 
 It builds nothing (seconds warm; it needs the registry and the Rune git checkout like any cargo
 command there). On a failure they print a `fix:` line: run `cargo update --workspace --manifest-path
 desktop/Cargo.toml` (or any cargo build there) and commit the lock.
+
+## The web player
+
+`player/` holds the web player for recordings (#6293): a Cargo workspace of three crates and one npm package, `player/js`
+([player/MAP.md](../player/MAP.md)). It needs Node 22.18 or later, the wasm target, and the `wasm-bindgen` CLI at exactly the
+version in `player/Cargo.lock` (`player/build.sh` names it when it is missing):
+
+```bash
+rustup target add wasm32-unknown-unknown       # once
+(cd player/js && npm ci --ignore-scripts)      # the JavaScript tools, for this folder only
+player/build.sh                                # both wasm modules, the JavaScript, the size check
+node --test 'player/test/*.test.mjs'           # needs no package and no build
+node --test 'player/test/built/*.test.mjs'     # after a build
+CHROME_BIN=$(scripts/chrome-fetch.sh) node player/test/webgpu.mjs   # can this Chrome draw with WebGPU?
+```
+
+npm packages come from registry.npmjs.org alone, at exact versions with their hashes in `player/js/package-lock.json`, and
+none runs an install script: `player/js/.npmrc` turns them off and `player/test/packages.test.mjs` checks all of it. To
+bump one, edit `player/js/package.json` and run `npm install --package-lock-only --ignore-scripts` there; a new one also
+goes in `ALLOWED` in `player/test/packages.mjs`. The package is `"private": true`, so npm refuses to publish it.
+
+`player/size.json` holds the most each part may weigh gzipped. `scripts/check.sh` and `cargo xtask check` format, lint and
+test the player's Rust when `player/` changed; CI's `player.yml` also builds the package, checks its size and loads it.
+
+`player/scene` is the renderer of the desktop's 3D view too (`desktop/Cargo.toml` turns on its `compose` feature, which
+draws in a Rune window), so a change to it or to `player/Cargo.toml` also runs the desktop's steps, here and in CI (there `player/Cargo.lock` too). Its
+tests draw on the host's GPU and say SKIP without one, unless `SIMEE_REQUIRE_GPU` is set, as `player.yml` sets it on Mesa's
+lavapipe. CI lints, documents and tests it wherever it does the desktop: `lint-test`'s
+`apps` half (in `ci-ok`; on Metal, or a SKIP in the log if the runner has no adapter) and, after a merge, macOS, Linux on x86_64 and arm64, and Windows (WARP). `mac-cross-lint`
+lints it for macOS on every pull request that reaches the desktop.
 
 ## Developing on Windows
 
@@ -907,7 +937,7 @@ when it merges.
 
 `deny.toml` configures [cargo-deny](https://github.com/EmbarkStudios/cargo-deny)'s advisories check
 (RustSec only: no license or duplicate-version checks, #3944). `scripts/ci/audit.sh` runs it over
-every tracked `Cargo.lock` (the root's, `desktop/`, `website/` and `tear/`; found with `git ls-files`),
+every tracked `Cargo.lock` (the root's, `desktop/`, `website/`, `player/` and `tear/`; found with `git ls-files`),
 with all features, so that the optional crates (the codecs) are checked too:
 
 ```bash
@@ -1516,6 +1546,7 @@ that failed on fewer than 5 % of pull request runs and can't be split into short
 | `linux-x86-boot.yml` | `boot`, `android`, `user (kvm)`, `user (soft)`: simee's own x86 board on KVM, and without KVM on simee's own CPU; its `user` job is the documented setup, create, boot and shutdown | not counted yet | pull requests that touch the board or its scripts, push to main that reaches its build (`paths`) |
 | `device-checks.yml` | `android` (KVM) and `ios`: checks that need a phone, `scripts/plan-screens-check.sh` so far (#5476) | not counted yet | weekly, and pull requests that touch the checks or what compares the screens (`paths`) |
 | `website.yml` | `build` (then `deploy`) | 1 of 111, 2.5 min median, 12-17 min p90 | push to main that touches the site (`paths`) |
+| `player.yml` | `build` (the web player's Rust, wasm, JavaScript and size), `webgpu` (the runner's headless Chrome draws with WebGPU in software) | not counted yet | pull requests that change `player/`, push to main that touches a crate it builds (`paths`) |
 | `post-merge-desktop-windows.yml` | `desktop-windows` | 2 of 73 (2.7 %), 15 min, Windows | push to main, nightly |
 | `post-merge-desktop-linux.yml` | `desktop-linux` (x86_64 and arm64) | 2 of 165 (about 1.5 %), about 6 min | push to main, nightly |
 
@@ -1569,7 +1600,7 @@ failed job's log, else the first failing step) and lists the commits and pull re
 last green run of that workflow, because a coalesced run covers several merges. While the issue is
 open, a later red run comments only when its first failing test differs from the last one recorded
 there. Nothing closes the issue when main turns green: whoever fixes main closes it. The `Main red` workflow
-([`main-red.yml`](../.github/workflows/main-red.yml), `workflow_run` on CI, Windows, Website, the
+([`main-red.yml`](../.github/workflows/main-red.yml), `workflow_run` on CI, Windows, Website, Web player, the
 scheduled `x86 images`, `arm64 diff nightly` and the post-merge workflows, main only) calls the script for a failed run, with `issues: write` on that job
 alone; its "Run workflow" button takes a run ID and is a dry run unless told otherwise. The script's stub-`gh` test
 (`scripts/ci/test-main-red-issue.sh`) runs in `scripts/check.sh`, `cargo xtask check` and the `checks` job.

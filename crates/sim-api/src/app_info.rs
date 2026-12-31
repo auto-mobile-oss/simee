@@ -136,7 +136,7 @@ pub(crate) fn ios_bundle(app: &Path, bundle_id: &str) -> Result<Value, String> {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn ios_native_find(data_dir: &Path, p: &Value) -> Result<PathBuf, String> {
     let id = need_str(p, "bundle_id")?;
-    let container = crate::db::find_container(&data_dir.join("Containers/Bundle/Application"), id)
+    let container = crate::containers::find_container(&data_dir.join("Containers/Bundle/Application"), id)
         .ok_or_else(|| format!("`{id}` has no bundle container on this device (not installed, or a system app)"))?;
     app_in(&container).ok_or_else(|| format!("{}: no .app in the bundle container", container.display()))
 }

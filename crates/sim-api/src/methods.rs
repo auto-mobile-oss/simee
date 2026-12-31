@@ -24,8 +24,10 @@ use crate::progress::{BootHook, Handoff, call_canceled, call_progress, call_step
 pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "help",
-        "errors?",
-        "List methods with the platforms each supports. `errors: true` lists the error codes instead: \
+        "method?, full?, errors?",
+        "List methods with the platforms each supports and the first sentence of each description. `method` answers that \
+         method's whole entry (parameters, description, backends, physical devices), `full: true` every method's. \
+         `errors: true` lists the error codes instead: \
          [{code, class, retryable, same_device, meaning}], every code a failed call's `error_detail` can carry",
     ),
     (
@@ -1239,13 +1241,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("streams", "device?; iOS: set?", "This process's streams (or one device's), each as stream_status shows it, without renewing a lease"),
     (
         "record_start",
-        "device, video?, max_duration_s?, lease_s?(120; 0 with max_duration_s), keep?, logs?(true), audio?(false); Android: backend?(auto|native|stock); iOS: set?",
+        "device, video?, max_duration_s?, lease_s?(120; 0 with max_duration_s), keep?, hold_s?(1-604800), logs?(true), audio?(false); Android: backend?(auto|native|stock); iOS: set?",
         "Record the screen into `recordings/<device>/<id>/` (under the perf store's directory), `video` being {quality?(low|medium|high), fps?(30), max_size?(1280; 0: full size), bitrate?(2500000)}, where quality sets the other three for you (low: 15 fps, 720, 1000000; medium: the defaults; high: 60 fps, full size, 8000000) and one given beside it wins: H.264 in 2 s fMP4 segments (`video/init.mp4`, \
          `seg-N.m4s`, `index.jsonl`) with a manifest kept current while it runs. A recording shares the device's one encode with any stream (and \
          other recordings) in this process: it takes the encoder's fps and max_size unless `video` asks for others, which is refused (stop what \
          uses it, or record at what is in force); a bitrate asked for doesn't change a running encoder, and bitrate_note says so. Returns once \
          the first init segment is written: id, lease_token, state, shared_encoder, fps and max_size in force and bitrate, what the encoder was opened with. lease_s (default 120; 0: none) is how long it lives without record_status {id, lease_token}, the only call that \
-         renews it; max_duration_s ends the recording by itself after that many seconds (`record_stop` then answers what it left, and its warnings say `max_duration`), and with it lease_s defaults to none; keep (default true) pins it against pruning; logs (default true) reads the device's log sources into `logs/<source>.jsonl` on the recording clock (Android: `adb logcat` stamped on the guest's monotonic clock, mapped through an adb clock pair read at start and checked again at stop; iOS: `log stream --style ndjson`). audio (default false) records the device's audio output into `audio/` (s16le PCM segments placed by the host time \
+         renews it; max_duration_s ends the recording by itself after that many seconds (`record_stop` then answers what it left, and its warnings say `max_duration`), and with it lease_s defaults to none; keep (default true) pins it against pruning; hold_s takes a hold on it for whoever starts it, as recording_hold does, that lasts so many seconds from the recording's end (`hold` in the answer, for recording_release); logs (default true) reads the device's log sources into `logs/<source>.jsonl` on the recording clock (Android: `adb logcat` stamped on the guest's monotonic clock, mapped through an adb clock pair read at start and checked again at stop; iOS: `log stream --style ndjson`). audio (default false) records the device's audio output into `audio/` (s16le PCM segments placed by the host time \
          of their first sample, gaps left as gaps; the transcode muxes them into the WebM as Opus), beside any audio_capture_start: iOS through \
          a process tap of its own, macOS 14.2 or later, as the audio tools; Android through a hold on emu's audio tee (simee's emu only), each \
          buffer stamped with the host time the sound card plays it. Living in this process (`simee serve`, the desktop, the CLI, `simee mcp`); \
@@ -1269,7 +1271,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "record_status",
         "id | device, lease_token?; iOS: set?",
         "A recording's state, time on the recording clock, bytes and segments written, frames the shared encoder dropped for it, and the \
-         lease left. With id and its lease_token it renews the lease; by device (it answers {ring, takes}) or with an id and no token it only \
+         lease left, with files_cursor (higher than the cursor you have from recording_files: there is more to copy; null when it can't be read), \
+         `holds` ({label, ttl_s, until_unix_ms}) while programs hold it (recording_hold) and `holds_expired` ({label, ended_unix_ms}), the holds that ran out. With id and its lease_token it renews the lease; by device (it answers {ring, takes}) or with an id and no token it only \
          reads, so a poller can't keep an abandoned recording alive. A finished recording answers from its manifest",
     ),
     (
@@ -1305,16 +1308,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "recording",
         "id, keep?, label?",
-        "A recording's whole manifest (readable while it is written); keep pins it against pruning (true) or unpins it (false); label names it (an empty label clears the name)",
+        "A recording's whole manifest (readable while it is written), with files_cursor as record_status has it; keep pins it against pruning (true) or unpins it (false); label names it (an empty label clears the name)",
     ),
     (
         "recording_events",
-        "id, track(events|logs|network|perf|signposts), source?, from_ns?, to_ns?, q?, limit?(100, at most 1000), cursor?, reverse?, reveal?",
+        "id, track(events|logs|network|perf|signposts|client), source?, from_ns?, to_ns?, q?, limit?(100, at most 1000), cursor?, reverse?, reveal?",
         "A page of one track of a recording, rows in time order (`rows`, each the track's line as it was written) with `next_cursor`: events (input, device, app, \
-         markers), logs (`source` picks one log file when there are several), network (flows), perf (samples) or signposts (the intervals and events of a signposts collection stopped while it recorded: name, category, pid, end). from_ns is inclusive and to_ns exclusive, in \
+         markers), logs (`source` picks one log file when there are several), network (flows), perf (samples), signposts (the intervals and events of a signposts collection stopped while it recorded: name, category, pid, end) or client (rows added with record_track_append or \
+         recording_track_import, `source` the track's name when there are several; a span or call with `open` ends at the later `end` row with its `id`, which may be on another page; `at` is the row's own time when `t` had to be another: a page goes by `t`, an export's range by `at`). from_ns is inclusive and to_ns exclusive, in \
          nanoseconds on the recording clock; q is a case-insensitive substring of the row's text (an event's type and arguments, a log's tag and message, a \
-         flow's method and URL, a sample's metric, a signpost's name and category). Pass next_cursor back as cursor for the next page; with reverse the page is the newest rows before the \
-         cursor (still oldest first), to page back from a time. Secrets are redacted (arguments, log messages, credential headers and secret query values) \
+         flow's method and URL, a sample's metric, a signpost's name and category, any text of a client's row). Pass next_cursor back as cursor for the next page; with reverse the page is the newest rows before the \
+         cursor (still oldest first), to page back from a time. Secrets are redacted (arguments, log messages, credential headers and secret query values, tokens and passwords anywhere in a client's row) \
          unless reveal is true, which a read-only client can't ask for and everyone else confirms",
     ),
     (
@@ -1322,7 +1326,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "id, t_ns, display?(outer|inner), max_size?, scale?, format?(png|jpeg), quality?, path?",
         "The screen at a time in a recording, as screenshot returns it (written to path, else base64 in `png`), with `t_ns` of the frame actually shown: the last \
          one at or before the time (the first for an earlier time, the last for a later one), `requested_t_ns`, `source` (segments or webm) and, where the recording says it, \
-         `display`: the foldable's screen it shows. `display` asks for the last frame that screen showed by then, and is an error saying why when the recording never \
+         `display`: the foldable's screen it shows. `display` asks for the last frame that screen showed by then (once the other screen is in use, its last one that isn't black), and is an error saying why when the recording never \
          shows that screen, shows it only later, or doesn't say which screen it shows at that time. H.264 segments \
          decode with OpenH264 (a Linux or Windows build with the openh264 feature) or the host's ffmpeg; a WebM needs the host's ffmpeg; without one the answer is \
          `unsupported` and says what to install. The last 8 decoded frames are kept in this process",
@@ -1346,20 +1350,52 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          network flows as HAR 1.2: one entry per flow with its start dated from the recording clock's wall time, sizes and timings; a flow line holds no bodies, \
          so none is written. range is {from_ns?, to_ns?} on the recording clock: the flows that overlap it are kept, those cut by it marked `_simee.clipped`. \
          `perfetto` is the whole timeline as a Perfetto trace for ui.perfetto.dev: a track per lane (input, device, app and marker events as slices and instants; network \
-         flows as slices of the method and URL; log lines per second as a counter with an instant per error; perf samples as counters with their unit; the intervals of a signposts collection stopped while it recorded, a track per process; attachments and the \
+         flows as slices of the method and URL; log lines per second as a counter with an instant per error; perf samples as counters with their unit; the intervals of a signposts collection stopped while it recorded, a track per process; each client track, spans and calls as slices to their end and other rows as instants; attachments and the \
          video's segments and keyframes as slices) on a clock snapshot that ties the recording clock to the host's; range keeps what overlaps it. \
          `automobile_plan` is the input events (tap, swipe, type, key, button) and app launches as an AutoMobile test plan in YAML, one step each in time order (tapAt, swipeAt, sendKeys, pressButton, launchApp; \
          iOS coordinates in points); a gap of 500 ms or more is a `# wait` comment, as AutoMobile has no sleep step; typed text and keys are placeholders (`${TYPED_TEXT_n}`, `${KEY_n}`) unless reveal, \
          so a plan with a `redacted_text` warning doesn't run as is; a recording with no such event is refused. `webm` is the video (and audio) the transcode kept, as a WebM: no range copies the file byte for byte, a range is a stream copy by the host's ffmpeg at low priority (never a re-encode) from the keyframe at or before range's start, so the answer's start_ns says where it begins on the recording clock, and duration_ns how long it runs; a recording whose video is still H.264 segments (or whose transcode failed) answers `unsupported: transcode pending` with its state; the video is never redacted: reveal and redact do nothing to it and warnings has video_unredacted. \
          `mp4` is the same video as one H.264 file that QuickTime, browsers and pull request comments play, its index in front: while the recording holds its H.264 segments they are copied as they are, without ffmpeg (copied: true), and its sound is encoded as AAC by the host's ffmpeg (without one the file is silent and warnings has audio_dropped); once the transcode has made the WebM, or when the picture changed size, ffmpeg encodes the video again (copied: false). A range starts at the keyframe at or before its start, as webm's. \
          `bundle` is a redacted copy of the whole recording as one tar archive under `<id>/`: its manifest (redaction {state: redacted, rules, tracks, omitted} and the rows it holds counted), \
-         the tracks (events, logs, network flows, perf samples, how the device was held) bounded by range, redacted, the video and the sound as they are (video_unredacted is always in warnings, audio_unredacted when there is sound) and the attachments only with reveal; \
-         what isn't in it (client tracks aren't yet) is named in redaction.omitted, with the reason in redaction.omitted_why; a part that can't be read fails the export; written beside path and renamed over it when whole, so a failed or canceled export leaves nothing there. A recording still being recorded is refused (stop it first); at most 100000 rows of a track inside the range are exported, \
+         the tracks (events, logs, network flows, perf samples, how the device was held, client tracks) bounded by range, redacted, the video and the sound as they are (video_unredacted is always in warnings, audio_unredacted when there is sound) and the attachments only with reveal; \
+         what isn't in it is named in redaction.omitted, with the reason in redaction.omitted_why; a part that can't be read fails the export; written beside path and renamed over it when whole, so a failed or canceled export leaves nothing there. A recording still being recorded is refused (stop it first); at most 100000 rows of a track inside the range are exported, \
          and a warning says when more were cut. Secrets (credential headers and secret query values, typed text, tokens in arguments and log messages) read [redacted] and home directories ~ \
          unless reveal is true (redact: false is refused: ask with reveal), which a read-only client can't ask for and everyone else confirms. Answers {id, format, \
          path, bytes, redacted, warnings} and the format's counts (har: entries, clipped, skipped; perfetto: rows; automobile_plan: steps, skipped; webm and mp4: start_ns, duration_ns, copied; mp4: audio; bundle: files, rows per track, omitted, omitted_why)",
     ),
-    ("recording_delete", "id", "Delete a recording and its files; one that is still running is refused (stop it first)"),
+    (
+        "recording_files",
+        "id, since?, wait_ms?",
+        "What of a recording can be copied now, for a program that copies it while it records or after (docs/recording-format.md, \"Copying a recording\"). You have the whole recording \
+         when an answer says `final: true` and you have copied what it and the answers before it listed: until then call again with the `cursor` it gave as since, and only what is new comes back. \
+         Answers {id, state, cursor, final, files, superseded, unreadable, skipped}. Each file is {path (in the recording's directory), kind, bytes, version, promise, sha256?}, where promise says what a copy of its first \
+         `bytes` is worth: `sealed` files are written, have a sha256 and won't change (sound segments and attachments while it records, the tracks and logs after the stop, the video once in its final form, the manifest last); \
+         `growing` ones (tracks and logs while it records) only get longer, so add what is new; `provisional` ones (the manifest, `perf/samples.jsonl`) may be replaced, so copy them again. \
+         Unsealed files are in every answer without `more`, whatever since is. Another `version` than you had for a path means that the file was replaced: drop your copy of it. The video isn't listed before its final form: \
+         `video.webm` when the transcode is done, or the segments where none will come. superseded ({path, by}) are files, or directories with a `/` at the end, that are no longer part of it: delete your copies. unreadable are files the host can't read, \
+         which `final` doesn't wait for; skipped are links and names it never lists. wait_ms (at most 30000) waits for something after since. more: true says that the answer is full (1000 files): call again with its cursor at once. \
+         reset: true says that since is past the end, so this is a whole listing again. The first listing of a finished recording whose files aren't sealed yet reads them all, which takes longer the longer it is; seal_error says why that failed, and the recording isn't final \
+         until it works. `holds` and `holds_expired` are as in record_status. The files are raw: they hold typed text, URLs and headers that only recording_export redacts. Hold a finished recording (recording_hold) while you copy it",
+    ),
+    (
+        "recording_hold",
+        "id, ttl_s?(3600), label?, hold?",
+        "Hold a recording while you copy it: until recording_release, or the end of the hold, simee doesn't prune it, `reclaim` and recording_delete refuse it, and a transcode leaves the segments it replaced. ttl_s is 1 to 604800 (7 days) and counts from now, \
+         or from the end of a recording that is still running. It isn't a way to keep a recording (`recording {keep: true}` is). label (at most 128 bytes) says whose it is, for whoever finds it held. \
+         hold renews that hold instead, ttl_s from now; one that ran out or was released is an error: take a new one and list the files again, since some may have gone. At most 16 holds a recording. \
+         Only this answer has the hold's id, which recording_release and a renewal need: without it, wait for the end. Answers {id, hold (its id), label, ttl_s, until_unix_ms (null until a running recording ends)}. record_start {hold_s} takes one with the recording",
+    ),
+    (
+        "recording_release",
+        "id, hold",
+        "Let go of a hold (recording_hold's or record_start's `hold`) when the copy is done; the segments that only holds kept go with the last one. released is false when it was gone already, \
+         with expired_unix_ms when it ran out: the copy may then have missed files",
+    ),
+    (
+        "recording_delete",
+        "id, force?",
+        "Delete a recording and its files; one that is still running is refused (stop it first), and one that a program holds for a copy (recording_hold) is too, saying whose hold it is and until when, unless force is true",
+    ),
     (
         "contrast_check",
         "device, region?, scale?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, appearance?(current|both), restore?(light|dark), settle_ms?(500), path?, display?(main|outer|inner|carplay); iOS: set?",
@@ -1618,14 +1654,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "host_app",
-        "apk | app, steps?, timeout_s?(120), backend?(auto|native|stock); Android: activity?, grant?, animations?(true), strict?, sandbox?(true), network?(true without the sandbox), dns?({hosts?, servers?}, on a network), network_shape?({preset?, offline?}, on a network), install?, system_image?; iOS: runtime?, force?, sandbox?(true), network?(true without the sandbox), dns?({hosts?, servers?}, on a network)",
+        "apk | app, steps?, timeout_s?(120), backend?(auto|native|stock); Android: activity?, grant?, animations?(true), strict?, sandbox?(true), network?(true without the sandbox), dns?({hosts?, servers?}, on a network), network_shape?({preset?, offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?, fail?, rules?}, on a network), install?, system_image?; iOS: runtime?, force?, sandbox?(true), network?(true without the sandbox), dns?({hosts?, servers?}, on a network)",
         "Experimental: starts an APK's activity on host ART, Android's runtime as a process on this host (Linux x86_64 or an Apple silicon Mac), with no emulator and no KVM, does `steps` in that one process, answers and ends it (#4487, docs/host-app.md). `apk` may also be a bundle of an app's base and splits (.apkm, .xapk, .apks, or a directory), of which the parts that fit this screen are used. \
-         `steps` are strings: `observe` (the window's `elements`), `screenshot [PATH]` (a PNG, inline without a path), `tap TEXT` or `tap X,Y`, `hold TEXT` or `hold X,Y`, `swipe X,Y X,Y [MS]`, `text TEXT` (into the focused field), `back`, `network offline|online|none` (Android, on a network); TEXT is an element's whole text or description, \
+         `steps` are strings: `observe` (the window's `elements`), `screenshot [PATH]` (a PNG, inline without a path), `tap TEXT` or `tap X,Y`, `hold TEXT` or `hold X,Y`, `swipe X,Y X,Y [MS]`, `text TEXT` (into the focused field), `back`, `network offline|online|none|PRESET|FIELD=VALUE...` (Android, on a network); TEXT is an element's whole text or description, \
          and the default is one `observe`. A step that can't be done ends the run. `activity` is a class name (default: the launcher's). `grant` lists permissions of its manifest the app starts with, as if the user had given them before (android.permission.MANAGE_EXTERNAL_STORAGE); any other it gets when it asks. `animations: false` turns the phone's animations off, as its developer options do: each is at its end at once, so a step doesn't wait for it. Answers {status: done|step_failed|crashed|not_started|refused|timeout|exit|crash, ok, package, activity, start_ms, \
          steps: [{step, ok, ms, activity, home?, texts: what the window says, x?, y?, elements?, screenshot?, error?, stood_in?}], stood_in, exact, sandboxed, network, boot_image, no_boot_image?, compiled, error?}. \
          No system runs behind the app: a system call or framework function with only a default answer, another app, a dialog and the network are listed in `stood_in` ({kind: service|native|library|outside, name, from?: the app's line, harmless?: why it changes nothing}) by the start or the step that first used one. \
          `exact` is false while any of them isn't on the reviewed list of harmless ones. `strict: true` ends the run at the first such one (`refused`), and refuses an APK whose native libraries aren't on that list. The app's own native libraries load (arm64-v8a on a Mac, x86_64 on Linux; OpenGL ES on both, with simee's Android renderer installed, and on Linux not yet in the sandbox); one that can't is listed in `stood_in` as a `library`. Not done yet: an on-screen keyboard, other apps. \
-         The app's code is confined: it reads and writes only its run's folder, reads the runtime, its own APK and the system's files, and has no network. Where that can't be set up the app isn't run (sandbox-exec on a Mac; Landlock and seccomp on Linux x86-64, which needs Linux 6.2). `sandbox: false` runs it as this user, with their files and network: only for an app of your own. The phone is then on Wi-Fi, with this host's sockets and name lookups (127.0.0.1 is this host; HTTPS trusts the system image's certificates and what the app's own network rules say), unless `network: false` keeps it in flight mode, as it is in the sandbox, where `network: true` is refused. On that network `dns: {hosts: {NAME: ADDRESS}, servers: [ADDRESS:PORT]}` gives names their own addresses, or servers to ask in place of the host's resolver. On that network `network_shape: {preset: offline|none, offline?}` starts the run with the network gone or there, and a `network offline` or `network online` step changes it between two steps (#6177): offline is flight mode, so the default network is lost to its callbacks, `getActiveNetwork` is null, the flight-mode setting reads on, open TCP connections are ended and new ones fail, 127.0.0.1 included, for Java, Kotlin and the app's native libraries; each step then has `network: {profile}`. `latency_ms`, `down_kbps`, `up_kbps`, `loss_pct`, `fail`, `rules` and the presets that set them are refused: not shaped yet. On macOS a confined app can still read the start commands and environment of the user's other programs, with no network to send them out. Needs the runtime, layoutlib and system image `host_test`'s `framework` takes (`install: true` fetches the first two, checked against their pins, and makes the boot image that later runs start faster from, once, in about 8 s; `simee serve` makes it after a run that had none) and, the first time, a C compiler. `boot_image` says whether the run had one, `no_boot_image` why not; `compiled` whether the app is a prototype whose template's code was compiled before (made when the boot image is there, the same way). \
+         The app's code is confined: it reads and writes only its run's folder, reads the runtime, its own APK and the system's files, and has no network. Where that can't be set up the app isn't run (sandbox-exec on a Mac; Landlock and seccomp on Linux x86-64, which needs Linux 6.2). `sandbox: false` runs it as this user, with their files and network: only for an app of your own. The phone is then on Wi-Fi, with this host's sockets and name lookups (127.0.0.1 is this host; HTTPS trusts the system image's certificates and what the app's own network rules say), unless `network: false` keeps it in flight mode, as it is in the sandbox, where `network: true` is refused. On that network `dns: {hosts: {NAME: ADDRESS}, servers: [ADDRESS:PORT]}` gives names their own addresses, or servers to ask in place of the host's resolver. On that network `network_shape`, with that method's presets, `offline`, `latency_ms`, `down_kbps`, `up_kbps`, `loss_pct`, `fail` and `rules` and its checks, is the network the run starts with, and a `network` step changes it between two steps (#6177): `network 3g` (a preset replaces what there was), `network offline` or `online` (the rest is kept), `network latency_ms=800 loss_pct=5`, `network none`. A library in the app's process shapes the connections of Java, Kotlin and the app's native libraries, to this host's own servers too (but not to a port the app itself listens on). `loss_pct` isn't packet loss as the emulator's is: each new TCP connection has that chance of waiting a retransmission (1 s, doubling; it times out after 6), each read or write that chance of a stall, and that share of UDP datagrams is dropped. Offline with no host kept online by `rules` is flight mode: the default network is lost to its callbacks, `getActiveNetwork` is null, the flight-mode setting reads on, open TCP connections are ended and new ones fail. Each step of a shaped run has `network: {profile, hits, fail?}`. On macOS a confined app can still read the start commands and environment of the user's other programs, with no network to send them out. Needs the runtime, layoutlib and system image `host_test`'s `framework` takes (`install: true` fetches the first two, checked against their pins, and makes the boot image that later runs start faster from, once, in about 8 s; `simee serve` makes it after a run that had none) and, the first time, a C compiler. `boot_image` says whether the run had one, `no_boot_image` why not; `compiled` whether the app is a prototype whose template's code was compiled before (made when the boot image is there, the same way). \
          iOS (`app`, a .app built for the simulator, on an Apple silicon Mac): runs your own app as one process on the installed iOS runtime's libraries with no simulator booted, for many small UI and screenshot tests beside the simulator (docs/host-app.md). The same `steps` and answer as above, but for `back`, which iOS hasn't got; X,Y are the screenshot's pixels. It runs in a sandbox: of your files it reads and writes only its run's folder, and has no network unless `network: true` (sockets and names, to this Mac's own servers too, and it may listen; HTTPS certificates are checked as on a simulator, by the runtime's own `trustd`). It can read the start commands and environment of your other programs, which macOS has no rule against: with `network: true` run only apps you trust. On a network `dns` means what it does for Android: an app's lookups of those names get those addresses, and `servers` are asked over UDP for any name but `localhost` and `.local`. `sandbox: false` runs it as you, with your files and your network (unless `network: false`): only for an app of your own. \
          The shader compiler and the GPU service it uses are confined too. Untested with System Integrity Protection on. `runtime` is the iOS version, one that host_app was walked on (docs/host-app.md lists them); `force: true` lifts that check and nothing else. \
          Web views, the on-screen keyboard, share sheets, pickers, notifications, biometrics and StoreKit answer \"not available here\" (`stood_in`). `exact` is always false. The answer has `bundle_id` in place of `package` and `activity`, and each step `settled`. Needs Xcode. \
@@ -4658,6 +4694,9 @@ const ALL_PLATFORMS: &[&str] = &[
     "recording_attach",
     "recording_track_import",
     "recording_export",
+    "recording_files",
+    "recording_hold",
+    "recording_release",
     "recording_delete",
     "contrast_check",
     "a11y_tree",
@@ -5303,7 +5342,7 @@ fn ios_list<T: serde::de::DeserializeOwned>(s: &mut Session, method: &str) -> Re
     serde_json::from_value(crate::ios::call(&mut s.ios, method, &json!({}))?).map_err(|e| e.to_string())
 }
 
-/// `help`'s answer: one entry per method. The table, the platforms and the declared backends are
+/// Every method's whole `help` entry, one per method. The table, the platforms and the declared backends are
 /// all static, so it is built once and each call clones it (a call used to rebuild it: ~25 KB of
 /// `json!` maps).
 fn help_table() -> &'static Value {
@@ -5331,9 +5370,42 @@ fn help_table() -> &'static Value {
     })
 }
 
+/// `help`'s answer with no parameters: each method's name, platforms and first sentence (#6390), from [`help_table`].
+fn help_summary() -> &'static Value {
+    static SUMMARY: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    SUMMARY.get_or_init(|| {
+        help_table()
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|e| json!({"method": e["method"], "platforms": e["platforms"], "doc": first_sentence(e["doc"].as_str().unwrap_or(""))}))
+            .collect()
+    })
+}
+
+/// `doc` up to its first full stop that ends a sentence (not the one of `e.g.` or `i.e.`).
+fn first_sentence(doc: &str) -> &str {
+    let end = doc.match_indices(". ").map(|(i, _)| i).find(|&i| !["e.g", "i.e", " vs"].iter().any(|a| doc[..i].ends_with(a)));
+    end.map_or(doc, |i| &doc[..=i])
+}
+
+/// `help`: `errors`, else one `method`'s whole entry, else every entry whole (`full`) or summed up.
+fn help_answer(p: &Value) -> Result<Value, String> {
+    if opt_bool(p, "errors")?.unwrap_or(false) {
+        return Ok(sim_core::error_detail::table_json());
+    }
+    if let Some(name) = p.get("method").filter(|v| !v.is_null()) {
+        let name = name.as_str().ok_or("method must be a string")?;
+        let entry = help_table().as_array().into_iter().flatten().find(|e| e["method"] == name);
+        return entry.map(|e| json!([e])).ok_or_else(|| format!("no method `{name}`: `help` lists them"));
+    }
+    let full = opt_bool(p, "full")?.unwrap_or(false);
+    Ok(if full { help_table() } else { help_summary() }.clone())
+}
+
 /// The serialized `result` of a call that always answers the same bytes: `help` and `form_factors`
 /// with no parameters (a static table, no device, no session state). The socket server writes
-/// these straight into the response line, skipping the clone of a 25 KB `Value` and its
+/// these straight into the response line, skipping the clone of a `Value` and its
 /// serialization; they are the bytes `call`'s result serializes to (a test holds the two equal).
 pub(crate) fn canned_result(method: &str, p: &Value) -> Option<&'static [u8]> {
     static HELP: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
@@ -5345,7 +5417,7 @@ pub(crate) fn canned_result(method: &str, p: &Value) -> Option<&'static [u8]> {
         cell.get_or_init(|| serde_json::to_vec(&value()).unwrap_or_default()).as_slice()
     };
     match method {
-        "help" => Some(bytes(&HELP, &|| help_table().clone())),
+        "help" => Some(bytes(&HELP, &|| help_summary().clone())),
         "form_factors" => Some(bytes(&FORM_FACTORS, &|| Value::Array(form_factor_rows().iter().map(|(_, _, row)| row.clone()).collect()))),
         _ => None,
     }
@@ -7826,8 +7898,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             crate::scene_layout::annotate(s, p, &mut out);
             Ok(out)
         }
-        "help" if opt_bool(p, "errors")?.unwrap_or(false) => Ok(sim_core::error_detail::table_json()),
-        "help" => Ok(help_table().clone()),
+        "help" => help_answer(p),
         "identity" => Ok(crate::table_hash::identity()),
         m if m == crate::certs::HOST_METHOD => crate::certs::host_report(),
         "doctor" => crate::doctor::call(s, p),
@@ -8480,6 +8551,7 @@ pub(crate) mod tests {
             ("device_finish", json!({"bodies": true})),
             ("recordings", json!({})),
             ("recording_export", json!({"id": "r", "format": "har"})),
+            ("recording_files", json!({"id": "r"})),
             ("camera_links", json!({})),
             ("audio_transcribe", json!({"path": "a.wav"})),
             ("apk_check", json!({"path": "a.apk"})),
@@ -8600,7 +8672,7 @@ pub(crate) mod tests {
         assert_eq!(h["averages"].as_array().map(Vec::len), Some(3));
         assert!(matches!(h["verdict"]["verdict"].as_str(), Some("admit" | "hold" | "backoff")));
         assert!(h["reasons"].as_array().is_some_and(|r| !r.is_empty()));
-        let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+        let help = call(&mut Session::default(), "help", &json!({"full": true})).expect("help");
         assert!(help.as_array().is_some_and(|a| a.iter().any(|m| m["method"] == "host" && m["platforms"] == json!(["android", "ios"]))));
     }
 
@@ -8618,11 +8690,28 @@ pub(crate) mod tests {
         if cfg!(target_os = "macos") {
             assert!(u["samples"].as_u64().is_some_and(|n| n >= 2), "the call waits for a rate: {u}");
         }
-        let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+        let help = call(&mut Session::default(), "help", &json!({"full": true})).expect("help");
         assert!(
             help.as_array()
                 .is_some_and(|a| a.iter().any(|m| m["method"] == "devices_usage" && m["platforms"] == json!(["android", "ios"])))
         );
+    }
+
+    #[test]
+    fn help_sums_each_method_up_and_answers_one_whole() {
+        let mut s = Session::default();
+        let summary = call(&mut s, "help", &Value::Null).expect("help");
+        let full = call(&mut s, "help", &json!({"full": true})).expect("full");
+        let whole = full.as_array().expect("list").iter().find(|e| e["method"] == "tap").expect("tap");
+        assert!(whole["params"].is_string() && whole["backends"].is_object(), "{whole}");
+        assert_eq!(call(&mut s, "help", &json!({"method": "tap"})).expect("one"), json!([whole]));
+        let short = summary.as_array().expect("list").iter().find(|e| e["method"] == "tap").expect("tap");
+        assert_eq!(short.as_object().map(|o| o.len()), Some(3), "{short}");
+        assert!(whole["doc"].as_str().expect("doc").starts_with(short["doc"].as_str().expect("doc")));
+        assert!(summary.to_string().len() * 3 < full.to_string().len());
+        assert_eq!(first_sentence("A, e.g. one. Two."), "A, e.g. one.");
+        assert_eq!(first_sentence("No full stop"), "No full stop");
+        assert!(call(&mut s, "help", &json!({"method": "nope"})).is_err_and(|e| e.contains("no method `nope`")));
     }
 
     #[test]
@@ -8655,14 +8744,14 @@ pub(crate) mod tests {
         // The owner's 2026-12-09 decision on #2293: `scroll` drags on the car screen too.
         let scroll = crate::schema::input_schema("scroll").expect("scroll");
         assert_eq!(scroll["properties"]["display"]["enum"], json!(["main", "outer", "inner", "carplay"]));
-        let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+        let help = call(&mut Session::default(), "help", &json!({"full": true})).expect("help");
         let help = help.as_array().and_then(|a| a.iter().find(|m| m["method"] == "scroll")).cloned().expect("scroll");
         assert!(help.to_string().contains("display carplay (iOS) drags on the car screen in its pixels"), "{help}");
     }
 
     #[test]
     fn help_labels_every_method_with_platforms() {
-        let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+        let help = call(&mut Session::default(), "help", &json!({"full": true})).expect("help");
         let find = |m: &str| help.as_array().and_then(|a| a.iter().find(|x| x["method"] == m)).cloned().expect(m);
         assert_eq!(find("devices")["platforms"], json!(["android", "ios"]));
         assert_eq!(find("dynamic_island")["platforms"], json!(["ios"]));
@@ -10118,7 +10207,7 @@ pub(crate) mod tests {
         assert!(android.as_array().is_some_and(|a| !a.is_empty() && a.iter().all(|t| t["platform"] == "android")), "{android}");
         let ios = call(&mut s, "device_types", &json!({"platform": "ios"})).expect("ios types");
         assert!(ios.as_array().is_some_and(|a| a.iter().all(|t| t["platform"] == "ios")), "{ios}");
-        let help = call(&mut s, "help", &Value::Null).expect("help");
+        let help = call(&mut s, "help", &json!({"full": true})).expect("help");
         let row = |m: &str| help.as_array().and_then(|a| a.iter().find(|x| x["method"] == m)).cloned().expect(m);
         for m in ["boot_many", "clone", "settle", "profile", "device_types"] {
             assert_eq!(row(m)["platforms"], json!(["android", "ios"]), "{m}");
@@ -13010,7 +13099,7 @@ pub(crate) mod tests {
     /// device with the platform it works on and why.
     #[test]
     fn memory_tools_take_an_app_and_mem_history_is_ios_only() {
-        let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+        let help = call(&mut Session::default(), "help", &json!({"full": true})).expect("help");
         let (mut s, root) = android_session("mem");
         let mobile = "system-images;android-36;google_apis;arm64-v8a";
         call(&mut s, "create", &json!({"platform": "android", "name": "phone", "system_image": mobile})).expect("phone");
