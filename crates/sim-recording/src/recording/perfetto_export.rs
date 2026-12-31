@@ -39,7 +39,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sim_core::perfetto::{Phase, Trace};
+use sim_core::perfetto::{Phase, Trace, TrackEvent};
 
 use super::Clock;
 use super::client::{ClientRow, Joined};
@@ -139,11 +139,16 @@ pub struct Signpost {
 /// The signposts in the trace a collection kept (`sim_core::signposts::export::perfetto`), moved
 /// from the host's monotonic clock to the recording's.
 pub fn signposts(trace: &Trace, origin_mono_ns: u64) -> Vec<Signpost> {
+    signposts_of(&trace.track_events, origin_mono_ns)
+}
+
+/// [`signposts`] of a trace's track events, in time order.
+pub fn signposts_of(events: &[TrackEvent], origin_mono_ns: u64) -> Vec<Signpost> {
     let at = |ts: u64| i64::try_from(i128::from(ts) - i128::from(origin_mono_ns)).unwrap_or(i64::MAX);
     let mut out: Vec<Signpost> = Vec::new();
     // Each track's begins with no end yet: indexes into `out`.
     let mut open: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
-    for e in &trace.track_events {
+    for e in events {
         if e.phase == Phase::End {
             if let Some(i) = open.get_mut(&e.track).and_then(Vec::pop) {
                 out[i].end = Some(at(e.ts));

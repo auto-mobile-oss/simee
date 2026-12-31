@@ -176,6 +176,12 @@ pub fn read_init(init: &[u8]) -> Result<Init> {
 
 /// The samples of a media segment (`styp`, `moof`, `mdat`).
 pub fn read_segment(media: &[u8]) -> Result<Segment> {
+    read_segment_of(media, usize::MAX)
+}
+
+/// [`read_segment`] of a file nobody vouches for, which may count a sample for each of its bytes: more than
+/// `max_samples` is an error.
+pub fn read_segment_of(media: &[u8], max_samples: usize) -> Result<Segment> {
     let mut moof = None;
     for b in boxes(media) {
         let (k, body, start) = b?;
@@ -238,6 +244,9 @@ pub fn read_segment(media: &[u8]) -> Result<Segment> {
     if count > trun.len() {
         return Err(Error("trun counts more samples than it holds"));
     }
+    if count > max_samples {
+        return Err(Error("too many samples in a segment"));
+    }
     let mut offset = usize::try_from(i64::try_from(moof_at).unwrap_or(0) + i64::from(data_offset))
         .map_err(|_| Error("trun's data offset is negative"))?;
     let mut ticks = tfdt_ticks;
@@ -283,7 +292,7 @@ pub fn access_unit(init: &Init, media: &[u8], s: &SampleRef) -> Result<Vec<u8>> 
         let len_bytes = body.get(at..at + n).ok_or(Error("a NAL length is cut short"))?;
         let len = len_bytes.iter().fold(0usize, |acc, b| acc << 8 | usize::from(*b));
         at += n;
-        let nal = body.get(at..at + len).ok_or(Error("a NAL unit runs past its sample"))?;
+        let nal = at.checked_add(len).and_then(|end| body.get(at..end)).ok_or(Error("a NAL unit runs past its sample"))?;
         out.extend_from_slice(&[0, 0, 0, 1]);
         out.extend_from_slice(nal);
         at += len;

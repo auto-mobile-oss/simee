@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 use sim_core::ffmpeg;
 use sim_core::frame::{Frame, encode_png};
 use sim_recording::fmp4_read::{self, Init};
-use sim_recording::playback::{glass_at, picture_at, segment_pictures};
+use sim_recording::playback::{glass_at, picture_at, segment_pictures, segments_base};
 use sim_recording::recording::{Picture, Rect, Video};
 use sim_recording::webm;
 
@@ -424,7 +424,17 @@ impl Recorders {
         let init = fmp4_read::read_init(&read(entry.init.as_deref().unwrap_or("init.mp4"))?).map_err(|e| e.to_string())?;
         let media = read(&format!("seg-{:06}.m4s", entry.seq))?;
         let segment = fmp4_read::read_segment(&media).map_err(|e| e.to_string())?;
-        let time = |i: usize| segment.time_ns(i, init.timescale, video.tfdt_base_ns).unwrap_or(0);
+        let mut base_ns = video.tfdt_base_ns;
+        // Off by more than a tick: a rebuilt manifest, which doesn't say what to take off.
+        if base_ns == 0 && segment.time_ns(0, init.timescale, entry.t_ns).is_some_and(|off| off > 12_000) {
+            let first = &index[0];
+            let read_init =
+                |e: &IndexEntry| fmp4_read::read_init(&read(e.init.as_deref().unwrap_or("init.mp4"))?).map_err(|e| e.to_string());
+            let media = read(&format!("seg-{:06}.m4s", first.seq))?;
+            let segment = fmp4_read::read_segment(&media).map_err(|e| e.to_string())?;
+            base_ns = segments_base(0, &segment, read_init(first)?.timescale, Some(first.t_ns));
+        }
+        let time = |i: usize| segment.time_ns(i, init.timescale, base_ns).unwrap_or(0);
         // The last sample at or before the time; an earlier time shows the first.
         let target = (0..segment.samples.len()).rev().find(|&i| time(i) <= t_ns).unwrap_or(0);
         let shown = time(target);
