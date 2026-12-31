@@ -130,9 +130,9 @@ fn a_value_in_text_is_masked_to_its_end() {
         (r#"x "password" : "two words", "a": 1"#, r#"x "password" : "[redacted]", "a": 1"#),
         (r#"x \"password\":\"two \\\"w\\\" words\",\"a\":1"#, r#"x \"password\":\"[redacted]\",\"a\":1"#),
         (r#"{'token' => 'two words', 'a' => 1}"#, r#"{'token' => '[redacted]', 'a' => 1}"#),
-        (r#"x "token": 1234, "a": 1"#, r#"x "token": [redacted], "a": 1"#),
-        (r#"x "token": {"v": ["a}", "b"]}, "a": 1"#, r#"x "token": [redacted], "a": 1"#),
-        (r#"x "token": {"v": "cut in"#, r#"x "token": [redacted]"#),
+        (r#"x "token": 1234, "a": 1"#, r#"x "token": "[redacted]", "a": 1"#),
+        (r#"x "token": {"v": ["a}", "b"]}, "a": 1"#, r#"x "token": "[redacted]", "a": 1"#),
+        (r#"x "token": {"v": "cut in"#, r#"x "token": "[redacted]""#),
         (r#"password="cut in the mid"#, r#"password="[redacted]"#),
         (r#"-H "token: abc" x"#, r#"-H "token: [redacted]" x"#),
         (r#"-H \"token: abc\" x"#, r#"-H \"token: [redacted]\" x"#),
@@ -141,7 +141,31 @@ fn a_value_in_text_is_masked_to_its_end() {
         ("Cookie: session=abc", "Cookie: [redacted]"),
         ("cookie=abc x", "cookie=[redacted] x"),
         ("-H 'Cookie: session=abc; id=\"d e\"; k=f' x", "-H 'Cookie: [redacted]' x"),
-        ("Set-Cookie: id=a,b; Path=/; HttpOnly", "Set-Cookie: [redacted]; HttpOnly"),
+        ("Set-Cookie: id=a,b; Path=/; HttpOnly", "Set-Cookie: [redacted]"),
+        ("Cookie: a=1; foo[bar]=hunter2; HttpOnly", "Cookie: [redacted]"),
+        ("Cookie: a=b c; d=hunter2\nHost: x.test", "Cookie: [redacted]\nHost: x.test"),
+        ("don't send \"Cookie: a=b c; d='h 2'; e=3\" x", "don't send \"Cookie: [redacted]\" x"),
+        (r#"password = """hunter2""" x"#, r#"password = """[redacted]""" x"#),
+        (r#"password=""hunter2"" x"#, r#"password=""[redacted]"" x"#),
+        ("password=''hunter2'' x", "password=''[redacted]'' x"),
+        (r#"x \"password\":\"\"\"hunter \" 2\"\"\" x"#, r#"x \"password\":\"\"\"[redacted]\"\"\" x"#),
+        ("password = \"\"\"\nhunter2\n\"\"\" x", "password = \"\"\"[redacted]\"\"\" x"),
+        ("password=\"\"\"hunter2 a\nnext", "password=\"\"\"[redacted]\nnext"),
+        (r#""{""password"":""hunter 2"",""a"":1}""#, r#""{""password"":""[redacted]"",""a"":1}""#),
+        (r#"password="" user=ann"#, r#"password="" user=ann"#),
+        (
+            r#"HTTP 200 {"secretKey":"hunter2","tokenValue":"hunter2","tokens":3}"#,
+            r#"HTTP 200 {"secretKey":"[redacted]","tokenValue":"[redacted]","tokens":3}"#,
+        ),
+        (r#"x {"access_key": 5, "token_code": 123456}"#, r#"x {"access_key": "[redacted]", "token_code": "[redacted]"}"#),
+        (r#"{"access_key":"hunter2","a":1}"#, r#"{"a":1,"access_key":"[redacted]"}"#),
+        (r#"{"https://me:pw@x.test/a":1}"#, r#"{"https://[redacted]@x.test/a":1}"#),
+        ("credential=hunter2 x", "credential=[redacted] x"),
+        ("password=\"cut in the mid\nthe next line\nand \"more\"", "password=\"[redacted]\nthe next line\nand \"more\""),
+        ("token: [\"cut\nthe next line", "token: [redacted]\nthe next line"),
+        ("private_key=\"-----BEGIN KEY-----\nMII\n-----END KEY-----\n\" x", "private_key=\"[redacted]\" x"),
+        ("private_key: -----BEGIN KEY-----\nMII\n-----END KEY-----\nx", "private_key: [redacted]\nx"),
+        ("private_key=\"-----BEGIN KEY-----\nMII", "private_key=\"[redacted]"),
         ("Authorization: Bearer [redacted] x", "Authorization: [redacted] x"),
         ("Bearer [redacted] x", "Bearer [redacted] x"),
         ("password=pässwörd ü", "password=[redacted] ü"),
@@ -170,6 +194,14 @@ fn ordinary_lines_are_kept_as_they_are() {
         "secretary, tokenizer \"bert\" and bearer",
         "it's a \"quoted\" line with {braces} and [brackets]",
         "[1, 2",
+        "GET https://x.test/cookies?page=2&sort=name#top 200 (12 ms)",
+        "https://x.test/a?tokens=5&q=a%20b, https://y.test/secrets/list",
+        "| token | count | secret |",
+        "| ----- | ----- | ------ |",
+        "fn parse(token_count: usize, tokens: &[Token]) -> Result<(), Error> {",
+        "if (usage[\"tokens\"] == 5 && !cookies.isEmpty()) { return tokenizer('a'); }",
+        "at com.example.TokenStore.read(TokenStore.kt:42)",
+        r#"done {"max_tokens":4096,"token_count":-1.5e3,"has_credential":false}"#,
         "\\",
         "password",
         "\"password\"",
@@ -179,29 +211,51 @@ fn ordinary_lines_are_kept_as_they_are() {
     }
 }
 
-/// Text made to be read again and again takes time in proportion to its length: a quadratic pass over these takes minutes.
+/// Text made to be read again and again takes time in proportion to its length: eight times the text takes a
+/// quadratic pass 64 times as long.
 #[test]
 fn hostile_text_is_read_in_linear_time() {
-    let began = std::time::Instant::now();
-    for part in [
+    let parts = [
         "token",
         "token:\"",
         "token:\" ",
         "token: {\"",
         "token:[[",
+        "token: [1\n",
         "\"token:\" ",
+        "\"token\":{",
+        "token\"",
+        "token\"\"\"",
+        "token=\"\"\"a",
         "cookie: a=",
         "cookie:a=1;",
+        "cookie: a=' ",
+        "cookie: a=1\n",
         "\\",
         "password=\\\"",
         "[\"",
         "bearer ",
-    ] {
-        let text = part.repeat((1 << 20) / part.len());
-        assert!(scrub_string(&text).len() <= text.len() * 3, "{part}");
-        assert!(scrub_string(&format!("\"{text}\"")).len() <= text.len() * 3 + 2, "{part}");
+        "bearer {\"",
+        "bearer [[",
+        "bearer {1",
+        "token:-----BEGIN",
+        "token:\"-----BEGIN\" ",
+    ];
+    for part in parts {
+        let time = |size: usize| {
+            let text = part.repeat(size / part.len());
+            let quoted = format!("\"{text}\"");
+            let took = || {
+                let began = std::time::Instant::now();
+                assert!(scrub_string(&text).len() <= text.len() * 4, "{part}");
+                assert!(scrub_string(&quoted).len() <= text.len() * 4, "{part}");
+                began.elapsed()
+            };
+            took().min(took()).min(took())
+        };
+        let (short, long) = (time(64 << 10), time(512 << 10));
+        assert!(long < short * 24 + std::time::Duration::from_millis(20), "{part}: {short:?}, then {long:?}");
     }
-    assert!(began.elapsed().as_secs() < 60, "{:?}", began.elapsed());
 }
 
 #[test]
