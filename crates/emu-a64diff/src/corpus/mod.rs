@@ -27,7 +27,7 @@ impl Report {
             self.failures.is_empty(),
             "A64DIFF_SEED={seed} A64DIFF_ROUNDS={rounds}: {} groups differ:\n{}",
             self.failures.len(),
-            self.failures.iter().take(40).cloned().collect::<String>()
+            self.failures.iter().cloned().collect::<String>()
         );
     }
 }

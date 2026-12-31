@@ -48,11 +48,12 @@ fn a_misaligned_exclusive_is_an_alignment_fault_on_both() {
     let (seed, rounds) = run_of("misaligned exclusives", 20);
     let mut random = Random(seed);
     let mut failures = String::new();
-    // LDXR, LDAXR, STXR and STLXR of 1 to 8 bytes, and LDXP, LDAXP, STXP and STLXP of 8 and 16:
-    // size in 31:30, a pair in bit 21, a load in bit 22, o0 in bit 15; Rt is X3, Rn X1, Rs W0.
+    // LDXR and LDAXR of 2 to 8 bytes, and LDXP and LDAXP of 8 and 16:
+    // size in 31:30, a pair in bit 21, o0 in bit 15; Rt is X3, Rn X1.
     for size in 0..4u32 {
         for pair in [false, true] {
-            for load in [false, true] {
+            // A store-exclusive whose monitor is open may fail instead of faulting: the architecture lets the CPU choose.
+            for load in [true] {
                 for o0 in [0u32, 1] {
                     // A byte is always aligned.
                     if size == 0 || pair && size < 2 {

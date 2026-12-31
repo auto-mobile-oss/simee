@@ -221,6 +221,9 @@ pub struct Allowed {
     /// Bytes on each side of a fault's address whose memory isn't compared: an access that crossed
     /// into the page that faulted may have written the part before it, or not.
     pub fault_spill: usize,
+    /// Whether an alignment fault's direction (read or write) isn't compared: for an atomic, which
+    /// is both, the architecture leaves it to the CPU.
+    pub alignment_direction: bool,
 }
 
 /// Where two runs differ, as text, or `None`.
@@ -230,7 +233,7 @@ pub fn differences(first: (&str, &Run, &Image), second: (&str, &Run, &Image), al
     let same_outcome = match (a.outcome, b.outcome) {
         (Outcome::Fault { address: x, write: w, why: y }, Outcome::Fault { address: x2, write: w2, why: y2 }) => {
             let address = if allowed.fault_page_only { x >> 12 == x2 >> 12 } else { x == x2 };
-            address && w == w2 && y == y2
+            address && (w == w2 || (allowed.alignment_direction && y == Refusal::Alignment)) && y == y2
         }
         (p, q) => p == q,
     };

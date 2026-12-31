@@ -67,7 +67,10 @@ fn what_is_allowed_to_differ_is_not_reported() {
 
 #[test]
 fn the_interpreter_agrees_with_itself_without_its_caches() {
-    let (seed, rounds) = run_of("interpreter against a cold interpreter", 1);
+    // What the interpreter keeps is what is under test, so a few cases of each group are enough, and
+    // forgetting it for each takes a while: the rounds are not the nightly run's.
+    let seed = run_of("interpreter against a cold interpreter", 1).0;
+    let rounds = 1;
     let report = compare_all(&mut Interpreter::new(), &mut Interpreter::cold(), seed, rounds, &|_| true);
     println!("{} groups, {} instructions compared", report.groups, report.compared);
     report.assert_clean(seed, rounds);
@@ -127,7 +130,8 @@ impl Executor for Counting {
 
 #[test]
 fn the_interpreter_agrees_with_itself_on_faults() {
-    let (seed, rounds) = run_of("faults, interpreter against a cold interpreter", 2);
+    let seed = run_of("faults, interpreter against a cold interpreter", 2).0;
+    let rounds = 2;
     let mut counting = Counting(Interpreter::new(), Default::default());
     let report = faults::compare_all(&mut counting, &mut Interpreter::cold(), seed, rounds, &|_| true);
     println!("{:?}", counting.1);

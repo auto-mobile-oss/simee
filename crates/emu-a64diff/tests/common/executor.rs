@@ -107,6 +107,7 @@ fn catch() {
 pub struct Host {
     code: Code,
     memory: *mut u8,
+    page_size: usize,
 }
 
 impl Host {
@@ -116,7 +117,9 @@ impl Host {
         // SAFETY: a new private anonymous mapping, kept for the life of the process.
         let at = unsafe { libc::mmap(std::ptr::null_mut(), MEMORY, protection, libc::MAP_PRIVATE | libc::MAP_ANON, -1, 0) };
         assert!(at != libc::MAP_FAILED, "mmap of the memory");
-        Host { code: Code::new(), memory: at.cast() }
+        // SAFETY: asks for a constant.
+        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+        Host { code: Code::new(), memory: at.cast(), page_size }
     }
 
     fn base(&self) -> u64 {
@@ -168,13 +171,20 @@ impl Executor for Host {
         self.protect(from, to, libc::PROT_READ | libc::PROT_WRITE);
         // SAFETY: the window is inside the mapping and image.
         unsafe { std::ptr::copy_nonoverlapping(image.bytes.as_ptr().add(from), self.memory.add(from), to - from) };
-        for page in from / 0x1000..to / 0x1000 {
-            let protection = match image.access[page] {
+        // `mprotect` goes by the host's pages, which may be 16 KiB; a page of the image has the
+        // permission of the first page of its host page.
+        let host_page = (self.page_size).max(0x1000);
+        for start in (from..to).step_by(host_page) {
+            let protection = match image.access[start / 0x1000] {
                 Access::ReadWrite => libc::PROT_READ | libc::PROT_WRITE,
                 Access::ReadOnly => libc::PROT_READ,
                 Access::Nothing => libc::PROT_NONE,
             };
-            self.protect(page * 0x1000, (page + 1) * 0x1000, protection);
+            assert!(
+                image.access[start / 0x1000..(start + host_page) / 0x1000].iter().all(|&a| a == image.access[start / 0x1000]),
+                "the host's pages are {host_page} bytes: the image's permissions change inside one"
+            );
+            self.protect(start, start + host_page, protection);
         }
         let mut with_ret = words.to_vec();
         with_ret.push(0xd65f_03c0);

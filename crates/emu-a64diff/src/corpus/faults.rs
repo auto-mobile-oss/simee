@@ -4,9 +4,8 @@
 //! leave the registers as they were, and leave memory the same but for the bytes an access that
 //! faulted midway may have written.
 //!
-//! The memory is [`layout`]: from page 28, read and write, read and write, nothing, read and write,
-//! read only, read and write, nothing, read and write. Each case places its address by one of the
-//! page boundaries, within 80 bytes.
+//! The memory is [`layout`]: blocks of 16 KiB, read and write but for some that are nothing and one that
+//! may only be read. Each case places its address by one of the boundaries, within 80 bytes.
 //!
 //! Left out, because the CPUs differ: a misaligned ordered or atomic access that stays inside 16
 //! bytes (FEAT_LSE2 allows it, the CPU offered doesn't have it); `DC ZVA` and cache maintenance by
@@ -19,15 +18,21 @@ use crate::exec::{Allowed, Executor, Image, State, compare};
 use crate::guest::{Access, DATA, MEMORY, PAGES};
 use crate::rng::Random;
 
-/// The first page of [`layout`]'s boundaries, and what is at each.
-pub const BOUNDARIES: [usize; 6] = [32, 33, 34, 35, 36, 37];
+/// The memory is in blocks of this many bytes that each have one permission: the host's page
+/// (Apple's CPUs have 16 KiB pages, which `mprotect` goes by).
+pub const BLOCK: usize = 0x4000;
 
-/// What EL0 may do with each page of the memory.
+/// The blocks where [`layout`]'s permissions change, so where a case puts an access.
+pub const BOUNDARIES: [usize; 6] = [6, 7, 8, 9, 10, 11];
+
+/// What EL0 may do with each page of the memory: read and write but for block 6 (nothing), 8 (read
+/// only) and 10 (nothing). The reach of an access from a boundary, 64 KiB at most, stays in it.
 pub fn layout() -> Vec<Access> {
     let mut access = vec![Access::ReadWrite; PAGES];
-    access[32] = Access::Nothing;
-    access[34] = Access::ReadOnly;
-    access[36] = Access::Nothing;
+    let mut set = |block: usize, to| access[block * BLOCK / 0x1000..(block + 1) * BLOCK / 0x1000].fill(to);
+    set(6, Access::Nothing);
+    set(8, Access::ReadOnly);
+    set(10, Access::Nothing);
     access
 }
 
@@ -85,7 +90,7 @@ struct Place {
 }
 
 fn place(random: &mut Random, insn: &Insn, use_sp: bool) -> Place {
-    let boundary = DATA + 0x1000 * BOUNDARIES[random.below(BOUNDARIES.len() as u64) as usize] as u64;
+    let boundary = DATA + (BLOCK * BOUNDARIES[random.below(BOUNDARIES.len() as u64) as usize]) as u64;
     let addr = address_of(insn);
     let x2 = random.below(32);
     let (size, _) = general::access(insn);
@@ -94,8 +99,11 @@ fn place(random: &mut Random, insn: &Insn, use_sp: bool) -> Place {
         match random.below(4) {
             // Aligned, on either side of the boundary.
             0 | 1 => boundary.wrapping_add_signed((size as i64) * (random.below(5) as i64 - 2)),
-            // Across a 16-byte granule, so misaligned for any CPU. Not by a stack pointer.
-            _ if size > 1 && !use_sp => (boundary + 16 * random.below(4)).wrapping_sub(1 + random.below(size - 1)),
+            // Across a 16-byte granule, so misaligned for any CPU. Not by a stack pointer, and not
+            // `LDAPUR` and `STLUR`, which a CPU with FEAT_LSE2 lets cross it.
+            _ if size > 1 && !use_sp && !matches!(insn.op, Op::Ldapur | Op::Ldapurs | Op::Stlur) => {
+                (boundary + 16 * random.below(4)).wrapping_sub(1 + random.below(size - 1))
+            }
             _ => boundary.wrapping_add_signed((size as i64) * (random.below(5) as i64 - 2)),
         }
     } else {
@@ -209,7 +217,14 @@ fn run_one(
     place: &Place,
 ) -> bool {
     // An access can start in one page and end in the next, where a CPU says which it names.
-    let allowed = Allowed { fault_page_only: (place.at & 0xfff) > 0x1000 - 64, fault_spill: 64, ..Allowed::default() };
+    let atomic = matches!(decode(word).map(|insn| insn.args), Some(Args::Atomic { .. }));
+    let allowed = Allowed {
+        fault_page_only: (place.at & 0xfff) > 0x1000 - 64,
+        fault_spill: 64,
+        // A read-modify-write that is misaligned: the CPU's syndrome says read or write as it likes.
+        alignment_direction: atomic,
+        ..Allowed::default()
+    };
     report.compared += 1;
     match compare(reference, other, &[word], state, image, &allowed) {
         Some(difference) => {
