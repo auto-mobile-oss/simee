@@ -1,0 +1,523 @@
+//! Running translated A64 code on an arm64 host (#6235, docs/design/arm64-translator.md "The
+//! translator"): the code cache, one vCPU's area and software TLB, and the loop that moves between
+//! translated code and the interpreter.
+//!
+//! A [`Translator`] is one vCPU's: its cache, its area and what it knows of the guest's code are
+//! its own, so vCPUs share nothing here but guest memory. What another vCPU invalidates has to
+//! reach it through [`Translator::flush_tlb`] and [`Translator::code_changed`].
+//!
+//! [`Translator::run`] stands where `emu_a64interp::step` stands in a vCPU's loop. It runs what it
+//! can as translated code, hands the rest to the interpreter one instruction at a time, and comes
+//! back when the caller has something to do.
+//!
+//! The guest controls every input. Translated code reaches memory only through its TLB, whose
+//! entries are pages of the guest RAM given to [`Translator::map`].
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use emu_a64cpu::{CpuState, Vector, sctlr};
+use emu_a64gen::{Gate, Mode, Reason, area};
+use emu_a64interp::{Env, Mmu, Step, Tlbi, step};
+use emu_a64walk::{Access, Memory, Page, Reach, Walked};
+use emu_hvf::{HostMemory, HostView};
+
+#[cfg(all(target_arch = "aarch64", any(target_os = "linux", target_os = "macos")))]
+mod code;
+#[cfg(not(all(target_arch = "aarch64", any(target_os = "linux", target_os = "macos"))))]
+#[path = "elsewhere.rs"]
+mod code;
+#[cfg(all(test, target_arch = "aarch64", any(target_os = "linux", target_os = "macos")))]
+mod tests;
+
+use code::{Area, Code};
+
+/// The code cache's size. A branch reaches 128 MiB either way, and the cache is emptied when it is
+/// full.
+const CACHE: usize = 64 << 20;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("translated code runs on arm64 Linux and macOS hosts only")]
+    Unavailable,
+    #[error("can't map {0}")]
+    Map(&'static str),
+}
+
+/// What [`Translator::run`] came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ran {
+    /// What the last instruction's step was, [`Step::Next`] when the caller only has to look
+    /// around.
+    pub step: Step,
+    /// Guest instructions run.
+    pub instructions: u64,
+    /// The interrupt offered was taken.
+    pub interrupted: bool,
+}
+
+/// What a translator has done since it was made.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Stats {
+    /// Guest instructions run as translated code, and by the interpreter.
+    pub translated: u64,
+    pub interpreted: u64,
+    /// Blocks made, and times the cache was emptied.
+    pub blocks: u64,
+    pub flushes: u64,
+    /// Times translated code came out for the interpreter, and for the TLB.
+    pub left: u64,
+    pub misses: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Key {
+    pc: u64,
+    /// The physical page `pc` translates to.
+    page: u64,
+    mode: Mode,
+}
+
+struct Ram {
+    base: u64,
+    view: HostView,
+    host: u64,
+}
+
+/// One vCPU's translated code and its software TLB.
+pub struct Translator {
+    code: Code,
+    area: Area,
+    /// Where the next block goes, and where the first one did.
+    next: usize,
+    first: usize,
+    exit: u32,
+    /// Where each block is; `None` where the first instruction isn't translated.
+    blocks: HashMap<Key, Option<usize>>,
+    /// The physical pages `blocks` has something of.
+    pages: HashSet<u64>,
+    ram: Vec<Ram>,
+    /// The registers the TLB's entries came from.
+    registers: [u64; 5],
+    lse: bool,
+    crc32: bool,
+    /// EL0 is the caller's to run.
+    leaves_at_el0: bool,
+    stats: Stats,
+}
+
+impl Translator {
+    pub fn new() -> Result<Translator, Error> {
+        let mut code = Code::new(CACHE)?;
+        let Gate { code: gate, exit } = emu_a64gen::gate();
+        code.put(0, &gate);
+        let first = gate.len().next_multiple_of(16);
+        let mut translator = Translator {
+            code,
+            area: Area::new()?,
+            next: first,
+            first,
+            exit,
+            blocks: HashMap::new(),
+            pages: HashSet::new(),
+            ram: Vec::new(),
+            registers: [0; 5],
+            lse: has_lse(),
+            crc32: has_crc32(),
+            leaves_at_el0: false,
+            stats: Stats::default(),
+        };
+        translator.flush_tlb();
+        Ok(translator)
+    }
+
+    /// Guest RAM at physical address `base`: what code is read from and what translated loads and
+    /// stores reach. The rest of memory is the interpreter's.
+    pub fn map(&mut self, base: u64, ram: Arc<dyn HostMemory>) {
+        let host = ram.range().as_ptr().addr() as u64;
+        self.ram.push(Ram { base, view: HostView::new(ram), host });
+    }
+
+    /// Makes [`Translator::run`] come back as soon as the CPU is at EL0, for a caller that runs
+    /// the guest's user code some other way.
+    pub fn leave_at_el0(&mut self) {
+        self.leaves_at_el0 = true;
+    }
+
+    pub fn stats(&self) -> Stats {
+        self.stats
+    }
+
+    /// Forgets every translation of an address: the TLB and the jump caches. For an invalidation
+    /// of another vCPU's.
+    pub fn flush_tlb(&mut self) {
+        for view in 0..area::VIEWS {
+            for entry in 0..area::JUMPS {
+                self.area.set(area::jump_cache(view) + 16 * entry, area::NO_JUMP);
+            }
+            for write in [false, true] {
+                for slot in 0..area::PAGES {
+                    self.area.set(area::tlb(view, write) + 16 * slot, area::empty_page(slot));
+                }
+            }
+        }
+    }
+
+    /// The guest says code at this physical address, or anywhere, may have changed.
+    pub fn code_changed(&mut self, address: Option<u64>) {
+        // Blocks are linked to each other, so one can't go by itself.
+        if address.is_none_or(|a| self.pages.contains(&(a & !0xfff))) {
+            self.flush_code();
+        }
+    }
+
+    fn flush_code(&mut self) {
+        self.blocks.clear();
+        self.pages.clear();
+        self.next = self.first;
+        self.stats.flushes += 1;
+        self.flush_tlb();
+    }
+
+    /// Runs up to `budget` instructions on `cpu`, taking `pending` as soon as PSTATE allows. Comes
+    /// back for a step that isn't [`Step::Next`], after an instruction that reached outside the
+    /// CPU, and when the budget is spent.
+    pub fn run<E: Env>(&mut self, cpu: &mut CpuState, mmu: &mut Mmu, env: &mut E, pending: Option<Vector>, budget: u64) -> Ran {
+        let mut ran = Ran { step: Step::Next, instructions: 0, interrupted: false };
+        while ran.instructions < budget {
+            if !ran.interrupted
+                && let Some(vector) = pending
+                && cpu.interrupt(vector)
+            {
+                ran.interrupted = true;
+                return ran;
+            }
+            if self.leaves_at_el0 && cpu.pstate.el == 0 && ran.instructions > 0 {
+                return ran;
+            }
+            self.sync(cpu);
+            let left = budget - ran.instructions;
+            let outcome = match view(cpu).and_then(|view| self.find(cpu, view)) {
+                Some(entry) => self.execute(cpu, entry, pending.is_some() && !ran.interrupted, left, &mut ran.instructions),
+                None => Outcome::Interpret,
+            };
+            if outcome == Outcome::Look || ran.instructions >= budget {
+                continue;
+            }
+            let (came, outside) = self.interpret(cpu, mmu, env);
+            ran.instructions += 1;
+            if came != Step::Next {
+                ran.step = came;
+                return ran;
+            }
+            if outside {
+                return ran;
+            }
+        }
+        ran
+    }
+
+    /// One instruction on the interpreter, and whether it reached outside the CPU and the RAM.
+    fn interpret<E: Env>(&mut self, cpu: &mut CpuState, mmu: &mut Mmu, env: &mut E) -> (Step, bool) {
+        let mut watch = Watch { env, ram: &self.ram, outside: false, tlb: false, code: Vec::new() };
+        let came = step(cpu, mmu, &mut watch);
+        let Watch { outside, tlb, code, .. } = watch;
+        if tlb {
+            self.flush_tlb();
+        }
+        for address in code {
+            self.code_changed(address);
+        }
+        self.stats.interpreted += 1;
+        (came, outside)
+    }
+
+    /// Empties what the registers no longer allow, however they were written.
+    fn sync(&mut self, cpu: &CpuState) {
+        let s = &cpu.sys;
+        let registers = [s.tcr, s.ttbr0, s.ttbr1, s.sctlr, s.mair];
+        if registers != self.registers {
+            self.registers = registers;
+            self.flush_tlb();
+        }
+    }
+
+    fn mode(&self, cpu: &CpuState, view: u32) -> Mode {
+        let check = if view == 0 { sctlr::SA0 } else { sctlr::SA };
+        Mode {
+            view,
+            memory: cpu.sys.sctlr & sctlr::A == 0,
+            check_sp: cpu.sys.sctlr & check != 0,
+            lse: self.lse,
+            crc32: self.crc32,
+        }
+    }
+
+    fn ram(&self, physical: u64, len: u64) -> Option<(&Ram, u64)> {
+        ram_at(&self.ram, physical, len)
+    }
+
+    /// The page an access goes to, when it may and it is ordinary memory in RAM.
+    fn walk(&self, cpu: &CpuState, va: u64, access: Access) -> Option<u64> {
+        let translation = cpu.translation();
+        let Walked::Mapped(page) = emu_a64walk::walk(&mut Tables(&self.ram), &translation, va, access) else { return None };
+        normal(cpu, page).then(|| emu_a64walk::physical(page, va))
+    }
+
+    /// The block at the PC, made if it has to be.
+    fn find(&mut self, cpu: &CpuState, view: u32) -> Option<usize> {
+        let pc = cpu.pc;
+        // With the MMU off, or a PC the fetch would fault for, the interpreter runs.
+        if cpu.sys.sctlr & sctlr::M == 0 || pc & 3 != 0 {
+            return None;
+        }
+        let access = Access { reach: Reach::Fetch, unprivileged: cpu.pstate.el == 0 };
+        let physical = self.walk(cpu, pc, access)?;
+        let key = Key { pc, page: physical & !0xfff, mode: self.mode(cpu, view) };
+        if let Some(&at) = self.blocks.get(&key) {
+            return at;
+        }
+        let mut bytes = [0; 4 * emu_a64gen::LIMIT];
+        let room = ((0x1000 - (pc & 0xfff)) as usize).min(bytes.len());
+        let (ram, offset) = self.ram(physical, room as u64)?;
+        if !ram.view.read(offset, &mut bytes[..room]) {
+            return None;
+        }
+        let words: Vec<u32> = bytes[..room].chunks_exact(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect();
+        let mut made = emu_a64gen::block(pc, &words, key.mode, self.next as u32, self.exit);
+        if made.as_ref().is_some_and(|b| self.next + b.code.len() > self.code.words()) {
+            self.flush_code();
+            made = emu_a64gen::block(pc, &words, key.mode, self.next as u32, self.exit);
+        }
+        let at = made.map(|block| {
+            let at = self.next;
+            self.code.put(at, &block.code);
+            self.next = (at + block.code.len()).next_multiple_of(4);
+            self.stats.blocks += 1;
+            at
+        });
+        self.pages.insert(key.page);
+        self.blocks.insert(key, at);
+        at
+    }
+
+    /// Translated code from `entry` until something has to be done outside it.
+    fn execute(&mut self, cpu: &mut CpuState, entry: usize, pending: bool, budget: u64, instructions: &mut u64) -> Outcome {
+        // The budget's sign says it is spent.
+        let budget = budget.min(i64::MAX as u64);
+        self.load(cpu, pending, budget);
+        let view = view(cpu).unwrap_or(0);
+        let mut entry = entry;
+        let reason = loop {
+            // SAFETY: the cache starts with the gate, `entry` is a block `find` made since the
+            // cache was last emptied, and the TLB's entries are pages of `ram`, which lives as
+            // long as this value (`fill`).
+            unsafe { self.code.run(entry, &mut self.area) };
+            let Some(reason) = Reason::from_code(self.area.get(area::REASON)) else { break Reason::Interpret };
+            if !matches!(reason, Reason::Next | Reason::Link) {
+                break reason;
+            }
+            let target = self.area.get(area::PC);
+            cpu.branch_to(target);
+            let site = self.area.get(area::DETAIL) as usize;
+            let flushes = self.stats.flushes;
+            let Some(found) = self.find(cpu, view) else { break reason };
+            entry = found;
+            if reason == Reason::Link {
+                // Unless making the block emptied the cache the branch was in.
+                if flushes == self.stats.flushes {
+                    self.code.put(site, &[emu_a64gen::asm::b(found as i32 - site as i32)]);
+                }
+            } else if cpu.pc == target {
+                let slot = area::jump_cache(view) + 16 * area::jump_index(target);
+                self.area.set(slot, target);
+                let host = self.code.address(found);
+                self.area.set(slot + 8, host);
+            }
+        };
+        if !matches!(reason, Reason::Next | Reason::Link) {
+            cpu.pc = self.area.get(area::PC);
+        }
+        self.store(cpu);
+        let done = budget - self.area.get(area::BUDGET).min(budget);
+        *instructions += done;
+        self.stats.translated += done;
+        match reason {
+            Reason::Next | Reason::Link => Outcome::Look,
+            // The block at the PC is longer than what is left: the interpreter runs those.
+            Reason::Budget => Outcome::Interpret,
+            Reason::Interpret => {
+                self.stats.left += 1;
+                Outcome::Interpret
+            }
+            Reason::Miss { view, write } => {
+                self.stats.misses += 1;
+                let address = self.area.get(area::DETAIL);
+                self.fill(cpu, address, view, write);
+                Outcome::Interpret
+            }
+        }
+    }
+
+    /// Puts the page of `va` in a view's table, when an access like the one that missed may use
+    /// it.
+    fn fill(&mut self, cpu: &CpuState, va: u64, view: u32, write: bool) {
+        let reach = if write { Reach::Write } else { Reach::Read };
+        let mut translation = cpu.translation();
+        translation.privileged_access_never = view == 2;
+        let access = Access { reach, unprivileged: view == 0 };
+        let physical = match cpu.sys.sctlr & sctlr::M {
+            0 => return,
+            _ => match emu_a64walk::walk(&mut Tables(&self.ram), &translation, va, access) {
+                Walked::Mapped(page) if normal(cpu, page) => emu_a64walk::physical(page, va),
+                _ => return,
+            },
+        };
+        let Some((ram, offset)) = self.ram(physical & !0xfff, 0x1000) else { return };
+        let host = ram.host.wrapping_add(offset);
+        let page = va & !0xfff;
+        let slot = area::tlb(view, write) + 16 * area::page_index(va);
+        self.area.set(slot, page);
+        self.area.set(slot + 8, host.wrapping_sub(page));
+    }
+
+    fn load(&mut self, cpu: &CpuState, pending: bool, budget: u64) {
+        let a = &mut self.area;
+        for (i, value) in cpu.x.iter().enumerate() {
+            a.set(area::X + 8 * i as u32, *value);
+        }
+        a.set(area::X + 8 * 31, cpu.sp());
+        a.set(area::NZCV, u64::from(cpu.pstate.nzcv) << 28);
+        a.set(area::DAIF, u64::from(cpu.pstate.daif) << 6);
+        a.set(area::TPIDR_EL0, cpu.sys.tpidr_el0);
+        a.set(area::TPIDRRO_EL0, cpu.sys.tpidrro_el0);
+        a.set(area::TPIDR_EL1, cpu.sys.tpidr_el1);
+        a.set(area::SP_EL0, cpu.sp_el0);
+        a.set(area::PENDING, u64::from(pending));
+        a.set(area::BUDGET, budget);
+        a.set(area::PC, cpu.pc);
+    }
+
+    fn store(&self, cpu: &mut CpuState) {
+        let a = &self.area;
+        for (i, value) in cpu.x.iter_mut().enumerate() {
+            *value = a.get(area::X + 8 * i as u32);
+        }
+        cpu.set_sp(a.get(area::X + 8 * 31));
+        cpu.pstate.nzcv = ((a.get(area::NZCV) >> 28) & 15) as u8;
+        cpu.pstate.daif = ((a.get(area::DAIF) >> 6) & 15) as u8;
+        cpu.sys.tpidr_el0 = a.get(area::TPIDR_EL0);
+        cpu.sys.tpidrro_el0 = a.get(area::TPIDRRO_EL0);
+        cpu.sys.tpidr_el1 = a.get(area::TPIDR_EL1);
+        // With SP_EL0 the stack pointer, `set_sp` has written it.
+        if cpu.pstate.sp_sel {
+            cpu.sp_el0 = a.get(area::SP_EL0);
+        }
+    }
+}
+
+/// What to do after translated code.
+#[derive(PartialEq, Eq)]
+enum Outcome {
+    /// Look again: at the interrupt, the budget and the block at the PC.
+    Look,
+    Interpret,
+}
+
+/// The view of memory the CPU has, when its code is translated in this state.
+fn view(cpu: &CpuState) -> Option<u32> {
+    let p = &cpu.pstate;
+    match p.el {
+        _ if p.il => None,
+        0 => Some(0),
+        1 if p.sp_sel => Some(1 + u32::from(p.pan)),
+        _ => None,
+    }
+}
+
+/// Whether the page is not Device memory.
+fn normal(cpu: &CpuState, page: Page) -> bool {
+    (cpu.sys.mair >> (8 * u32::from(page.attribute & 7))) & 0xf0 != 0
+}
+
+fn ram_at(ram: &[Ram], physical: u64, len: u64) -> Option<(&Ram, u64)> {
+    ram.iter().find_map(|r| {
+        let at = physical.checked_sub(r.base)?;
+        (at.checked_add(len)? <= r.view.len() as u64).then_some((r, at))
+    })
+}
+
+struct Tables<'a>(&'a [Ram]);
+
+impl Memory for Tables<'_> {
+    fn read(&mut self, address: u64) -> Option<u64> {
+        let (ram, at) = ram_at(self.0, address, 8)?;
+        let mut bytes = [0; 8];
+        ram.view.read(at, &mut bytes).then(|| u64::from_le_bytes(bytes))
+    }
+}
+
+/// The caller's [`Env`], noting what of the translator's an instruction changed.
+struct Watch<'a, E> {
+    env: &'a mut E,
+    ram: &'a [Ram],
+    outside: bool,
+    tlb: bool,
+    code: Vec<Option<u64>>,
+}
+
+impl<E: Env> Env for Watch<'_, E> {
+    fn read(&mut self, address: u64, into: &mut [u8]) -> bool {
+        self.outside |= ram_at(self.ram, address, into.len() as u64).is_none();
+        self.env.read(address, into)
+    }
+
+    fn write(&mut self, address: u64, from: &[u8]) -> bool {
+        self.outside |= ram_at(self.ram, address, from.len() as u64).is_none();
+        self.env.write(address, from)
+    }
+
+    fn compare_exchange(&mut self, address: u64, size: u8, current: u128, new: u128) -> Option<bool> {
+        self.env.compare_exchange(address, size, current, new)
+    }
+
+    fn read_register(&mut self, number: u16) -> Option<u64> {
+        self.outside = true;
+        self.env.read_register(number)
+    }
+
+    fn write_register(&mut self, number: u16, value: u64) -> bool {
+        self.outside = true;
+        self.env.write_register(number, value)
+    }
+
+    fn tlbi(&mut self, what: Tlbi, broadcast: bool) {
+        self.tlb = true;
+        self.env.tlbi(what, broadcast);
+    }
+
+    fn invalidate_code(&mut self, address: Option<u64>) {
+        self.code.push(address);
+        self.env.invalidate_code(address);
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+fn has_lse() -> bool {
+    std::arch::is_aarch64_feature_detected!("lse")
+}
+
+#[cfg(target_arch = "aarch64")]
+fn has_crc32() -> bool {
+    std::arch::is_aarch64_feature_detected!("crc")
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+fn has_lse() -> bool {
+    false
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+fn has_crc32() -> bool {
+    false
+}

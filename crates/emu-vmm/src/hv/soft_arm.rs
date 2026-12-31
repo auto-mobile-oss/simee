@@ -10,8 +10,9 @@ use std::time::Duration;
 
 use emu_a64cpu::{CpuState, Vector, class, reg};
 use emu_a64interp::{Env, Mmu, Step, Tlbi, step};
+use emu_a64run::Translator;
 use emu_gicv3::{Cpu, DIST_SIZE, Distributor, GenericTimers, IccEffect, IccReg, REDIST_STRIDE, SPI_COUNT, TimerReg};
-use emu_hvf::{GuestRam, HostMemory, HostView};
+use emu_hvf::{GuestRam, HostMemory, HostView, RamRange};
 
 use super::GicInfo;
 use super::psci::{self, CpuSlot, Power};
@@ -44,6 +45,10 @@ const FREQUENCY: u32 = 62_500_000;
 const TICK_NS: u64 = 16;
 /// How many instructions pass between looks at the clock and at a stop.
 const LOOK_EVERY: u64 = 0x100;
+/// The same for translated code, whose instructions are cheap beside coming out of it.
+const LOOK_EVERY_TRANSLATED: u64 = 0x1000;
+/// `1`: translate the guest's code, what of it can be (#6235).
+pub const TRANSLATE_VAR: &str = "EMU_ARM_TRANSLATE";
 /// How often a running vCPU says what it has done.
 const REPORT_EVERY: Duration = Duration::from_secs(30);
 
@@ -274,12 +279,34 @@ impl Hypervisor {
             None => None,
         };
         let native = native.map(|(stubs, mem, options)| Native::new(stubs, mem, options)).transpose()?;
+        let mut translator = Some(self.translator(native.is_some())?);
         let mut native = Some(native);
         crate::vcpu::spawn_vcpus(cpus, |idx| {
             let (hv, cpus) = (self.clone(), cpus.clone());
             let native = native.take().flatten();
-            std::thread::Builder::new().name(format!("vcpu{idx}")).spawn(move || hv.run(&cpus, entry, dtb, native))
+            let translator = translator.take().flatten();
+            std::thread::Builder::new().name(format!("vcpu{idx}")).spawn(move || hv.run(&cpus, entry, dtb, native, translator))
         })
+    }
+
+    /// The translator [`TRANSLATE_VAR`] asks for, over the machine's RAM.
+    fn translator(&self, native: bool) -> anyhow::Result<Option<Translator>> {
+        match std::env::var(TRANSLATE_VAR).as_deref().map(str::trim) {
+            Err(_) | Ok("" | "0") => return Ok(None),
+            Ok("1") => {}
+            Ok(other) => anyhow::bail!("{TRANSLATE_VAR}={other}: use 1 or 0"),
+        }
+        let mut translator = Translator::new()?;
+        for ram in self.ram.lock().unwrap_or_else(PoisonError::into_inner).iter() {
+            let len = usize::try_from(ram.len())?;
+            let range = RamRange::new(ram.clone(), ram.base(), len).ok_or_else(|| anyhow::anyhow!("guest RAM in pieces"))?;
+            translator.map(ram.base(), Arc::new(range));
+        }
+        if native {
+            translator.leave_at_el0();
+        }
+        eprintln!("emu: the guest's code is translated");
+        Ok(Some(translator))
     }
 
     fn board<'a>(&'a self, cpus: &'a Cpus, native: bool) -> Board<'a> {
@@ -298,7 +325,7 @@ impl Hypervisor {
         }
     }
 
-    fn run(&self, cpus: &Cpus, entry: u64, dtb: u64, mut native: Option<Native>) {
+    fn run(&self, cpus: &Cpus, entry: u64, dtb: u64, mut native: Option<Native>, mut translator: Option<Translator>) {
         let mut board = self.board(cpus, native.is_some());
         let clock = board.clock;
         let every = u64::try_from(u128::from(clock.frequency) * REPORT_EVERY.as_nanos() / 1_000_000_000).unwrap_or(u64::MAX);
@@ -314,6 +341,8 @@ impl Hypervisor {
         let mut due = 0;
         let mut done = Done::default();
         let mut report = start.saturating_add(every);
+        // The count of instructions at which the clock is read next.
+        let mut look = LOOK_EVERY;
         while !cpus.is_stopping() {
             if board.touched || self.shared.changed.load(Ordering::Relaxed) {
                 board.touched = false;
@@ -346,13 +375,25 @@ impl Hypervisor {
                     Ran::Interpret(more) => interpret = more,
                 }
             }
-            if let Some(vector) = pending
-                && cpu.interrupt(vector)
-            {
-                done.interrupts += 1;
-            }
-            done.instructions += 1;
-            if done.instructions % LOOK_EVERY == 0 {
+            let (came, ran) = match &mut translator {
+                Some(translator) => {
+                    let ran = translator.run(&mut cpu, &mut mmu, &mut board, pending, LOOK_EVERY_TRANSLATED);
+                    done.interrupts += u64::from(ran.interrupted);
+                    (ran.step, ran.instructions)
+                }
+                None => {
+                    if let Some(vector) = pending
+                        && cpu.interrupt(vector)
+                    {
+                        done.interrupts += 1;
+                    }
+                    (step(&mut cpu, &mut mmu, &mut board), 1)
+                }
+            };
+            done.instructions += ran;
+            interpret = interpret.saturating_sub(ran);
+            if done.instructions >= look {
+                look = done.instructions + LOOK_EVERY;
                 let now = board.count();
                 board.touched |= now >= due;
                 if now >= report {
@@ -362,10 +403,11 @@ impl Hypervisor {
                     if let Some(native) = &native {
                         eprintln!("emu: {}", native.line());
                     }
+                    if let Some(translator) = &translator {
+                        eprintln!("emu: software CPU: {:?}", translator.stats());
+                    }
                 }
             }
-            interpret = interpret.saturating_sub(1);
-            let came = step(&mut cpu, &mut mmu, &mut board);
             if let Some(native) = &mut native {
                 for (what, broadcast) in board.invalidations.drain(..) {
                     native.invalidate(&cpu, what, broadcast);
@@ -405,6 +447,9 @@ impl Hypervisor {
             }
         }
         eprintln!("emu: {}, stopped at pc {:#x} (EL{})", done.line(&clock, board.count() - start), cpu.pc, cpu.pstate.el);
+        if let Some(translator) = &translator {
+            eprintln!("emu: software CPU: {:?}", translator.stats());
+        }
         if let Some(native) = &native {
             eprintln!("emu: {}", native.line());
         }

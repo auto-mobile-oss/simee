@@ -3783,6 +3783,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-a64gen"
+version = "0.7.1"
+dependencies = [
+ "simee-emu-a64cpu",
+ "simee-emu-a64dec",
+]
+
+[[package]]
 name = "simee-emu-a64interp"
 version = "0.7.1"
 dependencies = [
@@ -3790,6 +3798,20 @@ dependencies = [
  "simee-emu-a64dec",
  "simee-emu-a64walk",
  "simee-emu-gicv3",
+]
+
+[[package]]
+name = "simee-emu-a64run"
+version = "0.7.1"
+dependencies = [
+ "libc",
+ "simee-emu-a64cpu",
+ "simee-emu-a64dec",
+ "simee-emu-a64gen",
+ "simee-emu-a64interp",
+ "simee-emu-a64walk",
+ "simee-emu-hvf",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4050,6 +4072,7 @@ dependencies = [
  "simee-core",
  "simee-emu-a64cpu",
  "simee-emu-a64interp",
+ "simee-emu-a64run",
  "simee-emu-a64walk",
  "simee-emu-arm64stub",
  "simee-emu-diskmath",
