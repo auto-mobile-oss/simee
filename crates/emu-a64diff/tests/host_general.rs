@@ -24,7 +24,7 @@ mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use common::{BASE, CODE, Code, DATA, Guest, MEMORY, Random, TABLE, host_has, take_refused};
+use common::{BASE, CODE, Code, DATA, Guest, Random, TABLE, host_has, take_refused};
 use emu_a64dec::{Addr, Args, Insn, Op, Reg, decode};
 use emu_a64interp::{CpuState, Mmu, Step, step};
 
@@ -274,8 +274,8 @@ fn general_instructions_match_the_host() {
     let mut code = Code::new();
     common::catch_undefined();
     let mut random = Random(seed);
-    let mut host_memory: Vec<u8> = (0..MEMORY).map(|_| random.next() as u8).collect();
-    let mut guest = Guest::new(host_memory.clone());
+    let host_memory = common::host_memory(&mut random);
+    let mut guest = Guest::new(host_memory.to_vec());
     let mut mmu = Mmu::new();
     let window = BASE - 0x1_1000..BASE + 0x1_1000;
 
@@ -344,7 +344,7 @@ fn general_instructions_match_the_host() {
                 failures.push(format!(
                     "{name}: {word:08x} {insn:?}\n  refused by the host: {refused}, here {outcome:?}, memory differs: {memory_differs}\n  before {before:x?}\n  host   {host:x?}\n  ours   {ours:x?}\n"
                 ));
-                guest.memory.copy_from_slice(&host_memory);
+                guest.memory.copy_from_slice(host_memory);
                 break;
             }
         }

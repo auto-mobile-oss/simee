@@ -16,7 +16,7 @@ out and named.
 - `tests/common/mod.rs`: the seed, the page of host code, the guest's memory, the host's features.
 
 `A64DIFF_SEED` and `A64DIFF_ROUNDS` change which cases and how many; each test prints both. What the two CPUs may
-differ on is allowed where it arises and says why: `FPCR` bits that are RES0 on the CPU offered, `FJCVTZS`'s Z flag
+differ on is allowed where it arises and says why: `FPCR` and `FPSR` bits that are RES0 on the CPU offered, `FJCVTZS`'s Z flag
 for a flushed denormal, and nothing else. `.github/workflows/a64-diff-nightly.yml` runs it on a Linux arm64 runner and
 a Mac each night (simee#6231).
 

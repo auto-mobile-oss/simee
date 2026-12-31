@@ -13,7 +13,7 @@
 
 mod common;
 
-use common::{BASE, CODE, Code, DATA, Guest, MEMORY, PAGE, Random, TABLE, take_refused};
+use common::{BASE, CODE, Code, DATA, Guest, PAGE, Random, TABLE, take_refused};
 use emu_a64dec::{Addr, Args, Op, decode};
 use emu_a64interp::{CpuState, Mmu, Step, step};
 
@@ -93,7 +93,7 @@ fn random_registers(random: &mut Random) -> Registers {
 /// The two copies of memory, and what runs on them.
 struct Machine {
     code: Code,
-    host: Vec<u8>,
+    host: &'static mut [u8],
     guest: Guest,
     mmu: Mmu,
 }
@@ -101,8 +101,8 @@ struct Machine {
 impl Machine {
     fn new(random: &mut Random) -> Machine {
         common::catch_undefined();
-        let host: Vec<u8> = (0..MEMORY).map(|_| random.next() as u8).collect();
-        let guest = Guest::new(host.clone());
+        let host = common::host_memory(random);
+        let guest = Guest::new(host.to_vec());
         Machine { code: Code::new(), host, guest, mmu: Mmu::new() }
     }
 
@@ -138,7 +138,7 @@ impl Machine {
         }
         let memory = self.guest.memory != self.host;
         if host != ours || memory {
-            self.guest.memory.copy_from_slice(&self.host);
+            self.guest.memory.copy_from_slice(self.host);
             return Err(format!("{words:08x?}: memory differs: {memory}\n  before {before:x?}\n  host   {host:x?}\n  ours   {ours:x?}"));
         }
         Ok(())
@@ -234,6 +234,10 @@ fn system_instructions_match_the_host() {
                 // IXE and IDE (trapped floating point exceptions, which Apple's CPUs have some of).
                 // And AArch32's Len and Stride, RES0 here, which a CPU may still keep.
                 before.x[3] &= !0x0037_bf07;
+            }
+            if name.contains("fpsr") {
+                // AArch32's N, Z, C and V, RES0 here: a CPU that runs AArch32 keeps them.
+                before.x[3] &= !0xf000_0000;
             }
             let at = BASE + random.below(4096) as usize;
             if let Err(e) = machine.line(words, before, at) {

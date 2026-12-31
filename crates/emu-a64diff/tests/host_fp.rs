@@ -16,7 +16,7 @@ mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use common::{BASE, CODE, Code, DATA, Guest, MEMORY, Random, TABLE, host_has, take_refused};
+use common::{BASE, CODE, Code, DATA, Guest, Random, TABLE, host_has, take_refused};
 use emu_a64dec::{Addr, Args, Feature, Insn, Op, decode};
 use emu_a64interp::{CpuState, Mmu, Step, step};
 
@@ -371,8 +371,8 @@ fn floating_point_and_vectors_match_the_host() {
     let mut code = Code::new();
     common::catch_undefined();
     let mut random = Random(seed);
-    let mut host_memory: Vec<u8> = (0..MEMORY).map(|_| random.next() as u8).collect();
-    let mut guest = Guest::new(host_memory.clone());
+    let host_memory = common::host_memory(&mut random);
+    let mut guest = Guest::new(host_memory.to_vec());
     let mut cpu = CpuState::new(0);
     cpu.sys.cpacr = 3 << 20;
     // 4 KiB pages, a 39-bit space from TTBR0, Normal memory.
@@ -422,7 +422,7 @@ fn floating_point_and_vectors_match_the_host() {
             if undefined {
                 if !matches!(outcome, Step::Exception(e) if e.syndrome >> 26 == 0) {
                     failures.push(format!("{name}: undefined on the host, {outcome:?} here: {word:08x} {insn:?}\n"));
-                    guest.memory.copy_from_slice(&host_memory);
+                    guest.memory.copy_from_slice(host_memory);
                     break;
                 }
                 continue;
@@ -435,7 +435,7 @@ fn floating_point_and_vectors_match_the_host() {
                 || memory_differs
             {
                 failures.push(format!("{name}: {outcome:?} memory differs: {memory_differs}\n{}", show(&before, &host, &ours, word)));
-                guest.memory.copy_from_slice(&host_memory);
+                guest.memory.copy_from_slice(host_memory);
                 break;
             }
         }

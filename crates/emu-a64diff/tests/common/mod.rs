@@ -188,6 +188,19 @@ impl Code {
     }
 }
 
+/// The host's copy of the memory, random and page aligned as the guest's is at [`DATA`], which
+/// `DC ZVA` needs: it aligns the address it is given. Never unmapped.
+pub fn host_memory(random: &mut Random) -> &'static mut [u8] {
+    let protection = libc::PROT_READ | libc::PROT_WRITE;
+    // SAFETY: a new private anonymous mapping.
+    let at = unsafe { libc::mmap(std::ptr::null_mut(), MEMORY, protection, libc::MAP_PRIVATE | libc::MAP_ANON, -1, 0) };
+    assert!(at != libc::MAP_FAILED, "mmap of the memory");
+    // SAFETY: `MEMORY` bytes mapped above, zeroed, that only this slice reaches.
+    let memory = unsafe { std::slice::from_raw_parts_mut(at.cast::<u8>(), MEMORY) };
+    memory.fill_with(|| random.next() as u8);
+    memory
+}
+
 /// The guest: `words` at [`CODE`] or what [`Guest::code`] covers, the memory at [`DATA`], and a
 /// translation table that maps the first gigabyte to itself as Normal memory that EL0 may use.
 pub struct Guest {
