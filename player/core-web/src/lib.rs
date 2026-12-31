@@ -10,6 +10,7 @@
 
 #[cfg(target_family = "wasm")]
 mod bindings;
+pub mod budget;
 pub mod fault;
 pub mod pack;
 pub mod recording;
@@ -50,6 +51,12 @@ pub fn ns(t: f64) -> u64 {
     t as u64
 }
 
+/// A place in a file from JavaScript; `None` for a number that is none, which must not become the file's start.
+#[must_use]
+pub fn place(at: f64) -> Option<u64> {
+    (at >= 0.0 && at.is_finite() && at.fract() == 0.0).then_some(at as u64)
+}
+
 /// `v` as JSON. Nothing given to it can fail: its maps have text for keys.
 fn json(v: &impl serde::Serialize) -> String {
     serde_json::to_string(v).unwrap_or_default()
@@ -60,6 +67,12 @@ mod tests {
     #[test]
     fn the_module_says_its_version() {
         assert_eq!(super::version(), env!("CARGO_PKG_VERSION"));
+    }
+
+    #[test]
+    fn a_place_that_is_none_is_refused() {
+        assert_eq!([0.0, 5e9, -0.0].map(super::place), [Some(0), Some(5_000_000_000), Some(0)]);
+        assert!([f64::NAN, -1.0, 0.5, f64::INFINITY].iter().all(|at| super::place(*at).is_none()));
     }
 
     #[test]

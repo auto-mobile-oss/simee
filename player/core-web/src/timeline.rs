@@ -176,6 +176,18 @@ impl Timeline {
         pack::shapes(&self.over)
     }
 
+    /// `[x0, x1, y, height]` of a row: from its start to its end, off the canvas when its time is, and the part of its lane
+    /// that it is drawn in, `y` from the ruler's top. Empty when it isn't drawn: its lane is hidden or none of the
+    /// timeline's, or there is no such row.
+    pub fn place_of(&self, recording: &Recording, lane: &str, row: usize) -> Result<Vec<f32>> {
+        let rows::Lane::Track(track) = recording.lane(lane)? else { return Ok(Vec::new()) };
+        let placed = self.placed(recording).into_iter().find(|l| l.track == track);
+        let (Some(lane), Some(spot)) = (placed, recording.rows().spot(track, row)) else { return Ok(Vec::new()) };
+        let height = lane.h / spot.rows as f32;
+        let y = self.theme.ruler + lane.y + height * spot.row as f32;
+        Ok(vec![self.view.x_of(spot.t), self.view.x_of(spot.end.max(spot.t)), y, height])
+    }
+
     /// `{lane, tNs, text, row}` of what is at a point, `y` from the ruler's top; `None` outside the lanes. `row` is
     /// a number for [`Recording::row`], or null where there is only the time.
     pub fn hit(&self, recording: &Recording, x: f32, y: f32) -> Option<String> {

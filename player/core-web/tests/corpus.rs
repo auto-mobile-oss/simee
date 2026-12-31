@@ -90,6 +90,28 @@ fn read(files: &Files, piece: usize) -> Result<Recording, Fault> {
     Ok(r)
 }
 
+/// Fetches what there is more of, after an update too: every file is tried, and the first error is returned.
+fn read_on(r: &mut Recording, files: &Files) -> Result<(), Fault> {
+    let mut first = Ok(());
+    for (i, file) in parsed(&r.files()).as_array().unwrap().iter().enumerate() {
+        let Some(bytes) = files.get(file["path"].as_str().unwrap()) else { continue };
+        let have = file["have"].as_u64().unwrap() as usize;
+        let fed = r.feed(i, have as u64, bytes.get(have..).unwrap_or_default()).and_then(|()| r.end(i));
+        first = first.and(fed);
+    }
+    first.and(r.finish())
+}
+
+/// Every lane and its rows.
+fn all_rows(r: &Recording) -> Vec<String> {
+    let mut out = vec![r.lanes()];
+    for lane in parsed(&r.lanes()).as_array().unwrap() {
+        let lane = lane["name"].as_str().unwrap();
+        out.extend((0..r.count(lane).unwrap()).map(|i| r.row(lane, i).unwrap().unwrap()));
+    }
+    out
+}
+
 /// Fetches what a video needs.
 fn fetch(v: &mut Video, files: &Files) -> Result<(), Fault> {
     for need in parsed(&v.need()).as_array().unwrap() {
@@ -297,32 +319,128 @@ fn use_all(files: &Files) -> Result<(), Fault> {
     Ok(())
 }
 
-#[test]
-fn damaged_recordings_are_faults_or_play_and_never_panic() {
+/// Numbers below another, the same ones at each run.
+fn numbers() -> impl FnMut(usize) -> usize {
     let mut seed = 0x2545_f491_4f6c_dd1du64;
-    let mut below = |n: usize| {
+    move |n| {
         seed ^= seed << 13;
         seed ^= seed >> 7;
         seed ^= seed << 17;
         (seed % n.max(1) as u64) as usize
+    }
+}
+
+/// Cuts a file off, or writes something else in some places.
+fn damage(bytes: &mut Vec<u8>, round: usize, below: &mut impl FnMut(usize) -> usize) {
+    if round.is_multiple_of(3) {
+        bytes.truncate(below(bytes.len()));
+        return;
+    }
+    for _ in 0..=below(4) {
+        let at = below(bytes.len());
+        if let Some(b) = bytes.get_mut(at) {
+            *b = below(256) as u8;
+        }
+    }
+}
+
+#[test]
+fn a_file_that_is_damaged_between_two_updates_costs_no_more_than_itself() {
+    let mut below = numbers();
+    let mut refused = 0;
+    for name in ["fold-duo", "webm"] {
+        let whole = files(name);
+        let want = all_rows(&read(&whole, usize::MAX).unwrap());
+        let paths: Vec<_> =
+            whole.keys().filter(|p| p.ends_with(".json") || p.ends_with(".jsonl") || p.starts_with("att")).cloned().collect();
+        for round in 0..200 {
+            // Half of a file is there at first.
+            let mut early = whole.clone();
+            let cut = early.get_mut(&paths[below(paths.len())]).unwrap();
+            if cut != &whole["manifest.json"] {
+                cut.truncate(cut.len() / 2);
+            }
+            let mut r = Recording::new(&early["manifest.json"]).unwrap();
+            read_on(&mut r, &early).unwrap();
+
+            let mut damaged = whole.clone();
+            let path = &paths[below(paths.len())];
+            damage(damaged.get_mut(path).unwrap(), round, &mut below);
+            let read = r.update(&damaged["manifest.json"]).and_then(|()| read_on(&mut r, &damaged));
+            if let Err(fault) = read {
+                assert!(KINDS.contains(&fault.kind) && !fault.reason.is_empty(), "{fault:?}");
+                refused += 1;
+            }
+            all_rows(&r);
+            Timeline::new(&r, 300.0).draw(&r);
+
+            // And whole again: a page that starts each file anew has what a new one has.
+            if r.update(&whole["manifest.json"]).is_err() {
+                continue; // it is another recording's now
+            }
+            for (i, file) in parsed(&r.files()).as_array().unwrap().iter().enumerate() {
+                r.feed(i, 0, &whole[file["path"].as_str().unwrap()]).unwrap();
+                r.end(i).unwrap();
+            }
+            r.finish().unwrap();
+            assert!(all_rows(&r) == want, "{name}, {path} at {round}");
+        }
+    }
+    assert!(refused > 10, "{refused}");
+}
+
+#[test]
+fn signposts_stay_until_their_trace_is_there_again() {
+    let files = files("fold-duo");
+    let mut r = read(&files, usize::MAX).unwrap();
+    let rows = all_rows(&r);
+    let at = |r: &Recording| {
+        let listed = parsed(&r.files());
+        listed.as_array().unwrap().iter().position(|f| f["path"].as_str().unwrap().starts_with("attachments/")).unwrap()
     };
+    let i = at(&r);
+    let trace = &files[parsed(&r.files())[i]["path"].as_str().unwrap()];
+    let count = r.count("signposts").unwrap();
+    assert!(count > 0);
+    // Nothing of it, some of it, and some of it twice: how much of its start comes each time.
+    for pieces in [&[][..], &[50], &[50, 20]] {
+        r.update(&files["manifest.json"]).unwrap();
+        for upto in pieces {
+            r.feed(i, 0, &trace[..*upto]).unwrap();
+        }
+        r.finish().unwrap();
+        assert!(all_rows(&r) == rows, "{pieces:?}");
+    }
+    r.update(&files["manifest.json"]).unwrap();
+    r.feed(i, 0, &trace[..50]).unwrap();
+    r.feed(i, 0, trace).unwrap();
+    r.end(i).unwrap();
+    r.finish().unwrap();
+    assert!(all_rows(&r) == rows, "once, not twice");
+    // It is something else now, and too large after an update as before one.
+    r.update(&files["manifest.json"]).unwrap();
+    r.feed(i, 0, b"nothing").unwrap();
+    r.end(i).unwrap();
+    r.finish().unwrap();
+    assert_eq!((r.count("signposts"), &parsed(&r.files())[i]["problem"]["code"]), (Ok(0), &json!("format")));
+    r.update(&files["manifest.json"]).unwrap();
+    r.feed(i, 0, &vec![0; (32 << 20) + 1]).unwrap();
+    r.end(i).unwrap();
+    r.finish().unwrap();
+    assert_eq!(parsed(&r.files())[i]["problem"]["code"], "limit");
+    assert_eq!(r.count("input").unwrap(), read(&files, usize::MAX).unwrap().count("input").unwrap());
+}
+
+#[test]
+fn damaged_recordings_are_faults_or_play_and_never_panic() {
+    let mut below = numbers();
     let (start, mut refused) = (Instant::now(), 0);
     for name in ["fold-duo", "segments", "both-video-forms"] {
         let whole = files(name);
         let paths: Vec<_> = whole.keys().cloned().collect();
         for round in 0..300 {
             let mut files = whole.clone();
-            let bytes = files.get_mut(&paths[below(paths.len())]).unwrap();
-            if round % 3 == 0 {
-                bytes.truncate(below(bytes.len()));
-            } else {
-                for _ in 0..=below(4) {
-                    let at = below(bytes.len());
-                    if let Some(b) = bytes.get_mut(at) {
-                        *b = below(256) as u8;
-                    }
-                }
-            }
+            damage(files.get_mut(&paths[below(paths.len())]).unwrap(), round, &mut below);
             if let Err(fault) = use_all(&files) {
                 assert!(KINDS.contains(&fault.kind) && !fault.reason.is_empty(), "{fault:?}");
                 refused += 1;

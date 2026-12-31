@@ -83,6 +83,11 @@ jobs:
       - run: cd desktop && cargo clippy --locked --all-targets --profile ci -- -D warnings
       - run: cd desktop && RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps --profile ci
       - run: cd desktop && cargo test --locked --profile ci
+      # The 3D view's renderer is the desktop's too, in the player's workspace (player/scene): the same checks, on both
+      # architectures. rust-cache doesn't save player/target.
+      - run: cd player && cargo clippy --locked --profile ci -p simee-scene --all-targets --features compose -- -D warnings
+      - run: cd player && RUSTDOCFLAGS='-D warnings' cargo doc --locked --profile ci -p simee-scene --no-deps --features compose
+      - run: cd player && cargo test --locked --profile ci -p simee-scene
       # Before rust-cache's post step saves: simee's own crates are built again every run, and rust-cache
       # keeps them because they live outside desktop/ (#1977).
       - if: ${{ matrix.os == 'ubuntu-latest' && github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.rust-cache.outputs.cache-hit != 'true' }}

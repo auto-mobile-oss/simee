@@ -5,6 +5,7 @@
 The web player's core wasm module (#6293): `simee-recording`'s readers, timeline and playhead for JavaScript, without 3D. The page fetches and decodes; this says what to fetch and what it means. `lib.rs` has the version, what the numbers stand for (`names`) and the time a number from JavaScript is.
 
 - `bindings.rs`: what JavaScript calls, on wasm alone: `Recording`, `Video` and `Timeline` with their answers as numbers, typed arrays and JSON, errors with a `code` and a `file`, and the size of what a page passes in, checked before it is copied
+- `budget.rs`: the memory that all recordings of a page may have together, and each one's share of it
 - `fault.rs`: why something can't be read: a kind, the file and the reason
 - `pack.rs`: a display list as one array of numbers, eight to a shape, and the number of each role
 - `recording.rs`: a recording without its video: its files as they are fetched, one that is still growing too, rows, lanes, device state, pictures, and the playhead with its keys; tests in `recording/tests.rs`

@@ -151,6 +151,40 @@ timeout 10 adb -s "$s" emu sensor set acceleration 0:9.81:0 >/dev/null
 turned 0
 echo "the screen turns with gravity"
 
+# The radio: in service, a call from outside and one from here, and a message.
+emu() { timeout 10 adb -s "$s" emu "$@" | tr -d '\r'; }
+radio() { # WHAT COMMAND... prints a line that says it
+  local what=$1
+  shift
+  for _ in $(seq 40); do
+    "$@" >"$out/radio.txt" 2>&1 || true
+    grep -qE "$what" "$out/radio.txt" && return
+    sleep 0.5
+  done
+  head -60 "$out/radio.txt"
+  timeout 30 adb -s "$s" logcat -d -b radio -b main -b crash >"$out/radio-log.txt" || true
+  grep -iE 'simee-radio|RILJ|telephony|AndroidRuntime' "$out/radio-log.txt" | tail -60
+  echo "::error::the radio: no $what" && return 1
+}
+radio 'mServiceState=\{mVoiceRegState=0' ash dumpsys telephony.registry
+emu gsm call 5551234
+radio 'mCallState=1' ash dumpsys telephony.registry
+emu gsm cancel 5551234
+radio 'mCallState=0' ash dumpsys telephony.registry
+ash am start -a android.intent.action.CALL -d tel:5550100 >/dev/null
+radio 'outbound to +5550100' emu gsm list
+emu gsm cancel 5550100
+radio 'mCallState=0' ash dumpsys telephony.registry
+# A message in two parts, which Android stores and joins before apps hear of it. The image has no app that keeps it.
+timeout 30 adb -s "$s" logcat -b radio -c || true
+emu sms send 5551234 "$(printf 'word%.0s ' $(seq 40))"
+radio 'Ordered broadcast completed for android.provider.Telephony.SMS_RECEIVED' timeout 30 adb -s "$s" logcat -d -b radio -s GsmInboundSmsHandler
+[ "$(grep -c 'processing EVENT_NEW_SMS' "$out/radio.txt")" -ge 2 ] || { echo "::error::the message wasn't in parts" && exit 1; }
+# ISms.sendTextForSubscriber of the pinned Android 15: the shell has no command for it.
+ash service call isms 5 i32 1 s16 com.android.shell i32 -1 s16 5550100 i32 -1 s16 hello i32 0 i32 0 i32 0 i64 0
+radio 'to \+?5550100: hello' emu sms list
+echo "calls and messages go both ways"
+
 # The console, with adb's own client: the device's name, and no false OK for hardware that isn't there.
 [ "$(timeout 10 adb -s "$s" emu avd name | tr -d '\r' | head -1)" = box ] || { echo "::error::the console doesn't name the AVD" && exit 1; }
 [[ $(timeout 10 adb -s "$s" emu finger touch 1 2>&1 || true) == *'in a container'* ]] || { echo "::error::the console doesn't say there is no fingerprint reader" && exit 1; }

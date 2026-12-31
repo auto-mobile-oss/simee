@@ -220,7 +220,7 @@ fn word_at(vcpu: usize, word: u64) -> u64 {
 }
 
 impl Stub {
-    /// `Stub::spawn`'s `started` (stub.rs:538-581). `None` if the stub was refused, after it was dropped.
+    /// `Stub::spawn`'s `started` (stub.rs:547-590). `None` if the stub was refused, after it was dropped.
     fn spawn(generation: i32, bad: Option<u32>) -> Result<Option<Stub>, Failure> {
         let tracee = || Tracee { state: In::Running, news: None, handed: None, reaped: false, kick_pending: false, doomed: false };
         let mut stub = Stub {
@@ -264,7 +264,7 @@ impl Stub {
         Ok(Some(stub))
     }
 
-    /// `Stub::poll` (stub.rs:639-653).
+    /// `Stub::poll` (stub.rs:701-715).
     fn poll(&mut self, i: usize) -> Result<(), Failure> {
         let v = &mut self.vcpus[i];
         if !v.thread.traced() {
@@ -279,7 +279,7 @@ impl Stub {
         Ok(())
     }
 
-    /// The process's end is reported once every traced thread was waited for (stub.rs:338-339).
+    /// The process's end is reported once every traced thread was waited for (stub.rs:346-347).
     fn process_ended(&self) -> bool {
         (self.killed || self.kernel.iter().all(|t| t.state == In::Ended)) && self.kernel.iter().all(|t| t.reaped)
     }
@@ -289,11 +289,11 @@ impl Stub {
         self.kernel.iter_mut().for_each(|t| t.end(SIGKILL));
     }
 
-    /// One step of `Stub::wait`'s loop (stub.rs:675-699). The wait's answer, once it has one.
+    /// One step of `Stub::wait`'s loop (stub.rs:737-761). The wait's answer, once it has one.
     fn tick(&mut self, late: bool) -> Result<(), Failure> {
         let Some((i, phase)) = self.waiting else { return Ok(()) };
         let answer = match phase {
-            // stub.rs:676-681, and `event` (stub.rs:702-717).
+            // stub.rs:738-743, and `event` (stub.rs:764-779).
             Phase::Poll => {
                 self.poll(i)?;
                 let taken = self.vcpus[i].thread.take();
@@ -311,7 +311,7 @@ impl Stub {
                     None => None,
                 }
             }
-            // stub.rs:695, `alive` (stub.rs:662-668).
+            // stub.rs:757, `alive` (stub.rs:724-730).
             Phase::Alive => {
                 for n in 0..VCPUS {
                     self.poll(n)?;
@@ -325,7 +325,7 @@ impl Stub {
                     None
                 }
             }
-            // stub.rs:696-698.
+            // stub.rs:758-760.
             Phase::Check => {
                 if late && self.vcpus[i].thread.take().signal.is_none() {
                     if self.vcpus[i].thread.traced()
@@ -356,7 +356,7 @@ impl Stub {
         Ok(())
     }
 
-    /// `Stub::resume` (stub.rs:768-780). `fails`: the registers can't be written.
+    /// `Stub::resume` (stub.rs:830-842). `fails`: the registers can't be written.
     fn resume(&mut self, i: usize, fails: bool, bug: Option<Bug>) -> Result<(), Failure> {
         let thread = self.vcpus[i].thread;
         let may = if bug == Some(Bug::ResumeTraced) { thread.traced() } else { thread.may_resume() };
@@ -370,7 +370,7 @@ impl Stub {
         Ok(())
     }
 
-    /// `Drop for Stub` (stub.rs:879-890).
+    /// `Drop for Stub` (stub.rs:959-970).
     fn drop_stub(&mut self) -> Result<(), Failure> {
         self.kill();
         for i in 0..VCPUS {
@@ -463,7 +463,7 @@ impl Supervisor {
                 t.reaped = true;
             }
             Act::Doom { vcpu } => stub.kernel[vcpu].doomed = true,
-            // `Stub::kick` (stub.rs:860-863).
+            // `Stub::kick` (stub.rs:940-943).
             Act::Kick { vcpu } => {
                 let mut tid = stub.vcpus[vcpu].tid;
                 if bug == Some(Bug::TidFromMailbox) {

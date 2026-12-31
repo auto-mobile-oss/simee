@@ -296,9 +296,16 @@ pub fn hud(s: &State, room: Option<f32>) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use super::super::environment::jog::jogging;
-    use super::super::environment::{Metering, epoch, frame_begin_at, frame_end_at, gpu_sample, serial};
+    use super::super::environment::{Metering, epoch, frame_begin, frame_end, gpu_sample};
     use super::*;
     use sim_body::environment::Hold;
+    use std::sync::{Mutex, MutexGuard};
+
+    /// The renderer's meter, governor and frame log are process-wide: tests here that touch them take turns.
+    fn serial() -> MutexGuard<'static, ()> {
+        static SERIAL: Mutex<()> = Mutex::new(());
+        SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
     fn resolved(s: Settings) -> Resolved {
         s.resolve().expect("ok").expect("on")
@@ -353,7 +360,7 @@ mod tests {
         const FRAMES: u32 = 50;
         const AUTO: Metering = Metering { govern: true, drawn: Some((Quality::High, false)) };
         // Frames 16 ms apart, 3 ms of them CPU time, on a clock the test steps.
-        let step = |clock: &mut Instant, ms: u64| {
+        let step = |clock: &mut Duration, ms: u64| {
             *clock += Duration::from_millis(ms);
             *clock
         };
@@ -368,13 +375,13 @@ mod tests {
         // then fills a new one's rings: a run that saw the epoch move starts over.
         for _ in 0..50 {
             reset_meter();
-            let mut clock = Instant::now();
-            let _ = frame_begin_at(clock);
+            let mut clock = Duration::from_secs(5);
+            let _ = frame_begin(clock);
             // Warm: every ring fills (frame, CPU and GPU times), the HUD takes its sample at t = 10.
             for _ in 0..sim_body::environment::WINDOW {
-                let began = frame_begin_at(step(&mut clock, 13));
+                let began = frame_begin(step(&mut clock, 13));
                 gpu_sample(4.0, epoch());
-                frame_end_at(began, step(&mut clock, 3), AUTO);
+                frame_end(began, step(&mut clock, 3), AUTO);
             }
             let _ = poll(&mut s, 10.0, &mut Tx::default());
             let before = epoch();
@@ -382,9 +389,9 @@ mod tests {
                 for i in 1..=FRAMES {
                     let mut tx = Tx::default();
                     assert!(!poll(&mut s, 10.0 + f64::from(i) / 60.0, &mut tx), "no rebuild between samples");
-                    let began = frame_begin_at(step(&mut clock, 13));
+                    let began = frame_begin(step(&mut clock, 13));
                     gpu_sample(4.0, epoch());
-                    frame_end_at(began, step(&mut clock, 3), AUTO);
+                    frame_end(began, step(&mut clock, 3), AUTO);
                 }
             });
             if epoch() != before {

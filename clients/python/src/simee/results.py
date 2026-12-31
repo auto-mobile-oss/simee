@@ -3032,11 +3032,11 @@ HelpResult2Item = TypedDict("HelpResult2Item", {
 class _HelpResultItem(TypedDict):
     doc: str
     method: str
-    params: str
     platforms: List[str]
 
 
 class HelpResultItem(_HelpResultItem, total=False):
+    params: str
     physical: HelpResultItemPhysical
 
 

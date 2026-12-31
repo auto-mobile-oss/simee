@@ -103,6 +103,50 @@ fn a_point_names_the_row_under_it() {
 }
 
 #[test]
+fn a_row_has_the_place_it_is_drawn_in() {
+    let mut r = recording();
+    let mut t = Timeline::new(&r, 1_000.0);
+    let place = |t: &Timeline, r: &Recording, name: &str, row| t.place_of(r, name, row).unwrap();
+    let (y, h) = lane(&t, &r, "input");
+    assert_eq!(place(&t, &r, "input", 2), [300.0, 300.0, y, h]);
+    let (y, h) = lane(&t, &r, "attachments");
+    assert_eq!(place(&t, &r, "attachments", 0), [0.0, 900.0, y, h]);
+    // mem.footprint and cpu.pct are the fourth and the third of four.
+    let (y, h) = lane(&t, &r, "perf");
+    assert_eq!(place(&t, &r, "perf", 0), [100.0, 100.0, y + h * 0.75, h / 4.0]);
+    assert_eq!(place(&t, &r, "perf", 1)[2..], [y + h * 0.5, h / 4.0]);
+    for (name, row) in [("input", 99), ("state", 0), ("video", 0)] {
+        assert_eq!(place(&t, &r, name, row), [0.0; 0], "{name}");
+    }
+    assert_eq!(t.place_of(&r, "nope", 0).unwrap_err().kind, "missing");
+    t.view_mut().show_range(5_000_000_000, 6_000_000_000);
+    assert!(place(&t, &r, "input", 0)[0] < 0.0 && place(&t, &r, "input", 8)[0] > 1_000.0, "off screen");
+    t.hide(&["input".into()]).unwrap();
+    assert!(place(&t, &r, "input", 2).is_empty());
+
+    // Three requests at once are in a row each, where the pointer finds them.
+    let m = json!({
+        "schema_version": 1, "id": "rec-1", "simee_version": "0.7.1", "device": {"id": "d"}, "state": "complete",
+        "origin": {"kind": "manual"}, "span": {"t0_ns": 0, "t1_ns": 1_000},
+        "clock": {"base": "host-monotonic", "source": "x", "origin_mono_ns": 0, "origin_unix_ns": 0},
+        "tracks": {"network": {"file": "network/flows.jsonl"}}, "attachments": []
+    });
+    r = Recording::new(&serde_json::to_vec(&m).unwrap()).unwrap();
+    let flow = |t: u64| format!("{{\"t\":{t},\"end\":900,\"method\":\"GET\",\"url\":\"http://a/{t}\",\"status\":200}}\n");
+    r.feed(0, 0, [100, 200, 300].map(flow).concat().as_bytes()).unwrap();
+    r.finish().unwrap();
+    assert_eq!(r.count("network"), Ok(3));
+    t = Timeline::new(&r, 1_000.0);
+    let (y, h) = lane(&t, &r, "network");
+    for row in 0..3 {
+        let p = place(&t, &r, "network", row);
+        assert_eq!(p, [100.0 * (row + 1) as f32, 900.0, y + h / 3.0 * row as f32, h / 3.0]);
+        let hit: Value = serde_json::from_str(&t.hit(&r, 500.0, p[2] + p[3] / 2.0).unwrap()).unwrap();
+        assert_eq!(hit["row"], row);
+    }
+}
+
+#[test]
 fn sizes_and_lanes_that_are_none_are_refused() {
     let r = recording();
     let mut t = Timeline::new(&r, 1_000.0);

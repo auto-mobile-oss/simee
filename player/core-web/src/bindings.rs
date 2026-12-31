@@ -8,12 +8,12 @@
 //! Text in an answer may be the recording's: a page shows it as text, never as HTML.
 
 use js_sys::{Reflect, Uint8Array};
-use sim_recording::untrusted::{MAX_MANIFEST_BYTES, MAX_TRACK_BYTES};
+use sim_recording::untrusted::{Error, MAX_MANIFEST_BYTES, MAX_TRACK_BYTES};
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::{JsCast, JsValue};
 
 use crate::fault::{Fault, within};
-use crate::{ns, recording, timeline, video};
+use crate::{ns, place, recording, timeline, video};
 
 type Result<T> = std::result::Result<T, JsValue>;
 
@@ -30,6 +30,11 @@ fn thrown(fault: Fault) -> JsValue {
 fn copied(bytes: &Uint8Array, max: usize, file: &str) -> Result<Vec<u8>> {
     within(bytes.length().into(), max, file).map_err(thrown)?;
     Ok(bytes.to_vec())
+}
+
+/// Where in `file` bytes start.
+fn at(start: f64, file: &str) -> Result<u64> {
+    place(start).ok_or_else(|| thrown(Fault::new(&Error::Format(format!("{file}: bytes can't start at {start}")), file)))
 }
 
 /// Numbers, or undefined for none.
@@ -63,7 +68,11 @@ pub fn clock(t_ns: f64) -> String {
 ///
 /// Fetch the files that `files` names, each from byte `have` on, and give the bytes to `feed`, in as many pieces as
 /// they come in; then `end` for each file that is there, and `finish`. While the recording is made, fetch the manifest
-/// again now and then, give it to `update`, and do the same again.
+/// again now and then, give it to `update`, and do the same again. `finish` then reads all rows again, about a second for
+/// a million of them, on the thread it is called on.
+///
+/// All recordings of a page share 1280 MiB, their files' bytes and 256 for each row: what is more throws `limit`. `free`
+/// one that isn't shown any more.
 #[wasm_bindgen]
 pub struct Recording(recording::Recording);
 
@@ -82,8 +91,8 @@ impl Recording {
         self.0.update(&bytes).map_err(thrown)
     }
 
-    /// `{id, label, device, platform, formFactor, runtime, state, live, durationNs, screen: {width, height},
-    /// displays: [{name, width, height}], video: {state, width, height, pictures: [{tNs, display, width, height, rect: [x, y,
+    /// `{id, label, device, deviceId, platform, subPlatform, formFactor, runtime, state, live, durationNs, screen: {width,
+    /// height, scale}, displays: [{name, width, height}], video: {state, width, height, pictures: [{tNs, display, width, height, rect: [x, y,
     /// width, height]}]}, warnings}`; what isn't known is null.
     pub fn info(&self) -> String {
         self.0.info()
@@ -96,18 +105,20 @@ impl Recording {
     }
 
     /// The bytes of file `file` from byte `start` on. After an `update`, a file that comes from 0 takes the place of what
-    /// there was of it.
+    /// there was of it, once it has ended.
     pub fn feed(&mut self, file: usize, start: f64, bytes: &Uint8Array) -> Result<()> {
-        let bytes = copied(bytes, MAX_TRACK_BYTES, "a track")?;
-        self.0.feed(file, ns(start), &bytes).map_err(thrown)
+        let path = self.0.room(file, bytes.length() as usize).map_err(thrown)?;
+        let (start, bytes) = (at(start, path)?, copied(bytes, MAX_TRACK_BYTES, path)?);
+        self.0.feed(file, start, &bytes).map_err(thrown)
     }
 
-    /// File `file` has come whole.
+    /// File `file` has come whole. After an `update`, one that doesn't end keeps the rows it had.
     pub fn end(&mut self, file: usize) -> Result<()> {
         self.0.end(file).map_err(thrown)
     }
 
-    /// Shows the rows of what came. When it throws, those that were read by then are shown.
+    /// Shows the rows of what came. It throws the first error when a file couldn't be read, and shows the others' rows all
+    /// the same.
     pub fn finish(&mut self) -> Result<()> {
         self.0.finish().map_err(thrown)
     }
@@ -232,6 +243,12 @@ impl Recording {
     pub fn press(&mut self, key: &str, shift: bool) -> u8 {
         self.0.press(key, shift) as u8
     }
+
+    /// `{lane, row}`: the row that a key stepped to, for `row` and `Timeline.placeOf`; of several at one time the one that
+    /// it is. Undefined once the playhead has moved otherwise.
+    pub fn chosen(&self) -> Option<String> {
+        self.0.chosen()
+    }
 }
 
 /// Where the encoded frames of a recording's video are. The page fetches and decodes them.
@@ -275,7 +292,7 @@ impl Video {
     /// file whatever is asked, give the part.
     pub fn feed(&mut self, file: &str, start: f64, bytes: &Uint8Array, total: f64) -> Result<()> {
         let bytes = copied(bytes, video::MAX_PIECE_BYTES, file)?;
-        self.0.feed(file, ns(start), &bytes, ns(total)).map_err(thrown)
+        self.0.feed(file, at(start, file)?, &bytes, at(total, file)?).map_err(thrown)
     }
 
     /// The frame on screen at a time.
@@ -430,6 +447,14 @@ impl Timeline {
     #[wasm_bindgen(js_name = drawOver)]
     pub fn draw_over(&mut self, recording: &Recording, pointer: Option<f32>) -> Vec<f32> {
         self.0.draw_over(&recording.0, pointer)
+    }
+
+    /// `[x0, x1, y, height]`: where a row is drawn, from its start to its end (outside `0..width` when its time is off
+    /// screen) and the part of its lane that it has. Undefined when it isn't: its lane is hidden or none of the timeline's,
+    /// or there is no such row.
+    #[wasm_bindgen(js_name = placeOf)]
+    pub fn place_of(&self, recording: &Recording, lane: &str, row: usize) -> Result<Option<Vec<f32>>> {
+        self.0.place_of(&recording.0, lane, row).map(|p| (!p.is_empty()).then_some(p)).map_err(thrown)
     }
 
     /// `{lane, tNs, text, row}`: what is at a point; undefined outside the lanes. `row` is a number for `Recording.row`, or null.
