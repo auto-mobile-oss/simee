@@ -8825,10 +8825,9 @@ mod tests {
             let seen = seen.lock().expect("seen").clone();
             (result, seen)
         };
-        let ios: Vec<&str> = crate::backend::DECLARED
-            .iter()
+        let ios: Vec<&str> = crate::backend::rows()
             .filter(|(m, platform, _, _)| *platform == sim_core::platform::Platform::Ios && crate::backend::mutating(m))
-            .map(|(m, ..)| *m)
+            .map(|(m, ..)| m)
             .collect();
         for method in ["wake_and_unlock", "foreground", "app_info"] {
             assert!(ios.contains(&method) || !crate::backend::mutating(method), "{method} is declared on iOS");

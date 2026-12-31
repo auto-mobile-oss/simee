@@ -57,6 +57,7 @@ sim-core.workspace = true
 sim-api-core.workspace = true
 # The modules that need neither the table, a session nor a platform backend (#2633).
 sim-api-base.workspace = true
+sim-api-android.workspace = true
 # `prefs_*` and the link methods: app preferences and device links, below the table (#3424).
 sim-prefs-links.workspace = true
 # `camera_sources`, `camera_link`, `camera_unlink` and `camera_links` (`simee-api-camera`, #3423).
@@ -117,6 +118,7 @@ sim-winpipe = { workspace = true, features = ["testing"] }
 # `dex_classes::FIXTURE`, the dex `host_test`'s tests read.
 sim-core = { workspace = true, features = ["testing"] }
 sim-api-core = { workspace = true, features = ["testing"] }
+sim-api-android = { workspace = true, features = ["testing"] }
 sim-api-base = { workspace = true, features = ["testing"] }
 sim-prefs-links = { workspace = true, features = ["testing"] }
 sim-api-camera = { workspace = true, features = ["testing"] }
