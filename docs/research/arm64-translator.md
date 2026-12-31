@@ -168,6 +168,11 @@ the guest's clock.
 - A run of the benchmark makes 32,139 system calls and 17,200 faults in 22 stubs, with 18,100 invalidations, 8 of them
   of everything. No stub was ended for failing.
 
+A second run on another runner of the same kind gave the one-guest system call, first touch and pipe figures within 3%
+of these, and user code at 1.10 to 1.16 times the host's time. Below, two things moved: without end of spinning a pipe
+took 1.3 ms, not 5.5, and with four guests a system call took about 40 µs (spin 20,000) and 39 µs (spin 0), so twice an
+interpreted one, not 2.4 times.
+
 **Spinning** (`EMU_ARM_NATIVE_SPIN`: how many loads each side makes before it sleeps on a futex), one round each:
 
 | spin | user code | system call | first touch | pipe | host CPU while the guest idles 10 s |
@@ -196,8 +201,28 @@ a system call took 33 µs against 49, a first touch 326 µs against 407.
 
 **The gate.** For guest code that computes, the overhead is nowhere near that of translating everything: it runs at the
 host's speed. For guest code that keeps entering its kernel, native user code is a loss until the hand-over is cheaper.
-What a translator of everything would cost instead is not measured: there is none. Which of the two Android is, its boot
-says, below.
+What a translator of everything would cost instead is not measured: there is none.
+
+**An Android boot** (`soft-arm-boot.yml` by hand, run 52883392964: API 36, `emu -avd` with `-no-window`, a first boot
+with empty data, 11,000 s each, one run of each on two such runners). Neither finished. Guest seconds until `init`
+started:
+
+| | zygote | surfaceflinger | bootanim |
+|---|---|---|---|
+| interpreted | 1101 s | 1218 s | 1332 s |
+| native | 741 s | 841 s | 919 s |
+
+- Native got to each about 1.45 times as soon. One run each: an interpreted boot of another branch the same day reached
+  them at 1033, 1143 and 1251 s.
+- After that neither gets on. The guest kernel reports stalled workqueues and RCU from about 1720 s interpreted and
+  1130 s native, to the end. That other boot did the same at about 1736 s and had not finished after 20,000 s, so the
+  stall happens without native user code. Its cause is not known, nor whether native user code brings it on sooner.
+- The native boot made 8.0 million entries into stubs, with 1.2 million system calls, 198,000 pages mapped on a fault,
+  586,000 invalidations and 270 stubs, none ended for failing. 6.6 million entries ended on memory no stub can have,
+  each followed by 20,000 interpreted instructions, almost all of them during the stall: from about 20 minutes in, no
+  page was mapped and nothing was invalidated, while these went on at about 700 a second. That the memory is the GPU's
+  blobs is a guess. A process that keeps touching such memory runs nearly all of its time interpreted.
+- So how long a whole boot takes either way is still not known.
 
 ## Not measured
 
