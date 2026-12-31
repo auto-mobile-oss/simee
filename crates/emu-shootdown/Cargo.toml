@@ -1,0 +1,24 @@
+[package]
+name = "simee-emu-shootdown"
+description = "The handshake by which one vCPU of simee's own CPU makes the others drop translations before it goes on, in one place with a loom model of it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["tlb", "emulator", "concurrency"]
+categories = ["concurrency"]
+include = ["/Cargo.toml", "/LICENSE", "/src"]
+
+[lib]
+doctest = false
+
+# Only under `RUSTFLAGS="--cfg loom"`: the schedule-exploring model in tests/handshake.rs. A normal
+# build compiles std's atomics and no loom.
+[target.'cfg(loom)'.dependencies]
+loom.workspace = true
+
+[lints]
+workspace = true
