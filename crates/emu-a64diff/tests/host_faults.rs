@@ -193,7 +193,16 @@ fn cache_maintenance_by_address_on_pages_that_refuse_it_matches_the_host() {
     let zva: u64;
     // SAFETY: reads a register EL0 may read.
     unsafe { core::arch::asm!("mrs {}, dczid_el0", out(reg) zva, options(nomem, nostack)) };
+    let ctr: u64;
+    // SAFETY: as above.
+    unsafe { core::arch::asm!("mrs {}, ctr_el0", out(reg) ctr, options(nomem, nostack)) };
     for word in words {
+        // With CTR_EL0.IDC the host's `DC CVAU`, and with DIC its `IC IVAU`, ask for nothing, and a CPU
+        // may not check the page either.
+        if (word == 0xd50b_7b21 && ctr & (1 << 28) != 0) || (word == 0xd50b_7521 && ctr & (1 << 29) != 0) {
+            println!("left out: {word:08x}, the host's CTR_EL0 ({ctr:#x}) needs no maintenance for it");
+            continue;
+        }
         // The host's block is its own; the CPU offered has 64 bytes.
         if word == 0xd50b_7421 && zva & 0x1f != emu_a64cpu::id::DCZID & 0x1f {
             println!("left out: dc zva, the host's block differs");
