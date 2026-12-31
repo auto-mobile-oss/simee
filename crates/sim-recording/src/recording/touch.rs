@@ -26,6 +26,10 @@ use super::events::Event;
 /// A `tap` held this long (milliseconds) is a long press, as in the plan export.
 pub const LONG_PRESS_MS: i64 = 500;
 
+/// The most marks on the screen at once: far more than fingers, fading ones too. A damaged track may have any
+/// number of touches that never end.
+pub const MAX_MARKS: usize = 64;
+
 /// The points in a swipe's trail.
 const TRAIL_POINTS: usize = 24;
 
@@ -148,24 +152,53 @@ impl Gestures {
     }
 
     /// What is on the screen at `t_ns`: a binary search on the start time bounds the walk to the
-    /// gestures that began within the longest span and the fade before it.
+    /// gestures that began within the longest span and the fade before it. The latest [`MAX_MARKS`] of them.
     pub fn marks(&self, style: &Style, t_ns: i64) -> Vec<Mark> {
         let fade = i64::from(style.fade_ms) * 1_000_000;
         let first = self.items.partition_point(|g| g.t_ns < t_ns.saturating_sub(fade).saturating_sub(self.longest));
         let last = self.items.partition_point(|g| g.t_ns <= t_ns);
         let live = self.items[first..last.max(first)].iter().filter(|g| t_ns.saturating_sub(g.t_ns.saturating_add(g.d_ns)) < fade);
-        live.map(|g| mark(g, style, t_ns, fade)).collect()
+        let mut marks: Vec<Mark> = live.rev().take(MAX_MARKS).map(|g| mark(g, style, t_ns, fade)).collect();
+        marks.reverse();
+        marks
     }
 }
 
 /// The gestures of `events`' input track: the API's `tap` and `swipe`, and the raw `touch`
 /// samples (phase `down`, `move`, `up`) the desktop records for a click or a drag.
 pub fn gestures(events: &[Event]) -> Gestures {
-    let mut items: Vec<Gesture> = events.iter().filter_map(gesture).collect();
-    items.extend(raw_touches(events));
-    items.sort_by_key(|g| g.t_ns);
-    let longest = items.iter().map(|g| g.d_ns).max().unwrap_or(0);
-    Gestures { items, longest }
+    let mut touches = Touches::default();
+    events.iter().for_each(|e| touches.push(e));
+    touches.finish()
+}
+
+/// What [`gestures`] takes from the events, for a reader that sees them one by one and doesn't keep them.
+#[derive(Clone, Debug, Default)]
+pub struct Touches {
+    items: Vec<Gesture>,
+    raw: Vec<(i64, Phase, [f64; 2])>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Phase {
+    Down,
+    Move,
+    Up,
+}
+
+impl Touches {
+    pub fn push(&mut self, e: &Event) {
+        self.items.extend(gesture(e));
+        self.raw.extend(raw_sample(e));
+    }
+
+    pub fn finish(self) -> Gestures {
+        let mut items = self.items;
+        items.extend(raw_touches(self.raw));
+        items.sort_by_key(|g| g.t_ns);
+        let longest = items.iter().map(|g| g.d_ns).max().unwrap_or(0);
+        Gestures { items, longest }
+    }
 }
 
 /// How far (pixels) a raw touch may wander and still be a tap or a long press.
@@ -173,21 +206,15 @@ const SLOP_PX: f64 = 20.0;
 
 /// The gestures of the raw `touch` samples: each `down` to the next `up`, the samples between as a
 /// path. One that stayed within [`SLOP_PX`] is a tap, or a long press when held [`LONG_PRESS_MS`].
-fn raw_touches(events: &[Event]) -> Vec<Gesture> {
-    let mut samples: Vec<(i64, &str, [f64; 2])> = events
-        .iter()
-        .filter(|e| e.track == "input" && e.kind == "touch" && e.ok != Some(false))
-        .filter(|e| e.args.get("display").and_then(Value::as_str).is_none_or(|d| d == "main"))
-        .filter_map(|e| Some((e.t, e.args.get("phase")?.as_str()?, [e.args.get("x")?.as_f64()?, e.args.get("y")?.as_f64()?])))
-        .collect();
+fn raw_touches(mut samples: Vec<(i64, Phase, [f64; 2])>) -> Vec<Gesture> {
     samples.sort_by_key(|s| s.0);
     let mut out = Vec::new();
     let mut down: Option<(i64, Vec<Sample>)> = None;
     for (t, phase, at) in samples {
         match (phase, down.as_mut()) {
-            ("down", _) => down = Some((t, vec![(0, at)])),
-            ("move", Some((t0, path))) => path.push((t.saturating_sub(*t0), at)),
-            ("up", Some(_)) => {
+            (Phase::Down, _) => down = Some((t, vec![(0, at)])),
+            (Phase::Move, Some((t0, path))) => path.push((t.saturating_sub(*t0), at)),
+            (Phase::Up, Some(_)) => {
                 let Some((t0, mut path)) = down.take() else { continue };
                 path.push((t.saturating_sub(t0), at));
                 out.push(raw_gesture(t0, path));
@@ -196,6 +223,24 @@ fn raw_touches(events: &[Event]) -> Vec<Gesture> {
         }
     }
     out
+}
+
+/// A raw `touch` of the main display.
+fn raw_sample(e: &Event) -> Option<(i64, Phase, [f64; 2])> {
+    if e.track != "input" || e.kind != "touch" || e.ok == Some(false) {
+        return None;
+    }
+    let a = &e.args;
+    if a.get("display").and_then(Value::as_str).is_some_and(|d| d != "main") {
+        return None;
+    }
+    let phase = match a.get("phase")?.as_str()? {
+        "down" => Phase::Down,
+        "move" => Phase::Move,
+        "up" => Phase::Up,
+        _ => return None,
+    };
+    Some((e.t, phase, [a.get("x")?.as_f64()?, a.get("y")?.as_f64()?]))
 }
 
 fn raw_gesture(t_ns: i64, path: Vec<Sample>) -> Gesture {
@@ -309,6 +354,13 @@ mod tests {
         }
     }
     const MS: i64 = 1_000_000;
+
+    #[test]
+    fn touches_that_never_end_draw_no_more_than_the_latest_marks() {
+        let hold = |i: i64| input(i, "tap", json!({"x": i, "y": 1, "hold_ms": 1e15}), None);
+        let marks = gestures(&(0..1_000).map(hold).collect::<Vec<_>>()).marks(&Style::default(), 2_000_000_000);
+        assert_eq!((marks.len(), marks[0].at[0], marks[MAX_MARKS - 1].at[0]), (MAX_MARKS, 936.0, 999.0));
+    }
 
     #[test]
     fn reads_taps_long_presses_and_swipes_and_skips_the_rest() {

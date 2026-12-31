@@ -17,6 +17,7 @@ use std::time::Duration;
 use serde_json::json;
 use sim_core::ffmpeg;
 use sim_recording::fmp4_read::{self, Init};
+use sim_recording::playback::{segment_lines, segments_base};
 use sim_recording::recording::audio as pcm;
 use sim_recording::{fmp4, mp4, webm};
 
@@ -179,7 +180,16 @@ impl Source<'_> {
         let read = |name: &str| std::fs::read(inside(video, name)?).map_err(|e| format!("{name}: {e}"));
         let init = fmp4_read::read_init(&read(init)?).map_err(|e| format!("{init}: {e}"))?;
         let (from, to) = self.wanted();
-        let time = |ticks: u64| fmp4::ticks_to_ns(ticks, init.timescale).saturating_sub(self.base_ns);
+        let mut base_ns = self.base_ns;
+        // 0 is also what a rebuilt manifest says of a ring save; the list has the first segment's time.
+        if base_ns == 0
+            && let Some(name) = segments.first()
+        {
+            let list = std::fs::read_to_string(video.join("index.jsonl")).unwrap_or_default();
+            let segment = fmp4_read::read_segment(&read(name)?).map_err(|e| format!("{name}: {e}"))?;
+            base_ns = segments_base(0, &segment, init.timescale, segment_lines(&list).next().and_then(|l| l.t_ns));
+        }
+        let time = |ticks: u64| fmp4::ticks_to_ns(ticks, init.timescale).saturating_sub(base_ns);
         let (mut frames, mut offsets, mut picked) = (Vec::new(), Vec::new(), Vec::<(PathBuf, usize)>::new());
         for name in segments {
             let media = read(name)?;

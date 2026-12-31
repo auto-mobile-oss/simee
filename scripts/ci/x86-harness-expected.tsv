@@ -27,10 +27,6 @@ auto	systemTray --action open	always	the tray remained closed	AutoMobile doesn't
 auto	recentApps	always	recent apps overview could not be verified	AutoMobile doesn't see that the car's recent apps are open	mCurrentFocus=.*CarRecentsActivity\}
 
 # A phone in a container (docs/android.md, "Container backend"): it has none of the hardware emu gives a virtual machine.
-container	setSensor --sensor light --value [123]	always	'sensor' isn't available on a device in a container	no sensors in a container (#210)
-container	setSensor --sensor acceleration --value [0,9.8,0]	always	'sensor' isn't available on a device in a container	no sensors in a container (#210)
-container	setSensor --sensor light --reset true	always	'sensor' isn't available on a device in a container	no sensors in a container (#210)
-container	shake --duration 500	always	'sensor' isn't available on a device in a container	no sensors in a container (#210)
 container	biometricAuth --action match --modality fingerprint	always	does not support 'emu finger' commands	no fingerprint reader in a container (#210)
 container	sendSms --phoneNumber 5551234 --message hello	always	'sms' isn't available on a device in a container	no modem in a container (#210)
 container	phoneCall --action call --phoneNumber 5551234	always	'gsm' isn't available on a device in a container	no modem in a container (#210)

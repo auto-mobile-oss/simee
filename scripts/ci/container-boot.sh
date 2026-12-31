@@ -127,9 +127,33 @@ echo "$fixes" | cut -c1-200
 [ "$(echo "$fixes" | grep -c 'Location\[gps')" = 2 ] || { echo "::error::Android doesn't have the place" && exit 1; }
 [ "$(echo "$fixes" | grep . | sort -u | wc -l)" = 2 ] || { echo "::error::the second fix is the first again" && exit 1; }
 
+# Sensors: Android lists a virtual machine's, and turns its screen when gravity turns.
+ash dumpsys sensorservice >"$out/sensors.txt" || true
+listed=$(grep -cE '^0x[0-9a-f]+\) Goldfish ' "$out/sensors.txt" || true)
+echo "$listed sensors"
+[ "$listed" -ge 12 ] || { head -40 "$out/sensors.txt" && echo "::error::Android doesn't have its sensors" && exit 1; }
+turned() {
+  for _ in $(seq 40); do
+    ash dumpsys window displays >"$out/displays.txt" || true
+    grep -qE "mCurrentRotation=ROTATION_$1( |$)" "$out/displays.txt" && return
+    sleep 0.5
+  done
+  grep -i rotation "$out/displays.txt" | sed 20q
+  ash dumpsys sensorservice | tail -60
+  echo "::error::the screen isn't at $1 degrees" && return 1
+}
+ash settings put system accelerometer_rotation 1
+ash am start -a android.settings.SETTINGS >/dev/null
+turned 0
+timeout 10 adb -s "$s" emu rotate >/dev/null
+turned 270
+timeout 10 adb -s "$s" emu sensor set acceleration 0:9.81:0 >/dev/null
+turned 0
+echo "the screen turns with gravity"
+
 # The console, with adb's own client: the device's name, and no false OK for hardware that isn't there.
 [ "$(timeout 10 adb -s "$s" emu avd name | tr -d '\r' | head -1)" = box ] || { echo "::error::the console doesn't name the AVD" && exit 1; }
-[[ $(timeout 10 adb -s "$s" emu sensor status 2>&1 || true) == *'in a container'* ]] || { echo "::error::the console doesn't say there are no sensors" && exit 1; }
+[[ $(timeout 10 adb -s "$s" emu finger touch 1 2>&1 || true) == *'in a container'* ]] || { echo "::error::the console doesn't say there is no fingerprint reader" && exit 1; }
 timeout 10 adb -s "$s" emu kill >/dev/null
 for _ in $(seq 100); do
   kill -0 "$pid" 2>/dev/null || break
