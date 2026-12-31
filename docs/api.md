@@ -137,6 +137,8 @@ simee with #6392, aece07c3c):
 | `help` (about 530 KB) | 89.9 | 108.2 | 1056.2 |
 
 MCP `help` costs far more than the same call on the socket because its output is about 530 KB.
+The `help` row is of the call as it was then, with every entry whole (now `help {full: true}`); the summary that
+`help` answers since is [not yet measured](benchmarks-pending.md).
 
 - On a kept connection the server spends under 1 µs on a no-op (parse, dispatch, response line);
   the rest is the socket round trip. A larger result costs building it and writing it
@@ -367,7 +369,7 @@ The result says which path ran: `backend_used` (`native` or `stock`), plus `fall
 added to object results only: an object result gains the fields (every `screenshot` object result
 carries `backend_used`, with or without `backend`), and a result that isn't an object is unchanged.
 Every method with two backends answers an object. On a folded foldable an `auto` fallback to stock
-captures the default display, while native captures the outer screen. `help` lists each such method's paths per platform under `backends`
+captures the default display, while native captures the outer screen. `help {method}` gives such a method's paths per platform under `backends`
 (`{"android": {"native": "all", "stock": "all"}}`; `{"since": 17}` is an OS major version minimum,
 `"missing"` a path that has an issue and no code yet). A route of a method that has one path
 refuses `backend`: Android's `screenshot` with `display: car` is the head unit's.
@@ -466,7 +468,7 @@ is `pm uninstall -k`: the app goes, its data and cache wait for its next install
 Coverage (counted from the method table below on 2026-12-12; recount with
 `git grep -l 'backend?' docs/api/methods | wc -l`): 63 of the 301 methods take
 `backend?`. The rest have one path today, so "two backends per capability" is the rule for new
-methods and a coverage that is still growing, not a statement about every method. `help`'s
+methods and a coverage that is still growing, not a statement about every method. `help {full: true}`'s
 `backends` lists, per method and platform, which path exists and which is `"missing"`.
 
 The stock screenshot shows the main display only; `simctl` and `screencap` each get 30 s. A method's two paths are checked against each
@@ -479,7 +481,8 @@ Every method has a page of its own in [docs/api/methods/](api/methods/), named f
 toolset that serves it, whether it runs as a task, its parameters and what it does. The pages are
 generated from the method table (`cargo xtask docs`; a test fails when one is stale), one file each,
 so two changes that add methods don't edit the same lines (#4292). `simee call help` lists them all
-from a running build.
+from a running build, with each one's platforms and the first sentence of its description;
+`help '{"method":"tap"}'` gives one method's whole entry and `{"full":true}` every entry (#6390).
 
 `rotate` returns `{orientation}` on iOS. On an iPhone Duo it also returns `via` (`relay` or
 `sweep`, the path that turned it), `seconds`, `shown` (the orientation the lit screen shows
@@ -3201,7 +3204,7 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
 
 - **Events.** `recording_events {id, track, ...}` pages one track (#1050): `events` (`events.jsonl`),
   `logs` (`source` names the file when the recording has several), `network` (flows), `perf`
-  (samples) or `signposts` (iOS, #3305: the intervals and events of every `signposts` collection stopped
+  (samples), `client` (rows a program added, below; `source` names the track when there are several) or `signposts` (iOS, #3305: the intervals and events of every `signposts` collection stopped
   while it recorded, `{t, end, name, category, pid, open?}`, `end` null for an event and for an interval
   still `open` at the stop), through the track's seek index, so a page is a binary search and a short
   read, not a scan; signposts are read from the attached traces, and one that can't be is named in
@@ -3209,13 +3212,14 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   (`<t_ns>:<line>`: the row's time and its place among rows of that time) or `null` at the end;
   `from_ns` is inclusive, `to_ns` exclusive, both on the recording clock. `q` is a
   case-insensitive substring of the row's text (an event's type, source and arguments; a log's tag
-  and message; a flow's method, URL and status; a sample's metric; a signpost's name and category), applied before `limit`
+  and message; a flow's method, URL and status; a sample's metric; a signpost's name and category; any text of a client's row), applied before `limit`
   (default 100, at most 1000), so a page holds that many matches whenever the track has them.
   `reverse: true` returns the newest `limit` rows before `cursor` (or `to_ns`), still oldest
   first, with a `next_cursor` that goes further back: a pane pages both ways from the playhead.
   Rows are redacted as they leave (`redacted: true`): an event's arguments through
   `sim_core::redact`, a log's message, a flow's credential headers and secret query values (as
-  `network_har` writes them); `q` searches what is returned, so it can't confirm a secret's value.
+  `network_har` writes them), and in a client's row the value of any key such as `token` and secrets inside its
+  text; `q` searches what is returned, so it can't confirm a secret's value.
   `reveal: true` returns them as recorded and is `Danger`: a read-only MCP client is refused it and
   every other confirms it, as with `network_flows {reveal}`. A track the recording doesn't have is
   an error naming it; a recording being written is read as far as it has been flushed.
@@ -3316,25 +3320,26 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   arguments are annotations), `network` (a slice per flow, `METHOD url`, with status and byte
   counts), `logs <source>` (lines per second, a counter) and `errors <source>` (an instant per `E`
   or `F` line), `perf <metric>` (a counter per metric, its unit from the name: `cpu.pct` is `%`,
-  `mem.footprint_mb` is `MB`), `attachments` (a slice over each capture's range; its name, kind and
+  `mem.footprint_mb` is `MB`), `client <name>` (a track a program added: spans and calls to their end, nested, and
+  other rows as instants), `attachments` (a slice over each capture's range; its name, kind and
   path, never its contents) and `video` and `video keyframes` (a slice per sealed segment and an
   instant per IDR, from `video/index.jsonl`; none once the video is a WebM). Slices that overlap on
   one lane go to `<lane> #2`, `#3`. Timestamps are on a clock of the recording's own whose zero is
   the recording's origin, so a row's `t` is its timestamp, and the first packet is a
   `ClockSnapshot` tying that clock to the host's `BOOTTIME`, `MONOTONIC` and `REALTIME` clocks (one
   more per wall-clock step the manifest recorded). `range` keeps the rows in it and the spans that
-  overlap it. Events, logs and flows are redacted as `recording_events` redacts them unless
+  overlap it. Events, logs, flows and a client's rows are redacted as `recording_events` redacts them unless
   `reveal: true`. A recording still being made is refused, a track over two million rows is cut
   (`warnings: ["truncated:<track>"]`), and the answer adds `rows` (counts per track). `bodies`
   joins when the recording keeps bodies.
   `bundle` (#1051, `record/export_bundle.rs`) is a new copy of the whole recording as one POSIX tar
   archive (`sim_recording::recording::tar`) whose files are under `<id>/`: `manifest.json`, the tracks
-  (`events.jsonl`, each `logs/<source>.jsonl`, `network/flows.jsonl`, `perf/samples.jsonl`, `t`
+  (`events.jsonl`, each `logs/<source>.jsonl`, `network/flows.jsonl`, `perf/samples.jsonl`, each `client/<name>.jsonl`, `t`
   first, no `.idx`: a reader rebuilds one), the video as it is (`video.webm`, or `video/`'s
   segments and index), how the device was held (`device_state.jsonl`), the sound the WebM hasn't got
   (`audio/`) and, with `reveal`, `attachments/`. `range` bounds the tracks' rows (the rule `har` and
   `perfetto` use; `device_state.jsonl` keeps the last row from before it too); the video and the
-  sound are whole whatever the range. Events, logs and flows
+  sound are whole whatever the range. Events, logs, flows and a client's rows
   are redacted as `recording_events` redacts them, perf samples are numbers and left as they are,
   and the video and the sound can't be: `warnings` always has `video_unredacted`, and
   `audio_unredacted` when there is sound. Without `reveal` no home
@@ -3395,6 +3400,16 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
     (or a file's row) that names a field twice in one object is refused, since a JSON reader keeps one of
     two `secret` lists and the other's value would be written. On a command line `--rows` shows in the
     host's process list, so pipe rows with a secret in.
+  - **Reading and exporting.** `recording_events {track: "client", source: "agent"}` pages the rows as they
+    were written. A `span` or `call` sent with `open: true` ends at the later `end` row with its `id`, which
+    may be on another page. `recording_export` puts the tracks in a `bundle`, and draws them in a `perfetto`
+    trace: spans and calls as slices to their end, other rows as instants. An export with a `range` keeps
+    a span that began before it or ends after it, by the rows' own times (`at`); a page's `from_ns` and
+    `to_ns` go by `t`. A trace has at most 64 lanes per track (a `crowded:client` warning counts the spans
+    drawn as instants for want of one), and at most 64 KiB of a row's values: a list that doesn't fit is
+    one string of JSON, and what is cut ends in `…`. An `id` or `parent` that held a secret or a home folder
+    is `[redacted:<mark>]`, one mark per value while the process runs. Keys and text that look like secrets are redacted as in
+    other tracks, also when nothing marked them and inside JSON sent as a string; that is by their look, so mark what you know is secret.
   - **Order and times.** A running track only grows, in time order: a row up to 2 s older than the last one
     is written at that one's time, with its own time in `at`, and `moved` counts it; an older one is
     refused. An import sorts its rows, and with `replace: true` it overwrites the track of that name for

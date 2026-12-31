@@ -1,7 +1,7 @@
 //! Environment effects (#1378): how a device's screen looks to its user in a real setting. An
 //! environment is data: a sun at a time of day, a sky, light sources, weather, a glass coating and
 //! the device's pose over time. This module is the logic (no GPU, no I/O: the device's saved file is `sim-api`'s `Store`); the
-//! desktop's 3D view (`desktop/src/scene/environment.rs`) packs a [`Resolved`] into uniforms and
+//! desktop's 3D view (`player/scene/src/environment.rs`) packs a [`Resolved`] into uniforms and
 //! its shader draws the glass over the live screen.
 //!
 //! Units are physical so a setting can be reproduced and argued about: light in lux (the sun) and
@@ -22,7 +22,7 @@
 //! toward +x, so noon is 0° and 6:00 is +90°.
 
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -1104,7 +1104,7 @@ pub const IDLE_GAP: Duration = Duration::from_millis(250);
 /// the governor's p95 over [`WINDOW`] frames rides out.
 #[derive(Clone, Debug, Default)]
 pub struct Cadence {
-    last: Option<Instant>,
+    last: Option<Duration>,
     asked: bool,
 }
 
@@ -1121,10 +1121,11 @@ impl Cadence {
         *self = Cadence::default();
     }
 
-    /// A frame begins at `now`: the gap since the last one in milliseconds when it is a frame time.
-    pub fn begin(&mut self, now: Instant) -> Option<f32> {
+    /// A frame begins at `now` (the time on the caller's clock, from any fixed start: a browser has no
+    /// `Instant`): the gap since the last one in milliseconds when it is a frame time.
+    pub fn begin(&mut self, now: Duration) -> Option<f32> {
         let asked = std::mem::take(&mut self.asked);
-        let gap = now.saturating_duration_since(self.last.replace(now)?);
+        let gap = now.saturating_sub(self.last.replace(now)?);
         (asked || gap < IDLE_GAP).then_some(gap.as_secs_f32() * 1000.0)
     }
 }
@@ -1383,7 +1384,7 @@ mod tests {
     /// #1520: a continuous run's gaps count however long they are; a still scene's long gap doesn't.
     #[test]
     fn the_cadence_counts_slow_continuous_frames_and_not_a_still_scene_waking() {
-        let t0 = Instant::now();
+        let t0 = Duration::from_secs(5);
         let at = |ms: u64| t0 + Duration::from_millis(ms);
         let mut c = Cadence::default();
         assert_eq!(c.begin(at(0)), None, "the first frame has no gap");
@@ -1415,7 +1416,7 @@ mod tests {
     /// frames as a still scene waking, it is never fed and stays at high.
     #[test]
     fn slow_continuous_frames_step_the_governor_down() {
-        let t0 = Instant::now();
+        let t0 = Duration::from_secs(5);
         let run = |asked: bool| {
             let (mut c, mut g) = (Cadence::default(), Governor::new(Quality::High, BUDGET_MS));
             for i in 0..200u64 {
@@ -1495,7 +1496,7 @@ mod tests {
         let mut g = Governor::new(Quality::High, BUDGET_MS);
         let mut times = FrameTimes::default();
         let mut cadence = Cadence::default();
-        let t0 = Instant::now();
+        let t0 = Duration::from_secs(5);
         // Warm: the rings reach their window once (a step clears the governor's, keeping its room).
         for _ in 0..WINDOW {
             g.push(5.0);

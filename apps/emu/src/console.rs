@@ -801,14 +801,14 @@ fn power(info: &ConsoleInfo, words: &[&str]) -> String {
 
 /// `sms send <phonenumber> <message>` delivers an SMS to the guest (stock syntax); `sms list`
 /// (simee) shows what the guest sent.
-fn sms(info: &ConsoleInfo, words: &[&str]) -> String {
+pub fn sms(t: &emu_vmm::telephony::Telephony, words: &[&str]) -> String {
     match words {
-        ["send", from, text @ ..] if !text.is_empty() => match info.telephony.sms_deliver(from, &text.join(" ")) {
+        ["send", from, text @ ..] if !text.is_empty() => match t.sms_deliver(from, &text.join(" ")) {
             Ok(()) => "OK".into(),
             Err(e) => format!("KO: {e}"),
         },
         ["list"] => {
-            let mut s: String = info.telephony.sent_sms().iter().map(|(to, text)| format!("to {to}: {text}\r\n")).collect();
+            let mut s: String = t.sent_sms().iter().map(|(to, text)| format!("to {to}: {text}\r\n")).collect();
             s.push_str("OK");
             s
         }
@@ -833,9 +833,8 @@ pub fn gsm_state(t: &emu_vmm::telephony::Telephony, which: &str, state: &str) ->
 
 /// `gsm call|accept|busy|cancel|hold <number>`, `gsm list`, `gsm voice|data <state>`,
 /// `gsm status`, `gsm signal <rssi> [<ber>]` (stock syntax).
-fn gsm(info: &ConsoleInfo, words: &[&str]) -> String {
+pub fn gsm(t: &emu_vmm::telephony::Telephony, words: &[&str]) -> String {
     use emu_vmm::telephony::CallOp;
-    let t = &info.telephony;
     let op = |op: CallOp, n: &str| match t.call(op, n) {
         Ok(()) => "OK".to_string(),
         Err(e) => format!("KO: {e}"),
@@ -1584,8 +1583,8 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
         "sensor" => sensor(&info.sensors, info.fold.as_deref(), &words[1..]),
         "geo" => geo(info, &words[1..]),
         "power" => power(info, &words[1..]),
-        "sms" => sms(info, &words[1..]),
-        "gsm" => gsm(info, &words[1..]),
+        "sms" => sms(&info.telephony, &words[1..]),
+        "gsm" => gsm(&info.telephony, &words[1..]),
         "xr" => xr(info, &words[1..]),
         "car" => car(info, &words[1..]),
         "clock" => clock(info, &words[1..]),

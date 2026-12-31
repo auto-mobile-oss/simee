@@ -179,15 +179,16 @@ pub fn record_series(s: &mut crate::Session, unix_ms: u64, window_s: f64) -> usi
 
 /// One pass over `only`'s devices (the booted ones among them) into `sink`, which is the
 /// caller's own: the recordings' perf window (#1045) reads the devices it records, once a second,
-/// and never the installed sink or the other devices.
+/// and never the installed sink or the other devices. They are read in the iOS device set `s` is on.
 pub(crate) fn record_devices(s: &mut crate::Session, unix_ms: u64, window_s: f64, only: &[String], sink: &dyn SeriesSink) -> usize {
-    record_into(s, unix_ms, window_s, None, Some(only), sink)
+    record_in_set(s, unix_ms, window_s, None, Some(only), sink)
 }
 
 /// One pass over `device` into `sink`, with the host's load as [`record_series`] records it: the
-/// on-demand sampler's (`device_sampler`), whose samples `perf_watch` answers.
+/// on-demand sampler's (`device_sampler`), whose samples `perf_watch` answers. It is read in the iOS
+/// device set `s` is on.
 pub(crate) fn record_device(s: &mut crate::Session, unix_ms: u64, window_s: f64, device: &[String; 1], sink: &dyn SeriesSink) -> usize {
-    record_into(s, unix_ms, window_s, host_load(), Some(device), sink)
+    record_in_set(s, unix_ms, window_s, host_load(), Some(device), sink)
 }
 
 /// The host's 1-minute load over its CPUs, now: what each device's pass records as
@@ -210,8 +211,23 @@ impl SeriesSink for WithLoad<'_> {
 }
 
 /// A pass at `unix_ms` over the last `window_s` seconds; `load` is the host's load over CPUs,
-/// recorded with each device's samples; `only` limits it to those devices.
+/// recorded with each device's samples; `only` limits it to those devices. The sampler of every device
+/// takes no call that names a set, so it reads the process's own (`SIMEE_SET` in the desktop,
+/// `SIMEE_IOS_DEVICE_SET`), as a call naming none does.
 fn record_into(
+    s: &mut crate::Session,
+    unix_ms: u64,
+    window_s: f64,
+    load: Option<f64>,
+    only: Option<&[String]>,
+    sink: &dyn SeriesSink,
+) -> usize {
+    s.ios.use_set(crate::default_device_set());
+    record_in_set(s, unix_ms, window_s, load, only, sink)
+}
+
+/// [`record_into`], in the iOS device set `s` is on.
+fn record_in_set(
     s: &mut crate::Session,
     unix_ms: u64,
     window_s: f64,
@@ -221,9 +237,6 @@ fn record_into(
 ) -> usize {
     let sink = &WithLoad(load, sink);
     let mut written = 0;
-    // The samplers' sessions take no call that names a set, so they read the process's own
-    // (`SIMEE_SET` in the desktop, `SIMEE_IOS_DEVICE_SET`), as a call naming none does.
-    s.ios.use_set(crate::default_device_set());
     let backend = s.android.backend().clone();
     for info in backend
         .devices()
@@ -351,9 +364,10 @@ pub mod ios {
     }
 
     /// Forgets the start state of devices not in `booted`: a device that shut down starts afresh
-    /// when it boots again.
-    pub fn forget_except(booted: &[String]) {
-        lock(starts()).retain(|udid, start| start.in_flight || booted.contains(udid));
+    /// when it boots again. A pass over `only` some devices says nothing of the others, which may be in
+    /// another device set.
+    pub fn forget_except(booted: &[String], only: Option<&[String]>) {
+        lock(starts()).retain(|udid, start| start.in_flight || booted.contains(udid) || only.is_some_and(|o| !o.contains(udid)));
     }
 
     /// A running monitor's rollup, without starting one.
@@ -581,6 +595,27 @@ mod tests {
         s.ios.use_set(Ok(Some("/nonexistent/another-calls-set".into())));
         record_into(&mut s, 1, 1.0, None, Some(&["no-such-device".to_owned()]), &Recorded::default());
         assert_eq!(*lock(&asked), [crate::default_device_set().expect("set")]);
+    }
+
+    /// #6350: a recording's samples and `perf_watch`'s are read in their device's set, which a call named.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_pass_over_named_devices_reads_the_set_its_session_is_on() {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        let mut s = Session {
+            ios: crate::ios::Session::with_opener(Arc::new(move |set| {
+                lock(&seen).push(set.map(str::to_owned));
+                Err("no simulator service in this test".to_owned())
+            })),
+            ..Session::default()
+        };
+        let private = Some("/nonexistent/a-calls-set".to_owned());
+        s.ios.use_set(Ok(private.clone()));
+        let only = ["no-such-device".to_owned()];
+        record_devices(&mut s, 1, 1.0, &only, &Recorded::default());
+        record_device(&mut s, 1, 1.0, &only, &Recorded::default());
+        assert_eq!(*lock(&asked), [private.clone(), private]);
     }
 
     #[test]

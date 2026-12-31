@@ -3027,7 +3027,7 @@ type HelpResult2Item struct {
 type HelpResultItem struct {
 	Doc       string                  `json:"doc"`
 	Method    string                  `json:"method"`
-	Params    string                  `json:"params"`
+	Params    *string                 `json:"params,omitzero"`
 	Physical  *HelpResultItemPhysical `json:"physical,omitzero"`
 	Platforms []string                `json:"platforms"`
 }
@@ -6681,6 +6681,7 @@ type RecordingExportResult struct {
 
 // RecordingExportResultRows is part of a result.
 type RecordingExportResultRows struct {
+	Client    int64 `json:"client"`
 	Events    int64 `json:"events"`
 	Flows     int64 `json:"flows"`
 	Logs      int64 `json:"logs"`

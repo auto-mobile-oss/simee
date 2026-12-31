@@ -4,7 +4,7 @@
 //!
 //! The archive holds `<id>/manifest.json`, the tracks and the video, under the recording's id:
 //! - the tracks (`events.jsonl`, each `logs/<source>.jsonl`, `network/flows.jsonl`,
-//!   `perf/samples.jsonl`, `device_state.jsonl`), their rows bounded by `range` and redacted by the rules
+//!   `perf/samples.jsonl`, `device_state.jsonl`, each `client/<name>.jsonl`), their rows bounded by `range` and redacted by the rules
 //!   `recording_events` applies, `t` first as the track files keep it (no `.idx`: a reader
 //!   rebuilds one);
 //! - the video as it is (`video.webm`, or `video/`'s segments and index), whatever the range:
@@ -29,18 +29,22 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use sim_core::redact;
+use sim_recording::recording::client;
 use sim_recording::recording::device_state::{self, DeviceStates};
+use sim_recording::recording::files::JOURNAL;
 #[cfg(not(unix))]
 use sim_recording::recording::tar;
 use sim_recording::recording::tar::Builder;
-use sim_recording::recording::{Audio, DeviceStateTrack, EventsTrack, Manifest, NetworkTrack, PerfTrack, Video, VideoState};
+use sim_recording::recording::{
+    Audio, ClientTrack, DeviceStateTrack, EventsTrack, LogTrack, Manifest, NetworkTrack, PerfTrack, Video, VideoState,
+};
 use sim_recording::webm;
 
 use super::attach::MAX_DEPTH;
 #[cfg(not(unix))]
 use super::attach::open_plain;
 use super::export::{Job, Report, max_rows, overlapping, read_rows};
-use super::read::{inside, redact_flow_row};
+use super::read::{client_tracks, inside, log_tracks, redact_flow_row};
 use super::take::splice;
 
 /// Why a file of the recording isn't in the bundle: the words of `redaction.omitted_why`, which
@@ -172,6 +176,8 @@ struct Track {
     file: String,
     lines: Vec<u8>,
     rows: u64,
+    /// The values a client marked secret in these rows, which were never written (`redacted`).
+    marked: u64,
 }
 
 /// A row as a track line: `t` (and a flow's `end`) first, then the rest of its fields.
@@ -202,9 +208,14 @@ fn track(job: &Job<'_>, file: &str, redact: Option<fn(&Value) -> Value>, warning
     if truncated {
         warnings.push(format!("truncated:{file}: only the first {} rows of the range are in the bundle", max_rows()));
     }
+    Ok(Some(pack(job, file, &rows, redact)))
+}
+
+/// `rows` as the bundle's `file`, through `redact` (or as recorded with `reveal`).
+fn pack<'r>(job: &Job<'_>, file: &str, rows: impl IntoIterator<Item = &'r Value>, redact: Option<fn(&Value) -> Value>) -> Track {
     let mut lines = Vec::new();
-    let mut count = 0;
-    for row in &rows {
+    let (mut count, mut marked) = (0, 0);
+    for row in rows {
         let row = match redact {
             _ if job.reveal => row.clone(),
             Some(r) => home_masked(r(row)),
@@ -214,9 +225,26 @@ fn track(job: &Job<'_>, file: &str, redact: Option<fn(&Value) -> Value>, warning
             lines.extend_from_slice(l.as_bytes());
             lines.push(b'\n');
             count += 1;
+            marked += row["redacted"].as_array().map_or(0, |a| a.len() as u64);
         }
     }
-    Ok(Some(Track { file: file.to_owned(), lines, rows: count }))
+    Track { file: file.to_owned(), lines, rows: count, marked }
+}
+
+/// A client's track (#6296). An open span or call and its `end` row are in it both or neither, so it is
+/// read whole and then cut to the range.
+fn client_track(job: &Job<'_>, file: &str, warnings: &mut Vec<String>) -> Result<Option<Track>, String> {
+    let path = inside(job.dir, file)?;
+    if file_size(job.dir, file)?.is_none() {
+        return Ok(None);
+    }
+    let (rows, truncated, _) = read_rows(&path, max_rows(), |_| true)?;
+    if truncated {
+        warnings.push(format!("truncated:{file}: only its first {} rows were read for the bundle", max_rows()));
+    }
+    let keep = job.range.map_or_else(|| vec![true; rows.len()], |(from, to)| client::overlapping(&rows, from, to));
+    let rows = rows.iter().zip(keep).filter(|(_, keep)| *keep).map(|(row, _)| row);
+    Ok(Some(pack(job, file, rows, Some(redact::redact_client_row))))
 }
 
 /// How the device was held in the job's range. A row holds until the next, so the last one from
@@ -240,21 +268,69 @@ fn device_state_track(job: &Job<'_>, warnings: &mut Vec<String>) -> Result<Optio
 
 const WEBM: &str = "video.webm";
 
-/// Whether `name` is a file that isn't part of a recording: simee's own work and lock files, and a
-/// track's index, which a reader makes for itself.
+/// Whether `name` is a file that isn't part of a recording: simee's own work and lock files, its list of
+/// finished files ([`JOURNAL`]), and a track's index, which a reader makes for itself.
 fn is_own(name: &str) -> bool {
-    name.starts_with('.') || [".idx", ".lock", ".part", ".tmp"].iter().any(|end| name.ends_with(end))
+    name.starts_with('.') || name == JOURNAL || [".idx", ".lock", ".part", ".tmp"].iter().any(|end| name.ends_with(end))
 }
 
 /// The files of `video/` or `audio/` that simee writes there, by their paths in the recording. Any
 /// other file is none of the recording's, and nobody knows what it holds.
 fn files_of(dir: &Path, sub: &str) -> Result<BTreeSet<String>, String> {
-    let is_media = |n: &str| match sub {
-        "video" => n == "index.jsonl" || (n.starts_with("init") && n.ends_with(".mp4")) || (n.starts_with("seg-") && n.ends_with(".m4s")),
-        _ => n == "index.jsonl" || (n.starts_with("seg-") && n.ends_with(".pcm")),
-    };
     let entries = entries_of(dir, sub)?.into_iter();
-    Ok(entries.filter(|(n, kind)| kind.is_file() && is_media(n)).map(|(n, _)| format!("{sub}/{n}")).collect())
+    Ok(entries.filter(|(n, kind)| kind.is_file() && is_media(sub, n)).map(|(n, _)| format!("{sub}/{n}")).collect())
+}
+
+/// Whether simee writes a file `name` in `video/` or `audio/` (`sub`).
+fn is_media(sub: &str, name: &str) -> bool {
+    match sub {
+        "video" => {
+            name == "index.jsonl"
+                || (name.starts_with("init") && name.ends_with(".mp4"))
+                || (name.starts_with("seg-") && name.ends_with(".m4s"))
+        }
+        _ => name == "index.jsonl" || (name.starts_with("seg-") && name.ends_with(".pcm")),
+    }
+}
+
+/// Whether the file at `path` of a recording may be shown to whoever may read the recording but not its secrets: the
+/// video and the sound, as in a redacted bundle; the device states and the samples, whose rows are simee's own names and
+/// numbers, with their indexes; and the manifest, but only as a redacted bundle has it. Not what a newer simee adds.
+pub fn is_plain_file(path: &str) -> bool {
+    match path.split_once('/') {
+        Some((sub @ ("video" | "audio"), name)) => !name.contains('/') && is_media(sub, name),
+        _ => matches!(path, "manifest.json" | WEBM | device_state::FILE | "device_state.idx" | SAMPLES | "perf/samples.idx"),
+    }
+}
+
+/// Takes out of `m` what a bundle without `reveal` doesn't say. Paths under a home directory go in [`manifest_bytes`].
+fn redact_manifest(m: &mut Manifest) {
+    m.attachments.clear();
+    m.redaction.state = "redacted".into();
+    m.redaction.rules = redact::RULES;
+    for label in m.tracks.client.iter_mut().filter_map(|t| t.label.as_mut()) {
+        *label = redact::scrub_string(label);
+    }
+}
+
+/// `m` as a file, without home directories unless `reveal`.
+fn manifest_bytes(m: &Manifest, reveal: bool) -> Result<Vec<u8>, String> {
+    let mut manifest = serde_json::to_value(m).map_err(|e| format!("manifest: {e}"))?;
+    if !reveal {
+        // Warnings name files; a device's name or a label may be a path.
+        redact::mask_home_in(&mut manifest, redact::Home::host());
+    }
+    serde_json::to_vec_pretty(&manifest).map_err(|e| format!("manifest: {e}"))
+}
+
+/// The manifest `raw` of the recording at `dir` as a redacted bundle would have it, but for what a bundle counts and leaves out
+/// itself: all the tracks this simee knows stay named.
+pub(super) fn plain_manifest(dir: &Path, raw: &[u8]) -> Result<Vec<u8>, String> {
+    let mut m = Manifest::parse(raw).map_err(|e| format!("manifest.json: {e}"))?;
+    redact_manifest(&mut m);
+    let known = client_tracks(&m).map(|t| t.file.clone()).collect();
+    leave_tracks(dir, &mut m, &known, &mut LeftOut::default())?;
+    manifest_bytes(&m, false)
 }
 
 /// Names what `video/` or `audio/` (with `files` in it) has lost: its index, or what the index names.
@@ -425,17 +501,20 @@ fn add_rest(dir: &Path, rel: &str, known: &BTreeSet<String>, left: &mut LeftOut)
 
 /// Takes the tracks that the bundle doesn't carry out of its manifest, and names their files; `held`
 /// are the files it does carry.
-/// (#6296 gives client tracks rules of their own: they then go with the tracks of [`write_bundle`].)
 fn leave_tracks(dir: &Path, m: &mut Manifest, held: &BTreeSet<String>, left: &mut LeftOut) -> Result<(), String> {
-    for t in std::mem::take(&mut m.tracks.client) {
-        left.add_named(dir, &t.file, why::UNSUPPORTED)?;
-    }
     if let Some(t) = m.tracks.network.as_mut().filter(|t| t.bodies) {
         t.bodies = false;
         left.add_named(dir, "network/bodies", why::UNSUPPORTED)?;
     }
+    // A client's track that was lost, or whose entry names a file that isn't one.
+    let kept: Vec<ClientTrack> = client_tracks(m).filter(|t| held.contains(&t.file)).cloned().collect();
+    let all = std::mem::replace(&mut m.tracks.client, kept);
+    let mut gone: Vec<String> = all.into_iter().map(|t| t.file).filter(|f| !m.tracks.client.iter().any(|t| t.file == *f)).collect();
+    // Another track's file under a log's name isn't a log.
+    let kept: Vec<LogTrack> = log_tracks(m).cloned().collect();
+    let all = std::mem::replace(&mut m.tracks.logs, kept);
+    gone.extend(all.into_iter().map(|t| t.file).filter(|f| !f.starts_with("logs/")));
     // A newer simee's: an object with a `file`, or a list of them.
-    let mut gone = Vec::new();
     let mut stays = |v: &Value| match v.get("file").and_then(Value::as_str) {
         Some(file) if !held.contains(file) => {
             gone.push(file.to_owned());
@@ -477,6 +556,11 @@ fn count_tracks(m: &mut Manifest, tracks: &[Track], left: &mut LeftOut) {
                 m.tracks.device_state = Some(DeviceStateTrack { file: device_state::FILE.into(), ..Default::default() });
             }
             _ => {}
+        }
+    }
+    for c in &mut m.tracks.client {
+        if let Some(t) = tracks.iter().find(|t| t.file == c.file) {
+            (c.count, c.redacted_fields) = (t.rows, t.marked);
         }
     }
     let mut rows_of = |file: &str| {
@@ -789,7 +873,7 @@ pub(super) fn write_bundle(job: &Job<'_>) -> Result<Report, String> {
         touched.push("events");
         tracks.push(t);
     }
-    for log in &m.tracks.logs {
+    for log in log_tracks(m) {
         if let Some(t) = track(job, &log.file, Some(log_redact), &mut warnings)? {
             if !touched.contains(&"logs") {
                 touched.push("logs");
@@ -802,13 +886,26 @@ pub(super) fn write_bundle(job: &Job<'_>) -> Result<Report, String> {
         tracks.push(t);
     } else if m.tracks.network.as_ref().is_some_and(|t| t.dropped > 0) {
         // Every flow was lost on its way here, so no file was made: the manifest's `dropped` says so.
-        tracks.push(Track { file: FLOWS.into(), lines: Vec::new(), rows: 0 });
+        tracks.push(Track { file: FLOWS.into(), lines: Vec::new(), rows: 0, marked: 0 });
     }
     if let Some(t) = track(job, SAMPLES, None, &mut warnings)? {
         tracks.push(t);
     }
     if let Some(t) = device_state_track(job, &mut warnings)? {
         tracks.push(t);
+    }
+
+    for c in client_tracks(m) {
+        // A manifest made elsewhere may name a file twice.
+        if tracks.iter().any(|t| t.file == c.file) {
+            continue;
+        }
+        if let Some(t) = client_track(job, &c.file, &mut warnings)? {
+            if !touched.contains(&"client") {
+                touched.push("client");
+            }
+            tracks.push(t);
+        }
     }
 
     let top = &m.id;
@@ -833,9 +930,7 @@ pub(super) fn write_bundle(job: &Job<'_>) -> Result<Report, String> {
         let lost = left.paths();
         copy.attachments.retain(|a| !skipped.contains(&a.path) && !lost.contains(&a.path));
     } else {
-        copy.attachments.clear();
-        copy.redaction.state = "redacted".into();
-        copy.redaction.rules = redact::RULES;
+        redact_manifest(&mut copy);
         copy.redaction.tracks = touched.iter().map(|t| (*t).to_owned()).collect();
         for a in &m.attachments {
             left.add_named(job.dir, &a.path, why::NOT_REDACTABLE)?;
@@ -871,12 +966,7 @@ pub(super) fn write_bundle(job: &Job<'_>) -> Result<Report, String> {
         add_rest(job.dir, "", &known, &mut left)?;
         left.finish(&earlier, &held);
         left.write(&mut copy);
-        let mut manifest = serde_json::to_value(&copy).map_err(|e| format!("manifest: {e}"))?;
-        if !job.reveal {
-            // Warnings name files; a device's name or a label may be a path.
-            redact::mask_home_in(&mut manifest, redact::Home::host());
-        }
-        let manifest = serde_json::to_vec_pretty(&manifest).map_err(|e| format!("manifest: {e}"))?;
+        let manifest = manifest_bytes(&copy, job.reveal)?;
         #[cfg(test)]
         if let Some((dir, hook)) = AFTER_LIST.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut()
             && dir == job.dir

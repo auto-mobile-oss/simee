@@ -3032,11 +3032,11 @@ HelpResult2Item = TypedDict("HelpResult2Item", {
 class _HelpResultItem(TypedDict):
     doc: str
     method: str
-    params: str
     platforms: List[str]
 
 
 class HelpResultItem(_HelpResultItem, total=False):
+    params: str
     physical: HelpResultItemPhysical
 
 
@@ -6755,7 +6755,7 @@ class _RecordingEventsResult(TypedDict):
     next_cursor: Optional[str]
     redacted: bool
     rows: List[Dict[str, Any]]
-    track: Literal["events", "logs", "network", "perf", "signposts"]
+    track: Literal["events", "logs", "network", "perf", "signposts", "client"]
 
 
 class RecordingEventsResult(_RecordingEventsResult, total=False):
@@ -6784,6 +6784,7 @@ class RecordingExportResult(_RecordingExportResult, total=False):
 
 
 class RecordingExportResultRows(TypedDict):
+    client: int
     events: int
     flows: int
     logs: int

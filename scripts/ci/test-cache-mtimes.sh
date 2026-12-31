@@ -196,6 +196,22 @@ else
   fail "the desktop's manifest purges when its target dir is cached"
 fi
 
+# The desktop builds player/scene, which inherits from player/Cargo.toml: both count with it, and the rest of player/ doesn't.
+player_purges() { # description, path, 1 when it purges
+  git -C "$repo" checkout -q -B t "$base"
+  mkdir -p "$repo/$(dirname "$2")"
+  echo "# p" >"$repo/$2"
+  commit "$2"
+  stamp_at "$base"
+  run --stamp "$stamp" target desktop/target
+  local got=0
+  grep -q -- "clean" "$CARGO_LOG" && got=1
+  if [ "$rc" = 0 ] && [ "$got" = "$3" ]; then pass "$1"; else fail "$1"; fi
+}
+player_purges "the 3D scene's manifest purges the desktop's target dir" player/scene/Cargo.toml 1
+player_purges "the manifest the 3D scene inherits from purges it too" player/Cargo.toml 1
+player_purges "the web player's own manifest doesn't" player/core-web/Cargo.toml 0
+
 # `--purge` deletes the crates built from this repository, dates no file and records no commit.
 rm -rf "$stamp"
 before=$(mtime "$repo/crates/a/src/lib.rs")

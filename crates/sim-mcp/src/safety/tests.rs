@@ -717,6 +717,24 @@ fn revealing_a_recordings_rows_is_confirmed_and_not_a_read() {
     assert!(why.starts_with(REFUSED) && why.contains("read-only"), "{why}");
 }
 
+/// The answer's `url` opens a recording's rows and attachments with `reveal: true`, so it is asked for as
+/// `recording_events`' is (#6293).
+#[test]
+fn a_url_that_reveals_a_recording_is_confirmed_and_not_a_read() {
+    let revealed = json!({"id": "rec-20261130T121500-a3f9", "reveal": true});
+    let safety = Arc::new(Safety::default());
+    let Verdict::Confirm(c, _) = safety.check(&TwoSets, "agent", "recording_files", &revealed) else { panic!("reveal must be confirmed") };
+    assert!(c.message.contains("unredacted") && c.message.contains("rec-20261130T121500-a3f9"), "{}", c.message);
+    let ro = Arc::new(Safety::new(Policy::default().with_default(|p| p.read_only = true), None));
+    let Verdict::Refuse(why) = ro.check(&TwoSets, "bot", "recording_files", &revealed) else { panic!("refused") };
+    assert!(why.starts_with(REFUSED) && why.contains("read-only"), "{why}");
+    let guard = ro.guard(Arc::new(TwoSets), "bot");
+    assert!(guard.call("recording_files", &revealed).expect_err("guard").contains("read-only"));
+    // Nor does a ticket made before the policy changed open them.
+    let open = |reveal| guard.recording_file("rec-20261130T121500-a3f9", "manifest.json", reveal).err().expect("no recordings here");
+    assert!(open(true).starts_with(REFUSED) && !open(false).starts_with(REFUSED));
+}
+
 /// An import only adds a track, or with `replace` deletes the one there: that is asked about, with
 /// the track and the recording named (#6296).
 #[test]

@@ -315,6 +315,17 @@ impl Native {
                     let address = event.address & !(0xff << 56);
                     let fault = space.pages.fault(&mut host, address, &mut |va| tables.translate(va));
                     self.counts.mapping += started.elapsed();
+                    if space.stub.ended() {
+                        // A mapping request went unanswered. The guest did nothing: the interpreter goes on, and the
+                        // address space gets a new stub.
+                        self.counts.ended += 1;
+                        if self.counts.ended <= 16 {
+                            eprintln!("emu: native user code: ended a stub that did not answer");
+                        }
+                        self.spaces.swap_remove(at);
+                        store(cpu, &regs);
+                        return Ran::Interpret(BURST);
+                    }
                     match fault {
                         Fault::Mapped => self.counts.faults += 1,
                         Fault::Guest => {

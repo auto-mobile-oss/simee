@@ -691,7 +691,7 @@ impl Recorders {
                 Ok(None) => {}
                 Err(e) => take.warn(format!("error: guest clock: {e}")),
             }
-            match self.log_sources_for(&target.udid, target.platform) {
+            match self.log_sources_for(target) {
                 Ok(sources) => {
                     let tracks = take.start_logs(sources);
                     let _ = self.store.update(&target.udid, &id, |m| m.tracks.logs.extend(tracks));

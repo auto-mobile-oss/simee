@@ -286,7 +286,8 @@ fn fake(calls: &mut Vec<Value>, method: &str, p: &Value) -> Result<Value, String
 #[test]
 fn read_pages_every_track_into_the_lanes() {
     let mut calls = Vec::new();
-    let (manifest, data) = read(&mut |m: &str, p: &Value| fake(&mut calls, m, p), "r1").unwrap();
+    let Tracks { manifest, data, missing } = read(&mut |m: &str, p: &Value| fake(&mut calls, m, p), |_| Ok(None), "r1").unwrap();
+    assert_eq!(missing, None);
     assert_eq!(manifest.span.t1_ns, 100);
     assert_eq!((data.input.len(), data.logs.len(), data.log_errors, data.flows.len()), (1, 5, vec![30], 1));
     assert_eq!(data.perf["cpu.pct"], [(0, 12.0)]);
@@ -296,6 +297,91 @@ fn read_pages_every_track_into_the_lanes() {
     assert_eq!(logs.len(), 3, "three pages of two");
     assert!(logs.iter().all(|p| p["source"] == "logcat" && p["limit"] == 1000));
     assert_eq!(logs[2]["cursor"], "4");
+}
+
+/// #6293: the device lane has the hinge's movements and the screen's changes, as the web player's.
+#[test]
+fn the_device_lane_has_the_hinge_and_the_screens() {
+    let states = |_: &Manifest| {
+        let rows = r#"{"t":0,"angle":0.0,"display":"outer","posture":"closed","screen":"on"}
+{"t":20,"angle":0.0,"display":"outer","moving":true,"posture":"closed","screen":"on"}
+{"t":60,"angle":180.0,"display":"inner","posture":"open","screen":"on"}
+{"t":80,"angle":180.0,"display":"inner","posture":"open","screen":"off"}"#;
+        Ok(Some(DeviceStates::parse(rows.as_bytes())))
+    };
+    let api = &mut |m: &str, p: &Value| fake(&mut Vec::new(), m, p);
+    let Tracks { data, missing, .. } = read(api, states, "r1").unwrap();
+    assert_eq!(missing, None);
+    let rows: Vec<_> = data.device.items.iter().map(|i| (i.t, i.end, i.text.as_str())).collect();
+    assert_eq!(rows, [(20, 60, "hinge 0° → 180°, open"), (60, 60, "inner screen shows"), (80, 80, "screen off")]);
+    // They are drawn: a bar and dots.
+    let mut tl = Timeline::new("r1", 100, data, 600.0);
+    let bars = |tl: &Timeline| {
+        let mut list = List::default();
+        list.draw(&tl.view, &tl.data, &laid_out(tl, &[]), &theme());
+        list.shapes.iter().filter(|s| matches!(s.role(), Role::Bar(Track::Device, _) | Role::Dot(Track::Device, _))).count()
+    };
+    assert_eq!(bars(&tl), 3);
+    // One that can't be read leaves the other lanes, and the status line says so.
+    let Tracks { data, missing, .. } = read(api, |_| Err("device_state.jsonl: gone\nmore".into()), "r1").unwrap();
+    assert_eq!(missing.as_deref(), Some("Can't read the device's states: device_state.jsonl: gone"));
+    assert_eq!((data.device.len(), data.input.len()), (0, 1));
+    tl.data = Arc::new(data);
+    assert_eq!(bars(&tl), 0);
+}
+
+/// #6293: a device-state file with damaged lines is read as far as it goes, and the timeline says what is missing.
+#[test]
+fn damaged_lines_of_the_device_states_are_counted() {
+    fn api(m: &str, p: &Value) -> Result<Value, String> {
+        let mut out = fake(&mut Vec::new(), m, p)?;
+        if m == "recording" {
+            out["tracks"]["device_state"] = json!({"file": "device_state.jsonl", "count": 3});
+        }
+        Ok(out)
+    }
+    fn some(_: &Manifest) -> Result<Option<DeviceStates>, String> {
+        Ok(Some(DeviceStates::parse(b"{\"t\":0,\"screen\":\"on\"}\nbroken\n{\"t\":9,\"screen\":\"off\"}")))
+    }
+    fn all(_: &Manifest) -> Result<Option<DeviceStates>, String> {
+        Ok(Some(DeviceStates::parse(b"{\"t\":0}\n{\"t\":1}\n{\"t\":2}\n{\"t\":3}")))
+    }
+    let read = |states: States| read(&mut |m: &str, p: &Value| api(m, p), states, "r1");
+    let tracks = read(some).unwrap();
+    assert_eq!(
+        (tracks.missing.as_deref(), tracks.data.device.len()),
+        (Some("Can't read the device's states: 2 of 3 rows are readable"), 1)
+    );
+    assert_eq!(read(all).unwrap().missing, None, "a recording that goes on has more than its manifest says");
+
+    // The status line keeps saying it once the tracks are there.
+    let mut tl = Timeline::new("r1", 1, Data::default(), 600.0);
+    *tl.loaded.lock().unwrap() = Some(read(some));
+    assert!(tl.poll());
+    assert!(tl.status.as_deref().is_some_and(|s| s.starts_with("Can't read the device's states")));
+    assert_eq!((tl.data.device.len(), tl.data.input.len()), (1, 1));
+}
+
+/// Playing and hovering redraw what lies over the lanes, never the lanes.
+#[test]
+fn a_moving_playhead_or_pointer_doesnt_draw_the_lanes_again() {
+    let mut rt = window();
+    let drawn = || DRAWN.with(std::cell::Cell::get);
+    let before = drawn();
+    assert!(before > 0);
+    let (x, y) = point(&rt, 10 * S, Some(Track::Logs));
+    for i in 0..30u8 {
+        rt.update(|h, _| h.cursor.seek(u64::from(i) * S));
+        rt.pointer_move(x + f32::from(i), y);
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(drawn(), before);
+    rt.update(|h, _| {
+        h.tl.view.zoom(2.0, 100.0);
+        h.tl.changed();
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(drawn() > before, "another span does");
 }
 
 #[test]
@@ -309,7 +395,7 @@ fn a_read_whose_cursor_doesnt_move_ends() {
             _ => Ok(json!({"rows": [], "next_cursor": "same"})),
         }
     };
-    assert!(read(&mut call, "r1").is_ok());
+    assert!(read(&mut call, |_| Ok(None), "r1").is_ok());
 }
 
 #[test]

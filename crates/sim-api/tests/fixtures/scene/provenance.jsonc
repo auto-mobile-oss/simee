@@ -1,0 +1,6 @@
+{
+  "provenance": "synthetic",
+  "summary": "fold-half-open.png: a Pixel Fold's body drawn by simee's software renderer, half open, with a frame of the synthetic recording fold-pixel on its inner screen; no device, person or host data",
+  "source": "crates/sim-api/src/scene_record/tests.rs, `a_take_of_a_recorded_fold_folds_as_the_device_did`: when the picture differs, the test leaves the new one in the temporary folder (issue #6295)",
+  "date": "2026-12-31"
+}
