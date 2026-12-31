@@ -855,12 +855,26 @@ fn make(ffmpeg: &Path, root: &Path, spec: &Spec) -> Res<()> {
     } else {
         write_segments(ffmpeg, &dir, spec, &states, &rows.touches, &runs)?
     };
+    let (w, h) = if spec.webm { body.canvas() } else { body.glass(runs[0].inner).pic };
+    let mut video = json!({
+        "state": if spec.webm { "webm" } else { "segments" }, "codec": if spec.webm { "vp9" } else { "h264" },
+        "width": w, "height": h, "max_size": MAX_SIZE, "max_size_requested": MAX_SIZE, "offset_ns": Spec::frame_ns(0), "tfdt_base_ns": 0,
+        "fps_max": FPS, "keyframe_interval_ms": 1000, "bitrate_min_bps": null, "bytes": bytes, "shared_encoder": false,
+        // A take names its preset from the start; the transcode adds what ran.
+        "transcode": {"preset": "size", "tool": if spec.webm { "ffmpeg" } else { "" }, "seconds": 0.0},
+    });
+    if spec.webm {
+        video["file"] = "video.webm".into();
+    }
+    // A picture begins at its first frame's time as the file has it: a WebM's are whole milliseconds.
+    let index = playback::read_index(&dir, &serde_json::from_value(video.clone())?)?;
+    let times = index.times();
     let pictures: Vec<Value> = runs
         .iter()
         .map(|r| {
             let ((w, h), (x, y)) = (body.glass(r.inner).pic, body.place(r.inner));
             let mut p = json!({
-                "t_ns": Spec::frame_ns(r.first), "display": if r.inner { "inner" } else { "outer" }, "width": w, "height": h,
+                "t_ns": times[r.first as usize], "display": if r.inner { "inner" } else { "outer" }, "width": w, "height": h,
             });
             if spec.webm {
                 p["rect"] = json!({"x": x, "y": y, "width": w, "height": h});
@@ -868,17 +882,7 @@ fn make(ffmpeg: &Path, root: &Path, spec: &Spec) -> Res<()> {
             p
         })
         .collect();
-    let (w, h) = if spec.webm { body.canvas() } else { body.glass(runs[0].inner).pic };
-    let mut video = json!({
-        "state": if spec.webm { "webm" } else { "segments" }, "codec": if spec.webm { "vp9" } else { "h264" },
-        "width": w, "height": h, "max_size": MAX_SIZE, "max_size_requested": MAX_SIZE, "offset_ns": Spec::frame_ns(0), "tfdt_base_ns": 0,
-        "fps_max": FPS, "keyframe_interval_ms": 1000, "bitrate_min_bps": null, "bytes": bytes, "shared_encoder": false, "pictures": pictures,
-        // A take names its preset from the start; the transcode adds what ran.
-        "transcode": {"preset": "size", "tool": if spec.webm { "ffmpeg" } else { "" }, "seconds": 0.0},
-    });
-    if spec.webm {
-        video["file"] = "video.webm".into();
-    }
+    video["pictures"] = pictures.into();
     let (name, platform, sub, runtime, scale) =
         if body.duo { ("iPhone Duo", "ios", "ios", "iOS 27.2", 3.0) } else { ("Pixel Fold", "android", "android", "android-36", 2.625) };
     let display = |name: &str, g: &Glass| json!({"name": name, "width": g.px.0, "height": g.px.1});

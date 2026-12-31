@@ -610,6 +610,25 @@ fn recording_frame(s: &mut Session, id: &str, t_ns: u64) -> Result<Frame, String
     crate::scene_view::decode(&shot)
 }
 
+/// `frame` whole and in its own shape on a glass as wide to high as `glass`, black around it: the glass is
+/// the take's first frame's, and a device that turned or was folded since has another shape (#6295).
+fn on_glass(frame: Frame, glass: (u32, u32)) -> Frame {
+    let (w, h) = (u64::from(frame.width), u64::from(frame.height));
+    let (glass_w, glass_h) = (u64::from(glass.0.max(1)), u64::from(glass.1.max(1)));
+    let (wide, high) = (w.max(h * glass_w / glass_h), h.max(w * glass_h / glass_w));
+    // Within the encoder's rounding to even sides it is the same shape.
+    if (wide - w <= 2 && high - h <= 2) || w == 0 || h == 0 {
+        return frame;
+    }
+    let (wide, high, w, h) = (wide as usize, high as usize, w as usize, h as usize);
+    let mut rgba = [0, 0, 0, 255].repeat(wide * high);
+    let (left, top) = ((wide - w) / 2, (high - h) / 2);
+    for (row, from) in rgba.chunks_exact_mut(wide * 4).skip(top).zip(frame.rgba.chunks_exact(w * 4)) {
+        row[left * 4..(left + w) * 4].copy_from_slice(from);
+    }
+    Frame { width: wide as u32, height: high as u32, rgba }
+}
+
 /// One frame drawn, its PNG when the take writes them and its coded ProRes frame when it is a .mov.
 type Drawn = Result<(Frame, Option<Vec<u8>>, Option<Vec<u8>>), String>;
 
@@ -687,7 +706,11 @@ fn render(
                 Source::Live => take.still.clone(),
                 Source::Recording { id: rec, from_ns } => {
                     let t = from_ns + record::frame_ms((first + k) as u64, out.fps) * 1_000_000;
-                    Some(Arc::new(recording_frame(s, rec, t)?))
+                    let frame = recording_frame(s, rec, t)?;
+                    Some(Arc::new(match take.ask.shown {
+                        Some(glass) => on_glass(frame, glass),
+                        None => frame,
+                    }))
                 }
             });
         }
