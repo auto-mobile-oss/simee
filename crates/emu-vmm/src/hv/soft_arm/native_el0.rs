@@ -27,10 +27,8 @@ const SPACES: usize = 256;
 /// Instructions the interpreter runs after a fault on memory no stub can have, before guest code
 /// goes native again: whatever reached it likely reaches it again.
 const BURST: u64 = 20_000;
-/// How long a stub may take to answer an interrupt before its signal mask is cleared, and before it
-/// is ended.
-const ANSWER: Duration = Duration::from_millis(20);
-const LAST: Duration = Duration::from_millis(500);
+/// How long a stub may take to answer an interrupt before it is ended.
+const ANSWER: Duration = Duration::from_millis(500);
 
 pub(super) const fn available() -> bool {
     true
@@ -335,7 +333,7 @@ impl Native {
 
     /// The next event of the stub at `at`, interrupting it when the board has something.
     fn stopped(&mut self, at: usize, changed: &AtomicBool, due: &impl Fn() -> Option<Duration>) -> Result<Event, Error> {
-        /// How long a poke whose signal the thread blocked goes unseen.
+        /// How often a wait looks at what the board has.
         const LOOK: Duration = Duration::from_millis(100);
         let stub = &mut self.spaces[at].stub;
         loop {
@@ -347,14 +345,7 @@ impl Native {
             }
         }
         stub.kick(0)?;
-        match stub.wait(0, ANSWER) {
-            // A forged signal frame can block the signal.
-            Err(Error::Timeout) => {
-                stub.unblock(0)?;
-                stub.wait(0, LAST)
-            }
-            other => other,
-        }
+        stub.wait(0, ANSWER)
     }
 
     /// A stub that died or can't be used: only the guest's own doing does that, so its kernel is

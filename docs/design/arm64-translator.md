@@ -153,8 +153,8 @@ address" protects nothing: the guest branches there. Nor does anything the stub'
 branches past it. (An earlier version of this document said to allow by the stub's address only. That is wrong.)
 
 The rule instead: **a system call a thread's filter allows must be harmless to the host whoever makes it, with
-whatever arguments pass the filter.** Instruction addresses appear in the filter only to route calls: the guest's own
-`futex` and `rt_sigreturn` must trap and reach the guest's kernel.
+whatever arguments pass the filter.** No filter
+here routes a call by its instruction's address: a guest thread's traps them all.
 
 ### The design
 
@@ -162,10 +162,8 @@ whatever arguments pass the filter.** Instruction addresses appear in the filter
   with none of the supervisor's memory. It takes guest RAM, an `eventfd` and its mailboxes as descriptors from a socket,
   unmaps everything outside its region (the stack the kernel made, the vDSO), and keeps three descriptors besides
   `/dev/null`: RAM, the `eventfd` and the socket. `RLIMIT_CORE` is 0.
-- **Guest threads** (one for each vCPU, made at start) may make three calls: `rt_sigreturn`, and `futex` wake and wait
-  on their vCPU's two mailbox words. Everything else traps, `clone`, `mmap`, `mprotect`, `write` and `exit` included.
-  A guest that jumps to the stub's `svc`s gets a signal return (which changes only its own thread) or a `futex` call on
-  its own mailbox.
+- **Guest threads** (one for each vCPU, made at start) may make no system call: their filter traps every one. The
+  supervisor traces them for as long as they live (`PTRACE_SEIZE`, `PTRACE_O_EXITKILL`).
 - **The mapper**, one more thread, is the only one that changes guest mappings: `mmap` of the RAM descriptor, shared and
   fixed, `mprotect` and `munmap`, at most 2 MiB a time, never in the stub's region; `futex` wait on its request word;
   `write` to the `eventfd`. Anything else kills the process. Guest threads share its address space but can't steer it: it
@@ -174,20 +172,21 @@ whatever arguments pass the filter.** Instruction addresses appear in the filter
   write the `eventfd`.
 - **The forker**, the first thread, makes the copy of the process a guest's `fork` needs ([below](#fork)). It too runs on
   registers with every signal blocked. It installs its filter before it starts any thread, so every thread has it under
-  its own; the host's kernel takes the strictest answer of a thread's filters. So the forker's holds the guest thread's
-  and the mapper's rules and traps the rest, and the other two still trap and kill what they did.
-- **The signal handler** copies registers to the vCPU's mailbox and waits. Its memory is the guest's to corrupt, which
-  gives the guest nothing: a hijacked handler has the same filter.
-- **The supervisor** treats every mailbox as hostile: it copies values once, bounds them, waits with a limit, and must
-  clear `pstate` to EL0's bits before the guest's kernel sees it (`regs::el0_pstate`), or a process could claim to have
-  trapped from EL1.
-- **Fail closed.** A guest that forges a signal frame to block `SIGSYS`, or to move the signal stack to a page that
-  can't be written, is killed by the host's kernel at its next call; the call still doesn't run.
-- **Interrupts.** The supervisor kicks a thread with `SIGUSR1`. A forged frame can block it; `ptrace` then clears the
-  mask. Where `ptrace` isn't allowed, killing the stub is the only recourse.
+  its own; the host's kernel takes the strictest answer of a thread's filters. So the forker's holds the mapper's rules
+  and traps the rest, the guest thread's still traps everything and the mapper's still kills.
+- **A stop is the kernel's word.** There is no signal handler and no code of the stub's runs between a guest thread's
+  stops. A system call, a fault or a kick stops the thread for its tracer; the supervisor learns of it from `waitpid`,
+  `PTRACE_GETSIGINFO` and `PTRACE_GETREGSET`, and resumes it by writing its registers and `PTRACE_CONT`, delivering no
+  signal. It reads no memory a guest thread can write.
+- **The supervisor** treats the registers as hostile and clears `pstate` to EL0's bits before the guest's kernel sees
+  it (`regs::el0_pstate`), or a process could claim to have trapped from EL1. A mailbox carries only what a thread says
+  as it starts, before any guest code runs in its process.
+- **Interrupts.** The supervisor kicks a thread with `SIGUSR1`, which stops a traced thread whatever it does.
+- **`ptrace` is required**, of the supervisor's own children. Without it no stub starts. All of a stub's requests come
+  from the thread that made it.
 
-The host's kernel is still reachable where any native program reaches it: exception entry, page faults, signal delivery,
-the filter itself, and the two calls above. Each stub is a separate process, so speculation attacks between guest
+The host's kernel is still reachable where any native program reaches it: exception entry, page faults, signal delivery and
+the filter itself. Each stub is a separate process, so speculation attacks between guest
 processes are those between host processes.
 
 ### Fork
@@ -204,7 +203,7 @@ stub. A guest thread of the parent may run meanwhile.
 What the forker's filter adds, and why each is harmless in its hands (no guest thread can make it: its own filter is
 still on it): `clone` with exactly the thread flags or `CLONE_PARENT | SIGCHLD` and no pointers; `recvmsg` on the socket
 into one page; `dup3`, `close` and `mmap` of the three new descriptors to fixed places; `seccomp` with the two programs
-on the request page; `sigaltstack`, `rt_sigprocmask` to the empty set, `gettid`, `prctl(PR_SET_PDEATHSIG, SIGKILL)`, and
+on the request page; `rt_sigprocmask` to the empty set, `gettid`, `prctl(PR_SET_PDEATHSIG, SIGKILL)`, and
 `write` of the failure word. The `recvmsg` message is in memory guest threads can write. The kernel reads it as the call
 starts, and the forker writes it again each time; a guest that wins that race redirects or loses its own process's
 descriptors, which it has no call to use.
@@ -216,33 +215,34 @@ threads carries them with the general registers. **SVE and SME are hidden from t
 nothing of them passes between threads:
 
 - The guest is told of neither (`regs::guest_hwcaps`, and the guest's ID registers when `emu` uses this).
-- A host process can't be stopped from using them. So the handler ends the signal frame after the FP and SIMD record.
-  The kernel then restores from that record alone and clears the rest: upper vector bits, predicates, `FFR`, `ZA`.
-- A record that held registers is reported (`Event::sve`): the guest ran an instruction it was told it doesn't have, and
-  its kernel should end it as for an undefined one. This is seen at the thread's next fault or kick, not at the
-  instruction, and not at a system call, where Linux's ABI discards those registers anyway.
-- `TPIDR2_EL0` (SME) and `FPMR` aren't restored from a frame that lacks them, so the handler clears both where the host
-  has them.
+- A host process can't be stopped from using them. So on a host with SVE the supervisor writes a thread's FP and SIMD
+  registers at every resume, which clears the rest: upper vector bits, predicates and `FFR`.
+- A thread that stops holding SVE state is reported (`Event::sve`): the guest ran an instruction it was told it doesn't
+  have, and its kernel should end it as for an undefined one. This is seen at the thread's next fault or kick, not at
+  the instruction, and not at a system call, where Linux's ABI discards those registers anyway.
+- `FPMR` is written to zero at each resume where the host has it. **A host with SME gets no stub**: nothing ends
+  streaming mode or `ZA` between guest threads yet.
 
 Offering SVE would mean switching records of up to 8 KiB, and `ZA` many times that. Not built.
 
-### Alternative: `ptrace` only
+### The cost of a stop
 
-`PTRACE_SYSEMU` stops a thread at each system call without running it, with no filter and no code in the stub, so there
-is nothing for a guest to jump to. It is easier to argue and costs 13 to 15 µs a call across two CPUs
-([research](../research/arm64-translator.md#the-stub)), so it isn't the design.
+A traced thread in a stop sleeps, so each resume wakes it on its CPU. The supervisor spins on `waitpid`, then yields,
+then sleeps between looks; it has nothing to block on with a time limit. `PTRACE_SYSEMU` instead of the filter's trap
+was not taken: at a system call stop arm64 uses `x7` for the direction and restores it over what the tracer wrote. The
+measurements in [research](../research/arm64-translator.md#the-stub) are of the signal handler design and not of this.
 
 ### Tests
 
 `tests/escape.rs` runs, in a new stub and in a forked one, every system call number from guest code and from every `svc`
 of the stub with hostile arguments, and the forker's calls with the arguments its filter allows,
 and compares the host's view of the stub's mappings, descriptors and threads before and after; stores to the stub's code
-and request page; loads from the supervisor's addresses; asks the mapper to map over the region; forges signal frames;
-blocks the kick; and fills the mailbox with garbage. The filters' decisions are also tested on every host.
+and request page; loads from the supervisor's addresses; asks the mapper to map over the region; blocks the kick; writes the mailboxes while threads run and stop;
+and fills the mailbox with garbage. The filters' decisions are also tested on every host.
 
 ### Open
 
-- **SME.** No host the tests run on has it: the `ZA` record, `TPIDR2_EL0` and `FPMR` paths are untested.
+- **SME.** A host with it gets no stub.
 - **A fork the guest spoils** (it wins the race on the message) leaves a process that ends before it can say its ID, a
   zombie until the supervisor exits.
 - **39-bit hosts.** The region sits at 2^40, above a 39-bit guest. A 39-bit host has no address above such a guest; a
@@ -283,7 +283,7 @@ Piece 8 starts with a gate: a static arm64 program running in a stub, its system
 and mapping costs of the research document. If a trapped call costs much more there, or the filter can't be made tight,
 we stop and translate everything.
 
-The gate's result: the program runs and the filter holds its tests. With both sides spinning, a trapped call costs
+The gate's result, of the design before stubs were traced: the program runs and the filter holds its tests. With both sides spinning, a trapped call costs
 1.4 µs and a fault 5.0 µs on the research document's CPU (Neoverse-V3), 1.5 and 1.6 times its figures; on a
 Neoverse-N2, 1.9 and 6.9 µs ([research](../research/arm64-translator.md#the-stub)). The difference is the hand-over to
 another process, which those figures left out. Whether that is close enough is not decided.
