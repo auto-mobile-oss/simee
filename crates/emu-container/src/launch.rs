@@ -499,9 +499,14 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
     // Optional nodes: only what this host has.
     let mut optional = vec!["fuse", "ion"];
     if spec.gpu == GpuMode::Host {
-        optional.push("dri");
+        // A GPU takes only the kernel's own buffers.
+        optional.extend(["dri", "dma_heap"]);
+    } else {
+        // Only host root may open the host's heap. Android's video codecs need one: the supervisor hands out shared memory
+        // for this file's (`emu_supervisor`).
+        steps.push(Step::Mkdir(at("dev/dma_heap")));
+        steps.push(Step::Write { path: at("dev/dma_heap/system"), content: String::new(), mode: 0o444 });
     }
-    optional.push("dma_heap");
     for node in optional {
         let host = format!("/dev/{node}");
         if !view.exists(&host) {
@@ -1342,7 +1347,6 @@ mod tests {
                 "bind /dev/random -> /dev/random",
                 "bind /dev/urandom -> /dev/urandom",
                 "bind /dev/tty -> /dev/tty",
-                "rbind /dev/dma_heap -> /dev/dma_heap",
                 "devpts /dev/pts",
                 "tmpfs /dev/shm",
                 "binder /dev/binderfs",
@@ -1517,12 +1521,14 @@ mod tests {
         }
         let rich = bare.path("/dev/fuse").path("/dev/ion").path("/dev/dri");
         let p = plan_of(&spec(), &rich);
-        assert!(bound(&p, "fuse") && bound(&p, "ion") && bound(&p, "dma_heap"));
+        assert!(bound(&p, "fuse") && bound(&p, "ion"));
+        assert!(!bound(&p, "dma_heap"), "a stand-in, whatever the host has");
+        assert!(p.steps.contains(&Step::Write { path: p.root.join("dev/dma_heap/system"), content: String::new(), mode: 0o444 }));
         assert!(!bound(&p, "dri"), "the render node is for GPU mode host only");
         let mut host_gpu = spec();
         host_gpu.gpu = GpuMode::Host;
         let p = plan_of(&host_gpu, &rich);
-        assert!(bound(&p, "dri"));
+        assert!(bound(&p, "dri") && bound(&p, "dma_heap"));
         // A directory is bound recursively; a node is bound onto a file.
         let dri = p
             .steps

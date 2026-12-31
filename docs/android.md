@@ -1670,8 +1670,8 @@ The research, environment matrix and the cited Redroid numbers are in
   root: the container's process runs unprivileged), and, for an unprivileged user, `newuidmap` and
   `newgidmap` with a 65,536-id range in `/etc/subuid` and `/etc/subgid`; overlayfs on Linux 5.11
   or newer (`userxattr`); and a way to give the container a network namespace of its own: `ip`,
-  plus `/dev/net/tun`, or root for a veth pair. Reported but not blocking: cgroup memory/cpu/pids controllers, DMA-BUF
-  heaps. Each missing piece prints its fix.
+  plus `/dev/net/tun`, or root for a veth pair. Reported but not blocking: cgroup memory/cpu/pids controllers.
+  Each missing piece prints its fix.
 - **Image.** One pinned image: `redroid/redroid:15.0.0_64only-250627`, by per-architecture
   manifest digest and layer digest (`image.rs`). It is downloaded only when asked (`skopeo copy` of
   the manifest by digest) and every blob is hashed against the pin before it is unpacked.
@@ -1755,8 +1755,10 @@ The research, environment matrix and the cited Redroid numbers are in
   image was unpacked to under `/simee/apex`: the helper's `unpack-apexes` reads each package's ext4
   itself while the image is unpacked, so nothing is mounted and no host root is needed. BPF maps and programs live in the supervisor and no program ever runs:
   Android's per-app firewall rules and data usage do nothing in a container. Raised limits and socket
-  buffers stop at the user's own, and a raised priority or real time is accepted and ignored. Every
-  other call goes on to the kernel. The supervisor is no security boundary: it can do nothing that the
+  buffers stop at the user's own, and a raised priority or real time is accepted and ignored. Android's video
+  codecs take their buffers from a DMA-BUF heap, which only host root may open: with software graphics `/dev/dma_heap/system`
+  is an empty file and the supervisor answers its requests with shared memory, so `screenrecord` and apps' encoders and
+  decoders work. Every other call goes on to the kernel. The supervisor is no security boundary: it can do nothing that the
   container's root can't, and the user namespace is what holds.
 - **Control group (`cgroup.rs`).** init starts no service without a control group that belongs to the
   container's root, so the container starts in a systemd scope of its own with `Delegate=yes`, handed to
