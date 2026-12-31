@@ -120,7 +120,7 @@ on its own: `--scene popout-split`, `popout-split-3` (a 3D pane), `popout-split-
   devices in one scene).
 - **Environment per pane.** Each 3D pane is lit by its own device's environment (#1378, the API's
   `environment`, saved per device), not the focused device's: `scene::pane_env` reads the saved
-  settings of the devices in unfocused 3D panes as `scene::environment` reads the focused one's,
+  settings of the devices in unfocused 3D panes as `scene::envfx` reads the focused one's,
   and each pane's title names its environment. Two panes of one device share its environment,
   since the setting is the device's. All panes draw at the one governor's quality (or their own
   pinned one). While any scene on the frame is lit, every scene's pass is timed and the governor

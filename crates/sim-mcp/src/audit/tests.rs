@@ -56,7 +56,7 @@ fn secrets_are_masked_inside_text() {
         ("https://me:pw@example.com/a/b", "https://[redacted]@example.com/a/b"),
         ("postgres://me:pw@db:5432/x and http://a:b@c", "postgres://[redacted]@db:5432/x and http://[redacted]@c"),
         ("--api_key=abc --other", "--api_key=[redacted] --other"),
-        ("secret = \"quoted value\"", "secret = \"[redacted] value\""),
+        ("secret = \"quoted value\"", "secret = \"[redacted]\""),
         // Not secrets.
         ("tokens: 5", "tokens: 5"),
         ("the token_count is 3", "the token_count is 3"),

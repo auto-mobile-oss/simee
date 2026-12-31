@@ -1,5 +1,5 @@
 # cargo-deny's config for scripts/ci/audit.sh: the RustSec advisory check over every tracked
-# Cargo.lock (root, desktop/, website/, tear/), #3944. Advisories only: no license or duplicate-
+# Cargo.lock (root, desktop/, website/, player/, tear/), #3944. Advisories only: no license or duplicate-
 # version checks. docs/development.md "Advisory audit".
 
 [advisories]

@@ -3468,12 +3468,13 @@ const (
 	RecordingEventsResultTrackNetwork   RecordingEventsResultTrack = "network"
 	RecordingEventsResultTrackPerf      RecordingEventsResultTrack = "perf"
 	RecordingEventsResultTrackSignposts RecordingEventsResultTrack = "signposts"
+	RecordingEventsResultTrackClient    RecordingEventsResultTrack = "client"
 )
 
 // IsKnown reports whether v is one of the constants above.
 func (v RecordingEventsResultTrack) IsKnown() bool {
 	switch v {
-	case RecordingEventsResultTrackEvents, RecordingEventsResultTrackLogs, RecordingEventsResultTrackNetwork, RecordingEventsResultTrackPerf, RecordingEventsResultTrackSignposts:
+	case RecordingEventsResultTrackEvents, RecordingEventsResultTrackLogs, RecordingEventsResultTrackNetwork, RecordingEventsResultTrackPerf, RecordingEventsResultTrackSignposts, RecordingEventsResultTrackClient:
 		return true
 	}
 	return false
@@ -3495,6 +3496,65 @@ const (
 func (v RecordingExportResultFormat) IsKnown() bool {
 	switch v {
 	case RecordingExportResultFormatHar, RecordingExportResultFormatPerfetto, RecordingExportResultFormatAutomobilePlan, RecordingExportResultFormatWebm, RecordingExportResultFormatMp4, RecordingExportResultFormatBundle:
+		return true
+	}
+	return false
+}
+
+// RecordingFilesResultFilesItemKind is part of a result.
+type RecordingFilesResultFilesItemKind string
+
+const (
+	RecordingFilesResultFilesItemKindManifest   RecordingFilesResultFilesItemKind = "manifest"
+	RecordingFilesResultFilesItemKindVideo      RecordingFilesResultFilesItemKind = "video"
+	RecordingFilesResultFilesItemKindTrack      RecordingFilesResultFilesItemKind = "track"
+	RecordingFilesResultFilesItemKindIndex      RecordingFilesResultFilesItemKind = "index"
+	RecordingFilesResultFilesItemKindLog        RecordingFilesResultFilesItemKind = "log"
+	RecordingFilesResultFilesItemKindAudio      RecordingFilesResultFilesItemKind = "audio"
+	RecordingFilesResultFilesItemKindAttachment RecordingFilesResultFilesItemKind = "attachment"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v RecordingFilesResultFilesItemKind) IsKnown() bool {
+	switch v {
+	case RecordingFilesResultFilesItemKindManifest, RecordingFilesResultFilesItemKindVideo, RecordingFilesResultFilesItemKindTrack, RecordingFilesResultFilesItemKindIndex, RecordingFilesResultFilesItemKindLog, RecordingFilesResultFilesItemKindAudio, RecordingFilesResultFilesItemKindAttachment:
+		return true
+	}
+	return false
+}
+
+// RecordingFilesResultFilesItemPromise is part of a result.
+type RecordingFilesResultFilesItemPromise string
+
+const (
+	RecordingFilesResultFilesItemPromiseSealed      RecordingFilesResultFilesItemPromise = "sealed"
+	RecordingFilesResultFilesItemPromiseGrowing     RecordingFilesResultFilesItemPromise = "growing"
+	RecordingFilesResultFilesItemPromiseProvisional RecordingFilesResultFilesItemPromise = "provisional"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v RecordingFilesResultFilesItemPromise) IsKnown() bool {
+	switch v {
+	case RecordingFilesResultFilesItemPromiseSealed, RecordingFilesResultFilesItemPromiseGrowing, RecordingFilesResultFilesItemPromiseProvisional:
+		return true
+	}
+	return false
+}
+
+// RecordingFilesResultState is part of a result.
+type RecordingFilesResultState string
+
+const (
+	RecordingFilesResultStateRecording  RecordingFilesResultState = "recording"
+	RecordingFilesResultStateFinalizing RecordingFilesResultState = "finalizing"
+	RecordingFilesResultStateComplete   RecordingFilesResultState = "complete"
+	RecordingFilesResultStatePartial    RecordingFilesResultState = "partial"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v RecordingFilesResultState) IsKnown() bool {
+	switch v {
+	case RecordingFilesResultStateRecording, RecordingFilesResultStateFinalizing, RecordingFilesResultStateComplete, RecordingFilesResultStatePartial:
 		return true
 	}
 	return false

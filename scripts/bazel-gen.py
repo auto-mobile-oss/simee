@@ -349,7 +349,7 @@ def main():
                 inner = f[len(pkg_dir[owner]) + 1:]
                 if owner in seen and not (inner.startswith("src/") and inner.endswith(".rs")):
                     data.add(f"//{pkg_dir[owner]}:testdata")
-            elif f.startswith(".") or f.split("/")[0] in ("crates", "apps", "desktop", "website", "tear", "target") or f.startswith("ondevice/out"):
+            elif f.startswith(".") or f.split("/")[0] in ("crates", "apps", "desktop", "website", "player", "tear", "target") or f.startswith("ondevice/out"):
                 continue
             elif f.startswith("ondevice/ios/") and os.path.isdir(os.path.join(ROOT, f)):
                 continue  # A folder of the iOS package, which tests read on a Mac only.

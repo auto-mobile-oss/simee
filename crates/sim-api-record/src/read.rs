@@ -17,8 +17,8 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
 use sim_core::redact;
-use sim_recording::recording::Manifest;
 use sim_recording::recording::track::{Cursor, MemoryTrack, Page, TrackReader};
+use sim_recording::recording::{ClientTrack, LogTrack, Manifest};
 
 use super::{Recorders, export, need_id};
 use crate::params::{need_str, opt_bool, str_param};
@@ -41,6 +41,8 @@ pub(super) enum Track {
     Network,
     Perf,
     Signposts,
+    /// Rows the program driving the device added (#6296), one file per track.
+    Client,
 }
 
 impl Track {
@@ -51,7 +53,8 @@ impl Track {
             "network" => Track::Network,
             "perf" => Track::Perf,
             "signposts" => Track::Signposts,
-            other => return Err(format!("`track` is events, logs, network, perf or signposts, not `{other}`")),
+            "client" => Track::Client,
+            other => return Err(format!("`track` is events, logs, network, perf, signposts or client, not `{other}`")),
         })
     }
 
@@ -62,6 +65,7 @@ impl Track {
             Track::Network => "network",
             Track::Perf => "perf",
             Track::Signposts => "signposts",
+            Track::Client => "client",
         }
     }
 
@@ -126,26 +130,41 @@ pub(super) fn inside(dir: &Path, file: &str) -> Result<PathBuf, String> {
     }
 }
 
-/// The track file a call reads, and the log source it chose.
+/// The recording's client tracks (#6296). A manifest made elsewhere may name another track's file as one, whose
+/// rows would then be redacted by the wrong rules: such an entry is none.
+pub(super) fn client_tracks(m: &Manifest) -> impl Iterator<Item = &ClientTrack> {
+    m.tracks.client.iter().filter(|t| t.file.starts_with("client/"))
+}
+
+/// The recording's log tracks: as with [`client_tracks`], an entry that names another track's file is none.
+pub(super) fn log_tracks(m: &Manifest) -> impl Iterator<Item = &LogTrack> {
+    m.tracks.logs.iter().filter(|t| t.file.starts_with("logs/"))
+}
+
+/// The track file a call reads, and the log source or client track it chose.
 fn track_file(manifest: &Manifest, dir: &Path, track: Track, source: Option<&str>) -> Result<(PathBuf, Option<String>), String> {
-    if source.is_some() && track != Track::Logs {
-        return Err("`source` names a log file: it applies to the `logs` track only".into());
+    if source.is_some() && !matches!(track, Track::Logs | Track::Client) {
+        return Err("`source` names a log file or a client's track: it applies to the `logs` and `client` tracks only".into());
     }
     match track {
         Track::Events => Ok((dir.join("events.jsonl"), None)),
         Track::Network => Ok((dir.join("network/flows.jsonl"), None)),
         Track::Perf => Ok((dir.join("perf/samples.jsonl"), None)),
         Track::Signposts => Err("the signposts track has no file of its own".into()),
-        Track::Logs => {
-            let logs = &manifest.tracks.logs;
-            let names = || logs.iter().map(|l| l.source.as_str()).collect::<Vec<_>>().join(", ");
-            let chosen = match (source, logs.as_slice()) {
-                (_, []) => return Err("the recording has no logs track".into()),
-                (None, [only]) => only,
-                (None, _) => return Err(format!("the recording has several log sources ({}): pass `source`", names())),
-                (Some(s), _) => logs.iter().find(|l| l.source == s).ok_or_else(|| format!("no log source `{s}` (it has {})", names()))?,
+        Track::Logs | Track::Client => {
+            let (what, files): (_, Vec<(&str, &str)>) = if track == Track::Logs {
+                ("log source", log_tracks(manifest).map(|l| (l.source.as_str(), l.file.as_str())).collect())
+            } else {
+                ("client track", client_tracks(manifest).map(|c| (c.name.as_str(), c.file.as_str())).collect())
             };
-            Ok((inside(dir, &chosen.file)?, Some(chosen.source.clone())))
+            let names = || files.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", ");
+            let (name, file) = match (source, files.as_slice()) {
+                (_, []) => return Err(format!("the recording has no {} track", track.name())),
+                (None, [only]) => only,
+                (None, _) => return Err(format!("the recording has several {what}s ({}): pass `source`", names())),
+                (Some(s), _) => files.iter().find(|(name, _)| *name == s).ok_or_else(|| format!("no {what} `{s}` (it has {})", names()))?,
+            };
+            Ok((inside(dir, file)?, Some((*name).to_owned())))
         }
     }
 }
@@ -159,6 +178,7 @@ fn row_text(track: Track, row: &Value) -> String {
         Track::Network => format!("{} {} {}", text("method"), text("url"), text("status")),
         Track::Perf => text("m"),
         Track::Signposts => format!("{} {}", text("name"), text("category")),
+        Track::Client => ["kind", "id", "title", "role", "level", "source", "body", "args", "result", "error", "data"].map(text).join(" "),
     }
 }
 
@@ -183,6 +203,7 @@ fn redact_row(track: Track, row: &Value) -> Value {
         Track::Events => redact::redact_event_row(row),
         Track::Logs => redact::redact_log_row(row),
         Track::Network => redact_flow_row(row),
+        Track::Client => redact::redact_client_row(row),
         Track::Perf | Track::Signposts => row.clone(),
     }
 }

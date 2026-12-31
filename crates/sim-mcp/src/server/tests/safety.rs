@@ -599,6 +599,9 @@ fn a_recording_is_judged_by_the_device_it_records() {
         ("recording_track_import", json!({"id": id, "track": "t", "rows": []})),
         ("recording_events", json!({"id": id, "track": "events"})),
         ("recording_frame", json!({"id": id, "t_ns": 0})),
+        ("recording_files", json!({"id": id, "since": 4})),
+        ("recording_hold", json!({"id": id})),
+        ("recording_release", json!({"id": id, "hold": "hold-1"})),
         ("recording_delete", json!({"id": id, "confirm": true})),
     ] {
         let refused = call(&rig, tool, args);
@@ -614,6 +617,9 @@ fn a_recording_is_judged_by_the_device_it_records() {
         ("recording_track_import", json!({"id": id, "track": "t", "rows": []})),
         ("recording_events", json!({"id": id, "track": "events"})),
         ("recording_frame", json!({"id": id, "t_ns": 0})),
+        ("recording_files", json!({"id": id, "since": 4})),
+        ("recording_hold", json!({"id": id})),
+        ("recording_release", json!({"id": id, "hold": "hold-1"})),
     ] {
         assert!(!is_error(&call(&rig, tool, args)), "{tool}");
     }

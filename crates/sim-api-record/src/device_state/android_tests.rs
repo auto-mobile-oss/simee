@@ -320,6 +320,24 @@ esac
     }
 
     #[test]
+    fn a_foldables_screens_are_its_avds_panel_and_the_region_it_shows_folded() {
+        let screens = |rig: &Rig| -> Vec<_> {
+            let (udid, name) = ("pixel".to_owned(), "pixel".to_owned());
+            let state = DeviceState::Booted;
+            let target = Target { platform: Platform::Android, udid, name, state, avd_dir: None, screen: None, set: None };
+            displays_on(&rig.android, &target).into_iter().map(|d| (d.name, d.width, d.height)).collect()
+        };
+        let rig = Rig::new(FormFactor::Foldable);
+        assert_eq!(screens(&rig), [("outer".to_owned(), 1080, 2092), ("inner".to_owned(), 2208, 1840)]);
+        // The console's `visible` while folded, which is what a recording's pictures show.
+        assert!(sim_recording::playback::same_shape((949, 1840), (1080, 2092)));
+        let (into, source) = rig.start(Path::Auto).unwrap();
+        (source.stop)();
+        assert_eq!(into.said_displays().len(), 2, "said as the source starts");
+        assert_eq!(screens(&Rig::new(FormFactor::Phone)), []);
+    }
+
+    #[test]
     fn a_phone_has_no_source_and_is_asked_nothing() {
         let rig = Rig::new(FormFactor::Phone);
         assert!(rig.start(Path::Auto).is_none());

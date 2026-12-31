@@ -20,7 +20,7 @@ apart (`test_only_uses`) and ignored for the cycles unless --with-tests is given
 test's use of another module doesn't stop the library from being split.
 A path to an item the lib root defines or re-exports (`crate::Foo`) names no module and is not
 an edge. Outside crates use `sim_core::B` or `sim_core::{B, ...}`, in `src/`, `tests/`,
-`examples/` and `benches/` of every other crate, app, `desktop/`, `website/` and `xtask/`.
+`examples/` and `benches/` of every other crate, app, `desktop/`, `website/`, `player/`'s crates and `xtask/`.
 Comments and string literals are blanked first, so a doc line naming a path is not an edge.
 
 Set SIMEE_CORE_ROOT to run on another tree (the test does).
@@ -33,7 +33,7 @@ import sys
 ROOT = os.environ.get("SIMEE_CORE_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CORE_SRC = os.path.join(ROOT, "crates", "sim-core", "src")
 # Where other crates live: (directory of crates, whether each child is a crate) and loose crates.
-CRATE_PARENTS = ("crates", "apps")
+CRATE_PARENTS = ("crates", "apps", "player")
 LOOSE_CRATES = ("desktop", "website", "xtask")
 IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
 
