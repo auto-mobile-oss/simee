@@ -13,7 +13,7 @@ on:
       boots:
         description: >-
           The boots, as JSON: native ("0": guest user code interpreted, "1": native), trims (EMU_ARM_TRIMS: default, none, or
-          names), name (the artifact's). Several run side by side, on a runner each
+          names), ps ("1": ask the guest for each process's CPU time every 5 minutes), name (the artifact's). Several run side by side, on a runner each
         default: '[{"name":"native-1","native":"1","trims":"default"},{"name":"native-0","native":"0","trims":"default"}]'
   pull_request:
     paths:
@@ -137,6 +137,7 @@ jobs:
         env:
           EMU_ARM_NATIVE: ${{ matrix.native }}
           EMU_ARM_TRIMS: ${{ matrix.trims }}
+          SOFT_ARM_PS: ${{ matrix.ps }}
           SECONDS_A_BOOT: ${{ inputs.seconds }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -145,4 +146,5 @@ jobs:
           path: |
             target/soft-arm-boot/android.log
             target/soft-arm-boot/logcat.txt*
+            target/soft-arm-boot/ps.txt
           if-no-files-found: ignore

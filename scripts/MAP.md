@@ -101,6 +101,7 @@
 - `issues.py` (issues, comments and reviews with only the text of the logins in `.github/trusted-authors`: `show N`, `list`, `search`; `--outside` prints one number whole, which the hook has the owner approve; `hook` says whether the hook runs in this session)
 - `kvm-android.sh` (boots an arm64 AVD under the KVM backend with KVM nested in QEMU TCG, on an arm64 host with no `/dev/kvm`; `kvm-android.yml`) (#6224)
 - `soft-arm-android.sh` (boots an arm64 AVD to `boot completed` on simee's own arm64 CPU; `soft-arm-boot.yml`) (#6233)
+- `soft-arm-phases.py` (when each phase of an Android boot on simee's own arm64 CPU came, from the guest's logcat: system_server, package scan, first-boot dexopt, System UI, launcher; `soft-arm-android.sh`) (#6233)
 - `soft-arm-bench.py` (the guest runs of `soft-arm-bench.sh`: pinned to CPUs, several at once, and each phase's host CPU time from `/proc`) (#6234)
 - `soft-arm-bench.sh` (what guest user code costs on simee's own arm64 CPU, interpreted and native, with a static guest program as the image kernel's `/init`; `soft-arm-boot.yml`) (#6234)
 - `soft-arm-boot.sh` (boots an arm64 system image's kernel on simee's own arm64 CPU, on a host with no hypervisor; `soft-arm-boot.yml`) (#6233)
