@@ -298,6 +298,21 @@ impl Adb {
         Ok((ok, text))
     }
 
+    /// `adb emu <command>`: one line for the emulator's console through the `adb` binary, as any stock
+    /// tool sends it, for at most `limit`; the reply's lines without its `OK`. A `KO:` is an error.
+    pub fn emu(&self, command: &str, limit: Duration) -> Result<Vec<String>, String> {
+        let words: Vec<&str> = std::iter::once("emu").chain(command.split_whitespace()).collect();
+        let (ok, text) = self.run_binary(&words, limit)?;
+        let lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+        if let Some(why) = lines.clone().find_map(|l| l.strip_prefix("KO:")) {
+            return Err(why.trim().to_owned());
+        }
+        if !ok {
+            return Err(failure(command, &text));
+        }
+        Ok(lines.filter(|l| *l != "OK").map(str::to_owned).collect())
+    }
+
     /// `adb shell <command>`, for at most `limit`: what it printed, or why it failed.
     pub(crate) fn shell(&self, command: &str, limit: Duration) -> Result<String, String> {
         match self.run(&["shell", command], limit)? {

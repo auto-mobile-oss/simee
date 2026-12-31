@@ -396,3 +396,35 @@ fn a_ring_keeps_its_window_and_the_row_before_it() {
     drop(ring);
     assert!(lock(&script).as_ref().unwrap().ended.load(Ordering::SeqCst));
 }
+
+#[test]
+fn a_save_has_what_the_source_read_and_could_not_place_yet() {
+    let readings = Readings::new(0);
+    let at = |angle| State { angle: Some(angle), ..State::default() };
+    readings.push(0, at(180.0));
+    readings.pending(&[(900 * MS, at(0.0))]);
+    let tap = Tap { readings: readings.clone(), name: "console".into(), stop: Stop::default() };
+    let mut ring = RingStates { tap, rows: Vec::new() };
+    ring.tick(1000 * MS as i64, 5000 * MS as i64);
+    let angles = |s: &Saved| s.rows.iter().map(|r| (r.t / MS as i64, r.state.angle)).collect::<Vec<_>>();
+    assert_eq!(angles(&ring.saved(0, 1000 * MS as i64)), [(0, Some(180.0)), (900, Some(0.0))]);
+    // It turned out to be the start of a ramp: the ring itself holds nothing of the guess.
+    readings.push(900 * MS, State { moving: true, ..at(0.0) });
+    readings.pending(&[]);
+    ring.close(2000 * MS as i64);
+    assert!(ring.rows.last().unwrap().state.moving, "{:?}", ring.rows);
+}
+
+#[test]
+fn a_time_the_state_was_partly_unread_is_warned_of_in_a_recording_of_it_alone() {
+    let readings = Readings::new(0);
+    let warned = |from, until| readings.warnings(false, from, until).iter().any(|w| w.starts_with("stale:device_state"));
+    readings.stale(100);
+    assert!(warned(0, 200) && !warned(0, 50));
+    readings.fresh(None);
+    assert!(!warned(0, 200), "read again at once");
+    readings.stale(300);
+    readings.stale(350);
+    readings.fresh(Some(400));
+    assert!(warned(0, 1000) && warned(350, 360) && !warned(0, 299) && !warned(401, 1000));
+}
