@@ -213,6 +213,19 @@ mod tests {
         assert_eq!(files.iter().filter(|f| f.starts_with("logs/")).count(), 2, "{files:?}");
     }
 
+    /// A client's rows are its recording's alone (#6296): a session keeps no copy of them.
+    #[test]
+    fn a_track_of_a_clients_own_is_not_kept() {
+        let d = dir("client-track");
+        let answer = json!({"id": "rec-1", "track": "agent", "written": 1, "redacted_fields": 1});
+        for method in ["record_track_append", "recording_track_import"] {
+            let p = json!({"id": "rec-1", "track": "agent", "rows": [{"kind": "point", "title": "hunter2", "secret": ["/title"]}]});
+            assert_eq!(with_path(&d, method, &p), Ok(None));
+            assert_eq!(keep(&d, method, answer.clone(), 1, &mut no_export), answer);
+        }
+        assert_eq!(files(&d), Vec::<String>::new());
+    }
+
     #[test]
     fn recordings_are_exported_into_the_directory() {
         let d = dir("rec");

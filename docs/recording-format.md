@@ -5,8 +5,9 @@ How simee makes recordings and the methods that read them are in [api.md](api.md
 [design/record-playback.md](design/record-playback.md).
 
 > **A recording copied as it is holds secrets.** `events.jsonl` has the text that was typed, `network/flows.jsonl` the
-> full URLs and the request headers (cookies and tokens among them), and `logs/` whatever the apps logged. The video
-> shows what was on the screen, and `audio/` what was heard. To give a recording to somebody else, export it with
+> full URLs and the request headers (cookies and tokens among them), and `logs/` whatever the apps logged. `client/` has what
+> the program that drove the device sent, less the values it marked secret. The video shows what was on the screen, and
+> `audio/` what was heard. To give a recording to somebody else, export it with
 > `recording_export {format: "bundle"}`: that is the [redacted form](#the-bundle). Its video and sound can't be redacted.
 
 A recording is yours to keep: copy its directory, or export it, to where you want it and for as long as you want it.
@@ -35,6 +36,7 @@ logs/<source>.jsonl        the device's logs
 network/flows.jsonl        network flows
 perf/samples.jsonl         performance samples
 device_state.jsonl         how the device was held
+client/<name>.jsonl        lines of the program that drove the device
 <track>.idx                beside a track: an index of its times
 attachments/<name>         traces and other captures, files or directories
 ```
@@ -191,13 +193,13 @@ These tables are generated from the types (`cargo xtask docs`), and the same fac
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
-| `client` | list of objects |  | *Reserved.* Lines from the program that drove the device, one entry a track |
-| `client[].color` | string, or `null` |  | *Reserved.* `#rrggbb` |
-| `client[].count` | u64 |  | *Reserved.* Its lines |
-| `client[].file` | string | yes | *Reserved.* Its file |
-| `client[].label` | string, or `null` |  | *Reserved.* A title for it |
-| `client[].name` | string | yes | *Reserved.* The track's name |
-| `client[].redacted_fields` | u64 |  | *Reserved.* How many secret values were left out |
+| `client` | list of objects |  | Lines from the program that drove the device, one entry a track |
+| `client[].color` | string, or `null` |  | `#rrggbb` |
+| `client[].count` | u64 |  | Its lines; while the recording runs it may be behind the file |
+| `client[].file` | string | yes | Its file |
+| `client[].label` | string, or `null` |  | A title for it |
+| `client[].name` | string | yes | The track's name: lowercase letters, digits, `_` and `-` |
+| `client[].redacted_fields` | u64 |  | How many secret values were left out; it may be behind as `count` may |
 | `device_state` | object, or `null` |  | The hinge, posture and screen over time |
 | `device_state.count` | u64 |  | Its lines |
 | `device_state.file` | string | yes | Its file |
@@ -368,6 +370,29 @@ A track is a text file in UTF-8 with a JSON object on each line and `t` as its f
 | `seq` | u64 | yes | The segment `audio/seg-<seq, six digits>.pcm` |
 | `t_ns` | u64 | yes | Its first sample's time |
 
+### `client/<name>.jsonl`
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `args` | any |  | What a `call` was given |
+| `at` | i64, or `null` |  | The program's own time, when `t` had to be another |
+| `body` | string, or `null` |  | The text |
+| `d` | i64, or `null` |  | How long it took, as the program said: it may pass the recording's end |
+| `data` | any |  | Anything else the program sent |
+| `error` | string, or `null` |  | Why it failed |
+| `id` | string, or `null` |  | The `span`'s or `call`'s own name in this track; in an `end`, the one it closes |
+| `kind` | string |  | `point`, `span`, `text`, `call` (of a tool), `log`, or `end`, which closes an open `span` or `call` |
+| `level` | string, or `null` |  | A `log`'s: `trace`, `debug`, `info`, `warn`, `error` or `fatal` |
+| `ok` | bool, or `null` |  | Whether it went well |
+| `open` | bool |  | `true` when its end wasn't known: a later `end` with its `id` says it, or nothing does |
+| `parent` | string, or `null` |  | The `id` of the `span` or `call` it is inside |
+| `redacted` | list of strings |  | JSON pointers to the values of this line that the program marked secret: `[redacted]` is there instead |
+| `result` | any |  | What a `call` gave back |
+| `role` | string, or `null` |  | Who said a `text`, in the program's own word |
+| `source` | string, or `null` |  | What a `log` came from |
+| `t` | i64 | yes | When; for a `span` or `call`, when it began |
+| `title` | string, or `null` |  | A short name for it, such as the tool's |
+
 ### `device_state.jsonl`
 
 | Field | Type | Required | What it is |
@@ -491,8 +516,20 @@ gives it readings yet: the Android and iOS sources are in work. The fold recordi
 
 ### Lines of the program that drove the device
 
-`client/<name>.jsonl` has no table yet, and nothing writes it: its lines come with
-[#6296](https://github.com/auto-mobile-oss/simee/issues/6296).
+An agent's messages and tool calls, a test's steps or an app's own log, which a program adds with `record_track_append`
+and `recording_track_import` ([api.md](api.md)). Each entry of `tracks.client` is one track, with the fields of
+[`client/<name>.jsonl`](#clientnamejsonl).
+
+- A `span` or `call` with `open` ends at the later `end` line with its `id`. That line's `ok`, `result`, `error`, `data`
+  and `redacted` belong to it too. Without an `end` it was never closed: draw it to the recording's end. An `id` may be
+  used again once it is closed.
+- The lines are in the order of `t`. When a line has `at`, that is when it happened: the program sent it late, or its time
+  was a little after the recording's now or end.
+- A value the program marked secret was never written. The same text elsewhere in the line, unmarked, was.
+- Skip a `kind` you don't know, or show its line as it is.
+
+While a recording runs, `count` and `redacted_fields` may be behind the file. `client/.*.jsonl`, `.idx` and `.lock` are an
+import's work files: ignore them.
 
 ### The index files
 

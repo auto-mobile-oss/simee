@@ -17,9 +17,15 @@ const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../sim-recording/testdat
 pub(super) const MANIFEST: &str = "manifest.json";
 pub(super) const SEGMENTS: &str = "video/index.jsonl";
 const LOGS: &str = "logs/<source>.jsonl";
+const CLIENT: &str = "client/<name>.jsonl";
 
 fn format() -> Value {
     serde_json::from_slice(&std::fs::read(format!("{DIR}/format-v1.json")).unwrap()).unwrap()
+}
+
+/// Every field that a client track's line may have.
+pub(super) fn client_fields() -> BTreeSet<String> {
+    fields(&format(), CLIENT).iter().map(|f| f["path"].as_str().unwrap().to_owned()).collect()
 }
 
 /// The fields of `file`: the manifest, or a file of lines.
@@ -93,7 +99,11 @@ fn check_value(file: &str, v: &Value) -> Result<BTreeSet<String>, String> {
 /// Holds one file of the recording in `dir` to the format; the fields that its lines have.
 #[track_caller]
 pub(super) fn check_file(dir: &Path, file: &str) -> BTreeSet<String> {
-    let kind = if file.starts_with("logs/") { LOGS } else { file };
+    let kind = match file.split_once('/') {
+        Some(("logs", _)) => LOGS,
+        Some(("client", _)) => CLIENT,
+        _ => file,
+    };
     let text = std::fs::read_to_string(dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
     if file == MANIFEST {
         let mut m: Value = serde_json::from_str(&text).unwrap();
@@ -113,13 +123,16 @@ pub(super) fn check_file(dir: &Path, file: &str) -> BTreeSet<String> {
 #[track_caller]
 pub(super) fn check(dir: &Path) {
     check_file(dir, MANIFEST);
-    for file in format()["lines"].as_object().unwrap().keys().filter(|f| *f != LOGS && dir.join(f).is_file()) {
+    for file in format()["lines"].as_object().unwrap().keys().filter(|f| ![LOGS, CLIENT].contains(&f.as_str()) && dir.join(f).is_file()) {
         check_file(dir, file);
     }
-    for log in std::fs::read_dir(dir.join("logs")).into_iter().flatten() {
-        let name = log.unwrap().file_name().into_string().unwrap();
-        if name.ends_with(".jsonl") {
-            check_file(dir, &format!("logs/{name}"));
+    for of in ["logs", "client"] {
+        for track in std::fs::read_dir(dir.join(of)).into_iter().flatten() {
+            let name = track.unwrap().file_name().into_string().unwrap();
+            // A hidden one is an import's work file.
+            if name.ends_with(".jsonl") && !name.starts_with('.') {
+                check_file(dir, &format!("{of}/{name}"));
+            }
         }
     }
 }

@@ -228,7 +228,7 @@ fn a_call_with_one_bad_row_writes_none_and_makes_no_track() {
     bad(json!({"rows": []}), "1 to 1000");
     bad(json!({"rows": vec![point("x"); MAX_CALL_ROWS + 1]}), "not 1001");
     bad(json!({"rows": [{"kind": "point", "title": "x", "body": "b".repeat(MAX_CALL_BYTES as usize)}]}), "at most 1048576");
-    bad(json!({"rows": "x"}), "`rows` is a list");
+    bad(json!({"rows": "x"}), "`rows` must be a list");
     bad(json!({"track": "../../x", "rows": [point("x")]}), "`track` is 1 to 32");
     bad(json!({"track": 3, "rows": [point("x")]}), "track");
     bad(json!({"label": "a\nb", "rows": [point("x")]}), "`label`");
@@ -573,6 +573,36 @@ fn an_import_from_a_file_places_wall_times_and_leaves_the_file() {
     assert_eq!(files(&dir), ["agent.idx", "agent.jsonl"], "a refused import leaves nothing");
 }
 
+/// Rows of every kind, live and imported, have what docs/recording-format.md's tables name and nothing else.
+#[test]
+fn every_field_of_a_row_is_the_formats() {
+    let call = json!({"kind": "call", "title": "tap", "id": "c", "parent": "s", "body": "b", "ok": false, "args": {"password": SECRET},
+        "result": [1], "error": "e", "data": {"n": 1}, "secret": ["/args/password"]});
+    let with = |extra: Value| {
+        let mut row = call.clone();
+        row.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        row
+    };
+    let rig = Rig::new();
+    let (id, dir) = rig.finished();
+    let rows = json!([
+        {"kind": "span", "title": "step", "id": "s", "open": true, "t_ns": 1},
+        {"kind": "text", "role": "assistant", "body": "hi", "t_ns": 2},
+        {"kind": "log", "level": "info", "source": "app", "body": "b", "t_ns": 3},
+        {"kind": "point", "title": "p", "t_ns": 4},
+        {"kind": "end", "id": "s", "ok": true, "t_ns": 5},
+        with(json!({"t_ns": 9_500_000_000u64, "d_ns": 7})),
+    ]);
+    rig.call(IMPORT, json!({"id": id, "track": "agent", "label": "Agent", "color": "#a0b1c2", "rows": rows})).unwrap();
+    crate::format_tests::check(&dir);
+    assert_eq!(crate::format_tests::check_file(&dir, "client/agent.jsonl"), crate::format_tests::client_fields());
+
+    let (id, dir) = rig.start("native");
+    rig.call(APPEND, json!({"id": id, "track": "agent", "rows": [with(json!({"open": true}))]})).unwrap();
+    crate::format_tests::check_file(&dir, "client/agent.jsonl");
+    crate::format_tests::check_file(&dir, crate::format_tests::MANIFEST);
+}
+
 #[test]
 fn an_import_again_changes_nothing_and_other_rows_need_replace() {
     let rig = Rig::new();
@@ -708,13 +738,95 @@ fn what_a_crash_left_of_an_import_goes_at_the_next_start() {
     sweep(&rig.root.join("none"));
 }
 
-/// The next pull request puts these in the method table; until then nothing outside this crate calls them.
+/// An import may run for over an hour (the host slept): another process that starts keeps off its files.
 #[test]
-fn the_two_methods_are_ready_for_the_table_and_not_in_it() {
-    for (method, params, help) in CLIENT_TRACK_METHODS {
-        assert!(!is_method(method) && !OWNER_ROUTED.contains(&method));
-        for name in params.split(", ").flat_map(|p| p.split(" | ")).map(|p| p.trim_end_matches('?')) {
-            assert!(help.contains(name), "{method}'s help doesn't say what `{name}` is");
+fn the_files_of_an_import_that_runs_stay_however_old() {
+    let rig = Rig::new();
+    let (id, dir) = rig.finished();
+    rig.call(IMPORT, json!({"id": id, "track": "steps", "rows": [{"kind": "point", "title": "x", "t_ns": 1}]})).unwrap();
+    let client = dir.join("client");
+    let part = client_tracks::Part::new(&client).unwrap();
+    let hour_ago = std::fs::FileTimes::new().set_modified(std::time::SystemTime::now() - Duration::from_secs(3601));
+    std::fs::write(&part.file, "{}\n").unwrap();
+    std::fs::write(index_path(&part.file), "").unwrap();
+    for name in files(&dir) {
+        std::fs::OpenOptions::new().append(true).open(client.join(name)).unwrap().set_times(hour_ago).unwrap();
+    }
+    let running = files(&dir);
+    assert_eq!(running.len(), 5, "{running:?}");
+    sweep(&dir);
+    assert_eq!(files(&dir), running);
+    drop(part);
+    assert_eq!(files(&dir), ["steps.idx", "steps.jsonl"], "a finished one leaves nothing");
+    // A lock file whose process died holds nothing.
+    for name in [".0a1b2c.lock", ".0a1b2c.jsonl"] {
+        std::fs::File::create(client.join(name)).unwrap().set_times(hour_ago).unwrap();
+    }
+    sweep(&dir);
+    assert_eq!(files(&dir), ["steps.idx", "steps.jsonl"]);
+}
+
+/// The manifest on disk is behind after a burst; who asks gets the true count, from the take and from the file.
+#[test]
+fn a_reader_of_a_running_recording_gets_the_true_count() {
+    let rig = Rig::new();
+    let (id, _dir) = rig.start("stock");
+    for _ in 0..3 {
+        let row = json!({"kind": "call", "title": "x", "args": {"pin": SECRET}, "secret": ["/args/pin"]});
+        rig.call(APPEND, json!({"id": id, "track": "steps", "rows": [row]})).unwrap();
+    }
+    assert_eq!(rig.manifest(&id).tracks.client[0].count, 1, "on disk it waits for a later append");
+    let shown = |rec: &Arc<Recorders>| {
+        let m = rec.call("recording", &json!({"id": id}), &mut pixel).unwrap();
+        let t = &m["tracks"]["client"][0];
+        (t["count"].as_u64(), t["redacted_fields"].as_u64())
+    };
+    assert_eq!(shown(&rig.rec), (Some(3), Some(3)));
+    assert_eq!(shown(&recorders(&rig.root)).0, Some(3), "in a process that doesn't record it");
+    // Who only wants the device doesn't pay for the count.
+    let m = recorders(&rig.root).call("recording", &json!({"id": id, UNCOUNTED: true}), &mut pixel).unwrap();
+    assert_eq!((&m["device"]["id"], &m["tracks"]["client"][0]["count"]), (&json!("pixel"), &json!(1)));
+}
+
+#[test]
+fn a_time_the_clock_jumped_over_is_counted_in_the_answer() {
+    let rig = Rig::new();
+    let (id, _) = rig.finished();
+    let slept = sim_core::clock::Snapshot { mono_ns: 3_000_000_000, unix_ns: 1_700_003_600_000_000_000 };
+    rig.rec
+        .store
+        .update("pixel", &id, |m| {
+            m.clock.snapshots.push(slept);
+        })
+        .unwrap();
+    let rows = [1_700_000_001_000u64, 1_700_000_100_000].map(|t| json!({"kind": "point", "title": "x", "t_ms": t}));
+    let out = rig.call(IMPORT, json!({"id": id, "track": "steps", "clock": "unix_ms", "rows": rows})).unwrap();
+    assert_eq!((&out["written"], &out["jumped"], &out["ambiguous"]), (&json!(2), &json!(1), &json!(0)));
+}
+
+/// Of two `secret` lists a parser keeps one, and the other's value would be written: the text is refused.
+#[test]
+fn a_call_that_names_a_field_twice_is_refused_by_its_text() {
+    let call = |row: &str| format!(r#"{{"method":"m","params":{{"id":"r","track":"t","rows":[{row}]}}}}"#);
+    let twice = call(r#"{"kind":"call","title":"x","args":{"pin":"hunter2"},"secret":["/args/pin"],"secret":[]}"#);
+    let escaped = call(r#"{"kind":"call","title":"hunter2","secret":["/title"],"s\u0065cret":[]}"#);
+    for method in [APPEND, IMPORT] {
+        for text in [&twice, &escaped] {
+            let e = check_once(method, text.as_bytes()).unwrap_err();
+            assert!(e.starts_with("`rows` must be ") && !e.contains("hunter2") && !e.contains("/args/pin"), "{e}");
+        }
+        check_once(method, call(r#"{"kind":"call","title":"x"},{"kind":"call","title":"x"}"#).as_bytes()).unwrap();
+    }
+    check_once("record_mark", twice.as_bytes()).unwrap();
+}
+
+#[test]
+fn the_two_methods_are_in_the_table_and_an_append_goes_to_the_owner() {
+    assert!(is_method(APPEND) && is_method(IMPORT));
+    assert!(OWNER_ROUTED.contains(&APPEND) && !OWNER_ROUTED.contains(&IMPORT));
+    for (_, params, help) in CLIENT_TRACK_METHODS {
+        for name in params.split(", ").flat_map(|p| p.split(" | ")).map(|p| p.split(['?', '(']).next().unwrap()) {
+            assert!(help.contains(name), "the help doesn't say what `{name}` is");
         }
     }
 }

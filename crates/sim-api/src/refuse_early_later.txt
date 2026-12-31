@@ -136,12 +136,14 @@ record_save
 record_start
 record_status
 record_stop
+record_track_append
 recording
 recording_attach
 recording_delete
 recording_events
 recording_export
 recording_frame
+recording_track_import
 recordings
 rename
 reset

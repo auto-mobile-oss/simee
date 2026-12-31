@@ -2203,6 +2203,24 @@ func (c *Client) RecordMark(ctx context.Context, params RecordMarkParams) (resul
 	return result, err
 }
 
+// RecordTrackAppendParams is what Client.RecordTrackAppend takes.
+type RecordTrackAppendParams struct {
+	ID    string           `json:"id"`
+	Rows  []map[string]any `json:"rows"`
+	Track string           `json:"track"`
+	Batch *string          `json:"batch,omitzero"`
+	Color *string          `json:"color,omitzero"`
+	Label *string          `json:"label,omitzero"`
+	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
+	Extra map[string]any `json:"-"`
+}
+
+// RecordTrackAppend calls `record_track_append`: Add rows of your own (an agent's transcript and tool calls, a test's steps, an app's log) to a running recording, as the track `track` (1 to 32 lowercase letters, digits, `_` and `-`), made by its first rows; label (at most 80 characters) and color (`#rrggbb`) are how a player shows it, and an empty one clears it. Each of `rows` is an object with a `kind`: point {title, body?}; span {title, d_ns or open: true, id?, parent?, body?, ok?}; text {role, body, title?}; call {title, args?, result?, error?, ok?, d_ns or open: true, id?, parent?, body?}; log {level: trace, debug, info, warn, error or fatal, body, source?}; end {id, ok?, result?, error?}, which closes the span or call sent with `open: true` and that id. Any of them takes `data` (any JSON), `t_ns` (nanoseconds from the recording's start; now without it) and `secret`, a list of JSON pointers into the row (`/args/password`), in one list: the values there are never written, only the pointers are. What isn't marked is stored as sent. A call that names a field twice in one object is refused, since one of two `secret` lists would be lost. Rows are stored in time order: one up to 2 s older than the track's last is written at that one's time with its own in `at`, and an older one is refused, so send a long span when it starts, with `open: true`. All rows are written or none. batch is an id of your own for the call: sent again with the same rows, label and color (after a lost answer) it is answered as before with `repeated: true` and nothing is written, and with others it is refused; each track remembers its last 64. After the recording stopped only the process that recorded it still answers one, while it runs; any other says the recording isn't running. At most 16 tracks, 1000 rows and 1 MiB a call, 16 KiB a row, 16 levels of nesting, 100000 rows and 64 MiB a track. The always-on ring takes no client tracks. Returns {id, track, written, moved, redacted_fields, count, bytes, repeated, warning?} Platforms: Android, iOS.
+func (c *Client) RecordTrackAppend(ctx context.Context, params RecordTrackAppendParams) (result RecordTrackAppendResult, err error) {
+	err = c.do(ctx, "record_track_append", params, params.Extra, false, &result)
+	return result, err
+}
+
 // RecordRingParams is what Client.RecordRing takes.
 type RecordRingParams struct {
 	Device string `json:"device"`
@@ -2334,6 +2352,27 @@ type RecordingAttachParams struct {
 // RecordingAttach calls `recording_attach`: Attach a capture to a recording: a perf record's artifact (`record_id`, from `perf_records`: a Perfetto trace, an xctrace bundle, `ui_updates.json`, a heap dump, a memgraph, a budget breach) or a file or directory on this host (`path`; links aren't followed), copied into the recording's `attachments/` under `name` (default: the file's own name, numbered when taken; one plain file name of letters, digits, `.`, `_` and `-`) and listed in its manifest with `kind` (default: the record's; required with `path`: lowercase letters, digits, `_`, `-`) and its range on the recording clock, `t0_ns` and `t1_ns` (default: the record's `[t0, t1]` through the recording's clock snapshots, else the whole recording). A record's file is hard-linked when the perf store and the recording share a filesystem, so the store's retention can't take it away; the same record attached twice is one attachment. Works on a running recording too, and the perf store's own data is never changed. Records the perf store commits while a recording of the same device is running (Perfetto traces, xctrace, `ui_updates`, heap dumps, memgraphs, budget breaches) are attached the same way, without a call. A `path` copy stops at 256 MiB and 10000 files and directories and is refused past them, and isn't offered over MCP (a record is). A range's end past the recording is cut to it, and a start past it is refused. Answers {id, attached, attachments} Platforms: Android, iOS.
 func (c *Client) RecordingAttach(ctx context.Context, params RecordingAttachParams) (result RecordingAttachResult, err error) {
 	err = c.do(ctx, "recording_attach", params, params.Extra, false, &result)
+	return result, err
+}
+
+// RecordingTrackImportParams is what Client.RecordingTrackImport takes.
+type RecordingTrackImportParams struct {
+	ID    string `json:"id"`
+	Track string `json:"track"`
+	// One of "recording", "unix_ms".
+	Clock   *string          `json:"clock,omitzero"`
+	Color   *string          `json:"color,omitzero"`
+	Label   *string          `json:"label,omitzero"`
+	Path    *string          `json:"path,omitzero"`
+	Replace *bool            `json:"replace,omitzero"`
+	Rows    []map[string]any `json:"rows,omitzero"`
+	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
+	Extra map[string]any `json:"-"`
+}
+
+// RecordingTrackImport calls `recording_track_import`: Add a whole track of your own rows to a finished recording `id`: `rows` as record_track_append takes them (at most 1000 and 1 MiB), or `path`, a file on this host with one row a line as JSON (at most 64 MiB; not offered over MCP), one of the two. Every row needs its time: `t_ns` from the recording's start, or with clock `unix_ms` the wall time `t_ms` (and a length `d_ms`), placed by the recording's own clock readings. Rows may come in any order. One before the recording's start is refused, and then nothing is written. One up to 1 s after its end is written at the end with its own time in `at` and counted in moved; a later one is left out and counted in skipped. When the host's clock was set back during the recording, a wall time that happened twice is taken as the later one, and ambiguous counts those rows; one the clock jumped over (the host slept, or its clock was set forward) is placed at the recording's next clock reading, and jumped counts those. A track of that name is refused unless replace is true, which overwrites its rows for good (over MCP a person confirms that), except the same rows again, which change nothing (`unchanged: true`). Limits, label, color and `secret` as in record_track_append; the file at path is left as it is, secrets included. Returns {id, track, written, moved, skipped, ambiguous, jumped, redacted_fields, count, bytes, replaced, unchanged} Platforms: Android, iOS.
+func (c *Client) RecordingTrackImport(ctx context.Context, params RecordingTrackImportParams) (result RecordingTrackImportResult, err error) {
+	err = c.do(ctx, "recording_track_import", params, params.Extra, false, &result)
 	return result, err
 }
 
