@@ -10,7 +10,9 @@
    verify/. This model is about what that proof leaves out: the order of the calls and the other
    threads and processes.
 
-   One supervisor thread makes every `ptrace` request, so it is in one call at a time (`op`).
+   One supervisor thread makes every `ptrace` request of a stub, so it is in one call at a time
+   (`op`). In the emulator each vCPU has stubs of its own and is such a thread; this is one of them,
+   and the board's request is whatever another thread wants of it.
    Stub 1 is spawned; stub 2 is a fork of it. A thread of a stub runs its start-up code, says so in
    its mailbox and spins. The supervisor traces it, and from then on it runs guest code only between
    a resume and a stop that `waitpid` reports.
@@ -121,7 +123,7 @@ Init ==
 
 \* A signal to a thread: it stops a running traced one; a stopped one keeps it, or (KickPends false,
 \* which no kernel does) drops it.
-Signalled(t) ==
+Signaled(t) ==
   IF th[t] = "guest"
   THEN /\ th' = [th EXCEPT ![t] = "trap"]
        /\ kst' = [kst EXCEPT ![t] = "stop"]
@@ -473,7 +475,7 @@ WaitAgain(t) ==
 \* The wait's periodic look: the board has something, so kick.
 LookKick ==
   /\ LookAgain /\ op.k = "wait" /\ changed
-  /\ Signalled(tid[<<op.p, op.i>>])
+  /\ Signaled(tid[<<op.p, op.i>>])
   /\ UNCHANGED <<proc, slot, pidw, mapper, seen, done, req, ack, forkmsg, op, supvars, stale, board>>
 
 \* ---- the supervisor: the caller's own drop ----
@@ -496,7 +498,7 @@ PokeKick ==
   /\ poking' = FALSE
   /\ IF running = NoThread
      THEN UNCHANGED <<th, kst, pend>>
-     ELSE Signalled(running)
+     ELSE Signaled(running)
   /\ UNCHANGED <<proc, slot, pidw, mapper, seen, done, req, ack, forkmsg, op, supvars, stale, changed, running>>
 
 \* The board between entries.
