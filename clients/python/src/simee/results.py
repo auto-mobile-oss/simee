@@ -7447,6 +7447,8 @@ class SceneRenderResult(_SceneRenderResult, total=False):
     png: str
     progress: float
     renderer_note: str
+    source: Literal["recording"]
+    warnings: List[str]
 
 
 class _SceneSetResult(TypedDict):

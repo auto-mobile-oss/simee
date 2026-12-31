@@ -112,6 +112,7 @@ fn record(host: &Host<'_>, stubs: &Path, apk: &Path, work: &Path) -> Result<Path
         grant: &[],
         animations: true,
         online: None,
+        offline: false,
         dns: None,
         live: None,
         strict: None,

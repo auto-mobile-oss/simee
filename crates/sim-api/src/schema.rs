@@ -202,9 +202,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // select (#1120): what to extend the selection over, and by how many steps.
         "extent" => Str,
         // scene_record: where the video and frames go (an object, typed by `scene_output`), and what
-        // the screen shows (a name or a recording)
+        // the screen shows (a name or a recording; scene_render's is a recording)
         "output" if method == "scene_record" => Obj,
-        "source" if method == "scene_record" => Doc,
+        "source" if matches!(method, "scene_record" | "scene_render") => Doc,
         // camera_* and boot's camera links (#323)
         "facing" | "source" | "kind" | "camera_back" | "camera_front" => Str,
         // ui_updates on Android (#743): the app's R8 mapping.txt on the host; the window and how
@@ -358,7 +358,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "strict" | "install" | "sandbox" | "animations" if method == "host_app" => Bool,
         "runtime" if method == "host_app" => Str,
         "network" if method == "host_app" => Bool,
-        "dns" if method == "host_app" => Obj,
+        "dns" | "network_shape" if method == "host_app" => Obj,
         "timeout_s" if method == "host_app" => Int,
         // host_test (#4486): the test and classpath files, the filter, the deadline and process count, the framework switch, the paths, the Gradle module.
         "tests" | "classpath" if method == "host_test" => Strings,

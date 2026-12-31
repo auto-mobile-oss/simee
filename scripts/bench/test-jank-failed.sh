@@ -42,7 +42,9 @@ case \$args in
     echo "Janky frames: 0 (0.00%)"
     echo "50th percentile: 5ms"
     echo "90th percentile: 9ms"
-    echo "99th percentile: 12ms" ;;
+    echo "99th percentile: 12ms"
+    # A real dump goes on for far more than a pipe holds.
+    for _ in {1..4000}; do echo "  0x1234567 com.example.app/.List (visibility=0)"; done ;;
   *"input swipe"*) [ "\$mode" != timeout ] || sleep 30 ;;
 esac
 exit 0

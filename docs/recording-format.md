@@ -589,8 +589,8 @@ performance sampler ran beside the recording.
 
 ### How the device was held
 
-`device_state.jsonl` has the hinge, posture, rotation and screens of a device. simee can write and read it, but no device
-gives it readings yet: the Android and iOS sources are in work. The fold recordings of the test corpus have it.
+`device_state.jsonl` has the hinge, posture, rotation and screens of a device. Recordings of Android devices have it; the
+iOS source is in work. The fold recordings of the test corpus have it. `scene_record` and `scene_render` fold the 3D body by it.
 
 - Each row is the whole state until the next row. A field that isn't there isn't known; `moving` and `unknown` are then
   `false`. The first row may come a moment after `t` 0: what was before it isn't known.

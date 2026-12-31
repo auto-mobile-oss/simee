@@ -301,6 +301,9 @@ pub fn check_steps(steps: &[Step]) -> Result<(), String> {
     if steps.contains(&Step::Back) {
         return Err("`back` is for Android: iOS has no back button. Tap the one on the screen, or swipe from the left edge".into());
     }
+    if steps.iter().any(|s| matches!(s, Step::Network { .. })) {
+        return Err("`network` is for an Android app: host_app doesn't shape an iOS app's network yet (issue 6178)".into());
+    }
     Ok(())
 }
 

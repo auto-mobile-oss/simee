@@ -47,7 +47,7 @@ var methodHashes = [...]uint64{
 	0x69b87e1b40dc89d6, // scene_play
 	0xb830e692c2221454, // scene_record
 	0x34edc3a9a00aa90a, // scene_describe
-	0xb9b702adae8bdf5e, // scene_render
+	0x71621f3f2a247813, // scene_render
 	0xdf2de914d1d38a96, // scene_locate
 	0xe7c68151954fb943, // scene_tap
 	0x3a086e3980bf58ed, // farm_status
@@ -147,7 +147,7 @@ var methodHashes = [...]uint64{
 	0xa69ad70598eea3d8, // demo_list
 	0x3cbc03afb6538dc3, // demo_render
 	0x2845a08e8ba02a00, // build_app
-	0x6962df72e6f1ecc4, // host_app
+	0x6269b5ef1117ab9f, // host_app
 	0xd56814cb357f3a6d, // android_test
 	0x1cdc0cfdf98cc632, // host_test
 	0xa1f2b5350b473f96, // pools
