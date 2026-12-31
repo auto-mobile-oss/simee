@@ -138,6 +138,7 @@ fn record(host: &Host<'_>, stubs: &Path, work: &Path) -> Result<(PathBuf, PathBu
         grant: &[],
         animations: true,
         online: None,
+        offline: false,
         dns: None,
         live: None,
         strict: None,
