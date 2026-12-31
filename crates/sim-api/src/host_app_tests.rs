@@ -261,7 +261,12 @@ fn network_shape_takes_a_network_that_is_there_or_gone_and_refuses_the_rest_by_n
     assert_eq!(parse(json!({"apk": "/a", "sandbox": false})), Ok(None));
     assert_eq!(online(json!({"preset": "offline"})), Ok(Some(true)));
     assert_eq!(online(json!({"offline": true})), Ok(Some(true)));
-    for there in [json!({}), json!({"preset": "none"}), json!({"preset": "offline", "offline": false}), json!({"latency_ms": 0, "rules": [], "fail": {"kind": "none"}})] {
+    for there in [
+        json!({}),
+        json!({"preset": "none"}),
+        json!({"preset": "offline", "offline": false}),
+        json!({"latency_ms": 0, "rules": [], "fail": {"kind": "none"}}),
+    ] {
         assert_eq!(online(there.clone()), Ok(Some(false)), "{there}");
     }
     for (shape, why) in [
@@ -297,7 +302,9 @@ fn network_shape_takes_a_network_that_is_there_or_gone_and_refuses_the_rest_by_n
     }
     let steps = |line: &str| parse(json!({"apk": "/a", "sandbox": false, "steps": ["observe", line]}));
     assert_eq!(steps("network offline"), Ok(None));
-    for (line, why) in [("network edge", "preset `edge`"), ("network latency_ms=800", "`latency_ms` yet"), ("network wifi6", "unknown preset")] {
+    for (line, why) in
+        [("network edge", "preset `edge`"), ("network latency_ms=800", "`latency_ms` yet"), ("network wifi6", "unknown preset")]
+    {
         let e = steps(line).expect_err(line);
         assert!(e.contains(why) && e.contains(line), "{line}: {e}");
     }
@@ -305,9 +312,14 @@ fn network_shape_takes_a_network_that_is_there_or_gone_and_refuses_the_rest_by_n
 
 #[test]
 fn each_step_of_a_shaped_run_says_the_network_after_it() {
-    let (_dir, root, _app) = fixture();
+    let root = dir("shaped");
+    let step = r#"echo '{"event":"step","ok":true}' >> "$R""#;
     let script = format!(
-        r#"{{ echo '{STARTED}'; for i in 1 2 3; do echo '{{"event":"step","ok":true}}'; done; echo '{{"event":"done"}}'; }} >> "$R""#
+        r#"echo '{{"event":"started","package":"a.b","activity":"a.b.Main","ms":1}}' >> "$R"
+{step}
+{step}
+{step}
+echo '{{"event":"done"}}' >> "$R""#
     );
     let p = json!({"apk": "/a.apk", "sandbox": false, "steps": ["observe", "network offline", "back"]});
     let v = answer(&root, &script, p);

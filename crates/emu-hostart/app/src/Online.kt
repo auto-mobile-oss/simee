@@ -36,26 +36,9 @@ import java.net.InetSocketAddress
 
 /** The host's own sockets and names, for an app with android.permission.INTERNET, as a phone's kernel has it. */
 class HostNetwork(os: libcore.io.Os, data: String, private val mac: Boolean) : Files(os, data) {
-  /** The descriptors whose connections going offline ended: what was read of one since is an error, and no end of a stream. */
-  private fun ended(fd: FileDescriptor?, read: Int): Int {
-    if (read <= 0 && fd != null && WiFi.cut.contains(fd.number)) throw ErrnoException("recvfrom", OsConstants.ECONNABORTED)
-    return read
-  }
-
-  private val FileDescriptor.number get() = field(FileDescriptor::class.java, "descriptor").getInt(this)
-
   private fun unreachable(call: String) {
     if (WiFi.offline) throw ErrnoException(call, OsConstants.ENETUNREACH)
   }
-
-  override fun read(fd: FileDescriptor?, buffer: java.nio.ByteBuffer?) = ended(fd, super.read(fd, buffer))
-
-  override fun read(fd: FileDescriptor?, bytes: ByteArray?, from: Int, count: Int) = ended(fd, super.read(fd, bytes, from, count))
-
-  override fun recvfrom(fd: FileDescriptor?, buffer: java.nio.ByteBuffer?, flags: Int, source: InetSocketAddress?) = ended(fd, super.recvfrom(fd, buffer, flags, source))
-
-  override fun recvfrom(fd: FileDescriptor?, bytes: ByteArray?, from: Int, count: Int, flags: Int, source: InetSocketAddress?) =
-    ended(fd, super.recvfrom(fd, bytes, from, count, flags, source))
 
   override fun sendto(fd: FileDescriptor?, bytes: ByteArray?, from: Int, count: Int, flags: Int, address: InetAddress?, port: Int): Int {
     if (address != null) unreachable("sendto")
@@ -72,20 +55,11 @@ class HostNetwork(os: libcore.io.Os, data: String, private val mac: Boolean) : F
     super.connect(fd, address, port)
   }
 
-  override fun accept(fd: FileDescriptor?, peer: java.net.SocketAddress?): FileDescriptor = super.accept(fd, peer).also { WiFi.cut.remove(it.number) }
-
-  override fun close(fd: FileDescriptor?) {
-    if (fd != null) WiFi.cut.remove(fd.number)
-    super.close(fd)
-  }
-
   override fun socket(domain: Int, type: Int, protocol: Int): FileDescriptor {
     if ((domain == OsConstants.AF_INET || domain == OsConstants.AF_INET6) && !WiFi.may("android.permission.INTERNET")) throw ErrnoException("socket", OsConstants.EPERM)
     // The runtime gives a Mac every address as IPv6 writes it, which an IPv4 socket refuses there; the IPv6 one takes both.
     val datagram = type and 0xf == OsConstants.SOCK_DGRAM
-    val made = super.socket(if (mac && datagram && domain == OsConstants.AF_INET) OsConstants.AF_INET6 else domain, type, protocol)
-    WiFi.cut.remove(made.number)
-    return made
+    return super.socket(if (mac && datagram && domain == OsConstants.AF_INET) OsConstants.AF_INET6 else domain, type, protocol)
   }
 
   /** A Mac refuses a datagram socket port 0, which Android's resolver asks for to see whether there is a route. */
@@ -143,9 +117,6 @@ object WiFi {
   @Volatile var offline = false
     private set
 
-  /** The descriptors whose connections going offline ended, until each is closed or made anew. */
-  val cut: MutableSet<Int> = java.util.concurrent.ConcurrentHashMap.newKeySet()
-
   /** Sends one of the system's broadcasts to who registered for it, once there are services to. */
   var announce: (Intent) -> Unit = {}
 
@@ -179,7 +150,7 @@ object WiFi {
     if (Natives.hasLoader) Natives.flightMode(off)
     InetAddress::class.java.getMethod("clearDnsCache").invoke(null)
     if (off) {
-      for (fd in Natives.cutSockets()) cut.add(fd)
+      Natives.cutSockets()
       for (a in asked.values) if (a.told) {
         a.told = false
         tell(a.to, constant("CALLBACK_LOST"), a.request, network)

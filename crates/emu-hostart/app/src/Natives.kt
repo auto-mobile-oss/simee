@@ -394,8 +394,8 @@ object Natives {
   /** Puts that check before `connect0` of [net] and `send0` of [datagrams], whose own functions are [connect] and [send]. */
   @JvmStatic external fun flightNio(net: Class<*>, connect: Long, datagrams: Class<*>, send: Long): Boolean
 
-  /** Ends the process's open internet connections; their descriptors. */
-  @JvmStatic external fun cutSockets(): IntArray
+  /** Ends the process's open internet connections. */
+  @JvmStatic external fun cutSockets()
 
   /** The run's own `dns`, as the loader reads it (names.rs). */
   @JvmStatic external fun dns(config: String)

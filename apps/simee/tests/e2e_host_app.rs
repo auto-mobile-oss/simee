@@ -1493,12 +1493,24 @@ fn the_network_goes_and_comes_back() {
         assert!(out.status.success(), "{v:#}");
         v
     };
-    let steps = ["tap State", "tap Open", "tap Ask", "network offline", "tap Rest", "tap State", "tap Ask", "network online", "tap State", "tap Ask"];
+    let steps = [
+        "tap State",
+        "tap Open",
+        "tap Ask",
+        "network offline",
+        "tap Rest",
+        "tap State",
+        "tap Ask",
+        "network online",
+        "tap State",
+        "tap Ask",
+    ];
     let v = run(&[], &steps);
     let lines = said_at(&v, steps.len() - 1);
     // What each step added to the screen.
     let added = |i: usize| said_at(&v, i)[if i == 0 { 1 } else { said_at(&v, i - 1).len() }..].to_vec();
-    let has = |i: usize, want: &str| assert!(added(i).iter().any(|l| l.contains(want)), "step {i} lacks {want:?}: {:#?}\n{lines:#?}", added(i));
+    let has =
+        |i: usize, want: &str| assert!(added(i).iter().any(|l| l.contains(want)), "step {i} lacks {want:?}: {:#?}\n{lines:#?}", added(i));
     has(0, "state active true, info true, validated true, flight 0, sticky gone false");
     for want in ["held java got java", "held nio got nio", "held lib got lib"] {
         has(1, want);
@@ -1510,12 +1522,19 @@ fn the_network_goes_and_comes_back() {
     for want in ["callback lost", "broadcast flight true"] {
         has(3, want);
     }
-    // Every connection held open is over: java.net's with an error, the others' at their end.
-    for want in ["rest java SocketException", "rest nio -1", "rest lib end"] {
+    // Every connection held open is over: a read sees the end of the stream.
+    for want in ["rest java -1", "rest nio -1", "rest lib end"] {
         has(4, want);
     }
     has(5, "state active false, info null, validated null, flight 1, sticky gone true");
-    for want in ["ask java ConnectException", "ask nio ConnectException", "ask udp ", "ask nio udp ConnectException", "ask name UnknownHostException", "ask lib tcp errno 101; udp errno 101; name 7"] {
+    for want in [
+        "ask java ConnectException",
+        "ask nio ConnectException",
+        "ask udp ",
+        "ask nio udp ConnectException",
+        "ask name UnknownHostException",
+        "ask lib tcp errno 101; udp errno 101; name 7",
+    ] {
         has(6, want);
     }
     assert!(!added(6).iter().any(|l| l == "ask udp sent"), "{:#?}", added(6));
@@ -1533,7 +1552,12 @@ fn the_network_goes_and_comes_back() {
     let v = run(&["--network-shape", r#"{"preset": "offline"}"#], &["tap State", "tap Ask", "network online", "tap State", "tap Ask"]);
     let lines = said_at(&v, 4);
     assert!(lines.iter().any(|l| l == "state active false, info null, validated null, flight 1, sticky gone true"), "{lines:#?}");
-    for want in ["ask java ConnectException", "callback available", "state active true, info true, validated true, flight 0, sticky gone false", "ask java got a"] {
+    for want in [
+        "ask java ConnectException",
+        "callback available",
+        "state active true, info true, validated true, flight 0, sticky gone false",
+        "ask java got a",
+    ] {
         assert!(lines.iter().any(|l| l.contains(want)), "{want}: {lines:#?}");
     }
     let lost = lines.iter().position(|l| l == "callback available");

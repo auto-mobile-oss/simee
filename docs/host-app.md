@@ -213,6 +213,7 @@ errors as on an Android 16 emulator in a test screen that tries each kind.
 | `swipe X,Y X,Y [MS]` | a drag from the first point to the second |
 | `text TEXT` | types into the focused field |
 | `back` | the back button |
+| `network offline`, `network online` | takes the network away or gives it back ([Taking it away](#taking-it-away-and-giving-it-back)); Android, on a network |
 
 Each step's answer waits until the app has drawn what it asked to and its other threads are done, for up to 10 seconds; an
 animation that never stops is given 1.5.
@@ -280,8 +281,8 @@ resolves, from `java.net`, `java.nio` and the app's own native libraries. Back, 
 Where this differs from a phone, or from an emulator under `network_shape {offline: true}` (not yet compared with one):
 
 - 127.0.0.1 is your computer, so it is cut off with the rest, a server the app runs on itself included.
-- A connection held open ends with an error (`Software caused connection abort`) on a `java.net` socket. On `java.nio`, a TLS
-  connection and a native library's socket, a read sees the end of the stream and a write fails with a broken pipe.
+- A connection held open ends at once, but cleanly: a read sees the end of the stream and a write fails with a broken pipe, where a
+  phone may report the connection as aborted. A response that only its connection's end delimits can so look whole.
 - A datagram still arrives on a socket that was open and connected to nobody.
 - A `ContentObserver` on the flight-mode setting isn't called, and `android_res_nquery` finds no network either way.
 

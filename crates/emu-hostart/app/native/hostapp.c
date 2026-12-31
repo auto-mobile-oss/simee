@@ -183,26 +183,20 @@ EXPORT uint8_t Java_simee_host_Natives_flightNio(env e, object c, object net, in
 }
 
 // Ends every internet connection this process has open, whoever opened it (java.net, java.nio, a TLS library, the app's
-// own), and answers their descriptors. A listening socket is left as it is.
-EXPORT object Java_simee_host_Natives_cutSockets(env e, object c) {
-  static int32_t cut[1024];
-  int32_t n = 0;
+// own): a read of one then sees the end of the stream, and a write fails. A listening socket is left as it is.
+EXPORT void Java_simee_host_Natives_cutSockets(env e, object c) {
   int limit = getdtablesize();
   if (limit > 65536) limit = 65536;
   // A write after this must answer an error, not end the process.
   struct sigaction pipe;
   if (!sigaction(SIGPIPE, 0, &pipe) && pipe.sa_handler == SIG_DFL) signal(SIGPIPE, SIG_IGN);
-  for (int fd = 0; fd < limit && n < 1024; fd++) {
+  for (int fd = 0; fd < limit; fd++) {
     struct sockaddr_storage at;
     socklen_t size = sizeof at;
     if (getsockname(fd, (struct sockaddr *)&at, &size) || (at.ss_family != AF_INET && at.ss_family != AF_INET6)) continue;
     size = sizeof at;
-    if (getpeername(fd, (struct sockaddr *)&at, &size)) continue;
-    if (!shutdown(fd, SHUT_RDWR)) cut[n++] = fd;
+    if (!getpeername(fd, (struct sockaddr *)&at, &size)) shutdown(fd, SHUT_RDWR);
   }
-  object all = NEW_INTS(e)(e, n);
-  if (all) SET_INTS(e)(e, all, 0, n, cut);
-  return all;
 }
 
 // DnsResolver's questions, which Kotlin answers (Online.kt's Resolver).
