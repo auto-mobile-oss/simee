@@ -3172,6 +3172,7 @@ dependencies = [
  "simee-emu-libset",
  "simee-emu-proto",
  "simee-emu-sparse",
+ "simee-emu-stubproto",
  "simee-emu-vmm",
  "simee-emu-x86cache",
  "simee-emu-x86cpu",
