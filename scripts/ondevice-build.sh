@@ -26,7 +26,8 @@
 #            DIR/ios/prototype-agent/AutoMobilePrototypeAgent.dylib, which `prototype_launch`
 #            inserts (minutes; needs Xcode's Metal Toolchain, not xcodegen). `ios:prototype-viewer`
 #            builds the app that shows one prototype (its Viewer directory, #4052) the same way,
-#            DIR/ios/prototype-viewer/PrototypeViewer.app. `ios:fixtures` builds
+#            DIR/ios/prototype-viewer/PrototypeViewer.app. `ios:protoviewer` builds ProtoViewer, the
+#            library app for saved prototypes, DIR/ios/protoviewer/ProtoViewer.app. `ios:fixtures` builds
 #            AutoMobile's fixture apps (ondevice/ios/FIXTURES.md, #2488), always with Bazel, and copies
 #            them to DIR/ios/fixtures/<name>.app; the default does so only with --bazel. Each host app, UI-test runner app and
 #            .xctestrun is listed. macOS with Xcode (DEVELOPER_DIR, else the xcode-select one, else
@@ -34,7 +35,7 @@
 #            Xcode, else builds with a warning (ONDEVICE_ANY_XCODE=1 keeps the selected one),
 #            with each variant's simulator platform installed, and xcodegen only. With --test,
 #            also runs control-proxy's, sdk-wire's and prototype-agent's SwiftPM unit tests on the Mac, and
-#            compiles the whole prototype agent and viewer for the simulator.
+#            compiles the whole prototype agent, viewer and ProtoViewer for the simulator.
 #            --bazel builds and tests with Bazel instead (docs/bazel.md "On-device iOS"): the same
 #            apps and UI-test bundles (`ios:<variant>,...` narrows them; the prototype agent still
 #            builds as above), the SwiftPM tests as `swift_test` targets, Swift compiled
@@ -83,7 +84,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h | --help)
-      sed -n '2,43p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,44p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -264,6 +265,55 @@ check_prototype_agent() {
       -warnings-as-errors -Onone -enable-batch-mode -j "$jobs" -module-name AutoMobilePrototypeAgent \
       -parse-as-library -c "${swift[@]}" "$dir/PrototypeEffectsMetallib.swift"
   ) >&2
+  # ProtoViewer too, linked and checked, so CI sees what it must leave out.
+  build_protoviewer "$dir/protoviewer" check >&2
+}
+
+# ProtoViewer (ondevice/ios/prototype-agent/ProtoViewer, #4052), as upstream's
+# scripts/ios/protoviewer-build.sh builds it: the library app for saved prototypes, for this host's
+# architecture and the iOS 17 simulator, ad-hoc signed. Unlike the dylib and the viewer it has no
+# Loader.c, PrototypeAgent.swift, PrototypeServer.swift or the core's PrototypeViewerHost.swift (no
+# loopback listener, no token file), and it is never built with PROTOVIEWER_ALLOW_CLEARTEXT. With `check` it is unoptimized, with an empty
+# stand-in for the effects, so it needs no Metal Toolchain. Prints `protoviewer-app <path>`.
+build_protoviewer() {
+  local dir=$1 mode=${2:-} agent="$root/ondevice/ios/prototype-agent" sdk gen f symbols catalog swift=() flags=(-O)
+  local viewer="$agent/ProtoViewer" app="$dir/ProtoViewer.app" jobs=${xcode_jobs[1]:-$(getconf _NPROCESSORS_ONLN)}
+  write_prototype_contract
+  rm -rf "$app"
+  mkdir -p "$app"
+  sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
+  if [[ $mode == check ]]; then
+    gen="$dir/PrototypeEffectsMetallib.swift"
+    echo 'enum PrototypeEffectsMetallib { static let base64 = "" }' >"$gen"
+    flags=(-Onone -whole-module-optimization -num-threads "$jobs")
+  else
+    gen=$(prototype_effects "$dir") || return 1
+  fi
+  while IFS= read -r -d '' f; do
+    case ${f##*/} in
+      PrototypeAgent.swift | PrototypeServer.swift | PrototypeViewerHost.swift) ;;
+      *) swift+=("$f") ;;
+    esac
+  done < <({
+    prototype_agent_swift
+    find "$viewer" -name '*.swift' -print0
+  })
+  xcrun --sdk iphonesimulator swiftc -target "$(uname -m)-apple-ios17.0-simulator" -sdk "$sdk" -swift-version 6 \
+    -warnings-as-errors "${flags[@]}" -parse-as-library -module-name AutoMobileProtoViewer \
+    -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __entitlements -Xlinker "$viewer/ProtoViewer.entitlements" \
+    -o "$app/ProtoViewer" "${swift[@]}" "$gen" >&2
+  symbols=$(xcrun --sdk iphonesimulator nm "$app/ProtoViewer")
+  if grep -qE 'am_prototype_agent_start|PrototypeServer|PrototypeEndpoint|NWListener|nw_listener' <<<"$symbols"; then
+    echo "ios: ProtoViewer must not carry the injected agent's loader or its server" >&2
+    return 1
+  fi
+  cp "$viewer/Info.plist" "$viewer/PrivacyInfo.xcprivacy" "$app/"
+  for catalog in Localizable InfoPlist; do
+    xcrun xcstringstool compile "$viewer/$catalog.xcstrings" --output-directory "$app" >&2
+  done
+  python3 -I "$agent/Viewer/icons.py" "$app" ProtoViewerIcon
+  codesign --force --sign - "$app" >&2
+  echo "protoviewer-app $app"
 }
 
 # Writes the effect presets, compiled to a metallib, as a Swift file in DIR and prints its path.
@@ -371,8 +421,8 @@ fi
 build_ios() {
   local v
   for v in ${ios_variants//,/ }; do
-    [[ $v == prototype-agent || $v == prototype-viewer || $v == fixtures ]] || grep -q "^$v:" <<<"$CTRLPROXY_VARIANTS" || {
-      echo "ios: no variant \`$v\` (iphone, tvos, visionos, watchos, prototype-agent, prototype-viewer, fixtures)" >&2
+    [[ $v == prototype-agent || $v == prototype-viewer || $v == protoviewer || $v == fixtures ]] || grep -q "^$v:" <<<"$CTRLPROXY_VARIANTS" || {
+      echo "ios: no variant \`$v\` (iphone, tvos, visionos, watchos, prototype-agent, prototype-viewer, protoviewer, fixtures)" >&2
       exit 2
     }
   done
@@ -446,6 +496,10 @@ build_ios() {
     build_prototype_viewer "$out/ios/prototype-viewer"
     wanted=${wanted//prototype-viewer/}
   fi
+  if [[ " $wanted " == *" protoviewer "* ]]; then
+    build_protoviewer "$out/ios/protoviewer"
+    wanted=${wanted//protoviewer/}
+  fi
   [[ -n ${wanted// /} ]] || return 0
   # CtrlProxy's runner, unsigned like upstream's simulator builds (no signing identity); one
   # DerivedData, so sdk-wire's sources are shared and each platform's products sit side by side.
@@ -488,6 +542,10 @@ build_ios_bazel() {
   if [[ " $wanted " == *" prototype-viewer "* ]]; then
     build_prototype_viewer "$out/ios/prototype-viewer"
     wanted=${wanted//prototype-viewer/}
+  fi
+  if [[ " $wanted " == *" protoviewer "* ]]; then
+    build_protoviewer "$out/ios/protoviewer"
+    wanted=${wanted//protoviewer/}
   fi
   [[ -z $ios_variants || -n ${wanted// /} || $run_tests == 1 ]] || return 0
   if [[ -z ${wanted// /} ]]; then

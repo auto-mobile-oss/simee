@@ -747,7 +747,11 @@ a cast player plays only on the stand-in receiver.
 ## ProtoViewer
 
 ProtoViewer (`ondevice/android/protoviewer`) opens prototypes other people send, so it has three rules a
-developer tool wouldn't need (#4065). They are Android only so far: iOS waits for its app (#4052).
+developer tool wouldn't need (#4065). They are Android only so far.
+
+On iOS, `scripts/ondevice-build.sh ios:protoviewer` builds AutoMobile's ProtoViewer as a simulator app
+(#4052): it imports and opens saved prototypes, with none of the three rules below, no media, camera or
+recording, and no agent or server inside (`ondevice/ios/UPSTREAM.md`). simee doesn't push to it yet.
 
 - **Terms before the first share.** The first Share shows a dialog that links to the terms of use; Accept
   and share records the accepted version (`TERMS_VERSION`) and shares, and later shares don't ask. Cancel
