@@ -411,8 +411,6 @@ theorem trapped_spec (signal : I32) (info : Array U64 16#usize) (general : Array
 theorem pstate_user : PSTATE_USER ⦃ m => m.bv = 4076870656#64 ⦄ := by
   unfold PSTATE_USER
   step*
-  simp_all
-  decide
 
 /-- `el0_pstate` keeps only the bits user code owns: nothing of the exception level, the execution
 state or the interrupt masks (bits 0 to 9), and applying it again changes nothing. -/
