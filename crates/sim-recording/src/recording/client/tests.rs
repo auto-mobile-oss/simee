@@ -489,3 +489,16 @@ fn a_cut_keeps_what_overlaps_it_and_an_open_span_with_its_end() {
     let kept: Vec<usize> = overlapping(&rows, 10, 20).iter().enumerate().filter(|(_, k)| **k).map(|(i, _)| i).collect();
     assert_eq!(kept, [0, 2, 5, 6, 8, 9, 12]);
 }
+
+#[test]
+fn a_joined_span_keeps_the_data_of_both_its_rows() {
+    let row = |v: Value| serde_json::from_value::<ClientRow>(v).unwrap();
+    let rows = |first: Value| {
+        let mut open = json!({"t": 1, "kind": "call", "id": "c", "title": "x", "open": true});
+        open.as_object_mut().unwrap().extend(first.as_object().unwrap().clone());
+        let joined = join([row(open), row(json!({"t": 5, "kind": "end", "id": "c", "data": {"n": 2}}))], 9);
+        (joined[0].row.data.clone(), joined[0].end_data.clone())
+    };
+    assert_eq!(rows(json!({"data": {"n": 1}})), (Some(json!({"n": 1})), Some(json!({"n": 2}))));
+    assert_eq!(rows(json!({})), (Some(json!({"n": 2})), None));
+}

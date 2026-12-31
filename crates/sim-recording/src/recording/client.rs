@@ -832,6 +832,8 @@ impl Batches {
 pub struct Joined {
     /// The row, with what its `end` row said.
     pub row: ClientRow,
+    /// The `end` row's `data`, where the row has `data` of its own.
+    pub end_data: Option<Value>,
     /// When it was, by the client's own time.
     pub t: i64,
     /// Where a span or call with a length ends, at most the recording's end.
@@ -852,12 +854,16 @@ pub fn join(rows: impl IntoIterator<Item = ClientRow>, end_ns: i64) -> Vec<Joine
             let end = t.max(started.t);
             (started.end, started.unclosed) = (Some(end), false);
             let into = &mut started.row;
+            into.redacted.append(&mut row.redacted);
             (into.open, into.d_ns) = (false, Some(end - started.t));
             into.ok = row.ok.or(into.ok);
             into.result = row.result.take().or(into.result.take());
             into.error = row.error.take().or(into.error.take());
-            into.data = into.data.take().or(row.data.take());
-            into.redacted.append(&mut row.redacted);
+            if into.data.is_none() {
+                into.data = row.data.take();
+            } else {
+                started.end_data = row.data.take();
+            }
             continue;
         }
         let last = end_ns.max(t);
@@ -865,7 +871,7 @@ pub fn join(rows: impl IntoIterator<Item = ClientRow>, end_ns: i64) -> Vec<Joine
         if let (true, Some(id)) = (row.open, &row.id) {
             open.insert(id.clone(), out.len());
         }
-        out.push(Joined { t, end, unclosed: row.open, row });
+        out.push(Joined { t, end, unclosed: row.open, row, end_data: None });
     }
     out
 }

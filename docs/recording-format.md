@@ -524,7 +524,7 @@ and `recording_track_import` ([api.md](api.md)). Each entry of `tracks.client` i
 [`client/<name>.jsonl`](#clientnamejsonl).
 
 - A `span` or `call` with `open` ends at the later `end` line with its `id`. That line's `ok`, `result`, `error`, `data`
-  and `redacted` belong to it too. Without an `end` it was never closed: draw it to the recording's end. An `id` may be
+  and `redacted` belong to it too; when both lines have `data`, show both. Without an `end` it was never closed: draw it to the recording's end. An `id` may be
   used again once it is closed.
 - The lines are in the order of `t`. When a line has `at`, that is when it happened: the program sent it late, or its time
   was a little after the recording's now or end.

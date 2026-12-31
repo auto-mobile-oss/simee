@@ -18,7 +18,7 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::{Value, json};
 use sim_core::redact;
 use sim_recording::recording::track::{Cursor, MemoryTrack, Page, TrackReader};
-use sim_recording::recording::{ClientTrack, Manifest};
+use sim_recording::recording::{ClientTrack, LogTrack, Manifest};
 
 use super::{Recorders, export, need_id};
 use crate::params::{need_str, opt_bool, str_param};
@@ -136,6 +136,11 @@ pub(super) fn client_tracks(m: &Manifest) -> impl Iterator<Item = &ClientTrack> 
     m.tracks.client.iter().filter(|t| t.file.starts_with("client/"))
 }
 
+/// The recording's log tracks: as with [`client_tracks`], an entry that names another track's file is none.
+pub(super) fn log_tracks(m: &Manifest) -> impl Iterator<Item = &LogTrack> {
+    m.tracks.logs.iter().filter(|t| t.file.starts_with("logs/"))
+}
+
 /// The track file a call reads, and the log source or client track it chose.
 fn track_file(manifest: &Manifest, dir: &Path, track: Track, source: Option<&str>) -> Result<(PathBuf, Option<String>), String> {
     if source.is_some() && !matches!(track, Track::Logs | Track::Client) {
@@ -148,7 +153,7 @@ fn track_file(manifest: &Manifest, dir: &Path, track: Track, source: Option<&str
         Track::Signposts => Err("the signposts track has no file of its own".into()),
         Track::Logs | Track::Client => {
             let (what, files): (_, Vec<(&str, &str)>) = if track == Track::Logs {
-                ("log source", manifest.tracks.logs.iter().map(|l| (l.source.as_str(), l.file.as_str())).collect())
+                ("log source", log_tracks(manifest).map(|l| (l.source.as_str(), l.file.as_str())).collect())
             } else {
                 ("client track", client_tracks(manifest).map(|c| (c.name.as_str(), c.file.as_str())).collect())
             };

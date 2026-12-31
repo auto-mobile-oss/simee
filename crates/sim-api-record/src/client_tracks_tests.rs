@@ -905,3 +905,57 @@ fn a_perfetto_export_draws_a_clients_rows() {
         assert_eq!(trace.track_events.iter().filter(|e| e.phase == sim_core::perfetto::Phase::End).count(), 1);
     }
 }
+
+/// Ids that hold a secret still join a row to its own end, both rows' `data` are redacted, and so is the label.
+#[test]
+fn a_perfetto_export_joins_rows_whose_ids_are_redacted() {
+    let rig = Rig::new();
+    let (id, _) = rig.finished();
+    let rows = json!([
+        {"kind": "span", "id": "token:1", "title": "one", "open": true, "t_ns": 1_000, "data": {"token": "tok-a"}},
+        {"kind": "span", "id": "token:2", "title": "two", "open": true, "t_ns": 2_000},
+        {"kind": "end", "id": "token:2", "t_ns": 3_000},
+        {"kind": "end", "id": "token:1", "t_ns": 7_000, "data": {"token": "tok-b"}},
+    ]);
+    rig.call(IMPORT, json!({"id": id, "track": "agent", "label": "run token=tok-c", "rows": rows})).unwrap();
+    let export = |format: &str| {
+        let path = rig.root.join(format);
+        rig.call("recording_export", json!({"id": id, "format": format, "path": path.to_str()})).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(!bytes.windows(4).any(|w| w == b"tok-"), "{format}");
+        bytes
+    };
+    export("bundle");
+    let trace = sim_core::perfetto::read(&export("perfetto")).unwrap();
+    let mut open = Vec::new();
+    let mut spans = Vec::new();
+    for e in &trace.track_events {
+        match e.phase {
+            sim_core::perfetto::Phase::Begin => open.push((e.name.to_string(), e.ts)),
+            sim_core::perfetto::Phase::End => spans.extend(open.pop().map(|(name, from)| (name, e.ts - from))),
+            _ => {}
+        }
+    }
+    assert_eq!(spans, [("two".to_owned(), 1_000), ("one".to_owned(), 6_000)]);
+}
+
+/// A manifest made elsewhere can't have a client's rows read by a log's rules, which redact only a message.
+#[test]
+fn a_log_entry_that_names_a_clients_file_is_no_log() {
+    use sim_recording::recording::LogTrack;
+    let rig = Rig::new();
+    let (id, _) = rig.finished();
+    let rows = json!([{"kind": "point", "title": "token=tok-9", "t_ns": 1}]);
+    rig.call(IMPORT, json!({"id": id, "track": "agent", "rows": rows})).unwrap();
+    let odd = LogTrack { source: "odd".into(), file: "client/agent.jsonl".into(), ..Default::default() };
+    rig.rec.store.update("pixel", &id, |m| m.tracks.logs.push(odd)).unwrap();
+    let read = rig.call("recording_events", json!({"id": id, "track": "logs", "source": "odd"}));
+    assert!(read.is_err(), "{read:?}");
+    for format in ["bundle", "perfetto"] {
+        let path = rig.root.join(format);
+        rig.call("recording_export", json!({"id": id, "format": format, "path": path.to_str()})).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let has = |text: &str| bytes.windows(text.len()).any(|w| w == text.as_bytes());
+        assert!(has("token=[redacted]") && !has("tok-9") && !has("\"odd\"") && !has("logs odd"), "{format}");
+    }
+}

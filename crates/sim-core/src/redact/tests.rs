@@ -89,6 +89,134 @@ fn a_client_rows_secrets_go_at_any_depth_and_its_text_is_not_cut() {
 }
 
 #[test]
+fn secrets_in_json_text_are_masked_by_key_however_it_is_quoted() {
+    let inner =
+        json!({"password": "hunter2", "access_token": "hunter2 abc", "user": "ann", "n": [{"clientSecret": {"v": "hunter2"}}]}).to_string();
+    let nested = json!({"body": inner, "ok": true}).to_string();
+    let deeper = json!([nested, "Cookie: s=hunter2"]).to_string();
+    for text in [&inner, &nested, &deeper] {
+        // Whole JSON, a string of it, text with JSON in it, and JSON that was cut.
+        let quoted = Value::from(text.as_str()).to_string();
+        let long = format!("{text} ");
+        for shown in
+            [text.clone(), quoted.clone(), format!("got {text} from x"), format!("got {quoted}"), long[..long.len() - 3].to_owned()]
+        {
+            let out = scrub_string(&shown);
+            assert!(!out.contains("hunter2") && !out.contains(" abc"), "{shown}\n{out}");
+            assert!(out.contains("ann"), "{shown}\n{out}");
+            assert_eq!(scrub_string(&out), out, "a second time changes nothing");
+        }
+    }
+    // JSON stays JSON, at every depth.
+    let out: Value = serde_json::from_str(&scrub_string(&nested)).expect("JSON");
+    let body: Value = serde_json::from_str(out["body"].as_str().expect("a string")).expect("JSON");
+    assert_eq!(body, json!({"password": REDACTED, "access_token": REDACTED, "user": "ann", "n": [{"clientSecret": REDACTED}]}));
+    let row = redact_client_row(&json!({"kind": "call", "body": inner, "result": nested, "args": {"raw": deeper}}));
+    assert!(!row.to_string().contains("hunter2"), "{row}");
+    // Past the depth its keys are read to, the text rule still finds them.
+    let mut deep = json!({"password": "hunter2"}).to_string();
+    for _ in 0..MAX_TEXT_DEPTH + 3 {
+        deep = Value::from(deep).to_string();
+    }
+    assert!(!scrub_string(&deep).contains("hunter2"));
+}
+
+#[test]
+fn a_value_in_text_is_masked_to_its_end() {
+    for (text, want) in [
+        (r#"password="two words" next"#, r#"password="[redacted]" next"#),
+        (r#"password='two "of" words' next"#, r#"password='[redacted]' next"#),
+        (r#"password="a \"b\" c\\" next"#, r#"password="[redacted]" next"#),
+        (r#"x "password" : "two words", "a": 1"#, r#"x "password" : "[redacted]", "a": 1"#),
+        (r#"x \"password\":\"two \\\"w\\\" words\",\"a\":1"#, r#"x \"password\":\"[redacted]\",\"a\":1"#),
+        (r#"{'token' => 'two words', 'a' => 1}"#, r#"{'token' => '[redacted]', 'a' => 1}"#),
+        (r#"x "token": 1234, "a": 1"#, r#"x "token": [redacted], "a": 1"#),
+        (r#"x "token": {"v": ["a}", "b"]}, "a": 1"#, r#"x "token": [redacted], "a": 1"#),
+        (r#"x "token": {"v": "cut in"#, r#"x "token": [redacted]"#),
+        (r#"password="cut in the mid"#, r#"password="[redacted]"#),
+        (r#"-H "token: abc" x"#, r#"-H "token: [redacted]" x"#),
+        (r#"-H \"token: abc\" x"#, r#"-H \"token: [redacted]\" x"#),
+        ("passcode=1234 x", "passcode=[redacted] x"),
+        ("password := abc", "password := [redacted]"),
+        ("Cookie: session=abc", "Cookie: [redacted]"),
+        ("cookie=abc x", "cookie=[redacted] x"),
+        ("-H 'Cookie: session=abc; id=\"d e\"; k=f' x", "-H 'Cookie: [redacted]' x"),
+        ("Set-Cookie: id=a,b; Path=/; HttpOnly", "Set-Cookie: [redacted]; HttpOnly"),
+        ("Authorization: Bearer [redacted] x", "Authorization: [redacted] x"),
+        ("Bearer [redacted] x", "Bearer [redacted] x"),
+        ("password=pässwörd ü", "password=[redacted] ü"),
+    ] {
+        assert_eq!(scrub_string(text), want, "{text}");
+    }
+}
+
+/// Lines as apps and tools log them: nothing in them is a secret, so nothing goes.
+#[test]
+fn ordinary_lines_are_kept_as_they_are() {
+    for line in [
+        "SyntaxError: Unexpected token < in JSON at position 0",
+        "Unexpected token: ' at line 3, column 7",
+        "expected token \"=\" but got \"name\": see line 5",
+        "tokens: 512, token_count=3, max_tokens=4096",
+        r#"{"usage":{"input_tokens":512,"output_tokens":7},"has_password":true,"token":null}"#,
+        r#"usage {"input_tokens": 512, "token": null, "secret": false}"#,
+        r#"{ "a" : 1.50,  "url" : "https://x.test/a" }"#,
+        r#"{"a":"http://x.test","b":"me@y.test"}"#,
+        r#"{"hint":"password:","next":"x"}"#,
+        r#"got {"hint":"password:","next":"x"}"#,
+        "echo 'password:' then wait 'x'",
+        "the password field is empty; Password must have 8 characters",
+        "cookies: 5, cookie jar cleared; accepted cookie",
+        "secretary, tokenizer \"bert\" and bearer",
+        "it's a \"quoted\" line with {braces} and [brackets]",
+        "[1, 2",
+        "\\",
+        "password",
+        "\"password\"",
+        "password=\"",
+    ] {
+        assert_eq!(scrub_string(line), line);
+    }
+}
+
+/// Text made to be read again and again takes time in proportion to its length: a quadratic pass over these takes minutes.
+#[test]
+fn hostile_text_is_read_in_linear_time() {
+    let began = std::time::Instant::now();
+    for part in [
+        "token",
+        "token:\"",
+        "token:\" ",
+        "token: {\"",
+        "token:[[",
+        "\"token:\" ",
+        "cookie: a=",
+        "cookie:a=1;",
+        "\\",
+        "password=\\\"",
+        "[\"",
+        "bearer ",
+    ] {
+        let text = part.repeat((1 << 20) / part.len());
+        assert!(scrub_string(&text).len() <= text.len() * 3, "{part}");
+        assert!(scrub_string(&format!("\"{text}\"")).len() <= text.len() * 3 + 2, "{part}");
+    }
+    assert!(began.elapsed().as_secs() < 60, "{:?}", began.elapsed());
+}
+
+#[test]
+fn ids_that_hold_a_secret_stay_apart_and_still_match() {
+    let row = |id: &str, parent: &str| redact_client_row(&json!({"kind": "span", "id": id, "parent": parent}));
+    let (a, b) = (row("token:1", "run"), row("token:2", "token:1"));
+    assert!(a["id"] != b["id"] && b["parent"] == a["id"] && a["parent"] == "run", "{a} {b}");
+    assert!(a["id"].as_str().is_some_and(|id| id.starts_with("[redacted:") && !id.contains("token")), "{a}");
+    assert_eq!(redact_client_row(&a), a);
+    // So do two that only differ in whose home they are in.
+    let (a, b) = (row("/Users/ann/x", "p"), row("/Users/bob/x", "p"));
+    assert!(a["id"] != b["id"] && !a["id"].to_string().contains("ann"), "{a} {b}");
+}
+
+#[test]
 fn the_rules_version_is_pinned() {
     // Bump RULES with any change to the keys, words or content fields, then update this.
     assert_eq!(RULES, 13);

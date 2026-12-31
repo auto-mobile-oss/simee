@@ -35,14 +35,16 @@ use sim_recording::recording::files::JOURNAL;
 #[cfg(not(unix))]
 use sim_recording::recording::tar;
 use sim_recording::recording::tar::Builder;
-use sim_recording::recording::{Audio, ClientTrack, DeviceStateTrack, EventsTrack, Manifest, NetworkTrack, PerfTrack, Video, VideoState};
+use sim_recording::recording::{
+    Audio, ClientTrack, DeviceStateTrack, EventsTrack, LogTrack, Manifest, NetworkTrack, PerfTrack, Video, VideoState,
+};
 use sim_recording::webm;
 
 use super::attach::MAX_DEPTH;
 #[cfg(not(unix))]
 use super::attach::open_plain;
 use super::export::{Job, Report, max_rows, overlapping, read_rows};
-use super::read::{client_tracks, inside, redact_flow_row};
+use super::read::{client_tracks, inside, log_tracks, redact_flow_row};
 use super::take::splice;
 
 /// Why a file of the recording isn't in the bundle: the words of `redaction.omitted_why`, which
@@ -460,6 +462,10 @@ fn leave_tracks(dir: &Path, m: &mut Manifest, held: &BTreeSet<String>, left: &mu
     let kept: Vec<ClientTrack> = client_tracks(m).filter(|t| held.contains(&t.file)).cloned().collect();
     let all = std::mem::replace(&mut m.tracks.client, kept);
     let mut gone: Vec<String> = all.into_iter().map(|t| t.file).filter(|f| !m.tracks.client.iter().any(|t| t.file == *f)).collect();
+    // Another track's file under a log's name isn't a log.
+    let kept: Vec<LogTrack> = log_tracks(m).cloned().collect();
+    let all = std::mem::replace(&mut m.tracks.logs, kept);
+    gone.extend(all.into_iter().map(|t| t.file).filter(|f| !f.starts_with("logs/")));
     // A newer simee's: an object with a `file`, or a list of them.
     let mut stays = |v: &Value| match v.get("file").and_then(Value::as_str) {
         Some(file) if !held.contains(file) => {
@@ -819,7 +825,7 @@ pub(super) fn write_bundle(job: &Job<'_>) -> Result<Report, String> {
         touched.push("events");
         tracks.push(t);
     }
-    for log in &m.tracks.logs {
+    for log in log_tracks(m) {
         if let Some(t) = track(job, &log.file, Some(log_redact), &mut warnings)? {
             if !touched.contains(&"logs") {
                 touched.push("logs");
@@ -878,6 +884,9 @@ pub(super) fn write_bundle(job: &Job<'_>) -> Result<Report, String> {
     } else {
         copy.attachments.clear();
         copy.redaction.state = "redacted".into();
+        for label in copy.tracks.client.iter_mut().filter_map(|t| t.label.as_mut()) {
+            *label = redact::scrub_string(label);
+        }
         copy.redaction.rules = redact::RULES;
         copy.redaction.tracks = touched.iter().map(|t| (*t).to_owned()).collect();
         for a in &m.attachments {

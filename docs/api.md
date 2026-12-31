@@ -3377,8 +3377,12 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
     were written. A `span` or `call` sent with `open: true` ends at the later `end` row with its `id`, which
     may be on another page. `recording_export` puts the tracks in a `bundle`, and draws them in a `perfetto`
     trace: spans and calls as slices to their end, other rows as instants. An export with a `range` keeps
-    a span that began before it or ends after it. Keys and text that look like secrets are redacted as in
-    other tracks, also when nothing marked them; that is by their look, so mark what you know is secret.
+    a span that began before it or ends after it, by the rows' own times (`at`); a page's `from_ns` and
+    `to_ns` go by `t`. A trace has at most 64 lanes per track (a `crowded:client` warning counts the spans
+    drawn as instants for want of one), and at most 64 KiB of a row's values: a list that doesn't fit is
+    one string of JSON, and what is cut ends in `…`. An `id` or `parent` that held a secret or a home folder
+    is `[redacted:<mark>]`, one mark per value while the process runs. Keys and text that look like secrets are redacted as in
+    other tracks, also when nothing marked them and inside JSON sent as a string; that is by their look, so mark what you know is secret.
   - **Order and times.** A running track only grows, in time order: a row up to 2 s older than the last one
     is written at that one's time, with its own time in `at`, and `moved` counts it; an older one is
     refused. An import sorts its rows, and with `replace: true` it overwrites the track of that name for
