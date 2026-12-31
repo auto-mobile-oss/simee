@@ -1,7 +1,12 @@
 //! The supervisor's side: guest RAM as a file, a stub process, its events and replies, and its mappings.
 //!
-//! Everything read from a mailbox is hostile. Nothing here indexes, allocates or addresses by it without a check, and
-//! every wait has a limit.
+//! A stub's vCPU threads are traced for as long as they live (`PTRACE_SEIZE`, with `PTRACE_O_EXITKILL`). Guest code
+//! can't make a system call (its filter traps all) or end a stop, and everything the supervisor learns of a thread that
+//! ran guest code is the kernel's word: the stop from `waitpid`, the signal from `PTRACE_GETSIGINFO` and the registers
+//! from `PTRACE_GETREGSET`. It reads no memory such a thread can write. The mailboxes carry only what a thread says as
+//! it starts, before any guest code runs in its process. Every wait has a limit.
+//!
+//! `ptrace` requests come from one thread: the one that made the stub is the one that can wait for and resume it.
 
 use std::arch::asm;
 use std::fs::File;
@@ -9,11 +14,11 @@ use std::io::{self, Write as _};
 use std::os::fd::{AsFd as _, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::layout::{self, mailbox, request};
-use crate::regs::Regs;
+use crate::regs::{Regs, el0_pstate};
 use crate::{asm, elf, filter};
 
 #[derive(Debug)]
@@ -216,7 +221,7 @@ impl Ram {
 pub struct Config {
     pub vcpus: u64,
     pub base: u64,
-    /// Loads of a word before sleeping, on both sides: `u64::MAX` spins, 0 sleeps at once.
+    /// Looks before sleeping, by the supervisor and the stub's mapper: `u64::MAX` spins, 0 sleeps at once.
     pub spin: u64,
     /// The stub's threads run with their pointer authentication keys off: for a guest that is told
     /// of no pointer authentication, whose signed returns must then be no-ops. Its `fork` needs no
@@ -230,7 +235,7 @@ impl Default for Config {
     }
 }
 
-/// Why a thread stopped. All of it came through the mailbox: a hostile guest can make any of it up.
+/// Why a thread stopped, as the kernel reports it. The registers are the guest's own and hostile.
 #[derive(Clone, Copy, Debug)]
 pub struct Event {
     pub signal: i32,
@@ -239,7 +244,7 @@ pub struct Event {
     pub address: u64,
     /// The number of a trapped system call.
     pub syscall: u32,
-    /// The thread ran SVE or SME instructions since it was resumed. Those registers are not in `regs` and are gone: a
+    /// The thread holds SVE state. Those registers are not in `regs` and are gone: a
     /// guest is told of neither ([`crate::regs::guest_hwcaps`]), so its kernel should treat this as an undefined
     /// instruction. Not seen for a thread that stopped at a system call, which discards them anyway.
     pub sve: bool,
@@ -248,8 +253,39 @@ pub struct Event {
 
 #[derive(Clone, Copy, Default)]
 struct Vcpu {
-    seen: u32,
     tid: i32,
+    /// The supervisor traces the thread and has not heard that it ended.
+    traced: bool,
+    /// The thread is in a `ptrace` stop.
+    stopped: bool,
+    /// The status of a stop no [`Stub::wait`] has taken yet.
+    unread: Option<i32>,
+    /// What the thread's vector registers and `TPIDR_EL0` were at its last stop, so that a resume with the same ones
+    /// writes neither.
+    v: [[u64; 2]; 32],
+    status: (u32, u32),
+    tpidr: u64,
+}
+
+/// How long a wait that has stopped spinning gives up its CPU between looks before it sleeps between them.
+const YIELDING: Duration = Duration::from_millis(2);
+
+const NT_PRSTATUS: usize = 1;
+const NT_PRFPREG: usize = 2;
+const NT_ARM_TLS: usize = 0x401;
+const NT_ARM_SVE: usize = 0x405;
+const NT_ARM_FPMR: usize = 0x40e;
+
+/// `PTRACE_GETREGSET` or `PTRACE_SETREGSET` of a stopped thread into or from `data`.
+fn regset(request: libc::c_uint, tid: i32, set: usize, data: &mut [u64]) -> io::Result<()> {
+    let mut iov = libc::iovec { iov_base: data.as_mut_ptr().cast(), iov_len: size_of_val(data) };
+    // SAFETY: the kernel reads or writes at most `iov_len` bytes of the borrowed slice.
+    check(unsafe { libc::ptrace(request as _, tid, set, &raw mut iov) }).map(drop)
+}
+
+fn hwcaps() -> (u64, u64) {
+    // SAFETY: plain queries.
+    unsafe { (libc::getauxval(libc::AT_HWCAP), libc::getauxval(libc::AT_HWCAP2)) }
 }
 
 /// The stub's process: the supervisor's child either way.
@@ -287,20 +323,31 @@ impl Process {
         }
     }
 
-    fn end(&mut self) {
+    fn kill(&mut self) {
         match self {
             Process::Spawned(child) => {
                 let _ = child.kill();
-                let _ = child.wait();
             }
             // Never 0, which would be the supervisor's whole process group.
             Process::Forked { pid, ended } if *pid > 0 && ended.is_none() => {
-                let mut status = 0;
                 // SAFETY: a child not yet waited for, so the number is still its own.
-                unsafe {
-                    libc::kill(*pid, libc::SIGKILL);
-                    libc::waitpid(*pid, &mut status, libc::__WALL);
-                }
+                unsafe { libc::kill(*pid, libc::SIGKILL) };
+            }
+            Process::Forked { .. } => {}
+        }
+    }
+
+    /// After [`Process::kill`], and after every thread the supervisor traces has been waited for: the kernel does not
+    /// report the process's end before that.
+    fn reap(&mut self) {
+        match self {
+            Process::Spawned(child) => {
+                let _ = child.wait();
+            }
+            Process::Forked { pid, ended } if *pid > 0 && ended.is_none() => {
+                let mut status = 0;
+                // SAFETY: a status in a local.
+                unsafe { libc::waitpid(*pid, &mut status, libc::__WALL) };
             }
             Process::Forked { .. } => {}
         }
@@ -342,36 +389,21 @@ fn fill(channel: &Shared, config: Config, task_top: u64) {
     let Config { vcpus, base, spin, no_pac } = config;
     let at = base + layout::REQUEST;
     let put = |offset: u64, value: u64| channel.word(offset).store(value, Ordering::Relaxed);
-    // SAFETY: a plain query.
-    let hwcap2 = unsafe { libc::getauxval(libc::AT_HWCAP2) };
-    let feature = |bit: u64, feature: u64| if hwcap2 & (1 << bit) != 0 { feature } else { 0 };
     put(request::VCPUS, vcpus);
     put(request::TASK_TOP, task_top);
     put(request::SPIN, spin);
-    // SAFETY: a plain query. HWCAP_PACA: without it there is no key to turn off.
-    let paca = unsafe { libc::getauxval(libc::AT_HWCAP) } & (1 << 30) != 0;
+    // HWCAP_PACA: without it there is no key to turn off.
+    let paca = hwcaps().0 & (1 << 30) != 0;
     let pac_off = if no_pac && paca { layout::FEATURE_NO_PAC } else { 0 };
-    put(request::FEATURES, feature(23, layout::FEATURE_SME) | feature(48, layout::FEATURE_FPMR) | pac_off);
+    put(request::FEATURES, pac_off);
     put(request::ACK_OK, 1);
     put(request::ACK_FAIL, 1 << 32);
     put(request::ALL_SIGNALS, u64::MAX);
     put(request::NO_SIGNALS, 0);
-    let (handler, restorer) = asm::handler();
-    const SA_SIGINFO_ONSTACK_RESTORER: u64 = 4 | 0x0800_0000 | 0x0400_0000;
-    for (i, v) in [base + handler, SA_SIGINFO_ONSTACK_RESTORER, base + restorer, u64::MAX].into_iter().enumerate() {
-        put(request::SIGACTION + 8 * i as u64, v);
-    }
-    for i in 0..vcpus {
-        let stack = base + layout::STACKS + (i << layout::SLOT_SHIFT) + layout::STACK_GAP;
-        for (j, v) in [stack, 0, layout::STACK_LEN].into_iter().enumerate() {
-            put(request::SIGSTACKS + 24 * i + 8 * j as u64, v);
-        }
-    }
-    let sites = asm::sites();
     for (prog, table, program) in [
-        (request::GUEST_PROG, request::GUEST_FILTER, filter::guest(base, vcpus, sites)),
+        (request::GUEST_PROG, request::GUEST_FILTER, filter::guest()),
         (request::MAPPER_PROG, request::MAPPER_FILTER, filter::mapper(base, task_top)),
-        (request::FORKER_PROG, request::FORKER_FILTER, filter::forker(base, task_top, vcpus, sites)),
+        (request::FORKER_PROG, request::FORKER_FILTER, filter::forker(base, task_top)),
     ] {
         assert!(program.len() as u64 * 8 <= request::FILTER_MAX);
         put(prog, program.len() as u64);
@@ -468,6 +500,10 @@ impl Stub {
         if vcpus == 0 || vcpus > layout::VCPUS_MAX || !base.is_multiple_of(1 << 32) || base + (1 << 32) >= task_top {
             return Err(Error::Refused);
         }
+        // HWCAP2_SME: nothing here ends a thread's streaming mode or its ZA array before the next guest thread.
+        if hwcaps().1 & (1 << 23) != 0 {
+            return Err(Error::Refused);
+        }
         let Link { channel, channel_fd, ack, control, theirs } = Link::new(config, task_top)?;
         // The stub's first message, waiting for it when it starts.
         send(&control, [ram.fd.as_raw_fd(), ack.as_raw_fd(), channel_fd.as_raw_fd()])?;
@@ -500,15 +536,51 @@ impl Stub {
         Ok(stub)
     }
 
-    /// Waits for each vCPU thread's first event.
+    /// Waits for each vCPU thread to say it is ready, then traces and stops it.
     fn started(&mut self) -> Result<(), Error> {
         for i in 0..self.vcpus.len() {
-            let e = self.wait(i, Duration::from_secs(10))?;
-            if e.signal != libc::SIGTRAP {
+            let at = self.mailbox(i);
+            let start = Instant::now();
+            // No thread of this process has run guest code yet: what the mailbox says is the stub's own code.
+            while self.channel.word32(at + mailbox::READY).load(Ordering::Acquire) == 0 {
+                self.alive()?;
+                if start.elapsed() > Duration::from_secs(10) {
+                    return Err(Error::Timeout);
+                }
+                std::thread::yield_now();
+            }
+            let tid = self.channel.word32(at + mailbox::TID).load(Ordering::Relaxed) as i32;
+            if tid <= 0 {
                 return Err(Error::Refused);
             }
-            // Read before the thread runs guest code, which can write its mailbox.
-            self.vcpus[i].tid = self.channel.word32(self.mailbox(i) + mailbox::TID).load(Ordering::Relaxed) as i32;
+            const PTRACE_O_EXITKILL: usize = 0x10_0000;
+            // SAFETY: a request with integer arguments.
+            check(unsafe { libc::ptrace(libc::PTRACE_SEIZE, tid, 0, PTRACE_O_EXITKILL) })?;
+            self.vcpus[i] = Vcpu { tid, traced: true, ..Vcpu::default() };
+            // SAFETY: a request with no pointers.
+            check(unsafe { libc::ptrace(libc::PTRACE_INTERRUPT, tid, 0, 0) })?;
+            let mut status = 0;
+            loop {
+                // SAFETY: a status in a local.
+                let r = unsafe { libc::waitpid(tid, &mut status, libc::__WALL | libc::WNOHANG) };
+                check(r.into())?;
+                if r == tid {
+                    break;
+                }
+                if start.elapsed() > Duration::from_secs(10) {
+                    return Err(Error::Timeout);
+                }
+                std::thread::yield_now();
+            }
+            if !libc::WIFSTOPPED(status) {
+                self.vcpus[i].traced = false;
+                return Err(Error::Refused);
+            }
+            self.vcpus[i].stopped = true;
+            let mut general = [0; 34];
+            regset(libc::PTRACE_GETREGSET, tid, NT_PRSTATUS, &mut general)?;
+            // Read once so that the first resume knows what the thread has.
+            self.read_rest(i)?;
         }
         Ok(())
     }
@@ -570,87 +642,155 @@ impl Stub {
         layout::SHARED_LEN + ((vcpu as u64) << layout::MAILBOX_SHIFT)
     }
 
+    /// What the kernel has to say of a traced thread: a stop, kept for [`Stub::wait`], or its end.
+    fn poll(&mut self, vcpu: usize) {
+        let v = &mut self.vcpus[vcpu];
+        if !v.traced {
+            return;
+        }
+        let mut status = 0;
+        // SAFETY: a status in a local.
+        let r = unsafe { libc::waitpid(v.tid, &mut status, libc::__WALL | libc::WNOHANG) };
+        if r < 0 || (r == v.tid && !libc::WIFSTOPPED(status)) {
+            (v.traced, v.stopped, v.unread) = (false, false, None);
+        } else if r == v.tid {
+            if status >> 16 == 0 {
+                (v.stopped, v.unread) = (true, Some(status));
+            } else {
+                // A group stop, which no event of the guest's is.
+                // SAFETY: a request with integer arguments.
+                unsafe { libc::ptrace(libc::PTRACE_CONT, v.tid, 0, 0) };
+            }
+        }
+    }
+
+    /// Polls every thread, without which the process's own end is not reported.
+    fn poll_all(&mut self) {
+        for i in 0..self.vcpus.len() {
+            self.poll(i);
+        }
+    }
+
     fn alive(&mut self) -> Result<(), Error> {
+        self.poll_all();
         match self.process.try_wait()? {
             Some(status) => Err(Error::Died(status)),
             None => Ok(()),
         }
     }
 
-    /// The next event of a vCPU's thread.
+    /// The next stop of a vCPU's thread. Only the kernel can make one.
     pub fn wait(&mut self, vcpu: usize, limit: Duration) -> Result<Event, Error> {
-        let at = self.mailbox(vcpu);
         let start = Instant::now();
         let mut spins = 0u64;
-        let seen = self.vcpus[vcpu].seen;
-        let sequence = loop {
-            let now = self.channel.word32(at + mailbox::EVENT).load(Ordering::Acquire);
-            if now != seen {
-                break now;
+        let mut nap = Duration::from_micros(1);
+        loop {
+            self.poll(vcpu);
+            if let Some(status) = self.vcpus[vcpu].unread.take() {
+                return self.event(vcpu, libc::WSTOPSIG(status));
             }
-            spins += 1;
+            spins = spins.saturating_add(1);
             if spins < self.config.spin {
                 std::hint::spin_loop();
-                if !spins.is_multiple_of(1 << 14) {
+                if !spins.is_multiple_of(1 << 8) {
                     continue;
                 }
+            } else if start.elapsed() < YIELDING {
+                // A stop wakes nothing to sleep on with a limit, and a short sleep here takes a timer tick.
+                std::thread::yield_now();
             } else {
-                let sleeping = self.channel.word32(at + mailbox::SLEEPING);
-                sleeping.store(1, Ordering::SeqCst);
-                fence(Ordering::SeqCst);
-                let left = limit.saturating_sub(start.elapsed()).min(Duration::from_millis(5));
-                futex_wait(self.channel.word32(at + mailbox::EVENT), seen, left);
-                self.channel.word32(at + mailbox::SLEEPING).store(0, Ordering::SeqCst);
-                if self.channel.word32(at + mailbox::EVENT).load(Ordering::Acquire) != seen {
-                    continue;
-                }
+                std::thread::sleep(nap.min(limit.saturating_sub(start.elapsed())));
+                nap = (nap * 2).min(Duration::from_millis(1));
             }
             self.alive()?;
-            if start.elapsed() > limit {
+            if start.elapsed() > limit && self.vcpus[vcpu].unread.is_none() {
                 return Err(Error::Timeout);
             }
-        };
-        self.vcpus[vcpu].seen = sequence;
-        let word = |o| self.channel.word32(at + o).load(Ordering::Relaxed);
-        let mut regs = Regs::default();
-        let long = |o| self.channel.word(at + o).load(Ordering::Relaxed);
-        let mut raw = [0u64; 35];
-        for (i, r) in raw.iter_mut().enumerate() {
-            *r = long(mailbox::REGS + 8 * i as u64);
         }
-        let status = long(mailbox::FPSR);
-        (regs.fpsr, regs.fpcr) = (status as u32, (status >> 32) as u32);
-        for (i, half) in regs.v.as_flattened_mut().iter_mut().enumerate() {
-            *half = long(mailbox::VREGS + 8 * i as u64);
-        }
-        regs.x.copy_from_slice(&raw[..31]);
-        (regs.sp, regs.pc, regs.pstate, regs.tpidr) = (raw[31], raw[32], raw[33], raw[34]);
-        Ok(Event {
-            signal: word(mailbox::SIGNAL) as i32,
-            code: word(mailbox::CODE) as i32,
-            address: self.channel.word(at + mailbox::ADDRESS).load(Ordering::Relaxed),
-            syscall: word(mailbox::SYSCALL),
-            sve: word(mailbox::SVE) != 0,
-            regs,
-        })
     }
 
-    /// Lets the thread go on with `regs`.
+    fn event(&mut self, vcpu: usize, signal: i32) -> Result<Event, Error> {
+        let tid = self.vcpus[vcpu].tid;
+        // `siginfo_t`: signo, errno and code, then at 16 the fault's address or the call's, and at 24 its number.
+        let mut info = [0u64; 16];
+        // SAFETY: the kernel writes one `siginfo_t`, 128 bytes, into a local of that size.
+        check(unsafe { libc::ptrace(libc::PTRACE_GETSIGINFO, tid, 0, info.as_mut_ptr()) })?;
+        let mut general = [0u64; 34];
+        regset(libc::PTRACE_GETREGSET, tid, NT_PRSTATUS, &mut general)?;
+        let sve = self.read_rest(vcpu)?;
+        let v = &self.vcpus[vcpu];
+        let mut regs = Regs { v: v.v, tpidr: v.tpidr, ..Regs::default() };
+        (regs.fpsr, regs.fpcr) = v.status;
+        regs.x.copy_from_slice(&general[..31]);
+        (regs.sp, regs.pc, regs.pstate) = (general[31], general[32], general[33]);
+        let syscall = if signal == libc::SIGSYS { info[3] as u32 } else { 0 };
+        // The kernel may have set the PC back for a call it takes to be restarted.
+        if signal == libc::SIGSYS {
+            regs.pc = info[2];
+        }
+        Ok(Event { signal, code: info[1] as i32, address: info[2], syscall, sve, regs })
+    }
+
+    /// Reads a stopped thread's vector registers and `TPIDR_EL0`, and says whether it holds SVE state.
+    fn read_rest(&mut self, vcpu: usize) -> Result<bool, Error> {
+        let tid = self.vcpus[vcpu].tid;
+        // `struct user_fpsimd_state`: V0 to V31, FPSR, FPCR and padding.
+        let mut vector = [0u64; 66];
+        regset(libc::PTRACE_GETREGSET, tid, NT_PRFPREG, &mut vector)?;
+        let mut tls = [0u64];
+        regset(libc::PTRACE_GETREGSET, tid, NT_ARM_TLS, &mut tls)?;
+        let v = &mut self.vcpus[vcpu];
+        v.v.as_flattened_mut().copy_from_slice(&vector[..64]);
+        v.status = (vector[64] as u32, (vector[64] >> 32) as u32);
+        v.tpidr = tls[0];
+        if hwcaps().0 & (1 << 22) == 0 {
+            return Ok(false);
+        }
+        // `struct user_sve_header`: size, max_size, vl, max_vl, flags. Flag 1: the payload is SVE's, not FP and SIMD's.
+        let mut header = [0u64; 2];
+        regset(libc::PTRACE_GETREGSET, tid, NT_ARM_SVE, &mut header)?;
+        Ok(header[1] >> 32 & 1 != 0)
+    }
+
+    /// Writes a stopped thread's registers.
+    fn load(&mut self, vcpu: usize, regs: &Regs) -> io::Result<()> {
+        let v = self.vcpus[vcpu];
+        let (hwcap, hwcap2) = hwcaps();
+        let mut general = [0u64; 34];
+        general[..31].copy_from_slice(&regs.x);
+        general[31..].copy_from_slice(&[regs.sp, regs.pc, el0_pstate(regs.pstate)]);
+        regset(libc::PTRACE_SETREGSET, v.tid, NT_PRSTATUS, &mut general)?;
+        // Writing these clears what SVE has beyond them, so a host with SVE has them written every time.
+        if hwcap & (1 << 22) != 0 || regs.v != v.v || (regs.fpsr, regs.fpcr) != v.status {
+            let mut vector = [0u64; 66];
+            vector[..64].copy_from_slice(regs.v.as_flattened());
+            vector[64] = u64::from(regs.fpsr) | u64::from(regs.fpcr) << 32;
+            regset(libc::PTRACE_SETREGSET, v.tid, NT_PRFPREG, &mut vector)?;
+        }
+        if regs.tpidr != v.tpidr {
+            regset(libc::PTRACE_SETREGSET, v.tid, NT_ARM_TLS, &mut [regs.tpidr])?;
+        }
+        // HWCAP2_FPMR: a register a guest is not told of.
+        if hwcap2 & (1 << 48) != 0 {
+            regset(libc::PTRACE_SETREGSET, v.tid, NT_ARM_FPMR, &mut [0])?;
+        }
+        Ok(())
+    }
+
+    /// Lets the thread that [`Stub::wait`] stopped go on with `regs`. A thread that can't be given them ends the stub,
+    /// as the next wait says.
     pub fn resume(&mut self, vcpu: usize, regs: &Regs) {
-        let at = self.mailbox(vcpu);
-        let raw = regs.x.iter().chain([&regs.sp, &regs.pc, &regs.pstate, &regs.tpidr]);
-        for (i, r) in raw.enumerate() {
-            self.channel.word(at + mailbox::REGS + 8 * i as u64).store(*r, Ordering::Relaxed);
-        }
-        let status = u64::from(regs.fpsr) | u64::from(regs.fpcr) << 32;
-        self.channel.word(at + mailbox::FPSR).store(status, Ordering::Relaxed);
-        for (i, half) in regs.v.as_flattened().iter().enumerate() {
-            self.channel.word(at + mailbox::VREGS + 8 * i as u64).store(*half, Ordering::Relaxed);
-        }
-        let reply = self.channel.word32(at + mailbox::REPLY);
-        reply.store(self.vcpus[vcpu].seen, Ordering::Release);
-        if self.config.spin != u64::MAX {
-            futex_wake(reply);
+        let v = self.vcpus[vcpu];
+        let done = v.stopped
+            && v.unread.is_none()
+            && self.load(vcpu, regs).is_ok()
+            // The signal that stopped it is not delivered: it was the supervisor's to hear of.
+            // SAFETY: a request with integer arguments.
+            && check(unsafe { libc::ptrace(libc::PTRACE_CONT, v.tid, 0, 0) }).is_ok();
+        if done {
+            self.vcpus[vcpu].stopped = false;
+        } else {
+            self.process.kill();
         }
     }
 
@@ -730,34 +870,18 @@ impl Stub {
         (self.pid(), self.vcpus[vcpu].tid)
     }
 
-    /// Interrupts a running thread: its next event is `SIGUSR1`. A guest can block the signal (with a forged signal
-    /// frame); [`Stub::unblock`] then undoes that.
+    /// Interrupts a running thread: its next event is `SIGUSR1`. The thread is traced, so no signal mask or handler of
+    /// its own decides that.
     pub fn kick(&mut self, vcpu: usize) -> io::Result<()> {
         let (pid, tid) = self.thread(vcpu);
         kick(pid, tid)
-    }
-
-    /// Clears a thread's signal mask with `ptrace`, which no mask stops, and lets it go.
-    pub fn unblock(&mut self, vcpu: usize) -> io::Result<()> {
-        let tid = self.vcpus[vcpu].tid;
-        let none = 0u64;
-        // SAFETY: requests with integer arguments, and one that reads eight bytes of a local.
-        unsafe {
-            check(libc::ptrace(libc::PTRACE_SEIZE, tid, 0, 0))?;
-            check(libc::ptrace(libc::PTRACE_INTERRUPT, tid, 0, 0))?;
-            let mut status = 0;
-            check(libc::waitpid(tid, &mut status, libc::__WALL).into())?;
-            const PTRACE_SETSIGMASK: libc::c_uint = 0x420b;
-            check(libc::ptrace(PTRACE_SETSIGMASK as _, tid, 8usize, &raw const none))?;
-            check(libc::ptrace(libc::PTRACE_DETACH, tid, 0, 0))?;
-        }
-        Ok(())
     }
 
     /// The signal that ended the stub, waiting for it at most `limit`.
     pub fn end(&mut self, limit: Duration) -> Option<i32> {
         let start = Instant::now();
         while start.elapsed() < limit {
+            self.poll_all();
             if let Ok(Some(status)) = self.process.try_wait() {
                 return status.signal();
             }
@@ -769,14 +893,16 @@ impl Stub {
 
 impl Drop for Stub {
     fn drop(&mut self) {
-        self.process.end();
+        self.process.kill();
+        for v in &self.vcpus {
+            if v.traced {
+                let mut status = 0;
+                // SAFETY: a status in a local. The thread was killed, so each wait ends.
+                while unsafe { libc::waitpid(v.tid, &mut status, libc::__WALL) } == v.tid && libc::WIFSTOPPED(status) {}
+            }
+        }
+        self.process.reap();
     }
-}
-
-fn futex_wait(word: &AtomicU32, value: u32, limit: Duration) {
-    let time = libc::timespec { tv_sec: limit.as_secs() as i64, tv_nsec: i64::from(limit.subsec_nanos()) };
-    // SAFETY: the word and the timeout outlive the call.
-    unsafe { libc::syscall(libc::SYS_futex, word.as_ptr(), libc::FUTEX_WAIT, value, &raw const time) };
 }
 
 fn futex_wake(word: &AtomicU32) {
