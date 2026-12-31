@@ -629,10 +629,9 @@ pub fn for_carplay(px: (u32, u32)) -> Option<Arc<Body>> {
     })
 }
 
-/// A generic body for a profile's screen (its density, shape and fold), cached by its key, none for a screen no
-/// device's size (`SCREEN_MM`); the
-/// reference profiles' bodies are rows of the table. A foldable's hinge is a vertical one turning
-/// through 0-180°: see [`for_profile_hinge`] for any other.
+/// A generic body for a profile's screen (its density, shape and fold), cached by its key, none for a screen of no
+/// device's size (`SCREEN_MM`); the reference profiles' bodies are rows of the table. A foldable's hinge is a vertical
+/// one turning through 0-180°: see [`for_profile_hinge`] for any other.
 pub fn for_profile(profile: &Profile) -> Option<Arc<Body>> {
     for_profile_hinge(profile, None)
 }
@@ -698,7 +697,8 @@ fn generic(
     Some(Arc::clone(map().entry(id).or_insert(Arc::new(body))))
 }
 
-/// The sides a screen of a device can have, mm: from smaller than any watch's to a television of 110 inches. A
+/// The sides a screen of a device can have, mm: from smaller than any watch's or flip phone's cover to a television of
+/// 110 inches. A
 /// recording or a profile can claim any size, and a body round a screen past these is no device's: it has no room for
 /// its parts, or a mesh of millions of points.
-const SCREEN_MM: std::ops::RangeInclusive<f32> = 10.0..=2500.0;
+const SCREEN_MM: std::ops::RangeInclusive<f32> = 5.0..=2500.0;
