@@ -172,6 +172,24 @@ publishable benchmark), 9 alternating rounds, `--release`, base `d6c403881`, mil
 | kernel blend | 12.8 | 35.3 | 2.76 |
 | harmonic mean | 9.6 | 25.8 | 2.69 |
 
+The same on a hosted `ubuntu-24.04-arm` runner (a shared VM, Neoverse-V3; `a64-ips.yml`, 7 alternating rounds, pull
+request 6393, so not a publishable benchmark), millions of guest instructions a second:
+
+| program | before | after | ratio |
+|---|---|---|---|
+| straight-line integer code | 51.5 | 98.7 | 1.92 |
+| copy by pairs of general registers | 21.7 | 53.8 | 2.48 |
+| copy by 128-bit registers | 23.6 | 43.7 | 1.85 |
+| pointer chain, 4 KiB pages | 22.9 | 37.2 | 1.62 |
+| pointer chain, 2 MiB blocks | 23.8 | 46.9 | 1.97 |
+| calls with frames | 33.6 | 86.9 | 2.59 |
+| exclusives and atomics | 34.3 | 70.5 | 2.06 |
+| system registers | 53.4 | 99.9 | 1.87 |
+| TLBI by address, then accesses | 10.5 | 58.3 | 5.55 |
+| system calls from EL0 | 27.3 | 58.8 | 2.15 |
+| kernel blend | 35.4 | 80.5 | 2.27 |
+| harmonic mean | 25.5 | 60.3 | 2.36 |
+
 What `perf` (a host profile of the programs) and `callgrind` (host instructions per guest instruction) showed, and
 what changed:
 
