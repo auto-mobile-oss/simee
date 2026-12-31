@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>WebGPU: a triangle, drawn and read back</title>
+  </head>
+  <body>
+    <script type="module">
+      // window.answer resolves to { adapter, inside, outside } or { missing }: which adapter the browser gave, and the
+      // colors read back at the triangle's middle and at a corner it doesn't cover.
+      const SIZE = 64;
+      const SHADER = `
+        @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+          let at = array(vec2f(0.0, 0.8), vec2f(-0.8, -0.8), vec2f(0.8, -0.8));
+          return vec4f(at[i], 0.0, 1.0);
+        }
+        @fragment fn fs() -> @location(0) vec4f { return vec4f(1.0, 0.0, 0.0, 1.0); }`;
+
+      async function draw() {
+        if (!navigator.gpu) return { missing: "navigator.gpu" };
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) return { missing: "adapter" };
+        const { vendor, architecture, device: model, description, isFallbackAdapter } = adapter.info;
+        const device = await adapter.requestDevice();
+        device.pushErrorScope("validation");
+        const format = "rgba8unorm";
+        const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC;
+        const texture = device.createTexture({ size: [SIZE, SIZE], format, usage });
+        const buffer = device.createBuffer({ size: 256 * SIZE, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+        const module = device.createShaderModule({ code: SHADER });
+        const pipeline = await device.createRenderPipelineAsync({
+          layout: "auto",
+          vertex: { module, entryPoint: "vs" },
+          fragment: { module, entryPoint: "fs", targets: [{ format }] },
+        });
+        const encoder = device.createCommandEncoder();
+        const pass = encoder.beginRenderPass({
+          colorAttachments: [{ view: texture.createView(), clearValue: [0, 0, 1, 1], loadOp: "clear", storeOp: "store" }],
+        });
+        pass.setPipeline(pipeline);
+        pass.draw(3);
+        pass.end();
+        encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow: 256 }, [SIZE, SIZE]);
+        device.queue.submit([encoder.finish()]);
+        await buffer.mapAsync(GPUMapMode.READ);
+        const bytes = new Uint8Array(buffer.getMappedRange());
+        const pixel = (x, y) => [...bytes.slice(y * 256 + x * 4, y * 256 + x * 4 + 4)];
+        const error = await device.popErrorScope();
+        if (error) throw new Error(error.message);
+        const adapterInfo = { vendor, architecture, model, description, fallback: isFallbackAdapter ?? null };
+        return { adapter: adapterInfo, inside: pixel(SIZE / 2, SIZE / 2), outside: pixel(1, 1) };
+      }
+      window.answer = draw().catch((e) => ({ failed: String(e?.message ?? e) }));
+    </script>
+  </body>
+</html>

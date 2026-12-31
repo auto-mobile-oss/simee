@@ -2,6 +2,7 @@
 //! production and a fake in tests, and the worker threads that call it.
 
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
@@ -149,6 +150,43 @@ impl Executor {
     pub fn submit(&self, job: impl FnOnce() + Send + 'static) {
         // Workers only stop when the executor is dropped, so a send can't fail while it lives.
         let _ = self.jobs.send(Box::new(job));
+    }
+}
+
+/// The calls that wait for a recording's files (`recording_files {wait_ms}`), so that they don't take every
+/// worker for up to 30 s each: beyond [`Waits::LONG`] at once a call waits only [`Waits::SHORT_MS`]. The
+/// client calls again anyway when an answer has nothing new.
+#[derive(Clone, Default)]
+pub struct Waits(Arc<AtomicUsize>);
+
+/// One of the long waits, until it is dropped.
+pub struct Waiting(Arc<AtomicUsize>);
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+impl Waits {
+    /// How many may wait long at once: half of the workers.
+    pub const LONG: usize = Executor::WORKERS / 2;
+    /// How long the others wait. Not 0, or a client that loops would never pause.
+    pub const SHORT_MS: u64 = 500;
+
+    /// For a call that is about to run: its place among the long waits, to be kept while it runs, or the
+    /// arguments to run it with when there is none left.
+    pub fn enter(&self, method: &str, args: &Value) -> (Option<Waiting>, Option<Value>) {
+        if method != "recording_files" || args["wait_ms"].as_u64().is_none_or(|ms| ms <= Self::SHORT_MS) {
+            return (None, None);
+        }
+        let free = |n: usize| (n < Self::LONG).then_some(n + 1);
+        if self.0.try_update(Ordering::AcqRel, Ordering::Acquire, free).is_ok() {
+            return (Some(Waiting(Arc::clone(&self.0))), None);
+        }
+        let mut shorter = args.clone();
+        shorter["wait_ms"] = Self::SHORT_MS.into();
+        (None, Some(shorter))
     }
 }
 

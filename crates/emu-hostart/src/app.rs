@@ -3,7 +3,7 @@
 //! Two parts. The Kotlin one is a checked-in dex like the runner's ([`DEX`], built from `app/src` by `app/build.sh`;
 //! a test fails while they disagree). The native one, `app/native/hostapp.c`, is built on this host the first time it
 //! is needed and kept by the hash of its source, as `sim-netshape` does with its shaper: one small C file, with the
-//! host's own C compiler. Beside it goes `emu-elfload`'s library, which loads the app's own ([`LOADER`]). [`run`] starts both through [`crate::launch`], over the runner, which sets the framework up
+//! host's own C compiler. So is that shaper, for a run whose network is shaped (#6177). Beside them goes `emu-elfload`'s library, which loads the app's own ([`LOADER`]). [`run`] starts both through [`crate::launch`], over the runner, which sets the framework up
 //! as it does for tests and then calls the program in place of them.
 
 use std::ffi::OsString;
@@ -12,7 +12,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
-use sim_core::host_app::Step;
+use sim_core::host_app::{Shape, Step};
 use sim_core::host_art::Framework;
 use sim_core::host_test::Ending;
 use sim_core::spans;
@@ -26,6 +26,8 @@ use crate::{Error, Result, lock, mapped, stubs};
 pub const DEX: &[u8] = include_bytes!("../app/HostApp.dex");
 /// The native half's source.
 pub const NATIVE: &str = include_str!("../app/native/hostapp.c");
+/// The network shaper in the program's process, when a run shapes its network.
+const SHAPER: [&str; 2] = [sim_netshape::SOURCE, sim_netshape::HOST_SOURCE];
 /// What loads an APK's own libraries in the program's process, on a host that can: an Apple silicon Mac (arm64) or an x86-64 Linux one.
 pub const LOADER: Option<&[u8]> = emu_elfload::LIBRARY;
 /// Its file beside the native half, where the program looks.
@@ -49,6 +51,8 @@ pub struct Native {
     /// Holds [`Native::library`] and the ones loaded by name.
     pub dir: PathBuf,
     pub library: PathBuf,
+    /// Inserted before the program's libraries for a run whose network is shaped.
+    pub shaper: PathBuf,
 }
 
 /// The host's C compiler.
@@ -61,11 +65,16 @@ pub fn find_compiler() -> Result<PathBuf> {
 
 /// The native half for this host under `cache`, built with `compiler` unless it is there.
 pub fn native(cache: &Path, compiler: &dyn Fn() -> Result<PathBuf>, canceled: &(dyn Fn() -> bool + Sync)) -> Result<Native> {
-    let sources = Sha256::new().chain_update(NATIVE).chain_update(LOADER.unwrap_or_default()).finalize();
+    let sources = Sha256::new()
+        .chain_update(NATIVE)
+        .chain_update(SHAPER[0])
+        .chain_update(SHAPER[1])
+        .chain_update(LOADER.unwrap_or_default())
+        .finalize();
     let sha: String = sources.iter().take(8).map(|b| format!("{b:02x}")).collect();
     let dir = cache.join(format!("native-{sha}"));
     let file = |dir: &Path, name: &str| dir.join(format!("lib{name}.{EXTENSION}"));
-    let made = Native { library: file(&dir, "hostapp"), dir };
+    let made = Native { library: file(&dir, "hostapp"), shaper: file(&dir, "netshape"), dir };
     if made.library.is_file() {
         return Ok(made);
     }
@@ -79,7 +88,12 @@ pub fn native(cache: &Path, compiler: &dyn Fn() -> Result<PathBuf>, canceled: &(
     let source = tmp.join("hostapp.c");
     std::fs::write(&source, NATIVE).map_err(Error::io(&source))?;
     let library = file(&tmp, "hostapp");
-    compile(&compiler()?, &source, &library, canceled)?;
+    let compiler = compiler()?;
+    compile(&compiler, &source, &library, &[], canceled)?;
+    let [shaper, host] = ["netshape.c", "netshape_host.c"].map(|name| tmp.join(name));
+    std::fs::write(&shaper, SHAPER[0]).map_err(Error::io(&shaper))?;
+    std::fs::write(&host, SHAPER[1]).map_err(Error::io(&host))?;
+    compile(&compiler, &host, &file(&tmp, "netshape"), &["-pthread", "-ldl"], canceled)?;
     for name in LOADED_BY_NAME {
         let copy = file(&tmp, name);
         std::fs::copy(&library, &copy).map_err(Error::io(&copy))?;
@@ -93,9 +107,9 @@ pub fn native(cache: &Path, compiler: &dyn Fn() -> Result<PathBuf>, canceled: &(
     Ok(made)
 }
 
-fn compile(compiler: &Path, source: &Path, library: &Path, canceled: &(dyn Fn() -> bool + Sync)) -> Result<()> {
+fn compile(compiler: &Path, source: &Path, library: &Path, links: &[&str], canceled: &(dyn Fn() -> bool + Sync)) -> Result<()> {
     let mut command = Command::new(compiler);
-    command.args(["-shared", "-fPIC", "-O1", "-fvisibility=hidden", "-o"]).arg(library).arg(source);
+    command.args(["-shared", "-fPIC", "-O1", "-fvisibility=hidden", "-o"]).arg(library).arg(source).args(links);
     let seen = launch::supervise(&mut command, Leftovers::Kill, COMPILE, 16 << 10, &|_| {}, canceled)?;
     if seen.ending != Ending::Completed || !library.is_file() {
         let said = String::from_utf8_lossy(&seen.output);
@@ -162,7 +176,7 @@ pub fn stubs(host: &Host<'_>, work: &Path, compiler: &dyn Fn() -> Result<PathBuf
     std::fs::write(&source, stubs::source(&stubs::parse(&found).map_err(|e| failed(&e))?)).map_err(Error::io(&source))?;
     // The list first, and each under its name only when it is whole: with the library there, both are.
     let part = |extension: &str| host.native.dir.join(format!(".missing.{extension}"));
-    compile(&compiler()?, &source, &part(EXTENSION), host.canceled)?;
+    compile(&compiler()?, &source, &part(EXTENSION), &[], host.canceled)?;
     std::fs::write(part("txt"), found).map_err(Error::io(&list))?;
     for extension in ["txt", EXTENSION] {
         std::fs::rename(part(extension), library.with_extension(extension)).map_err(Error::io(&library))?;
@@ -244,8 +258,8 @@ pub struct Request<'a> {
     /// The phone is on Wi-Fi, and the app's connections are this host's, with the certificates in this folder trusted
     /// ([`crate::framework::certificates`]); else it is in flight mode. Only without a sandbox, which allows none.
     pub online: Option<&'a Path>,
-    /// The run starts with that network gone, as in flight mode, until a step gives it back. Only with `online`.
-    pub offline: bool,
+    /// The network the run starts with, when the call shapes it ([`Step::Network`] changes it). Only with `online`.
+    pub shape: Option<&'a Shape>,
     /// The run's own names and name servers, in the lines the loader reads (`emu-elfload`'s `names.rs`). Only with `online`.
     pub dns: Option<&'a str>,
     /// Ends the run at the first stand-in that isn't on this list (`sim_core::host_app::reviewed`).
@@ -394,8 +408,8 @@ pub(crate) fn run_with(req: &Request<'_>, more: &More<'_>) -> Result<launch::Out
     }
     if let Some(certificates) = req.online {
         put("online", certificates.as_os_str().as_encoded_bytes())?;
-        if req.offline {
-            put("offline", b"")?;
+        if let Some(shape) = req.shape {
+            put("shape.json", &serde_json::to_vec(shape).map_err(|e| Error::Setup(e.to_string()))?)?;
         }
         if let Some(dns) = req.dns {
             put("dns.txt", dns.as_bytes())?;
@@ -423,7 +437,9 @@ pub(crate) fn run_with(req: &Request<'_>, more: &More<'_>) -> Result<launch::Out
     }
     let runtime = req.host.runtime.build().release;
     let copies = mapped::only_true_notes(req.apk, runtime)?;
-    let with = Extra { app: Some(req.apk), code: req.code, stdin: req.live.map(|l| l.socket), more: *more };
+    let shaped = req.online.is_some() && (req.shape.is_some() || req.steps.iter().any(|s| matches!(s, Step::Network { .. })));
+    let env = if shaped { shaper_env(&req.host.native.shaper, &req.work.join(PROFILE)) } else { Vec::new() };
+    let with = Extra { app: Some(req.apk), code: req.code, stdin: req.live.map(|l| l.socket), env: &env, more: *more };
     let go = || start(&req.host, req.work, &args, &with, &req.limits);
     #[cfg(unix)]
     let out = crate::codecs::beside(req.host.codecs.as_ref(), req.host.sandbox, req.work, go)?;
@@ -438,6 +454,15 @@ pub(crate) fn run_with(req: &Request<'_>, more: &More<'_>) -> Result<launch::Out
         eprintln!("simee: the app's code will be checked again at its next start: {e}");
     }
     Ok(out)
+}
+
+/// In a run's folder, the shaper's profile file, which the program writes (`app/src/Online.kt`).
+const PROFILE: &str = "netshape.conf";
+
+/// What has a process start with the shaper in it, reading `profile`.
+fn shaper_env(shaper: &Path, profile: &Path) -> Vec<(OsString, OsString)> {
+    let insert = if cfg!(target_os = "macos") { "DYLD_INSERT_LIBRARIES" } else { "LD_PRELOAD" };
+    vec![(insert.into(), shaper.into()), ("SIMEE_NETSHAPE".into(), profile.into())]
 }
 
 /// In a run's folder, has the program write where its time goes (`app/src/Spans.kt`) to [`SPANS_TAKEN`]. It holds texts
@@ -463,6 +488,7 @@ struct Extra<'a> {
     app: Option<&'a Path>,
     code: Option<&'a Path>,
     stdin: Option<&'a std::fs::File>,
+    env: &'a [(OsString, OsString)],
     more: More<'a>,
 }
 
@@ -528,6 +554,7 @@ fn start(host: &Host<'_>, work: &Path, args: &[String], with: &Extra<'_>, limits
         libraries: Some(&host.native.dir),
         image: host.image,
         options: with.more.options,
+        env: with.env,
         cwd: Some(work),
         confine: if host.sandbox.is_some() { Some(&confine) } else { None },
         stdin: with.stdin,

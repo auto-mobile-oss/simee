@@ -883,8 +883,9 @@ split panes in a square-ish grid) in the 3D view, the hand's sway running.
 
 **Adding an environment** is a module of its own (#1766): `sim_body::environment::<preset>` with
 its `PRESET` (its time, weather, coating, lamps and motion) and a test, one sorted line in
-`PRESETS`; `desktop/src/scene/environment/<preset>.rs` with its scenes, readout and, if it needs
-uniforms of its own, a `KIND` and a `pack` that tags and fills the shared block (`fr.env_extra`,
+`PRESETS`; its headless scenes in `desktop/src/scene/envfx/scenes.rs`, one sorted line each in `SCENES`;
+if it needs uniforms of its own, `desktop/src/scene/environment/<preset>.rs` with its readout, a `KIND`
+and a `pack` that tags and fills the shared block (`fr.env_extra`,
 `EXTRA_VEC4` vec4s; one preset applies at a time, so no other preset's slots move), one sorted line
 in `pack`; and its shading in `scene/environment_<preset>.wgsl`, one sorted line in gpu.rs's
 `SCENE_WGSL`, read only under its `<PRESET>_KIND`. The glass every environment shares is
@@ -1714,7 +1715,8 @@ on quit whether to save a ring that holds data.
 
 A recording playing on the stage (the player, #1054) has its timeline under the transport: one
 lane per track, in the design's order (docs/design/record-playback.md section 7): the video (a
-band where the player's filmstrip goes), input (taps as dots, swipes as bars), device events, app events (a crash in
+band where the player's filmstrip goes), input (taps as dots, swipes as bars), device events with
+what the hinge and the screens did (a movement of the hinge as a bar), app events (a crash in
 purple, a failed call in red), network flows (bars colored by status as the Network pane colors
 them, overlapping flows in three rows), logs (density on a log scale, an error or fatal line as a
 red tick), signposts (iOS, #3305: the intervals and events of a `signposts` collection stopped while it
@@ -1732,9 +1734,10 @@ the values on screen), attachments (bars) and markers.
   back. They are kept in the settings (`tool_layout.timeline_hidden`).
 
 The tracks are read once, on a thread of their own, through `recording` and `recording_events`
-pages (redacted, as the API pages them). Drawing then costs the width, not the row count
-(`sim_recording::timeline::lanes`): a lane is at most a few primitives per pixel column for the span on
-screen, logs are counted with two binary searches per column edge, and the lanes are one memoized
+pages (redacted, as the API pages them); the hinge's and screens' states are read from the recording's
+file (a line above the lanes says when they can't be). Drawing then costs the width, not the row count
+(`sim_recording::timeline::list` makes the shapes, which the web player will paint too): a lane is at
+most a few primitives per pixel column for the span on screen, logs are counted with two binary searches per column edge, and the lanes are one memoized
 canvas that a hover or a cursor move doesn't rebuild. The cursor is the playback session's own: the
 timeline, the scrubber and the transport all move the same one. Scenes: `timeline`,
 `timeline-light`.

@@ -546,11 +546,11 @@ mod tests {
         s.scene.envfx.started = Some(std::time::Instant::now());
         s.scene.script = Some(run(TOUR, Some("dev"), 1.0, &View::new(Preset::ThreeQuarter)));
         pin(&mut s, 3.5);
-        assert!((super::super::environment::elapsed(&s) - 2.5).abs() < 1e-6);
+        assert!((super::super::envfx::elapsed(&s) - 2.5).abs() < 1e-6);
         let r = s.scene.envfx.resolved().expect("resolved");
         assert_eq!(r.quality, Some(sim_body::environment::Quality::High));
-        let first = super::super::environment::draw_of(&s).expect("drawn");
+        let first = super::super::envfx::draw_of(&s).expect("drawn");
         std::thread::sleep(Duration::from_millis(20));
-        assert_eq!(super::super::environment::draw_of(&s).expect("drawn"), first, "the wall clock moves nothing");
+        assert_eq!(super::super::envfx::draw_of(&s).expect("drawn"), first, "the wall clock moves nothing");
     }
 }

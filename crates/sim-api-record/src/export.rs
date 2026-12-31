@@ -17,6 +17,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sim_core::redact;
 use sim_recording::recording::Manifest;
+use sim_recording::recording::client::{self, ClientRow, Joined};
 use sim_recording::recording::events::{Event, Flow, LogLine, Sample};
 use sim_recording::recording::har;
 use sim_recording::recording::manifest::Attachment;
@@ -25,10 +26,11 @@ use sim_recording::recording::plan_export;
 use sim_recording::recording::track::TrackReader;
 
 use super::attach::{MAX_BYTES, SIGNPOSTS, SOURCE};
+use super::client_tracks::end_of;
 use super::export_bundle::write_bundle;
 use super::export_mp4::write_mp4;
 use super::export_webm::write_webm;
-use super::read::{inside, redact_flow_row};
+use super::read::{client_tracks, inside, log_tracks, redact_flow_row};
 use super::{Recorders, need_id};
 use crate::params::{need_str, opt_bool, str_param};
 use crate::stream::opt_int;
@@ -269,6 +271,13 @@ fn segments(dir: &Path) -> Vec<Segment> {
         .collect()
 }
 
+/// A client's joined row as it leaves the host.
+fn redact_joined(mut joined: Joined) -> Option<Joined> {
+    joined.row = serde_json::from_value(redact::redact_client_row(&serde_json::to_value(&joined.row).ok()?)).ok()?;
+    joined.end_data = joined.end_data.map(|data| redact::redact_client_row(&json!({"data": data}))["data"].take());
+    Some(joined)
+}
+
 fn write_perfetto(job: &Job<'_>) -> Result<Report, String> {
     let (dir, redacted) = (job.dir, !job.reveal);
     let mut warnings = Vec::new();
@@ -280,7 +289,7 @@ fn write_perfetto(job: &Job<'_>) -> Result<Report, String> {
         warnings.push(format!("truncated:events: only the first {} rows of the range are in the file", max_rows()));
     }
     let mut logs = Vec::new();
-    for track in &job.manifest.tracks.logs {
+    for track in log_tracks(job.manifest) {
         let path = inside(dir, &track.file)?;
         let (rows, cut) = typed_rows::<LogLine>(&path, &at, |v| if redacted { redact::redact_log_row(v) } else { keep(v) })?;
         if cut {
@@ -304,9 +313,28 @@ fn write_perfetto(job: &Job<'_>) -> Result<Report, String> {
         warnings.push(format!("truncated:perf: only the first {} rows of the range are in the file", max_rows()));
     }
     let m = job.manifest;
+    let mut client = Vec::new();
+    for track in client_tracks(m) {
+        let path = inside(dir, &track.file)?;
+        // The whole track: an open row and the `end` that closes it may be on either side of the range.
+        let (rows, cut) = typed_rows::<ClientRow>(&path, |_| true, keep)?;
+        if cut {
+            warnings.push(format!("truncated:client: only the first {} rows of `{}` are in the file", max_rows(), track.name));
+        }
+        let (from, to) = job.range.unwrap_or((i64::MIN, i64::MAX));
+        let mut rows = client::join(rows, i64::try_from(end_of(m)).unwrap_or(i64::MAX));
+        rows.retain(|j| sim_recording::recording::events::overlaps(j.t, j.end.unwrap_or(j.t), from, to));
+        // Joined as they were recorded, then redacted: a row finds its end by its own id.
+        if redacted {
+            rows = rows.into_iter().filter_map(redact_joined).collect();
+        }
+        let label = track.label.as_ref().map(|l| format!(": {}", if redacted { redact::scrub_string(l) } else { l.clone() }));
+        let name = format!("{}{}", track.name, label.unwrap_or_default());
+        client.push((if redacted { redact::mask_home(&name, redact::Home::host()) } else { name }, rows));
+    }
     let range = job.range.map_or_else(Range::default, |(from_ns, to_ns)| Range { from_ns, to_ns });
     let signposts = signposts(dir, m, range, &mut warnings);
-    let rows = json!({"events": events.len(), "logs": logs.iter().map(|l| l.1.len()).sum::<usize>(), "flows": flows.len(), "samples": samples.len(), "signposts": signposts.len()});
+    let rows = json!({"events": events.len(), "logs": logs.iter().map(|l| l.1.len()).sum::<usize>(), "flows": flows.len(), "samples": samples.len(), "signposts": signposts.len(), "client": client.iter().map(|c| c.1.len()).sum::<usize>()});
     let input = Input {
         device: if m.device.name.is_empty() { m.device.id.clone() } else { m.device.name.clone() },
         recording_id: m.id.clone(),
@@ -316,10 +344,12 @@ fn write_perfetto(job: &Job<'_>) -> Result<Report, String> {
         flows,
         samples,
         signposts,
+        client,
         attachments: m.attachments.clone(),
         segments: segments(dir),
     };
-    let bytes = sim_api_core::owner_files::write_bytes_owner_only(job.out, &perfetto_export::write(&input, range), job.replace)?;
+    let trace = perfetto_export::write_noting(&input, range, &mut warnings);
+    let bytes = sim_api_core::owner_files::write_bytes_owner_only(job.out, &trace, job.replace)?;
     Ok(Report { bytes, warnings, extra: json!({"rows": rows}) })
 }
 

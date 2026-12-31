@@ -63,8 +63,11 @@ thiserror.workspace = true
 [target.'cfg(all(any(target_os = "linux", target_os = "macos"), target_arch = "aarch64"))'.dependencies]
 emu-a64cpu.workspace = true
 emu-a64interp.workspace = true
+# Its translator, `EMU_ARM_TRANSLATE` (#6235).
+emu-a64run.workspace = true
 emu-a64walk.workspace = true
 emu-gicv3.workspace = true
+emu-shootdown.workspace = true
 
 # Guest user code run natively under simee's own arm64 CPU (`EMU_ARM_NATIVE`, #6234).
 [target.'cfg(all(target_os = "linux", target_arch = "aarch64"))'.dependencies]
@@ -96,8 +99,10 @@ cpal.workspace = true
 emu-gfxstream = { workspace = true, features = ["testing"] }
 emu-a64cpu.workspace = true
 emu-a64interp.workspace = true
+emu-a64run.workspace = true
 emu-a64walk.workspace = true
 emu-gicv3.workspace = true
+emu-shootdown.workspace = true
 emu-x86cpu.workspace = true
 emu-x86run.workspace = true
 emu-x86soft.workspace = true

@@ -7,6 +7,7 @@
 mod aap_frames;
 mod adb_wire;
 mod android_park;
+mod arm64_stub;
 mod audio_ring;
 mod audio_tee;
 mod avcc_stream;
@@ -119,6 +120,7 @@ fn main() {
     tests.extend(native_libs::tests().map(|t| Box::new(t) as Box<dyn tear_host::ErasedTest>));
     tests.extend(native_threads::tests().map(|t| Box::new(t) as Box<dyn tear_host::ErasedTest>));
     tests.extend(x86serialize::tests().map(|t| Box::new(t) as Box<dyn tear_host::ErasedTest>));
+    tests.extend(arm64_stub::tests().map(|t| Box::new(t) as Box<dyn tear_host::ErasedTest>));
     if let Err(err) = tear_host::serve_tests(tests) {
         eprintln!("simee-tear: {err}");
         std::process::exit(1);

@@ -71,6 +71,15 @@ fn every_recording_lists_and_its_tracks_page() {
             let typed = rows.iter().any(|r| r.to_string().contains("hello"));
             assert!(!typed, "{name}: what was typed shows only with `reveal`");
         }
+        for t in &m.tracks.client {
+            let page = |reveal: bool| {
+                let p = json!({"id": m.id, "track": "client", "source": t.name, "limit": 1000, "reveal": reveal});
+                rig.call("recording_events", p).unwrap()
+            };
+            assert_eq!(page(false)["rows"].as_array().unwrap().len() as u64, t.count, "{name}: {}", t.name);
+            assert!(!page(false).to_string().contains("not-marked"), "{name}: {}", t.name);
+            assert_eq!(page(true).to_string().contains("not-marked"), t.name == "agent", "{name}: {}", t.name);
+        }
     }
 }
 
@@ -97,6 +106,87 @@ fn a_frame_comes_from_every_recording_that_has_segments() {
     assert_eq!(read, all.iter().filter(|e| e.name != "webm" && e.name != "fold-duo" && e.name != "fold-pixel").count());
 }
 
+/// The fold with no device-state track: its screens' pixels alone say which picture is whose, and
+/// `recording_frame {display}` finds each. The same video from `screenrecord` names none, since that fits both
+/// screens into one size.
+#[test]
+fn a_folds_screens_name_its_pictures_unless_the_platforms_recorder_made_it() {
+    let (rig, all) = corpus();
+    *rig.rec.decode.lock().unwrap() = size_alone;
+    let Entry { dir, m, .. } = all.into_iter().find(|e| e.name == "fold-duo-segments").unwrap();
+    let named = |m: &Manifest| -> Vec<_> {
+        let pictures = sim_recording::playback::segment_pictures(&dir, m).unwrap();
+        pictures.into_iter().map(|p| (p.display, p.width)).collect()
+    };
+    let mut bare = m.clone();
+    bare.tracks.device_state = None;
+    let (outer, inner) = ((Some("outer".to_owned()), 328), (Some("inner".to_owned()), 480));
+    assert_eq!(named(&bare), [outer.clone(), inner, outer]);
+    let frame = |display: &str| rig.call("recording_frame", json!({"id": m.id, "t_ns": 5_000_000_000u64, "display": display}));
+    std::fs::write(dir.join("manifest.json"), serde_json::to_vec(&bare).unwrap()).unwrap();
+    for (display, width) in [("outer", 328), ("inner", 480)] {
+        let out = frame(display).unwrap();
+        assert_eq!((out["display"].as_str(), out["width"].as_u64()), (Some(display), Some(width)), "{out}");
+    }
+    bare.video.as_mut().unwrap().extra.insert("backend".into(), json!("stock"));
+    assert_eq!(named(&bare), [(None, 328), (None, 480), (None, 328)]);
+}
+
+/// The inner screen black in the video's last frame of it, alone in its GOP, and in the last ten of the GOP before.
+fn black_at_the_swap(init: &sim_recording::fmp4_read::Init, aus: &[Vec<u8>], keep: usize) -> Result<Vec<Frame>, String> {
+    let mut frames = size_alone(init, aus, keep)?;
+    for (n, frame) in frames.iter_mut().enumerate() {
+        let lit = init.width != 480 || (aus.len() > 1 && aus.len() - keep + n < 20);
+        frame.rgba.fill(if lit { 200 } else { 0 });
+    }
+    Ok(frames)
+}
+
+/// An iPhone Duo's screen goes black before the other takes over (#6349).
+#[test]
+fn a_closed_duos_inner_screen_is_its_last_frame_that_isnt_black() {
+    let (rig, all) = corpus();
+    *rig.rec.decode.lock().unwrap() = black_at_the_swap;
+    let id = all.into_iter().find(|e| e.name == "fold-duo-segments").unwrap().m.id;
+    let shown = |t: u64, display: &str| {
+        let out = rig.call("recording_frame", json!({"id": id, "t_ns": t, "display": display})).unwrap();
+        (out["display"].as_str().unwrap().to_owned(), out["t_ns"].as_u64().unwrap() / 1_000_000)
+    };
+    assert_eq!(shown(6_400_000_000, "inner"), ("inner".to_owned(), 5600), "twenty frames into the GOP from 4.967 s");
+    assert_eq!(shown(5_970_000_000, "inner"), ("inner".to_owned(), 5966), "in use, and black");
+}
+
+/// A take's index has a segment's start as it was, the segment itself as whole 90 kHz ticks, up to 11 us
+/// earlier; a ring save's index has the segment's, which needn't be a whole tick.
+#[test]
+fn a_frame_at_a_segments_start_is_that_segments_first() {
+    let (rig, all) = corpus();
+    *rig.rec.decode.lock().unwrap() = size_alone;
+    let Entry { dir, m, .. } = all.into_iter().find(|e| e.name == "fold-duo-segments").unwrap();
+    let shown = |t: u64, display: Option<&str>| {
+        let out = rig.call("recording_frame", json!({"id": m.id, "t_ns": t, "display": display})).unwrap();
+        (out["display"].as_str().unwrap().to_owned(), out["t_ns"].as_u64().unwrap())
+    };
+    const INDEX: &str = "\"t_ns\":1966666666";
+    const SWAP: u64 = 1_966_655_555;
+    let frames = sim_recording::playback::read_index(&dir, m.video.as_ref().unwrap()).unwrap();
+    let first = frames.times().iter().position(|t| *t == SWAP).unwrap();
+    let outer = ("outer".to_owned(), frames.times()[first - 1]);
+    let path = dir.join("video/index.jsonl");
+    let index = std::fs::read_to_string(&path).unwrap();
+    assert!(index.contains(INDEX));
+    for raw in [SWAP, SWAP + 1_234, SWAP + 11_111] {
+        std::fs::write(&path, index.replace(INDEX, &format!("\"t_ns\":{raw}"))).unwrap();
+        for display in [None, Some("inner")] {
+            assert_eq!(shown(SWAP, display), ("inner".to_owned(), SWAP), "{raw}");
+        }
+        for before in [SWAP - 1, SWAP - 5_000] {
+            assert_eq!((shown(before, None), shown(before, Some("outer"))), (outer.clone(), outer.clone()), "{raw}");
+        }
+        assert_eq!(shown(SWAP + 1_000_000, Some("outer")), outer, "{raw}");
+    }
+}
+
 #[test]
 fn every_export_takes_every_recording() {
     let (rig, all) = corpus();
@@ -105,7 +195,11 @@ fn every_export_takes_every_recording() {
             let path = rig.root.join(format!("{name}.{format}"));
             let out = rig.call("recording_export", json!({"id": m.id, "format": format, "path": path.to_str()}));
             out.unwrap_or_else(|e| panic!("{name} as {format}: {e}"));
-            assert!(std::fs::metadata(&path).unwrap().len() > 0, "{name} as {format}");
+            let bytes = std::fs::read(&path).unwrap();
+            assert!(!bytes.is_empty(), "{name} as {format}");
+            let has = |text: &str| bytes.windows(text.len()).any(|w| w == text.as_bytes());
+            let shown = format == "perfetto" && !m.tracks.client.is_empty();
+            assert_eq!((has("client agent: Agent"), has("not-marked")), (shown, false), "{name} as {format}");
         }
     }
 }
@@ -181,10 +275,13 @@ fn more_kinds(rig: &Rig, all: &mut Vec<Entry>) {
     });
     // The commit's rename is done and its manifest isn't written: the segments are what counts.
     make("webm-not-said", "both-video-forms", "a005", &|_, m| m.video.as_mut().unwrap().state = VideoState::Segments);
-    make("client", "fold-duo", "a006", &|dir, m| {
-        std::fs::create_dir_all(dir.join("client")).unwrap();
-        std::fs::write(dir.join("client/agent.jsonl"), "{\"t\":1,\"kind\":\"point\",\"title\":\"x\"}\n").unwrap();
-        m.tracks.client = vec![ClientTrack { name: "agent".into(), file: "client/agent.jsonl".into(), count: 1, ..Default::default() }];
+    // One client's track was lost, another's entry names a file that isn't one, and a third names the events.
+    make("client", "webm", "a006", &|dir, m| {
+        std::fs::remove_file(dir.join("client/steps.jsonl")).unwrap();
+        std::fs::write(dir.join("notes.jsonl"), "{\"t\":1,\"kind\":\"point\",\"title\":\"x\"}\n").unwrap();
+        for file in ["notes.jsonl", "events.jsonl"] {
+            m.tracks.client.push(ClientTrack { name: file.replace(".jsonl", ""), file: file.into(), ..Default::default() });
+        }
     });
     // What the manifest names and the recording lost.
     make("lost", "audio-pcm", "a007", &|dir, m| {
@@ -241,6 +338,12 @@ fn named_files(m: &Manifest) -> Vec<String> {
     out.extend(m.video.iter().map(|v| form(v.state, v.file.as_deref().unwrap_or("no name"), "video")));
     out.extend(m.audio.iter().map(|a| form(a.state, "video.webm", "audio")));
     out
+}
+
+/// The client's tracks, by name.
+fn client_rows(rig: &Rig, m: &Manifest, name: &str, reveal: bool) -> Vec<Value> {
+    let page = rig.call("recording_events", json!({"id": m.id, "track": "client", "source": name, "limit": 1000, "reveal": reveal}));
+    page.unwrap()["rows"].as_array().unwrap().clone()
 }
 
 /// Every page of a track, as simee's reader answers it.
@@ -331,6 +434,11 @@ fn a_bundle_and_its_directory_agree() {
                 (old, new) => assert_eq!(old.is_err(), new.is_err(), "{at}: {track}: {old:?} and {new:?}"),
             }
         }
+        for t in &read.tracks.client {
+            let (old, new) = (client_rows(&rig, m, &t.name, reveal), client_rows(&away, &read, &t.name, true));
+            assert_eq!((&old, new.len() as u64), (&new, t.count), "{at}: {}", t.name);
+            assert_eq!(json!(new).to_string().contains("not-marked"), reveal && t.name == "agent", "{at}: {}", t.name);
+        }
         for file in after.iter().filter(|f| ["video", "audio", "attachments"].iter().any(|d| f.starts_with(d))) {
             assert!(std::fs::read(dir.join(file)).unwrap() == std::fs::read(new.join(file)).unwrap(), "{at}: {file}");
         }
@@ -356,7 +464,12 @@ fn a_bundle_and_its_directory_agree() {
         let fold = |m: &Manifest| {
             let mut m = m.clone();
             m.redaction = Default::default();
-            (m.attachments, m.tracks.client) = Default::default();
+            m.attachments.clear();
+            if name == "client" {
+                m.tracks.client.clear();
+            }
+            // A rebuilt manifest doesn't count what was marked secret, and the bundle does.
+            m.tracks.client.iter_mut().for_each(|t| t.redacted_fields = 0);
             m.tracks.extra.retain(|_, v| v.get("file").is_none());
             // A recorder that was killed never counted.
             m.tracks.events.iter_mut().for_each(|t| t.count = 0);
@@ -393,7 +506,17 @@ fn a_bundle_and_its_directory_agree() {
             "audio-both" => assert_eq!(why("audio"), Some("duplicate")),
             "both-video-forms" => assert_eq!(why("video"), Some("duplicate")),
             "webm-not-said" => assert_eq!(why("video.webm"), Some("duplicate")),
-            "client" => assert_eq!(why("client/agent.jsonl"), Some("unsupported")),
+            "client" => {
+                let names: Vec<_> = read.tracks.client.iter().map(|t| t.name.as_str()).collect();
+                assert_eq!(names, ["agent"], "{at}");
+                assert_eq!((why("client/steps.jsonl"), why("notes.jsonl")), (Some("missing"), Some("unknown")));
+                // Read as a client's, the events would show what was typed.
+                let read = rig.call("recording_events", json!({"id": m.id, "track": "client", "source": "events"}));
+                assert!(read.unwrap_err().contains("no client track `events`"), "{at}");
+                let trace = rig.root.join("trace");
+                rig.call("recording_export", json!({"id": m.id, "format": "perfetto", "path": trace.to_str()})).unwrap();
+                assert!(!std::fs::read(&trace).unwrap().windows(5).any(|w| w == b"hello"), "{at}");
+            }
             "unknown-fields" => assert_eq!(why("future/heart.jsonl"), Some("unknown")),
             "lost" => {
                 let missing = ["audio", "video", "perf/samples.jsonl"].map(why);

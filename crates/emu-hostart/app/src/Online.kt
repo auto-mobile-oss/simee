@@ -33,28 +33,10 @@ import java.io.FileDescriptor
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import org.json.JSONObject
 
 /** The host's own sockets and names, for an app with android.permission.INTERNET, as a phone's kernel has it. */
 class HostNetwork(os: libcore.io.Os, data: String, private val mac: Boolean) : Files(os, data) {
-  private fun unreachable(call: String) {
-    if (WiFi.offline) throw ErrnoException(call, OsConstants.ENETUNREACH)
-  }
-
-  override fun sendto(fd: FileDescriptor?, bytes: ByteArray?, from: Int, count: Int, flags: Int, address: InetAddress?, port: Int): Int {
-    if (address != null) unreachable("sendto")
-    return super.sendto(fd, bytes, from, count, flags, address, port)
-  }
-
-  override fun sendto(fd: FileDescriptor?, buffer: java.nio.ByteBuffer?, flags: Int, address: InetAddress?, port: Int): Int {
-    if (address != null) unreachable("sendto")
-    return super.sendto(fd, buffer, flags, address, port)
-  }
-
-  override fun connect(fd: FileDescriptor?, address: InetAddress?, port: Int) {
-    unreachable("connect")
-    super.connect(fd, address, port)
-  }
-
   override fun socket(domain: Int, type: Int, protocol: Int): FileDescriptor {
     if ((domain == OsConstants.AF_INET || domain == OsConstants.AF_INET6) && !WiFi.may("android.permission.INTERNET")) throw ErrnoException("socket", OsConstants.EPERM)
     // The runtime gives a Mac every address as IPv6 writes it, which an IPv4 socket refuses there; the IPv6 one takes both.
@@ -64,7 +46,6 @@ class HostNetwork(os: libcore.io.Os, data: String, private val mac: Boolean) : F
 
   /** A Mac refuses a datagram socket port 0, which Android's resolver asks for to see whether there is a route. */
   override fun connect(fd: FileDescriptor, address: java.net.SocketAddress) {
-    if (address is InetSocketAddress) unreachable("connect")
     try {
       super.connect(fd, address)
     } catch (e: ErrnoException) {
@@ -76,11 +57,6 @@ class HostNetwork(os: libcore.io.Os, data: String, private val mac: Boolean) : F
   /** A Mac says a name is unknown where Android says it has no address. */
   override fun android_getaddrinfo(node: String?, hints: android.system.StructAddrinfo?, netId: Int): Array<InetAddress> {
     val numeric = hints != null && hints.ai_flags and OsConstants.AI_NUMERICHOST != 0
-    // As in flight mode (Services.kt's Offline): an address in numbers and this phone itself, and no other name.
-    if (WiFi.offline && !numeric) {
-      if (node == null || node == "localhost") return arrayOf(InetAddress.getLoopbackAddress())
-      throw GaiException("android_getaddrinfo", OsConstants.EAI_NODATA)
-    }
     val listed = if (node != null && !numeric && Natives.hasLoader) Natives.dnsAddresses(node) else null
     if (listed != null) {
       val family = hints?.ai_family ?: OsConstants.AF_UNSPEC
@@ -128,17 +104,6 @@ object WiFi {
 
   private val asked = LinkedHashMap<NetworkRequest, Asked>()
 
-  /** java.nio's connections and datagrams don't go through libcore's Os: their natives get the check too. */
-  fun wrapNio() {
-    val net = Class.forName("sun.nio.ch.Net")
-    val datagrams = Class.forName("sun.nio.ch.DatagramChannelImpl")
-    fun function(of: Class<*>, name: String) =
-      Natives.entry(Natives.declared(of, name).let { checkNotNull(it) { "${of.name}.$name isn't there" } }.toLong())
-    val connect = function(net, "connect0(ZLjava/io/FileDescriptor;Ljava/net/InetAddress;I)I")
-    val send = function(datagrams, "send0(ZLjava/io/FileDescriptor;JILjava/net/InetAddress;I)I")
-    check(Natives.flightNio(net, connect, datagrams, send)) { "java.nio's natives were not replaced" }
-  }
-
   /** Takes the network away or gives it back, and tells everyone who would hear it on a phone. */
   @Synchronized
   fun turn(off: Boolean) {
@@ -146,11 +111,7 @@ object WiFi {
     offline = off
     // A network that comes back is another one.
     if (!off) network = numbered(network.get("netId") as Int + 1)
-    Natives.flightSockets(off)
-    if (Natives.hasLoader) Natives.flightMode(off)
-    InetAddress::class.java.getMethod("clearDnsCache").invoke(null)
     if (off) {
-      Natives.cutSockets()
       for (a in asked.values) if (a.told) {
         a.told = false
         tell(a.to, constant("CALLBACK_LOST"), a.request, network)
@@ -394,6 +355,49 @@ object WiFi {
         Intent(WifiManager.NETWORK_STATE_CHANGED_ACTION).putExtra("networkInfo", info(1)),
       )
     }
+}
+
+/**
+ * The shaper in this process (sim-netshape's netshape_host.c, simee#6177), which fails, slows and ends the connections.
+ * It reads a profile file, written here for the start and for each `network` step.
+ */
+object Shaper {
+  /** Whether the run's network is shaped. */
+  var on = false
+    private set
+
+  private lateinit var file: File
+  private val hits get() = File("${file.path}.hits")
+
+  /** The `fail` line in force, and when its time is over, 0 for never. */
+  private var fail: String? = null
+  private var until = 0L
+
+  /** Makes [shape] (sim-core's `host_app::Shape`) the network from here on. [work] is the run's folder. */
+  fun apply(work: String, shape: JSONObject) {
+    file = File(work, "netshape.conf")
+    if (shape.isNull("fail")) {
+      fail = null
+      until = 0
+    } else if (shape.getBoolean("set_fail")) {
+      hits.delete()
+      val (kind, host, limit, seconds) = shape.getString("fail").split(' ')
+      val since = System.currentTimeMillis()
+      until = if (seconds == "0") 0 else since + seconds.toLong() * 1000
+      fail = "fail $kind $host $limit $until $since\n"
+    }
+    // Whole, or not at all: the shaper may be reading it.
+    val next = File("${file.path}.next")
+    next.writeText(shape.getString("conf") + fail.orEmpty())
+    check(next.renameTo(file)) { "couldn't write ${file.path}" }
+    Natives.reshape()
+    on = true
+    InetAddress::class.java.getMethod("clearDnsCache").invoke(null)
+    WiFi.turn(shape.getBoolean("flight"))
+  }
+
+  /** What the shaper counted, for a step's answer. */
+  fun seen(): JSONObject = JSONObject().put("hits", hits.length()).put("timed_out", until > 0 && System.currentTimeMillis() >= until)
 }
 
 /** `DnsResolver`'s questions (NetworkUtils's natives, native/hostapp.c), answered as `getaddrinfo`'s are. */

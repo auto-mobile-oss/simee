@@ -9,7 +9,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use rune::wgpu;
+use super::wgpu;
 
 /// Readback buffers in flight; a frame that finds none free skips its timestamps.
 const SLOTS: usize = 3;

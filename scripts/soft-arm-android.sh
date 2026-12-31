@@ -3,7 +3,7 @@
 # Boots an AVD with simee's own arm64 CPU (EMU_ARM_CPU=interpreter, #6233), which needs no
 # hypervisor, until Android's boot completes, and says which of its stages came when.
 #
-#   scripts/soft-arm-android.sh <emu> <avd> [seconds]
+#   scripts/soft-arm-android.sh <emu> <avd> [seconds [emu arguments...]]
 #
 # Passes when emu says `boot completed` within the time. With SOFT_ARM_PS=1 it also asks the guest, every 5 minutes through adb, for
 # each process's CPU time (`ps.txt`: the guest's own work, which perturbs the boot a little, so a run that times it leaves it off).
@@ -13,6 +13,7 @@ cd "$(dirname "$0")/.."
 emu=${1:?usage: soft-arm-android.sh <emu> <avd> [seconds]}
 avd=${2:?usage: soft-arm-android.sh <emu> <avd> [seconds]}
 limit=${3:-7200}
+shift $(($# < 3 ? $# : 3))
 dir=${SOFT_ARM_DIR:-$PWD/target/soft-arm-boot}
 mkdir -p "$dir"
 log=$dir/android.log
@@ -20,7 +21,7 @@ log=$dir/android.log
 logcat=$dir/logcat.txt
 
 EMU_ARM_CPU=interpreter "$emu" -avd "$avd" -port 5580 -no-window -no-audio -no-snapshot -verbose -show-kernel \
-  -logcat 'SystemServerTiming:D *:I' -logcat-output "$logcat" >"$log" 2>&1 &
+  -logcat 'SystemServerTiming:D *:I' -logcat-output "$logcat" "$@" >"$log" 2>&1 &
 pid=$!
 echo "soft-arm-android: pid $pid, up to $limit s, log $log"
 start=$SECONDS
@@ -44,7 +45,12 @@ ran=$((SECONDS - start))
 kill -INT "$pid" 2>/dev/null || echo "soft-arm-android: emu had already exited"
 wait "$pid" 2>/dev/null || true
 echo "soft-arm-android: ran $ran s"
-grep -aE "starting service '(zygote|surfaceflinger|bootanim)'|software CPU: |native user code: |map blob|$done_line" "$log" | awk '/software CPU:/ { cpu = $0; next } /native user code:/ { native = $0; next } { print } END { print cpu; print native }' | cut -c1-600
+# Of each vCPU's running counts, the last.
+grep -aE "starting service '(zygote|surfaceflinger|bootanim)'|software CPU: |native user code: |map blob|$done_line" "$log" |
+  awk '/software CPU: vcpu[0-9]+: interrupts/ { next }
+    match($0, /(software CPU|native user code): vcpu[0-9]+:/) { last[substr($0, RSTART, RLENGTH)] = $0; next }
+    { print }
+    END { for (of in last) print last[of] }' | cut -c1-600
 # When each phase of the boot came, by the guest's clock.
 python3 -I scripts/soft-arm-phases.py "$logcat" "$ps_file" || true
 tail -20 "$log" | cut -c1-200

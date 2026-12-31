@@ -5,6 +5,8 @@ name: arm64 boot without KVM
 # which takes hours, once with guest user code interpreted and once native (#6234). The native job
 # runs its tests and what it costs (scripts/soft-arm-bench.sh). Never required checks.
 on:
+  push:
+    branches: [work/6235-*]
   workflow_dispatch:
     inputs:
       seconds:
@@ -13,8 +15,9 @@ on:
       boots:
         description: >-
           The boots, as JSON: native ("0": guest user code interpreted, "1": native), trims (EMU_ARM_TRIMS: default, none, or
-          names), ps ("1": ask the guest for each process's CPU time every 5 minutes), name (the artifact's). Several run side by side, on a runner each
-        default: '[{"name":"native-1","native":"1","trims":"default"},{"name":"native-0","native":"0","trims":"default"}]'
+          names), ps ("1": ask the guest for each process's CPU time every 5 minutes), cores (the vCPU count), name (the artifact's).
+          Several run side by side, on a runner each
+        default: '[{"name":"native-1-cores-4","native":"1","cores":"4","trims":"default"},{"name":"native-0-cores-4","native":"0","cores":"4","trims":"default"}]'
   pull_request:
     paths:
       - .github/workflows/soft-arm-boot.yml
@@ -26,6 +29,7 @@ on:
       - crates/emu-arm64stub/**
       - crates/emu-stubproto/**
       - crates/emu-gicv3/**
+      - crates/emu-shootdown/**
       - crates/emu-vmm/src/hv/**
 
 concurrency:
@@ -60,12 +64,28 @@ jobs:
           export ANDROID_HOME=$RUNNER_TEMP/sdk ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk
           cargo build --release --locked -p simee-emu
           target/release/emu -provision 36 -tag default -abi arm64-v8a
+      # The translator (#6235): its tests against the interpreter, and what it does to a loop.
+      - name: Translator tests
+        run: |
+          cargo test --locked --release -p simee-emu-a64gen -p simee-emu-a64run -- --include-ignored --nocapture --test-threads=1
+          cargo clippy --locked -p simee-emu-a64gen -p simee-emu-a64run --all-targets -- -D warnings
       - run: scripts/soft-arm-boot.sh "$RUNNER_TEMP/sdk/system-images/android-36/default/arm64-v8a" 900
+      - name: The kernel's boot, interpreted and translated
+        shell: bash
+        run: |
+          image=$RUNNER_TEMP/sdk/system-images/android-36/default/arm64-v8a
+          for round in 1 2 3; do
+            for translate in 0 1; do
+              EMU_ARM_TRANSLATE=$translate SOFT_ARM_DIR=$PWD/target/soft-arm-boot/$translate-$round scripts/soft-arm-boot.sh "$image" 900 >/dev/null
+              echo "round $round, EMU_ARM_TRANSLATE=$translate"
+              grep 'emu: software CPU:' "target/soft-arm-boot/$translate-$round/boot.log" | grep -v INTID | tail -2
+            done
+          done | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: soft-arm-boot-log
-          path: target/soft-arm-boot/boot.log
+          path: target/soft-arm-boot/**/boot.log
           if-no-files-found: ignore
 
   native:
@@ -110,7 +130,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.boots || '[{"name":"native-1","native":"1","trims":"default"}]') }}
+        include: ${{ fromJSON(inputs.boots || '[{"name":"native-1-cores-4","native":"1","cores":"4","trims":"default"}]') }}
     env:
       ANDROID_AVD_HOME: ${{ github.workspace }}/target/avd
     steps:
@@ -133,8 +153,9 @@ jobs:
       - name: Boot Android
         run: |
           export ANDROID_HOME=$RUNNER_TEMP/sdk ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk
-          scripts/soft-arm-android.sh target/dist/emu soft "$SECONDS_A_BOOT"
+          scripts/soft-arm-android.sh target/dist/emu soft "$SECONDS_A_BOOT" -cores "$CORES"
         env:
+          CORES: ${{ matrix.cores }}
           EMU_ARM_NATIVE: ${{ matrix.native }}
           EMU_ARM_TRIMS: ${{ matrix.trims }}
           SOFT_ARM_PS: ${{ matrix.ps }}

@@ -1,11 +1,11 @@
 //! Environment effects per split pane (#1460, #1378): each 3D pane is lit by its own device's
 //! environment, the one the API's `environment` saved for that device, not by the focused one's.
-//! The main window's focused device's is the window's (`super::environment`, which also keeps the
+//! The main window's focused device's is the window's (`super::envfx`, which also keeps the
 //! frame-time HUD); this module reads the saved settings of the devices in the other 3D panes (and
 //! in every 3D pane of a pop-out, which has no window scene), as that one reads the focused
 //! device's, and packs each pane's uniform at the quality the one governor holds. The main
 //! window's governor is fed its whole frame's cost, every pane's pass summed (#1493,
-//! `gpu::Scene::render`), so four lit panes step it down where one would not.
+//! `windows::metered`), so four lit panes step it down where one would not.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
@@ -14,6 +14,7 @@ use rune::Tx;
 use sim_api::EnvironmentStore as Store;
 use sim_body::environment::{Resolved, Settings};
 
+use super::envfx;
 use super::environment::{self, Draw};
 use crate::State;
 use crate::split::{Pane, Tree};
@@ -62,7 +63,7 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-/// The main window's frames are the governor's (`gpu::metered`): while a lit pane's pose moves its
+/// The main window's frames are the governor's (`windows::metered`): while a lit pane's pose moves its
 /// next frame is asked for at once, so the gap to it is a frame time however slow (#1520). Says
 /// whether it asked. A pop-out's poll doesn't: its frames aren't metered.
 fn ask_while_moving(s: &State) -> bool {
@@ -99,7 +100,7 @@ impl PaneEnvs {
     }
 
     /// Reduced motion holds every pane's motion still where it is, as the window's own
-    /// (`environment::note_reduced_motion`), and lets it carry on from there when it goes off.
+    /// (`envfx::note_reduced_motion`), and lets it carry on from there when it goes off.
     fn hold_for_reduced_motion(&mut self) {
         match (self.reduced.load(Ordering::Relaxed), self.held_at) {
             (true, None) => self.held_at = Some(Instant::now()),
@@ -120,7 +121,7 @@ impl PaneEnvs {
         let r = l.resolved.as_ref()?;
         let now = self.held_at.unwrap_or_else(Instant::now);
         let seconds = l.started.map_or(0.0, |at| now.saturating_duration_since(at).as_secs_f32());
-        Some(environment::pack(r, environment::quality(r), seconds))
+        Some(environment::pack(r, environment::quality(r), seconds, super::background()))
     }
 
     /// The environment `device`'s pane is lit by, if any: what the pane's title names.
@@ -194,7 +195,7 @@ impl PaneEnvs {
 /// window's selection, else its pane's own.
 pub fn draw_for(s: &State, device: &str) -> Option<Draw> {
     if s.selected.as_deref() == Some(device) {
-        return environment::draw_of(s);
+        return envfx::draw_of(s);
     }
     s.split.envs.draw(device)
 }
@@ -325,7 +326,7 @@ mod tests {
         s.selected = Some("pixel_9".into());
         poll_main(&mut s, 0.3, Some(&st), || ());
         assert!(s.split.envs.devices.is_empty(), "the selection's environment is the window's");
-        assert_eq!(draw_for(&s, "pixel_9"), environment::draw_of(&s));
+        assert_eq!(draw_for(&s, "pixel_9"), envfx::draw_of(&s));
         let _ = std::fs::remove_dir_all(st.dir());
     }
 

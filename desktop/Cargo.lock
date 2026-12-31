@@ -3280,6 +3280,7 @@ dependencies = [
  "simee-emu-avd",
  "simee-emu-elfload",
  "simee-emu-ext4",
+ "simee-netshape",
  "thiserror",
  "zip",
 ]

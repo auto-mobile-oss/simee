@@ -228,7 +228,7 @@ pub(crate) fn ios(data: &Path, p: &Value) -> Result<Value, String> {
     let files = host_documents(p)?;
     let location = location(p)?;
     let groups = data.join("Containers/Shared/AppGroup");
-    let group = crate::db::find_container(&groups, docs::IOS_LOCAL_STORAGE_GROUP).ok_or_else(|| {
+    let group = crate::containers::find_container(&groups, docs::IOS_LOCAL_STORAGE_GROUP).ok_or_else(|| {
         format!(
             "this device has no Files app storage (no app group container for {} under its data directory): boot it once so \
              the system creates it",

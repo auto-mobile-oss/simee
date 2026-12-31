@@ -4,7 +4,7 @@
 # with the stated exit code (12 invariant, 13 property) and name what it violates, so a spec that
 # stops finding its gap fails here too.
 #
-#   scripts/check-specs.sh [SPEC...]     # BrokerLease, VcpuLifecycle, ObserveDiff; all by default
+#   scripts/check-specs.sh [SPEC...]     # BrokerLease, VcpuLifecycle, ObserveDiff, NativeStub; all by default
 #
 # The pinned binary comes from scripts/tlala-fetch.sh unless TLALA names one.
 set -uo pipefail
@@ -60,6 +60,15 @@ run ObserveDiff ObserveDiffResetInReach 12 NeverRefused "the client's epoch chec
 run ObserveDiff ObserveDiffEpochAlone 0 - "and that check alone keeps clients right"
 run ObserveDiff ObserveDiffNoEpoch 12 ClientCorrect "nothing catches it"
 run ObserveDiff ObserveDiffCarryLate 12 NeverRefused "a diff ahead of the carry it leads from"
+run NativeStub NativeStub 0 - "safety, the design as written"
+run NativeStub NativeStubLiveness 0 - "calls return, the board is heard, dropped stubs end"
+run NativeStub NativeStubKickByLook 0 - "the periodic look alone finds the board's request"
+run NativeStub NativeStubKickLost 13 - "BoardIsHeard violated: nothing kicks the thread again"
+run NativeStub NativeStubTrustMailbox 12 StoppedIsStopped "a stop taken from a mailbox word"
+run NativeStub NativeStubResumeEarly 12 TracesItsOwn "a thread resumed before the mailboxes are read"
+run NativeStub NativeStubEndOnTimeout 0 - "a request's time limit ends the stub"
+run NativeStub NativeStubLateAnswer 12 DoneMeansDone "open: a late acknowledgement answers the next request"
+run NativeStub NativeStubForkGivenUp 13 - "open: a fork given up before the child said its ID"
 
 for cfg in docs/specs/*.cfg; do
   if [[ $listed != *" ${cfg##*/} "* ]]; then

@@ -1,0 +1,77 @@
+//! The code generator of simee's own arm64 CPU translator (#6235, docs/design/arm64-translator.md):
+//! guest A64 in, host A64 out, run nowhere here. `emu-a64run` runs what it makes.
+//!
+//! The guest and the host run the same instructions, so most are copied with their register fields
+//! changed ([`map`]), and the guest's NZCV is the host's. What is written anew: branches and
+//! whatever is relative to the PC, loads and stores (through a software TLB in the vCPU's
+//! [`area`]), and a few system registers. Everything else ends the block, and the interpreter runs
+//! it. The guest controls every input, so nothing here may panic.
+#![no_std]
+
+extern crate alloc;
+
+#[cfg(test)]
+extern crate std;
+
+pub mod area;
+pub mod asm;
+mod block;
+mod gate;
+pub mod map;
+#[cfg(test)]
+mod tests;
+
+pub use block::{Block, LIMIT, block};
+pub use gate::{Gate, gate};
+
+/// What a block is made for, besides its address and its words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Mode {
+    /// 0: EL0. 1 and 2: EL1 on `SP_EL1`, with PSTATE.PAN clear and set.
+    pub view: u32,
+    /// Loads and stores are translated: stage 1 is on and `SCTLR_EL1.A` clear.
+    pub memory: bool,
+    /// The stack pointer's alignment is checked (`SCTLR_EL1.SA` or `SA0`, as the level says).
+    pub check_sp: bool,
+    /// The host has LSE, and CRC32.
+    pub lse: bool,
+    pub crc32: bool,
+}
+
+/// Why translated code came out. The guest's PC says where it goes on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    /// Nothing is known about the block there.
+    Next,
+    /// The same, through a branch that may be patched to it: its word offset is in the area.
+    Link,
+    /// The instruction at the PC is the interpreter's.
+    Interpret,
+    /// The same, because the TLB hadn't the page of the address in the area.
+    Miss { view: u32, write: bool },
+    /// The budget doesn't cover the block at the PC.
+    Budget,
+}
+
+impl Reason {
+    pub const fn code(self) -> u16 {
+        match self {
+            Reason::Next => 0,
+            Reason::Link => 1,
+            Reason::Interpret => 2,
+            Reason::Budget => 3,
+            Reason::Miss { view, write } => 8 + (view as u16) * 2 + write as u16,
+        }
+    }
+
+    pub const fn from_code(code: u64) -> Option<Reason> {
+        Some(match code {
+            0 => Reason::Next,
+            1 => Reason::Link,
+            2 => Reason::Interpret,
+            3 => Reason::Budget,
+            8..=13 => Reason::Miss { view: ((code - 8) / 2) as u32, write: code & 1 != 0 },
+            _ => return None,
+        })
+    }
+}
