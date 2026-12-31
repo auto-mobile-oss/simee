@@ -715,9 +715,13 @@ const PROC_MASKED_DIRS: [&str; 2] = ["acpi", "scsi"];
 /// Paths under `/proc` that stay visible but can't be written.
 const PROC_READ_ONLY: [&str; 5] = ["bus", "fs", "irq", "sys", "sysrq-trigger"];
 
-/// Redroid turns Android's codecs off (0) unless it finds a DMA-BUF heap that is a device. 4 is Android's own default.
+/// Redroid turns Android's codecs off (0) unless it finds a DMA-BUF heap that is a device. These are its settings with
+/// one: Android's own default, and an encoder's input surface made by the framework, as no codec service makes one.
 const CODECS_RC: &str = "vendor/etc/init/simee-codecs.rc";
-const CODECS: &str = "on property:debug.stagefright.ccodec=0\n    setprop debug.stagefright.ccodec 4\n";
+const CODECS: &str = "on property:debug.stagefright.ccodec=0
+    setprop debug.stagefright.c2inputsurface -1
+    setprop debug.stagefright.ccodec 4
+";
 
 /// Where the guest's `ueventd` reads the vendor's settings. Android asks for a 16 MB socket buffer
 /// there, more than `net.core.rmem_max` lets anyone but the host's root have, and `ueventd` aborts
