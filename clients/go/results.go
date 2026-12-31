@@ -3077,6 +3077,14 @@ type HitTestResult struct {
 	Window *int64         `json:"window"`
 }
 
+// Hold is part of a result.
+type Hold struct {
+	Hold        string  `json:"hold"`
+	Label       *string `json:"label"`
+	TtlS        int64   `json:"ttl_s"`
+	UntilUnixMs *int64  `json:"until_unix_ms"`
+}
+
 // HostAppResult is part of a result.
 type HostAppResult struct {
 	Activity        *string                    `json:"activity,omitzero"`
@@ -6500,6 +6508,7 @@ type RecordStartResult struct {
 	Device        string   `json:"device"`
 	Dir           string   `json:"dir"`
 	FPS           float64  `json:"fps"`
+	Hold          *Hold    `json:"hold,omitzero"`
 	ID            string   `json:"id"`
 	LeaseS        *int64   `json:"lease_s"`
 	LeaseToken    string   `json:"lease_token"`
@@ -6513,13 +6522,17 @@ type RecordStartResult struct {
 
 // RecordStatusResult is part of a result.
 type RecordStatusResult struct {
-	Device          string   `json:"device"`
-	Dir             *string  `json:"dir,omitzero"`
-	Elsewhere       *bool    `json:"elsewhere,omitzero"`
-	Error           *string  `json:"error,omitzero"`
-	ID              string   `json:"id"`
-	Keep            bool     `json:"keep"`
-	LeaseExpiresInS *float64 `json:"lease_expires_in_s,omitzero"`
+	Device          string                               `json:"device"`
+	Dir             *string                              `json:"dir,omitzero"`
+	Elsewhere       *bool                                `json:"elsewhere,omitzero"`
+	Error           *string                              `json:"error,omitzero"`
+	FilesCursor     *int64                               `json:"files_cursor"`
+	Holds           []RecordStatusResultHoldsItem        `json:"holds,omitzero"`
+	HoldsError      *string                              `json:"holds_error,omitzero"`
+	HoldsExpired    []RecordStatusResultHoldsExpiredItem `json:"holds_expired,omitzero"`
+	ID              string                               `json:"id"`
+	Keep            bool                                 `json:"keep"`
+	LeaseExpiresInS *float64                             `json:"lease_expires_in_s,omitzero"`
 	// Nil is null or absent: both mean no value.
 	LeaseS        *int64                  `json:"lease_s,omitzero"`
 	Markers       int64                   `json:"markers"`
@@ -6540,13 +6553,17 @@ type RecordStatusResult2 struct {
 
 // RecordStatusResult2TakesItem is part of a result.
 type RecordStatusResult2TakesItem struct {
-	Device          string   `json:"device"`
-	Dir             *string  `json:"dir,omitzero"`
-	Elsewhere       *bool    `json:"elsewhere,omitzero"`
-	Error           *string  `json:"error,omitzero"`
-	ID              string   `json:"id"`
-	Keep            bool     `json:"keep"`
-	LeaseExpiresInS *float64 `json:"lease_expires_in_s,omitzero"`
+	Device          string                                         `json:"device"`
+	Dir             *string                                        `json:"dir,omitzero"`
+	Elsewhere       *bool                                          `json:"elsewhere,omitzero"`
+	Error           *string                                        `json:"error,omitzero"`
+	FilesCursor     *int64                                         `json:"files_cursor"`
+	Holds           []RecordStatusResult2TakesItemHoldsItem        `json:"holds,omitzero"`
+	HoldsError      *string                                        `json:"holds_error,omitzero"`
+	HoldsExpired    []RecordStatusResult2TakesItemHoldsExpiredItem `json:"holds_expired,omitzero"`
+	ID              string                                         `json:"id"`
+	Keep            bool                                           `json:"keep"`
+	LeaseExpiresInS *float64                                       `json:"lease_expires_in_s,omitzero"`
 	// Nil is null or absent: both mean no value.
 	LeaseS        *int64                            `json:"lease_s,omitzero"`
 	Markers       int64                             `json:"markers"`
@@ -6559,10 +6576,36 @@ type RecordStatusResult2TakesItem struct {
 	Warnings      []string                          `json:"warnings"`
 }
 
+// RecordStatusResult2TakesItemHoldsExpiredItem is part of a result.
+type RecordStatusResult2TakesItemHoldsExpiredItem struct {
+	EndedUnixMs int64   `json:"ended_unix_ms"`
+	Label       *string `json:"label"`
+}
+
+// RecordStatusResult2TakesItemHoldsItem is part of a result.
+type RecordStatusResult2TakesItemHoldsItem struct {
+	Label       *string `json:"label"`
+	TtlS        int64   `json:"ttl_s"`
+	UntilUnixMs *int64  `json:"until_unix_ms"`
+}
+
 // RecordStatusResult2TakesItemSpan is part of a result.
 type RecordStatusResult2TakesItemSpan struct {
 	T0Ns int64 `json:"t0_ns"`
 	T1Ns int64 `json:"t1_ns"`
+}
+
+// RecordStatusResultHoldsExpiredItem is part of a result.
+type RecordStatusResultHoldsExpiredItem struct {
+	EndedUnixMs int64   `json:"ended_unix_ms"`
+	Label       *string `json:"label"`
+}
+
+// RecordStatusResultHoldsItem is part of a result.
+type RecordStatusResultHoldsItem struct {
+	Label       *string `json:"label"`
+	TtlS        int64   `json:"ttl_s"`
+	UntilUnixMs *int64  `json:"until_unix_ms"`
 }
 
 // RecordStatusResultSpan is part of a result.
@@ -6646,6 +6689,53 @@ type RecordingExportResultRows struct {
 	Signposts int64 `json:"signposts"`
 }
 
+// RecordingFilesResult is part of a result.
+type RecordingFilesResult struct {
+	Cursor       int64                                  `json:"cursor"`
+	Files        []RecordingFilesResultFilesItem        `json:"files"`
+	Final        bool                                   `json:"final"`
+	Holds        []RecordingFilesResultHoldsItem        `json:"holds,omitzero"`
+	HoldsError   *string                                `json:"holds_error,omitzero"`
+	HoldsExpired []RecordingFilesResultHoldsExpiredItem `json:"holds_expired,omitzero"`
+	ID           string                                 `json:"id"`
+	More         *bool                                  `json:"more,omitzero"`
+	Reset        *bool                                  `json:"reset,omitzero"`
+	SealError    *string                                `json:"seal_error,omitzero"`
+	Skipped      []string                               `json:"skipped"`
+	State        RecordingFilesResultState              `json:"state"`
+	Superseded   []RecordingFilesResultSupersededItem   `json:"superseded"`
+	Unreadable   []string                               `json:"unreadable"`
+}
+
+// RecordingFilesResultFilesItem is part of a result.
+type RecordingFilesResultFilesItem struct {
+	Bytes   int64                                `json:"bytes"`
+	Kind    RecordingFilesResultFilesItemKind    `json:"kind"`
+	Path    string                               `json:"path"`
+	Promise RecordingFilesResultFilesItemPromise `json:"promise"`
+	Sha256  *string                              `json:"sha256,omitzero"`
+	Version int64                                `json:"version"`
+}
+
+// RecordingFilesResultHoldsExpiredItem is part of a result.
+type RecordingFilesResultHoldsExpiredItem struct {
+	EndedUnixMs int64   `json:"ended_unix_ms"`
+	Label       *string `json:"label"`
+}
+
+// RecordingFilesResultHoldsItem is part of a result.
+type RecordingFilesResultHoldsItem struct {
+	Label       *string `json:"label"`
+	TtlS        int64   `json:"ttl_s"`
+	UntilUnixMs *int64  `json:"until_unix_ms"`
+}
+
+// RecordingFilesResultSupersededItem is part of a result.
+type RecordingFilesResultSupersededItem struct {
+	By   *string `json:"by"`
+	Path string  `json:"path"`
+}
+
 // RecordingFrameResult is part of a result.
 type RecordingFrameResult struct {
 	Display      *string                    `json:"display,omitzero"`
@@ -6660,6 +6750,23 @@ type RecordingFrameResult struct {
 	Source       RecordingFrameResultSource `json:"source"`
 	TNs          int64                      `json:"t_ns"`
 	Width        float64                    `json:"width"`
+}
+
+// RecordingHoldResult is part of a result.
+type RecordingHoldResult struct {
+	Hold        string  `json:"hold"`
+	ID          string  `json:"id"`
+	Label       *string `json:"label"`
+	TtlS        int64   `json:"ttl_s"`
+	UntilUnixMs *int64  `json:"until_unix_ms"`
+}
+
+// RecordingReleaseResult is part of a result.
+type RecordingReleaseResult struct {
+	ExpiredUnixMs *int64 `json:"expired_unix_ms,omitzero"`
+	Hold          string `json:"hold"`
+	ID            string `json:"id"`
+	Released      bool   `json:"released"`
 }
 
 // RecordingSummary is part of a result.

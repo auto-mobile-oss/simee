@@ -592,7 +592,7 @@ pub(super) fn host_ffmpeg() -> Result<PathBuf, String> {
 fn ffmpeg_path(status: &sim_core::ffmpeg::Status) -> Result<PathBuf, String> {
     match status {
         sim_core::ffmpeg::Status::Found(r) => Ok(r.path.clone()),
-        sim_core::ffmpeg::Status::Missing { why } => Err(format!(
+        sim_core::ffmpeg::Status::Missing { why } | sim_core::ffmpeg::Status::Unanswered { why } => Err(format!(
             "the stock recorder needs ffmpeg to cut screenrecord's files into segments, and {why}; {}",
             sim_core::ffmpeg::install_hint_for(std::env::consts::OS)
         )),
@@ -638,9 +638,10 @@ impl Recorders {
             .map_err(|e| format!("recording: {e}"))?;
         let (id, dir) = (recording.manifest.id.clone(), recording.dir.clone());
         let discard = |why: String| {
-            let _ = self.store.delete(&target.udid, &id);
+            let _ = self.store.delete_held(&target.udid, &id);
             why
         };
+        let hold = self.hold_from_start(&target.udid, &id, options.hold_s).map_err(discard)?;
         let keep = options.keep.unwrap_or(recording.manifest.keep);
         if keep != recording.manifest.keep {
             self.store.update(&target.udid, &id, |m| m.keep = keep).map_err(|e| discard(format!("manifest: {e}")))?;
@@ -714,6 +715,9 @@ impl Recorders {
         });
         if let Some((w, h)) = size {
             started["size"] = json!(format!("{w}x{h}"));
+        }
+        if let Some(hold) = hold {
+            started["hold"] = hold;
         }
         if let Some(note) = screen_note {
             started["screen_note"] = json!(note);
@@ -888,12 +892,19 @@ impl Recorders {
             Ok(written) => written,
             Err(e) => {
                 let why = failed.map_or(e.clone(), |f| format!("{f}; {e}"));
-                if files.is_empty() {
-                    let _ = self.store.delete(device, id);
-                } else {
+                if !files.is_empty() {
                     warn(&why);
+                    return Err(format!("recording `{id}`: {why}"));
                 }
-                return Err(format!("recording `{id}`: {why}"));
+                // One that somebody holds stays, without a video, until simee makes room.
+                return match self.store.delete(device, id) {
+                    Err(stays) if take.dir.exists() => {
+                        warn(&why);
+                        let _ = self.store.update(device, id, |m| m.keep = false);
+                        Err(format!("recording `{id}`: {why}. It still exists, without a video: {stays}"))
+                    }
+                    _ => Err(format!("recording `{id}`: {why}")),
+                };
             }
         };
         let (width, height) = (written.width, written.height);
@@ -914,6 +925,7 @@ impl Recorders {
                 ..Video::default()
             };
             video.extra.insert(MARK.into(), json!("stock"));
+            m.transcode_off = take.preset == Preset::Off;
             m.video = Some(video);
             name_pictures(&take.dir, m);
             common(m);

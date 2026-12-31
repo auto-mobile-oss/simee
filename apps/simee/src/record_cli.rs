@@ -25,7 +25,7 @@ pub trait Api {
     fn call_server(&mut self, method: &str, params: Value) -> Result<Value>;
     /// Starts a detached, low-priority transcode worker when recordings wait for one and none runs
     /// (the foreground `start` does this on its way out); whether it did.
-    fn transcode_worker(&mut self) -> Result<bool>;
+    fn transcode_worker(&mut self, id: &str) -> Result<bool>;
     /// Whether a server answers `call`, and why not otherwise.
     fn server(&mut self) -> Result<()>;
 }
@@ -81,6 +81,9 @@ pub struct StartArgs {
     /// Don't pin the recording against pruning (it is pinned by default).
     #[arg(long)]
     no_keep: bool,
+    /// Hold the recording for a program that copies it, for this many seconds after it ends: it isn't pruned or deleted (`recording release` lets go).
+    #[arg(long, value_name = "SECONDS")]
+    hold: Option<u64>,
     /// Also record the device's audio (video only by default).
     #[arg(long)]
     audio: bool,
@@ -161,8 +164,13 @@ pub struct StatusArgs {
 pub enum RecordingCmd {
     /// One recording's manifest, as JSON.
     Show { id: String },
-    /// Delete a recording and its files (a running one is refused).
-    Rm { id: String },
+    /// Delete a recording and its files (a running one is refused, and one that a program holds for a copy).
+    Rm {
+        id: String,
+        /// Even when a program holds it for a copy.
+        #[arg(long)]
+        force: bool,
+    },
     /// Pin a recording against pruning, or with `--unpin` let it be pruned.
     Keep {
         id: String,
@@ -179,6 +187,49 @@ pub enum RecordingCmd {
     ImportTrack(ImportTrackArgs),
     /// Write a recording out in another format (`har`: its network flows; `perfetto`: its timeline; `automobile_plan`: its input as an AutoMobile plan; `webm`: its video, trimmed; `bundle`: a redacted copy of the whole recording, as a tar archive).
     Export(ExportArgs),
+    /// What of a recording can be copied now, while it records or after, and whether that is all of it.
+    Files(FilesArgs),
+    /// Hold a recording while you copy it: it isn't pruned or deleted until `release` or the end of the hold.
+    Hold(HoldArgs),
+    /// Let go of a hold when the copy is done.
+    Release {
+        id: String,
+        /// The hold's id, as `hold` or `record start --hold` printed it.
+        hold: String,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// `simee recording files`'s arguments.
+#[derive(clap::Args, Debug)]
+pub struct FilesArgs {
+    id: String,
+    /// Only what is new since this cursor (the last answer's), and the files that still change.
+    #[arg(long, value_name = "CURSOR")]
+    since: Option<u64>,
+    /// Wait up to this long for something new, in milliseconds (at most 30000).
+    #[arg(long)]
+    wait_ms: Option<u64>,
+    #[arg(long)]
+    json: bool,
+}
+
+/// `simee recording hold`'s arguments.
+#[derive(clap::Args, Debug)]
+pub struct HoldArgs {
+    id: String,
+    /// How long, in seconds: from now, or from the end of a recording that is still running (default 3600; at most 604800, 7 days).
+    #[arg(long)]
+    ttl: Option<u64>,
+    /// Whose it is, for whoever finds the recording held.
+    #[arg(long)]
+    label: Option<String>,
+    /// Renew this hold instead of taking another.
+    #[arg(long, value_name = "HOLD")]
+    renew: Option<String>,
+    #[arg(long)]
+    json: bool,
 }
 
 /// `simee recording attach`'s arguments.
@@ -314,7 +365,20 @@ const FOREGROUND_POLL: Duration = Duration::from_millis(250);
 pub fn run(command: RecordCmd, api: &mut dyn Api, wait: &mut dyn FnMut(Duration) -> bool, out: &mut dyn Write) -> Result<()> {
     let print_json = |out: &mut dyn Write, v: &Value| -> Result<()> { Ok(writeln!(out, "{}", serde_json::to_string_pretty(v)?)?) };
     match command {
-        RecordCmd::Start(StartArgs { device, fps, max_size, bitrate, quality, max_duration, detach, lease, no_keep, audio, json }) => {
+        RecordCmd::Start(StartArgs {
+            device,
+            fps,
+            max_size,
+            bitrate,
+            quality,
+            max_duration,
+            detach,
+            lease,
+            no_keep,
+            hold,
+            audio,
+            json,
+        }) => {
             let mut params = json!({"device": device});
             let mut video: serde_json::Map<String, Value> = [("fps", fps), ("max_size", max_size), ("bitrate", bitrate)]
                 .into_iter()
@@ -332,6 +396,9 @@ pub fn run(command: RecordCmd, api: &mut dyn Api, wait: &mut dyn FnMut(Duration)
             if no_keep {
                 params["keep"] = json!(false);
             }
+            if let Some(hold) = hold {
+                params["hold_s"] = json!(hold);
+            }
             if audio {
                 params["audio"] = json!(true);
             }
@@ -348,6 +415,9 @@ pub fn run(command: RecordCmd, api: &mut dyn Api, wait: &mut dyn FnMut(Duration)
                 }
                 writeln!(out, "id: {}", text(&r["id"]))?;
                 writeln!(out, "lease_token: {}", text(&r["lease_token"]))?;
+                if let Some(hold) = r["hold"]["hold"].as_str() {
+                    writeln!(out, "hold: {hold}")?;
+                }
                 writeln!(
                     out,
                     "renew it with `simee record status {} --lease-token <token>`; stop it with `simee record stop {}`",
@@ -363,6 +433,9 @@ pub fn run(command: RecordCmd, api: &mut dyn Api, wait: &mut dyn FnMut(Duration)
             let id = text(&started["id"]);
             if !json {
                 writeln!(out, "recording {id} to {} (Ctrl-C stops it)", text(&started["dir"]))?;
+                if let Some(hold) = started["hold"]["hold"].as_str() {
+                    writeln!(out, "held by {hold}: let go with `simee recording release {id} {hold}`")?;
+                }
                 out.flush()?;
             }
             let (mut waited, token) = (Duration::ZERO, started["lease_token"].clone());
@@ -379,7 +452,7 @@ pub fn run(command: RecordCmd, api: &mut dyn Api, wait: &mut dyn FnMut(Duration)
             let stopped = api.call_here("record_stop", json!({"id": id}))?;
             // The take is finished: its video waits for the transcode, which a detached worker does
             // (one per host) while this command returns.
-            let _ = api.transcode_worker();
+            let _ = api.transcode_worker(&id);
             if json {
                 return print_json(out, &stopped);
             }
@@ -496,8 +569,12 @@ pub fn list(api: &mut dyn Api, args: ListArgs, out: &mut dyn Write) -> Result<()
 pub fn recording(command: RecordingCmd, api: &mut dyn Api, out: &mut dyn Write) -> Result<()> {
     match command {
         RecordingCmd::Show { id } => writeln!(out, "{}", serde_json::to_string_pretty(&api.call("recording", json!({"id": id}))?)?)?,
-        RecordingCmd::Rm { id } => {
-            let r = api.call("recording_delete", json!({"id": id}))?;
+        RecordingCmd::Rm { id, force } => {
+            let mut params = json!({"id": id});
+            if force {
+                params["force"] = json!(true);
+            }
+            let r = api.call("recording_delete", params)?;
             writeln!(out, "deleted {}", text(&r["deleted"]))?;
         }
         RecordingCmd::Keep { id, unpin } => {
@@ -509,6 +586,20 @@ pub fn recording(command: RecordingCmd, api: &mut dyn Api, out: &mut dyn Write) 
         RecordingCmd::Attach(args) => attach(args, api, out)?,
         RecordingCmd::ImportTrack(args) => import_track(args, api, out)?,
         RecordingCmd::Export(args) => export(args, api, out)?,
+        RecordingCmd::Files(args) => files(args, api, out)?,
+        RecordingCmd::Hold(args) => hold(args, api, out)?,
+        RecordingCmd::Release { id, hold, json } => {
+            let r = api.call("recording_release", json!({"id": id, "hold": hold}))?;
+            if json {
+                return Ok(writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?);
+            }
+            let said = match (r["released"] == json!(true), r["expired_unix_ms"].is_null()) {
+                (true, _) => "released",
+                (false, false) => "had run out: files may have gone before the copy was done",
+                (false, true) => "was released already, or isn't one of this recording",
+            };
+            writeln!(out, "{hold} {said}")?;
+        }
     }
     Ok(())
 }
@@ -731,6 +822,64 @@ fn export(args: ExportArgs, api: &mut dyn Api, out: &mut dyn Write) -> Result<()
     Ok(())
 }
 
+/// `simee recording files`: a line for each file, what is gone, and the cursor to go on from.
+fn files(args: FilesArgs, api: &mut dyn Api, out: &mut dyn Write) -> Result<()> {
+    let FilesArgs { id, since, wait_ms, json } = args;
+    let mut params = json!({"id": id});
+    if let Some(since) = since {
+        params["since"] = json!(since);
+    }
+    if let Some(wait_ms) = wait_ms {
+        params["wait_ms"] = json!(wait_ms);
+    }
+    let r = api.call("recording_files", params)?;
+    if json {
+        return Ok(writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?);
+    }
+    if r["reset"] == json!(true) {
+        writeln!(out, "the cursor is past the end: every file is listed again")?;
+    }
+    for f in items(&r["files"]) {
+        let sha256 = f["sha256"].as_str().map(|s| format!("  sha256:{s}")).unwrap_or_default();
+        writeln!(out, "{}  {}  {} bytes{sha256}", text(&f["promise"]), text(&f["path"]), number(&f["bytes"]) as u64)?;
+    }
+    for gone in items(&r["superseded"]) {
+        let by = gone["by"].as_str().map(|by| format!(" (now in {by})")).unwrap_or_default();
+        writeln!(out, "gone  {}{by}", text(&gone["path"]))?;
+    }
+    for path in items(&r["unreadable"]) {
+        writeln!(out, "unreadable  {}", text(path))?;
+    }
+    if let Some(e) = r["seal_error"].as_str() {
+        writeln!(out, "warning: not every file could be sealed: {e}")?;
+    }
+    let cursor = &r["cursor"];
+    if r["final"] == json!(true) {
+        writeln!(out, "final: this is the whole recording (cursor {cursor})")?;
+    } else {
+        writeln!(out, "{}: --since {cursor}", if r["more"] == json!(true) { "more" } else { "not final yet, go on with" })?;
+    }
+    Ok(())
+}
+
+/// `simee recording hold`.
+fn hold(args: HoldArgs, api: &mut dyn Api, out: &mut dyn Write) -> Result<()> {
+    let HoldArgs { id, ttl, label, renew, json } = args;
+    let mut params = json!({"id": id});
+    for (key, value) in [("ttl_s", json!(ttl)), ("label", json!(label)), ("hold", json!(renew))] {
+        if !value.is_null() {
+            params[key] = value;
+        }
+    }
+    let r = api.call("recording_hold", params)?;
+    if json {
+        return Ok(writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?);
+    }
+    let from = if r["until_unix_ms"].is_null() { "after the recording ends" } else { "from now" };
+    writeln!(out, "{} holds {} for {} s {from}", text(&r["hold"]), text(&r["id"]), r["ttl_s"])?;
+    Ok(())
+}
+
 /// A stopped recording: where it is and what it holds.
 fn stopped_text(m: &Value) -> String {
     let video = &m["video"];
@@ -840,6 +989,14 @@ mod tests {
                 "recording_frame" => {
                     json!({"t_ns": 1_900_000_000u64, "requested_t_ns": 1_950_000_000u64, "source": "segments", "display": "inner"})
                 }
+                "recording_files" => {
+                    json!({"id": "rec-1", "state": "complete", "cursor": 9, "final": false,
+                        "files": [{"path": "events.jsonl", "kind": "track", "bytes": 12, "version": 0, "promise": "sealed", "sha256": "ab"},
+                            {"path": "manifest.json", "kind": "manifest", "bytes": 5, "version": 0, "promise": "provisional"}],
+                        "superseded": [{"path": "audio/", "by": "video.webm"}], "unreadable": [], "skipped": []})
+                }
+                "recording_hold" => json!({"id": "rec-1", "hold": "hold-1", "label": null, "ttl_s": 60, "until_unix_ms": null}),
+                "recording_release" => json!({"id": "rec-1", "hold": "hold-1", "released": true}),
                 "recording_delete" => json!({"deleted": "rec-1"}),
                 _ => Value::Null,
             }
@@ -862,7 +1019,7 @@ mod tests {
             Ok(Fake::answer(method))
         }
 
-        fn transcode_worker(&mut self) -> Result<bool> {
+        fn transcode_worker(&mut self, _: &str) -> Result<bool> {
             self.workers += 1;
             Ok(true)
         }
@@ -883,6 +1040,7 @@ mod tests {
             detach,
             lease,
             no_keep,
+            hold: None,
             audio: false,
             json: false,
         })
@@ -918,6 +1076,52 @@ mod tests {
         let mut without = Fake::default();
         run_cmd(parsed_start(&["pixel"]), &mut without, 0);
         assert!(without.calls[0].2.get("audio").is_none(), "{:?}", without.calls[0]);
+    }
+
+    #[derive(clap::Parser)]
+    struct RecordingWrap {
+        #[command(subcommand)]
+        command: RecordingCmd,
+    }
+
+    fn recording_line(argv: &[&str], api: &mut Fake) -> String {
+        use clap::Parser;
+        let command = RecordingWrap::try_parse_from(std::iter::once("recording").chain(argv.iter().copied())).expect("parses").command;
+        let mut out = Vec::new();
+        recording(command, api, &mut out).expect("runs");
+        String::from_utf8(out).expect("text")
+    }
+
+    /// #6298: the commands of a program that copies a recording.
+    #[test]
+    fn files_holds_and_a_forced_delete_reach_their_methods() {
+        let mut api = Fake::default();
+        let listed = recording_line(&["files", "rec-1", "--since", "4", "--wait-ms", "500"], &mut api);
+        assert_eq!(
+            listed,
+            "sealed  events.jsonl  12 bytes  sha256:ab\nprovisional  manifest.json  5 bytes\ngone  audio/ (now in video.webm)\nnot final yet, go on with: --since 9\n"
+        );
+        assert_eq!(
+            recording_line(&["hold", "rec-1", "--ttl", "60", "--label", "player"], &mut api),
+            "hold-1 holds rec-1 for 60 s after the recording ends\n"
+        );
+        recording_line(&["hold", "rec-1", "--renew", "hold-1"], &mut api);
+        assert_eq!(recording_line(&["release", "rec-1", "hold-1"], &mut api), "hold-1 released\n");
+        recording_line(&["rm", "rec-1", "--force"], &mut api);
+        let sent: Vec<(&str, &Value)> = api.calls.iter().map(|(_, m, p)| (m.as_str(), p)).collect();
+        assert_eq!(
+            sent,
+            [
+                ("recording_files", &json!({"id": "rec-1", "since": 4, "wait_ms": 500})),
+                ("recording_hold", &json!({"id": "rec-1", "ttl_s": 60, "label": "player"})),
+                ("recording_hold", &json!({"id": "rec-1", "hold": "hold-1"})),
+                ("recording_release", &json!({"id": "rec-1", "hold": "hold-1"})),
+                ("recording_delete", &json!({"id": "rec-1", "force": true})),
+            ]
+        );
+        let mut api = Fake::default();
+        run_cmd(parsed_start(&["pixel", "--hold", "600"]), &mut api, 0);
+        assert_eq!(api.calls[0].2["hold_s"], json!(600));
     }
 
     fn run_cmd(command: RecordCmd, api: &mut Fake, stops_after: usize) -> String {
@@ -1019,7 +1223,7 @@ mod tests {
         );
         let mut out = Vec::new();
         recording(RecordingCmd::Keep { id: "rec-1".into(), unpin: true }, &mut api, &mut out).unwrap();
-        recording(RecordingCmd::Rm { id: "rec-1".into() }, &mut api, &mut out).unwrap();
+        recording(RecordingCmd::Rm { id: "rec-1".into(), force: false }, &mut api, &mut out).unwrap();
         assert_eq!(api.calls[1].2, json!({"id": "rec-1", "keep": false}));
         assert_eq!(String::from_utf8(out).unwrap(), "rec-1 is unpinned\ndeleted rec-1\n");
     }

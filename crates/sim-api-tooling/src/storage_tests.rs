@@ -793,7 +793,7 @@ impl crate::Ctx for Recorder {
 
 /// #6298: a recording a client holds is protected and says by whom; released, it can go.
 #[test]
-fn a_held_recording_is_not_selected_and_names_its_hold() {
+fn a_held_recording_is_not_selected_and_says_whose_hold_it_is() {
     use sim_recording::recording::{Clock, Device, Origin, RecordingStore, State};
     let root = temp("held");
     let store = RecordingStore::new(root.path());
@@ -817,7 +817,7 @@ fn a_held_recording_is_not_selected_and_names_its_hold() {
         model::protection(items.iter().find(|i| i.id == id).expect("item"))
     };
     let text = why(&held).expect("protected");
-    assert!(text.contains(&format!("in use by hold `{}` (web player) until 20", hold.id)), "{text}");
+    assert!(text.contains("in use by hold `web player` until 20") && !text.contains(&hold.id), "{text}");
     assert_eq!(why(&live).as_deref(), Some("in use"), "it is being written, which is what counts");
     store.release("pixel", &held, &hold.id).expect("release");
     assert_eq!(why(&held), None);

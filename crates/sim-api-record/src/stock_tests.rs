@@ -302,6 +302,25 @@ fn record_stock_stop_sends_sigint_then_pulls_and_reads_back() {
     assert_eq!(again["state"], "complete");
 }
 
+#[test]
+fn record_stock_with_the_transcode_off_is_final_as_segments() {
+    let Some(rig) = with_ffmpeg() else { return };
+    for (preset, off) in [("off", true), ("fast", false)] {
+        let (started, _) = rig.start(json!({"backend": "stock", "lease_s": 0, "video": {"transcode": preset}}));
+        let id = started["id"].as_str().unwrap();
+        let m: Manifest = serde_json::from_value(rig.call("record_stop", json!({"id": id})).unwrap()).unwrap();
+        assert_eq!((m.transcode_off, crate::transcode::is_pending(&m)), (off, !off), "{preset}");
+        let files = || rig.call("recording_files", json!({"id": id})).unwrap();
+        // Another thread may be sealing the files.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while off && files()["final"] == json!(false) {
+            assert!(Instant::now() < deadline, "it never became final");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(files()["final"], json!(off), "{preset}");
+    }
+}
+
 /// The fixture's duration on the recording's timeline, in nanoseconds: what one pulled file adds.
 fn write_video_span() -> u64 {
     let scratch = sim_core::scratch::Scratch::new("simee-record-stock-span");

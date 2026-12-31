@@ -755,6 +755,67 @@ fn a_read_only_client_is_refused_a_revealing_export_and_others_confirm_it() {
     assert!(confirm_sentence("recording_export").contains("reveal: true"));
 }
 
+/// A program that copies a recording (#6298): a read-only client may list what there is and not hold it, and the
+/// question about a forced delete says whose files go.
+#[test]
+fn copying_a_recording_is_a_read_and_a_forced_delete_says_that_it_may_be_held() {
+    let id = "rec-20261130T121500-a3f9";
+    let ro = Arc::new(Safety::new(Policy::default().with_default(|p| p.read_only = true), None));
+    assert!(matches!(ro.check(&TwoSets, "bot", "recording_files", &json!({"id": id, "wait_ms": 5})), Verdict::Go(..)));
+    let safety = Arc::new(Safety::default());
+    for (tool, args) in [("recording_hold", json!({"id": id})), ("recording_release", json!({"id": id, "hold": "hold-1"}))] {
+        assert!(matches!(ro.check(&TwoSets, "bot", tool, &args), Verdict::Refuse(..)), "{tool}");
+        assert!(matches!(safety.check(&TwoSets, "agent", tool, &args), Verdict::Go(..)), "{tool}");
+    }
+    let asked = |args: Value| {
+        let Verdict::Confirm(c, _) = safety.check(&TwoSets, "agent", "recording_delete", &args) else {
+            panic!("a delete must be confirmed")
+        };
+        c.message
+    };
+    let (plain, forced) = (asked(json!({"id": id})), asked(json!({"id": id, "force": true})));
+    assert!(plain.contains(id) && !plain.contains("holds it"), "{plain}");
+    assert!(forced.contains(id) && forced.contains("even if a program holds it"), "{forced}");
+
+    // Held now: the question says by whom, and until when.
+    let holds = json!([{"label": "web player", "ttl_s": 60, "until_unix_ms": 1_700_000_000_000_u64}, {"label": null, "ttl_s": 90, "until_unix_ms": null}]);
+    let asked = |answer: Result<Value, String>, args: Value| {
+        let fake = crate::backend::fake::Fake::default();
+        fake.answer("record_status", answer);
+        let Verdict::Confirm(c, _) = safety.check(&fake, "agent", "recording_delete", &args) else { panic!("a delete must be confirmed") };
+        assert_eq!(fake.called("record_status"), [json!({"id": id})]);
+        c.message
+    };
+    let held = "it is held now by `web player` until 2023-11-14 22:13:20 UTC, a program that gave no label until 90 s after it ends";
+    let plain = asked(Ok(json!({"holds": holds})), json!({"id": id}));
+    assert!(plain.contains(&format!("{held}, so without `force` it is refused")), "{plain}");
+    let forced = asked(Ok(json!({"holds": holds})), json!({"id": id, "force": true}));
+    assert!(forced.contains(held) && !forced.contains("refused"), "{forced}");
+    for unread in [Err("no".to_owned()), Ok(json!({"holds_error": "damaged"}))] {
+        assert!(asked(unread, json!({"id": id})).contains("couldn't be read"));
+    }
+}
+
+/// #6298: the question names who holds the recording, so a client limited to some devices isn't asked about one
+/// of another device.
+#[test]
+fn a_limited_client_is_not_told_who_holds_another_devices_recording() {
+    let policy = Policy::parse(r#"{"default": {"devices": ["phone"]}}"#).expect("policy");
+    let safety = Arc::new(Safety::new(policy, None));
+    let ask = |device: &str| {
+        let fake = crate::backend::fake::Fake::default();
+        fake.answer("recording", Ok(json!({"device": {"id": device}})));
+        fake.answer("info", Ok(json!({"device": {"udid": device, "name": device, "state": "Booted"}})));
+        fake.answer("record_status", Ok(json!({"holds": [{"label": "secret project", "ttl_s": 60, "until_unix_ms": null}]})));
+        let verdict = safety.check(&fake, "bot", "recording_delete", &json!({"id": "rec-1"}));
+        (verdict, fake.called("record_status").len())
+    };
+    let (Verdict::Refuse(why), 0) = ask("other") else { panic!("another device's recording isn't asked about, nor its holds read") };
+    assert!(why.starts_with(REFUSED) && !why.contains("secret project"), "{why}");
+    let (Verdict::Confirm(c, _), 1) = ask("phone") else { panic!("its own is") };
+    assert!(c.message.contains("secret project"), "{}", c.message);
+}
+
 /// HTTPS inspection (#182): turning it on (or off) is confirmed for every client, a read-only
 /// client may list flows but not ask for their secrets, and any other client confirms that.
 #[test]

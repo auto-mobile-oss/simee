@@ -67,6 +67,7 @@ at = [
   { file = "desktop/Cargo.toml", pattern = '^rust-version = "(.+)"' },
   { file = "website/Cargo.toml", pattern = '^rust-version = "(.+)"' },
   { file = "tear/Cargo.toml", pattern = '^rust-version = "(.+)"' },
+  { file = "player/Cargo.toml", pattern = '^rust-version = "(.+)"' },
 ]
 
 # scripts/verify.sh translates with the Aeneas release verify/aeneas-release names, and verify/'s Lean
@@ -89,10 +90,11 @@ at = [
 
 [[agree]]
 id = "rune-rev"
-why = "bump every Rune rev together, in desktop/ and website/"
+why = "bump every Rune rev together, in desktop/, website/ and player/"
 at = [
   { file = "desktop/Cargo.toml", pattern = 'rune.*rev = "([0-9a-f]+)"' },
   { file = "website/Cargo.toml", pattern = 'rune.*rev = "([0-9a-f]+)"' },
+  { file = "player/Cargo.toml", pattern = 'rune.*rev = "([0-9a-f]+)"' },
 ]
 
 # CI installs a tool with a version, and scripts/cloud-env-setup.sh installs that one, so a cloud
@@ -242,13 +244,13 @@ allow = [
 [[require]]
 id = "map-exists"
 why = "every crate has a MAP.md, one bullet per module"
-dirs = ["crates/*", "apps/*", "desktop", "website", "tear", "xtask", "scripts"]
+dirs = ["crates/*", "apps/*", "desktop", "website", "player", "player/{core-web,scene,scene-web}", "tear", "xtask", "scripts"]
 file = "MAP.md"
 
 [[mention]]
 id = "map-linked"
 why = "AGENTS.md's Map links each crate's MAP.md; add a one-line entry"
-files = ["crates/*/MAP.md", "apps/*/MAP.md", "{desktop,website,tear,xtask,scripts}/MAP.md"]
+files = ["crates/*/MAP.md", "apps/*/MAP.md", "player/*/MAP.md", "{desktop,website,player,tear,xtask,scripts}/MAP.md"]
 in = "AGENTS.md"
 as = '\]\(([^()\s]+/MAP\.md)\)'
 
@@ -257,6 +259,7 @@ id = "map"
 why = "describe the module in its crate's MAP.md: a bullet `- `name`: what it does` in sorted place"
 files = [
   "crates/*/src/*.rs", "crates/*/src/*/**", "apps/*/src/*.rs", "apps/*/src/*/**",
+  "player/*/src/*.rs", "player/*/src/*/**",
   "{desktop,website,tear,xtask}/src/*.rs", "{desktop,website,tear,xtask}/src/*/**",
 ]
 in = "{crate}/MAP.md"
@@ -265,7 +268,7 @@ from = "{crate}/src"
 suffixes = [".rs"]
 exist = { as = '^- `(?:docs/[^`]*|([^`\s:*]*(?:\.\w+|/))(?:[`\s:]|$))', from = ["{crate}/src", "{crate}", "{crate}/native", "{crate}/tests", "{crate}/examples"] }
 allow = [
-  { files = "{crates/*,apps/*,desktop,website,tear,xtask}/src/{lib,main,mod,build}.rs", why = "the crate itself" },
+  { files = "{crates/*,apps/*,player/*,desktop,website,tear,xtask}/src/{lib,main,mod,build}.rs", why = "the crate itself" },
   { files = "crates/sim-core/src/gesture.rs", why = "named only as ctrlproxy/gesture.rs, another file" },
 ]
 
