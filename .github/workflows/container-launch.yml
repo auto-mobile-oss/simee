@@ -148,7 +148,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/sdk/platform-tools" "$RUNNER_TEMP/avd"
           # Google has no platform tools for arm64 Linux: Ubuntu's adb there.
           if [ -x "${ANDROID_HOME:-/none}/platform-tools/adb" ]; then
-            cp -r "$ANDROID_HOME/platform-tools/." "$RUNNER_TEMP/sdk/platform-tools/"
+            cp -R "$ANDROID_HOME/platform-tools/." "$RUNNER_TEMP/sdk/platform-tools/"
           else
             scripts/ci/apt-install.sh adb
             ln -s "$(command -v adb)" "$RUNNER_TEMP/sdk/platform-tools/adb"
