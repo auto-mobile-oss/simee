@@ -2898,6 +2898,7 @@ dependencies = [
  "serde_json",
  "simee-a11y",
  "simee-android",
+ "simee-api-android",
  "simee-api-base",
  "simee-api-camera",
  "simee-api-core",
@@ -2929,6 +2930,19 @@ dependencies = [
  "simee-trace",
  "simee-winpipe",
  "tungstenite",
+]
+
+[[package]]
+name = "simee-api-android"
+version = "0.7.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "simee-android",
+ "simee-api-base",
+ "simee-api-core",
+ "simee-core",
+ "simee-emu-avd",
 ]
 
 [[package]]

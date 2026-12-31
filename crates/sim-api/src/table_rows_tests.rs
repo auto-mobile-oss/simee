@@ -2,6 +2,8 @@
 
 use serde_json::json;
 
+use sim_core::platform::Platform;
+
 use crate::METHODS;
 
 #[test]
@@ -40,4 +42,27 @@ fn the_method_table_says_where_each_platform_reads() {
         crate::backend::help("a11y_audit"),
         Some(json!({"android": {"native": "all", "stock": "all"}, "ios": {"native": "all", "stock": "all"}}))
     );
+}
+
+#[test]
+fn the_settings_methods_work_on_both_platforms_and_display_density_on_android() {
+    for m in ["appearance", "privacy", "content_size"] {
+        assert_eq!(crate::platforms(m), Platform::ALL, "{m}");
+    }
+    assert_eq!(crate::platforms("display_density"), [Platform::Android]);
+}
+
+/// iOS has no fault methods: the dispatcher answers that they work on Android devices only.
+#[test]
+fn the_fault_methods_are_android_only() {
+    for m in ["fault", "fault_state"] {
+        assert_eq!(crate::platforms(m), [Platform::Android], "{m}");
+    }
+}
+
+#[test]
+fn the_android_crates_rows_say_what_the_catalog_says_they_change() {
+    for (method, _, _, mutating) in sim_api_android::backend::DECLARED {
+        assert_eq!(*mutating, crate::backend::mutating(method), "{method}");
+    }
 }
