@@ -3436,11 +3436,17 @@
   "methods": [
     {
       "deprecated": null,
-      "description": "List methods with the platforms each supports. `errors: true` lists the error codes instead: [{code, class, retryable, same_device, meaning}], every code a failed call's `error_detail` can carry",
+      "description": "List methods with the platforms each supports and the first sentence of each description. `method` answers that method's whole entry (parameters, description, backends, physical devices), `full: true` every method's. `errors: true` lists the error codes instead: [{code, class, retryable, same_device, meaning}], every code a failed call's `error_detail` can carry",
       "input_schema": {
         "properties": {
           "errors": {
             "type": "boolean"
+          },
+          "full": {
+            "type": "boolean"
+          },
+          "method": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -3483,7 +3489,6 @@
               },
               "required": [
                 "method",
-                "params",
                 "doc",
                 "platforms"
               ],
@@ -3523,7 +3528,7 @@
           }
         ]
       },
-      "parameters": "errors?",
+      "parameters": "method?, full?, errors?",
       "platforms": [
         "Android",
         "iOS"

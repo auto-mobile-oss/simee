@@ -3,13 +3,16 @@
 
 use sim_body::scene::frame::{fit, margin};
 
+/// The band the stage keeps round the flat screen, points: the inset the desktop's slot carries (its bezel, a band
+/// the pointer can press) and the one the tests fit bodies in.
+pub const BAND: f32 = 24.0;
+
 /// The flat screen inside a slot at `rect` (`[x, y, w, h]`, device pixels) with `scale` device
 /// pixels per point, from the slot's payload `[inset, aspect, bleed x, bleed y]`: the largest
 /// rect of the screen's aspect inside the stage's margin, centered, as the view lays it out. The
 /// margin on each side is the stage's padding (`inset`, points) or the body's bleed past the
 /// screen face on at 1:1 (`gpu::bleed`, a share of the screen's width or height), whichever is
 /// wider ([`margin`]): so the 3D view's face-on body fits the slot at 1:1 at any size.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn screen_rect(rect: [f32; 4], scale: f32, data: [f32; 4]) -> [f32; 4] {
     screen_rect_sides(rect, scale, data, data[2])
 }

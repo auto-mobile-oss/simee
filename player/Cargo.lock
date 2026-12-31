@@ -1399,6 +1399,7 @@ dependencies = [
  "rune",
  "rune-gpu",
  "rune-wgsl-gpu",
+ "serde_json",
  "simee-body",
  "simee-core",
 ]

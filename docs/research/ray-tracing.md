@@ -85,5 +85,5 @@ the owner's access to the Rune tracker, so it is listed in section 5, not filed 
    the Windows image, then decide whether `tests/environment_snaps.rs` renders a traced High scene
    or pins the fallback there.
 3. **File the issues**: the Rune native-Metal issue (section 3), and the implementation issues
-   (BLAS/TLAS in `desktop/src/scene/`, the traced reflection in `scene.wgsl`, a feature check that
+   (BLAS/TLAS in `player/scene/src/`, the traced reflection in `scene.wgsl`, a feature check that
    selects the fallback, the settings text).

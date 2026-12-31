@@ -81,7 +81,7 @@ class Simee:
         self.sock.connect(path)
         self.lines = self.sock.makefile("rb")
         self.calls = 0
-        self.help = {m["method"]: m for m in self._send("help", {})}
+        self.help = {m["method"]: m for m in self._send("help", {"full": True})}
 
     def _send(self, method, params):
         self.calls += 1
