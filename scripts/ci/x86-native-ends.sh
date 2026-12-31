@@ -79,6 +79,10 @@ for n in $(seq 1 "$reboots"); do
   completed "$log" $((n + 1))
   held "$n"
 done
+# Each boot gives back what its threads freed (#6433). Kept, it is up to 60 MiB of "other memory" from
+# whichever boot first keeps it, which the line below then takes for growth.
+back=$(grep -c '^emu: boot: [0-9]* MiB of freed memory given back' "$log" || true)
+[ "$back" -ge $((reboots + 1)) ] || fail "emu gave freed memory back after $back of $((reboots + 1)) boots"
 # The renderer and allocator warm up over the first five boots, which don't count. For threads and
 # files, compare the median of boots 5 to 9 with the last five's. What the renderer has open depends
 # on what is drawn as the count is taken, and swings by 25 files from boot to boot; a leak of two a
