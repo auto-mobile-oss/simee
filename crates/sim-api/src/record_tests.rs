@@ -35,6 +35,7 @@ fn the_host_answers_as_the_recording_tests_host_does() {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_request_to_the_owner_is_looked_up_in_the_device_set_it_names() {
+    crate::table::register_table();
     let set = |p: serde_json::Value| crate::record::session_for(&p).ios.set();
     assert_eq!(set(json!({"device": "phone", "set": "/nonexistent/private"})), Ok(Some("/nonexistent/private".to_owned())));
     assert_eq!(set(json!({"device": "phone", "set": ""})), Ok(None), "the default set");

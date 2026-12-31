@@ -519,7 +519,7 @@ has none). The dispatcher sets it in one place, from what the method reports:
 
 An empty list (`logs`, `apps`, `network_flows`) is an answer, not a failure, and stays unmarked;
 a call that errors has no result and no `failure`. A method adds a row to `RULES` in
-`crates/sim-api/src/failure.rs`, not a field of its own.
+`crates/sim-api-engine/src/failure.rs`, not a field of its own.
 
 `simee` ends nonzero after printing the result, with the reason on stderr; `simee call` does too.
 An MCP tool result is not `isError` (the call worked): `failure` is a top-level field of its JSON
@@ -1572,7 +1572,7 @@ says what an agent needs to choose and call it. The rest is here.
 - `launch`: `restart` false brings a running app to the front (Android: `am start -S` otherwise); it returns the pid, and on
   Android the `activity` it started. On iOS `args` and `env` are passed to the app, `shaped` injects the network shaper; `malloc_stack_logging` sets `MallocStackLogging=1` for the stacks
   `mem_leaks` and `mem_history` read (on Android it sets `wrap.<package>` to `LIBC_DEBUG_MALLOC_OPTIONS=backtrace logwrapper` as root before `am start -S`, for `mem_leaks`' stacks, and puts the previous value back after, refusing to set anything when it can't read it; if simee is killed between setting and restoring, its value stays and the next plain `launch` clears it, so the original value is lost: see [Android memory tools](#android-memory-tools)); `ui_trace` inserts the SwiftUI tracer `ui_updates` asks for its counts
-  ([UI updates on iOS](#ui-updates-on-ios)). `nav_reader` inserts the navigation reader (`crates/sim-api/native/navreader.m`),
+  ([UI updates on iOS](#ui-updates-on-ios)). `nav_reader` inserts the navigation reader (`crates/sim-api-engine/native/navreader.m`),
   which appends a line to `$TMPDIR/simee-nav/<pid>.jsonl` (the result's `nav_report`) each time the app's front window
   changes screen; `sim_core::ios_screen` reads it into screens keyed the same in every language
   ([research note](research/ios-screen-identity.md)).
@@ -2598,7 +2598,7 @@ was found and measured is in docs/research/swiftui-updates.md.
 
 - **`source: "trace"`** (the default). SwiftUI's dependency graph, AttributeGraph, can trace its own
   updates, but only when asked from inside the app. `launch {bundle_id, ui_trace: true}` inserts a
-  small library (`crates/sim-api/native/uitrace.c`, built on first use with the device's simulator
+  small library (`crates/sim-api-engine/native/uitrace.c`, built on first use with the device's simulator
   SDK and cached) that does nothing until asked: no thread, no timer, tracing off. `ui_updates`
   then has the app start a trace, waits `duration_s`, has it stop, reads the trace
   (`sim_core::agtrace`) and removes it. The window is the trace's own, from the app's start to its
@@ -2885,7 +2885,7 @@ with that cursor returns the changes since, oldest first, and the next cursor:
 ## App databases (`db_*`)
 
 An app's SQLite databases (Room, Core Data stores, GRDB, raw SQLite) through the platform's own
-`sqlite3`, with no SDK in the app (`crates/sim-api/src/db.rs`, #185). On iOS the host's
+`sqlite3`, with no SDK in the app (`crates/sim-api-engine/src/db.rs`, #185). On iOS the host's
 `sqlite3` reads the app's containers in the device's data directory; on Android the guest's runs
 as the app's own uid through `run-as`, so the app must be a debuggable build. `sqlite3` needs
 `-safe` (SQLite 3.37): macOS's has it, and Android system images have it from API 34; an older
@@ -3943,7 +3943,7 @@ does too when the call fails), and its tool description and the `help` table say
 ## Observe and watch (`observe`, `watch`)
 
 The whole UI of a device, every window on every display with its accessibility tree, from a reader
-resident on the device (`crates/sim-api/src/observe.rs`). The frames are the observe/watch wire
+resident on the device (`crates/sim-api-engine/src/observe.rs`). The frames are the observe/watch wire
 format v1: [observe.md](observe.md) is the contract (the envelope, nodes, keys, hashes, diffs and how
 a receiver applies them). Android's reader is simee's UiAutomation server, run with `app_process`
 and no APK (`sim_android::ui`); iOS's is simee's accessibility helper in the simulator

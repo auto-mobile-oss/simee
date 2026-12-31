@@ -32,6 +32,7 @@ on:
       - "crates/sim-android/**"
       - "crates/sim-api/**"
       - "crates/sim-api-android/**"
+      - "crates/sim-api-engine/**"
       - "crates/sim-api-base/**"
       - "crates/sim-api-record/**"
       - "crates/sim-api-core/**"

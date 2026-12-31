@@ -582,6 +582,7 @@ mod ios {
 
     #[test]
     fn the_slim_profile_keeps_what_simee_methods_need() {
+        crate::table::register_table();
         let slim = profile("slim").expect("slim");
         for (method, jobs) in NEEDED_BY_METHODS {
             assert!(crate::table::methods().iter().any(|(m, ..)| m == method), "`{method}` is a method");

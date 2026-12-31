@@ -220,6 +220,7 @@ fn the_macho_uuid_is_read_from_the_load_commands() {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_macos_executable_is_known_by_its_uuid_and_a_copy_matches() {
+    crate::table::register_table();
     let exe = std::env::current_exe().expect("exe");
     let uuid = macho_uuid_of(&exe).expect("the linker writes LC_UUID");
     assert_eq!(identity()["exe"], json!(format!("macho-uuid:{uuid}")));
