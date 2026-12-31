@@ -19,6 +19,7 @@ import android.content.AttributionSource;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioRecord;
@@ -97,6 +98,11 @@ public final class SimeeAudio {
         } catch (Exception | LinkageError e) {
             audio.note("apps can't record: " + why(e));
         }
+        try {
+            captureAtFullVolume(audio.context);
+        } catch (Exception | LinkageError e) {
+            audio.note("what plays is captured at a low volume: " + why(e));
+        }
         start("played", audio::recordWhatPlays);
         audio.serve(new DataInputStream(new BufferedInputStream(socket.getInputStream(), MAX_MESSAGE)));
         System.exit(0);
@@ -115,6 +121,22 @@ public final class SimeeAudio {
             if (service != null) return (IBinder) service;
             Thread.sleep(500);
         }
+    }
+
+    /**
+     * What is captured is at full volume. Android has a volume of its own for it, which starts at a third and doesn't
+     * follow the device's. (A recorder's `fixedVolume` tag only raises one that was set before.)
+     */
+    private static void captureAtFullVolume(Context context) throws Exception {
+        int most = context.getSystemService(AudioManager.class).getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+        Class<?> info = Class.forName("android.media.VolumeInfo"), device = Class.forName("android.media.AudioDeviceAttributes");
+        Class<?> builder = Class.forName("android.media.VolumeInfo$Builder"), volumes = Class.forName("android.media.AudioDeviceVolumeManager");
+        Object full = builder.getConstructor(int.class).newInstance(AudioManager.STREAM_MUSIC);
+        builder.getMethod("setVolumeIndex", int.class).invoke(full, most);
+        int output = device.getField("ROLE_OUTPUT").getInt(null);
+        Object submix = device.getConstructor(int.class, int.class, String.class).newInstance(output, AudioDeviceInfo.TYPE_REMOTE_SUBMIX, "0");
+        volumes.getMethod("setDeviceVolume", info, device)
+            .invoke(volumes.getConstructor(Context.class).newInstance(context), builder.getMethod("build").invoke(full), submix);
     }
 
     /** The system's context as the shell's, whose permissions these are. */
@@ -229,20 +251,10 @@ public final class SimeeAudio {
         }
     }
 
-    private static AudioRecord recorder(Context context, int source, int channels) throws Exception {
-        AudioAttributes.Builder what = new AudioAttributes.Builder();
-        if (source == MediaRecorder.AudioSource.REMOTE_SUBMIX) {
-            AudioAttributes.Builder.class.getMethod("setInternalCapturePreset", int.class).invoke(what, source);
-            // AudioRecord.SUBMIX_FIXED_VOLUME: at full volume. Without it Android has a volume of its own for what is
-            // captured, which starts at a third and doesn't follow the device's.
-            AudioAttributes.Builder.class.getMethod("addTag", String.class).invoke(what, "fixedVolume");
-        } else {
-            AudioAttributes.Builder.class.getMethod("setCapturePreset", int.class).invoke(what, source);
-        }
-        AudioRecord.Builder builder = new AudioRecord.Builder();
-        AudioRecord.Builder.class.getMethod("setAudioAttributes", AudioAttributes.class).invoke(builder, what.build());
-        AudioRecord from = builder
+    private static AudioRecord recorder(Context context, int source, int channels) {
+        AudioRecord from = new AudioRecord.Builder()
             .setContext(context)
+            .setAudioSource(source)
             .setAudioFormat(new AudioFormat.Builder()
                 .setSampleRate(RATE).setChannelMask(channels).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
             .setBufferSizeInBytes(CHUNK * 20)
@@ -340,7 +352,7 @@ public final class SimeeAudio {
     }
 
     /** Prints the loudest sample and how often the sound swings, over the second half of the recording. */
-    private static void record(Context context, int ms) throws Exception {
+    private static void record(Context context, int ms) {
         AudioRecord from = recorder(context, MediaRecorder.AudioSource.MIC, AudioFormat.CHANNEL_IN_MONO);
         from.startRecording();
         short[] data = new short[RATE / 1000 * ms];

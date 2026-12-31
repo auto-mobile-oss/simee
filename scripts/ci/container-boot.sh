@@ -70,7 +70,8 @@ ash ip -4 addr show eth0 >"$out/net.txt" || true
 grep -q 'inet ' "$out/net.txt" || { echo "::error::no address on eth0" && exit 1; }
 
 # What -memory and -cores set, from outside the container.
-group=$(find /sys/fs/cgroup -type d -name "simee-container-$pid-*.scope" | head -1)
+# (Not into the group: Android's own come and go in there, and aren't this user's to read.)
+group=$(find /sys/fs/cgroup -type d -name "simee-container-$pid-*.scope" -print -prune | head -1)
 limits="$(cat "$group/memory.max") $(cat "$group/cpu.max")"
 [ "$limits" = '3221225472 400000 100000' ] || { echo "::error::the container's limits are '$limits'" && exit 1; }
 echo "limits: $limits; in use after booting: $(($(cat "$group/memory.current") / 1048576)) MB, of it files $(($(sed -n 's/^file //p' "$group/memory.stat") / 1048576)) MB"
