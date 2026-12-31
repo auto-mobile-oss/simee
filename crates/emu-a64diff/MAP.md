@@ -11,7 +11,7 @@ form the host lacks is left out and named.
 - `corpus/`: the words and states each comparison runs, grouped by operation and shape: `general.rs` (data processing,
   loads, stores, ordered accesses, atomics), `fp.rs` (floating point and SIMD, with values at the edges of their
   formats), `faults.rs` (loads and stores against pages that are not there, read only pages, page crossings,
-  misaligned ordered accesses and an SP base), and in `mod.rs` `compare_all`, which runs every group on two executors.
+  misaligned ordered accesses and an SP base), `stack.rs` (SP as an operand), and in `mod.rs` `compare_all`, which runs every group on two executors.
 - `exec.rs`: `Executor`, the `State` and `Image` a case runs on, `Outcome` (done, a fault with its address, direction
   and kind, undefined, another exception), `Interpreter` as an executor, `compare` and what two runs may differ on.
 - `guest.rs`: the interpreter's memory and the translation table it walks, with a page-by-page form for faults.

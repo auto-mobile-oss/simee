@@ -90,6 +90,13 @@ pub const PAGE: usize = 0x4000;
 /// Pages of code this thread writes and runs.
 pub struct Code(*mut u32);
 
+impl Drop for Code {
+    fn drop(&mut self) {
+        // SAFETY: the mapping `new` made, unmapped once.
+        unsafe { libc::munmap(self.0.cast(), PAGE) };
+    }
+}
+
 impl Code {
     pub fn new() -> Code {
         #[cfg(target_os = "macos")]

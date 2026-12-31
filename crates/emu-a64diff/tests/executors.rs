@@ -36,17 +36,17 @@ fn a_wrong_register_flag_vector_or_byte_is_found() {
     state.x[2] = 6;
     type Wrong = fn(&mut Run, &mut Image);
     let wrongs: [(&str, Wrong); 6] = [
-        ("register", |r, _| r.state.x[0] ^= 1 << 40),
-        ("flags", |r, _| r.state.nzcv ^= 1 << 30),
-        ("vector", |r, _| r.state.v[9] ^= 1 << 100),
-        ("fpsr", |r, _| r.state.fpsr ^= 1),
-        ("memory", |_, i| i.bytes[simee_emu_a64diff::BASE] ^= 1),
-        ("outcome", |r, _| r.outcome = Outcome::Undefined),
+        ("  x0:", |r, _| r.state.x[0] ^= 1 << 40),
+        ("  nzcv:", |r, _| r.state.nzcv ^= 1 << 30),
+        ("  v9:", |r, _| r.state.v[9] ^= 1 << 100),
+        ("  fpsr:", |r, _| r.state.fpsr ^= 1),
+        ("  memory:", |_, i| i.bytes[simee_emu_a64diff::BASE] ^= 1),
+        ("  outcome:", |r, _| r.outcome = Outcome::Undefined),
     ];
     for (what, wrong) in wrongs {
         let mut broken = Broken { inner: Interpreter::new(), wrong };
         let found = compare(&mut Interpreter::new(), &mut broken, &add, &state, &image(), &Allowed::default());
-        assert!(found.is_some_and(|text| text.contains(what.trim_end_matches("flags")) || text.contains("nzcv")), "{what} not found");
+        assert!(found.is_some_and(|text| text.contains(what)), "{what} not found");
     }
     // The same executor twice has nothing to report.
     let none = compare(&mut Interpreter::new(), &mut Interpreter::cold(), &add, &state, &image(), &Allowed::default());

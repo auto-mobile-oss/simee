@@ -86,6 +86,10 @@ extern "C" fn on_signal(number: c_int, info: *mut libc::siginfo_t, context: *mut
 /// Catches what a refused instruction or access sends, on a stack of its own (an SP that points
 /// into the memory under test has no room for a frame).
 fn catch() {
+    thread_local!(static DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+    if DONE.replace(true) {
+        return;
+    }
     const STACK: usize = 1 << 16;
     // SAFETY: a leaked stack for this thread's signals, and handlers that only record the signal
     // and move the saved PC.
@@ -110,11 +114,18 @@ pub struct Host {
     page_size: usize,
 }
 
+impl Drop for Host {
+    fn drop(&mut self) {
+        // SAFETY: the mapping `new` made, unmapped once.
+        unsafe { libc::munmap(self.memory.cast(), MEMORY) };
+    }
+}
+
 impl Host {
     pub fn new() -> Host {
         catch();
         let protection = libc::PROT_READ | libc::PROT_WRITE;
-        // SAFETY: a new private anonymous mapping, kept for the life of the process.
+        // SAFETY: a new private anonymous mapping, unmapped when the `Host` drops.
         let at = unsafe { libc::mmap(std::ptr::null_mut(), MEMORY, protection, libc::MAP_PRIVATE | libc::MAP_ANON, -1, 0) };
         assert!(at != libc::MAP_FAILED, "mmap of the memory");
         // SAFETY: asks for a constant.
@@ -229,7 +240,7 @@ impl Executor for Host {
                 fpsr_in = in(reg) r.fpsr,
                 nzcv_in = in(reg) r.nzcv,
                 sp_in = in(reg) sp_in,
-                sp_out = lateout(reg) sp_out,
+                sp_out = out(reg) sp_out,
                 fpsr_out = lateout(reg) fpsr,
                 nzcv_out = lateout(reg) nzcv,
                 in("x9") r.v.as_mut_ptr(),

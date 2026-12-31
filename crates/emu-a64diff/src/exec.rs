@@ -109,6 +109,8 @@ pub trait Executor {
 pub struct Interpreter {
     mmu: Mmu,
     warm: bool,
+    /// The page permissions of the last run, whose translations the `Mmu` may still hold.
+    last_access: Vec<Access>,
     pub cpacr: u64,
     /// `SCTLR_EL1` bits set besides what EL0 with translation on needs: `SA0` (bit 4), which Linux
     /// sets, checks the alignment of an SP base.
@@ -117,7 +119,7 @@ pub struct Interpreter {
 
 impl Interpreter {
     pub fn new() -> Interpreter {
-        Interpreter { mmu: Mmu::new(), warm: true, cpacr: 3 << 20, sctlr: 0 }
+        Interpreter { mmu: Mmu::new(), warm: true, last_access: Vec::new(), cpacr: 3 << 20, sctlr: 0 }
     }
 
     /// One that forgets its TLB and decoded words between runs.
@@ -148,8 +150,11 @@ impl Executor for Interpreter {
     }
 
     fn run(&mut self, words: &[u32], state: &State, image: &mut Image) -> Run {
-        if !self.warm {
+        // The `Mmu` flushes only when a translation register changes, and the images differ in
+        // permissions alone.
+        if !self.warm || self.last_access != image.access {
             self.mmu = Mmu::new();
+            self.last_access.clone_from(&image.access);
         }
         let window = image.window.clone();
         let mut memory = vec![0; MEMORY];
