@@ -449,6 +449,17 @@ impl Loader {
 }
 
 impl Rows {
+    /// How many bytes of file `file` of [`Loader::files`] are kept: none of a signpost trace.
+    pub fn file_len(&self, file: usize) -> usize {
+        self.texts.get(file).map_or(0, Vec::len)
+    }
+
+    /// The bytes of the files, by their number: a recording that has grown is read again from these and what
+    /// came after them.
+    pub fn into_bytes(self) -> Vec<Vec<u8>> {
+        self.texts
+    }
+
     /// Every lane that can have rows, in the timeline's order, then the state's and the clients'.
     pub fn lanes(&self) -> impl Iterator<Item = Lane> {
         let tracks = Track::ALL.into_iter().filter(|t| *t != Track::Video).map(Lane::Track);

@@ -1,0 +1,208 @@
+#![allow(clippy::unwrap_used)]
+
+use serde_json::{Value, json};
+
+use super::*;
+
+fn manifest(edit: impl FnOnce(&mut Value)) -> Vec<u8> {
+    let mut m = json!({
+        "schema_version": 1, "id": "rec-1", "simee_version": "0.7.1", "device": {"id": "d", "name": "Fold"}, "state": "recording",
+        "origin": {"kind": "manual"}, "span": {"t0_ns": 0, "t1_ns": 0},
+        "clock": {"base": "host-monotonic", "source": "x", "origin_mono_ns": 0, "origin_unix_ns": 0},
+        "tracks": {"events": {"file": "events.jsonl"}, "perf": {"file": "perf/samples.jsonl"},
+                   "client": [{"name": "agent", "label": "Agent", "color": "#ff0000", "file": "client/agent.jsonl"}]},
+        "attachments": []
+    });
+    edit(&mut m);
+    serde_json::to_vec(&m).unwrap()
+}
+
+fn event(t: u64, track: &str) -> String {
+    format!("{{\"t\":{t},\"track\":\"{track}\",\"type\":\"tap\",\"src\":\"api\"}}\n")
+}
+
+fn parsed(text: &str) -> Value {
+    serde_json::from_str(text).unwrap()
+}
+
+/// How many bytes there are of each file.
+fn have(r: &Recording) -> Vec<(String, u64)> {
+    let of = |f: &Value| (f["path"].as_str().unwrap().to_owned(), f["have"].as_u64().unwrap());
+    parsed(&r.files()).as_array().unwrap().iter().map(of).collect()
+}
+
+fn number(r: &Recording, path: &str) -> usize {
+    have(r).iter().position(|f| f.0 == path).unwrap()
+}
+
+/// A live recording with an event, half of another, a sample and a client's row.
+fn live() -> (Recording, String) {
+    let mut r = Recording::new(&manifest(|_| {})).unwrap();
+    let events = [event(100, "input"), event(200, "marker")].concat();
+    for (path, text) in [
+        ("events.jsonl", &events[..events.len() - 9]),
+        ("perf/samples.jsonl", "{\"t\":50,\"m\":\"cpu.pct\",\"v\":1}\n"),
+        ("client/agent.jsonl", "{\"t\":120,\"kind\":\"call\",\"id\":\"1\",\"open\":true,\"title\":\"tap\"}\n"),
+    ] {
+        let i = number(&r, path);
+        // In two pieces.
+        r.feed(i, 0, &text.as_bytes()[..7]).unwrap();
+        r.feed(i, 7, &text.as_bytes()[7..]).unwrap();
+        r.end(i).unwrap();
+    }
+    r.finish().unwrap();
+    (r, events)
+}
+
+#[test]
+fn a_recording_that_has_grown_is_read_on_from_where_it_was() {
+    let (mut r, events) = live();
+    assert_eq!((r.count("input"), r.count("marker"), r.count("client:agent")), (Ok(1), Ok(0), Ok(1)));
+    assert_eq!(r.cursor().duration_ns(), 120, "while it is made, its rows say how long it is");
+    r.seek(110);
+    r.set_rate(2.0);
+    r.select_range(10, 90);
+    r.play();
+
+    r.update(&manifest(|_| {})).unwrap();
+    let i = number(&r, "events.jsonl");
+    assert_eq!(have(&r)[i].1 as usize, events.len() - 9);
+    assert_eq!(have(&r)[number(&r, "perf/samples.jsonl")].1, 0, "it may be another file by now");
+    assert_eq!(r.count("input"), Ok(1), "what is there is shown meanwhile");
+    r.feed(i, (events.len() - 9) as u64, &events.as_bytes()[events.len() - 9..]).unwrap();
+    assert_eq!(have(&r)[i].1 as usize, events.len());
+    r.feed(i, events.len() as u64, event(300, "input").as_bytes()).unwrap();
+    r.end(i).unwrap();
+    r.finish().unwrap();
+    assert_eq!((r.count("input"), r.count("marker"), r.count("client:agent")), (Ok(2), Ok(1), Ok(1)));
+    assert_eq!(r.count("perf"), Ok(0), "it wasn't fetched");
+    let c = r.cursor();
+    assert_eq!((c.t_ns, c.duration_ns(), c.speed, c.playing, c.range), (110, 300, 2.0, true, Some((10, 90))));
+    let skipped: u64 = parsed(&r.files()).as_array().unwrap().iter().map(|f| f["skipped"].as_u64().unwrap()).sum();
+    assert_eq!(skipped, 0, "the torn line is whole now");
+}
+
+#[test]
+fn a_file_that_comes_whole_again_takes_the_place_of_the_old_one() {
+    let (mut r, _) = live();
+    r.update(&manifest(|_| {})).unwrap();
+    let i = number(&r, "events.jsonl");
+    r.feed(i, 0, event(1, "app").as_bytes()).unwrap();
+    r.feed(i, event(1, "app").len() as u64, event(2, "app").as_bytes()).unwrap();
+    r.end(i).unwrap();
+    r.finish().unwrap();
+    assert_eq!((r.count("app"), r.count("input"), r.count("client:agent")), (Ok(2), Ok(0), Ok(1)));
+}
+
+#[test]
+fn a_file_that_is_named_twice_keeps_its_bytes_twice() {
+    let log = json!({"source": "logcat", "file": "logs/logcat.jsonl"});
+    let twice = manifest(|m| m["tracks"] = json!({"logs": [log, log]}));
+    let mut r = Recording::new(&twice).unwrap();
+    for i in 0..2 {
+        r.feed(i, 0, b"{\"t\":1}\n").unwrap();
+    }
+    r.finish().unwrap();
+    r.update(&twice).unwrap();
+    r.finish().unwrap();
+    assert_eq!(r.count("logs"), Ok(2));
+}
+
+#[test]
+fn bytes_out_of_place_are_refused_by_file() {
+    let mut r = Recording::new(&manifest(|_| {})).unwrap();
+    let i = number(&r, "events.jsonl");
+    r.feed(i, 0, b"{}").unwrap();
+    for start in [0, 1, 3, u64::MAX] {
+        let fault = r.feed(i, start, b"x").unwrap_err();
+        assert_eq!((fault.kind, fault.file.as_deref()), ("format", Some("events.jsonl")), "{fault}");
+    }
+    assert_eq!(r.feed(99, 0, b"x").unwrap_err().kind, "missing");
+    r.end(99).unwrap();
+    r.finish().unwrap();
+    assert_eq!(r.feed(i, 2, b"x").unwrap_err().kind, "missing");
+    let (mut r, _) = live();
+    r.update(&manifest(|_| {})).unwrap();
+    assert_eq!(r.feed(number(&r, "events.jsonl"), 3, b"x").unwrap_err().kind, "format");
+}
+
+#[test]
+fn a_manifest_that_is_refused_leaves_what_there_was() {
+    let kind = |bytes: &[u8]| Recording::new(bytes).unwrap_err();
+    assert_eq!((kind(b"{").kind, kind(b"{").file.as_deref()), ("format", Some("manifest.json")));
+    assert_eq!(kind(&manifest(|m| m["schema_version"] = 9.into())).kind, "version");
+    let (mut r, _) = live();
+    assert_eq!(r.update(&manifest(|m| m["id"] = "rec-2".into())).unwrap_err().kind, "changed");
+    assert_eq!(r.update(&manifest(|m| m["tracks"]["events"]["file"] = "../x".into())).unwrap_err().kind, "format");
+    assert_eq!(r.count("input"), Ok(1));
+}
+
+#[test]
+fn a_row_and_a_lane_say_what_the_files_say() {
+    let (r, _) = live();
+    let row = parsed(&r.row("client:agent", 0).unwrap().unwrap());
+    assert_eq!((&row["tNs"], &row["summary"], &row["row"]["title"]), (&json!(120), &Value::Null, &json!("tap")));
+    let lanes = parsed(&r.lanes());
+    let agent = lanes.as_array().unwrap().last().unwrap();
+    assert_eq!(*agent, json!({"name": "client:agent", "label": "Agent", "color": "#ff0000", "count": 1}));
+    assert_eq!(r.row("input", 9), Ok(None));
+    assert_eq!((r.time("input", 0), r.row_at("input", 99), r.nearest("input", 99)), (Ok(Some(100)), Ok(None), Ok(Some(0))));
+    assert_eq!(r.count("weather").unwrap_err().kind, "missing");
+    assert_eq!(parsed(&r.info())["live"], true);
+}
+
+#[test]
+fn the_state_at_a_time_is_numbers() {
+    let mut r = Recording::new(&manifest(|m| m["tracks"] = json!({"device_state": {"file": "device_state.jsonl"}}))).unwrap();
+    let text = r#"{"t":100,"angle":0.0,"display":"outer","moving":true,"posture":"closed","rotation":90,"screen":"on"}
+{"t":200,"angle":180.0,"display":"inner"}
+{"t":300,"unknown":true}"#;
+    r.feed(0, 0, text.as_bytes()).unwrap();
+    r.end(0).unwrap();
+    assert!(r.state_at(0).is_empty());
+    r.finish().unwrap();
+    assert_eq!(r.state_at(150), [100.0, 90.0, 1.0, 0.0, 0.0, 90.0, 0.0, 0.0]);
+    let (inner, gone) = (r.state_at(200), r.state_at(u64::MAX));
+    assert_eq!((inner[1], inner[3], inner[4].is_nan(), inner[6].is_nan()), (180.0, 1.0, true, true));
+    assert_eq!((gone[0], gone[7], gone[1].is_nan()), (300.0, 1.0, true));
+    let names = parsed(&crate::names());
+    assert_eq!(
+        (&names["displays"][1], &names["postures"][1], &names["screens"][2]),
+        (&json!("inner"), &json!("half_open"), &json!("locked"))
+    );
+}
+
+#[test]
+fn a_frames_picture_and_a_displays_glass() {
+    let picture = |t: u64, display: &str| json!({"t_ns": t, "display": display, "width": 10, "height": 20, "rect": {"x": 1, "y": 2, "width": 10, "height": 20}});
+    let pictures = json!([picture(5, "outer"), picture(100, "inner"), picture(200, "outer")]);
+    let video = json!({"state": "webm", "codec": "vp9", "width": 40, "height": 40, "pictures": pictures});
+    let r = Recording::new(&manifest(|m| m["video"] = video)).unwrap();
+    assert_eq!([0, 5, 99, 100, 300].map(|t| r.picture_at(t)), [0, 0, 0, 1, 2].map(Some));
+    let glass = |t| (r.glass_at("outer", t), r.glass_at("inner", t));
+    assert_eq!(
+        [glass(0), glass(50), glass(150), glass(250)],
+        [(None, None), (Some(50), None), (Some(99), Some(150)), (Some(250), Some(199))]
+    );
+    assert_eq!(parsed(&r.info())["video"]["pictures"][1]["rect"], json!([1, 2, 10, 20]));
+    assert_eq!(Recording::new(&manifest(|_| {})).unwrap().picture_at(0), None);
+}
+
+#[test]
+fn keys_move_the_playhead_and_leave_frames_to_the_video() {
+    let (mut r, _) = live();
+    r.reach(1_000);
+    assert_eq!(r.cursor().duration_ns(), 1_000);
+    assert_eq!((r.press("ArrowRight", true), r.cursor().t_ns), (Pressed::Done, 100), "the next event");
+    assert_eq!((r.press("End", false), r.cursor().t_ns), (Pressed::Done, 1_000));
+    r.press(" ", false);
+    assert!(r.cursor().playing && r.cursor().t_ns == 0, "from the start again");
+    assert!(r.advance(10));
+    assert_eq!((r.press("ArrowLeft", false), r.press("ArrowRight", false)), (Pressed::FrameBefore, Pressed::FrameAfter));
+    assert!(!r.cursor().playing);
+    r.press("l", false);
+    assert_eq!((r.range(), r.cursor().loop_range), (vec![0.0, 1_000.0], true));
+    for key in ["", "Tab", "é", "x"] {
+        assert_eq!(r.press(key, false), Pressed::None, "{key:?}");
+    }
+}

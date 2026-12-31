@@ -152,6 +152,14 @@ impl View {
         self.width = whole_points(width);
     }
 
+    /// The recording is `duration_ns` long now, as one that is still being made is again and again. A view
+    /// of all of it stays one, and any other keeps its span.
+    pub fn set_duration(&mut self, duration_ns: u64) {
+        let whole = self.is_whole();
+        self.duration = duration_ns.max(1);
+        if whole { self.fit() } else { self.set(self.t0, self.span()) }
+    }
+
     /// One column per whole point.
     pub fn columns(&self) -> usize {
         self.width as usize
