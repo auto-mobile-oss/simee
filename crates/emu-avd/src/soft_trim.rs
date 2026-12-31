@@ -1,8 +1,10 @@
 //! What a boot on simee's own arm64 CPU leaves out (`EMU_ARM_CPU=interpreter`, #6233). That CPU runs the guest's kernel one
 //! instruction at a time, so an Android first boot takes about an hour of guest time on a hosted runner, and what the guest does
 //! that nobody waits for takes that hour too. Each [`Trim`] is something the guest is told not to do, by a bootconfig entry
-//! (`androidboot.*`, which init turns into `ro.boot.*`) or a boot property (what stock's `qemu-props` service sets before
-//! zygote starts). No image file is changed, and no other CPU gets any of them.
+//! (`androidboot.*`, which init turns into `ro.boot.*`) or a property in the ramdisk's `build.prop`, which init loads first (as
+//! `slow_guest.rs`'s and `java_heap.rs`'s are; the image's own lines for the same names are made comments over the system disk's
+//! copy in memory). Stock's `qemu-props` can't carry them: it sets only `vendor.` names. No image file is changed, and no other CPU
+//! gets any of them.
 //!
 //! [`DEFAULT`] holds the trims that cost the user no security feature. What would turn one off isn't in it.
 
@@ -48,7 +50,7 @@ impl Trim {
         }
     }
 
-    /// The boot properties it adds. A `-prop` of the same name wins.
+    /// The properties it adds to the ramdisk's `build.prop`.
     pub const fn props(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Trim::BootAnimation => &[],
@@ -71,6 +73,16 @@ impl Trim {
             Trim::GlPreload => "zygote's head start on the graphics driver: each app loads it when it first draws",
         }
     }
+}
+
+/// The properties `trims` add, in order.
+pub fn props(trims: &[Trim]) -> Vec<(&'static str, &'static str)> {
+    trims.iter().flat_map(|t| t.props().iter().copied()).collect()
+}
+
+/// [`props`] as a property file's lines.
+pub fn lines(trims: &[Trim]) -> String {
+    props(trims).iter().map(|(name, value)| format!("{name}={value}\n")).collect()
 }
 
 impl fmt::Display for Trim {
@@ -134,6 +146,17 @@ mod tests {
         let why = parse(Some("boot-animation,speed")).expect_err("no such trim");
         assert!(why.contains("`speed`") && why.contains("boot-animation") && why.contains(ENV), "{why}");
         assert!(parse(Some("none,boot-animation")).is_err(), "`none` stands alone");
+    }
+
+    #[test]
+    fn the_properties_go_into_one_file_in_the_order_of_the_trims() {
+        assert_eq!(lines(&[]), "");
+        assert_eq!(lines(&[Trim::BootAnimation]), "");
+        assert_eq!(
+            lines(&[Trim::GlPreload, Trim::FirstBootDexopt]),
+            "ro.zygote.disable_gl_preload=true\npm.dexopt.first-boot=extract\npm.dexopt.boot-after-ota=extract\n\
+             pm.dexopt.boot-after-mainline-update=extract\n"
+        );
     }
 
     #[test]
