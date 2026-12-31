@@ -526,6 +526,9 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
         steps.push(Step::Mkdir(program.parent().expect("the file has a directory").to_path_buf()));
         steps.extend(bound(&sensors.program, program));
     }
+    let codecs = at(CODECS_RC);
+    steps.push(Step::Mkdir(codecs.parent().expect("the file has a directory").to_path_buf()));
+    steps.push(Step::Write { path: codecs, content: CODECS.into(), mode: 0o644 });
 
     if let Some(driver) = &spec.vulkan {
         // The user's own file: container root is another user and can only read it.
@@ -711,6 +714,10 @@ const PROC_MASKED_FILES: [&str; 6] = ["kcore", "keys", "latency_stats", "timer_l
 const PROC_MASKED_DIRS: [&str; 2] = ["acpi", "scsi"];
 /// Paths under `/proc` that stay visible but can't be written.
 const PROC_READ_ONLY: [&str; 5] = ["bus", "fs", "irq", "sys", "sysrq-trigger"];
+
+/// Redroid turns Android's codecs off (0) unless it finds a DMA-BUF heap that is a device. 4 is Android's own default.
+const CODECS_RC: &str = "vendor/etc/init/simee-codecs.rc";
+const CODECS: &str = "on property:debug.stagefright.ccodec=0\n    setprop debug.stagefright.ccodec 4\n";
 
 /// Where the guest's `ueventd` reads the vendor's settings. Android asks for a 16 MB socket buffer
 /// there, more than `net.core.rmem_max` lets anyone but the host's root have, and `ueventd` aborts
@@ -1565,6 +1572,12 @@ mod tests {
         assert!(!plan_of(&spec(), &host()).script().contains("simee-sensors"));
         let bad = Sensors { program: "relative".into(), ..sensors };
         assert!(Spec { sensors: Some(bad), ..spec() }.validate().is_err());
+    }
+
+    #[test]
+    fn androids_codecs_stay_on() {
+        let p = plan_of(&spec(), &host());
+        assert!(p.steps.contains(&Step::Write { path: p.root.join(CODECS_RC), content: CODECS.into(), mode: 0o644 }));
     }
 
     #[test]

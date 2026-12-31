@@ -1763,7 +1763,8 @@ The research, environment matrix and the cited Redroid numbers are in
   Android's per-app firewall rules and data usage do nothing in a container. Raised limits and socket
   buffers stop at the user's own, and a raised priority or real time is accepted and ignored. Android's video
   codecs take their buffers from a DMA-BUF heap, which only host root may open: with software graphics `/dev/dma_heap/system`
-  is an empty file and the supervisor answers its requests with shared memory, so `screenrecord` and apps' encoders and
+  is an empty file and the supervisor answers its requests with shared memory; an init rule of simee's
+  (`simee-codecs.rc`) undoes the image's own that turns the codecs off without a real heap. So `screenrecord` and apps' encoders and
   decoders work. Every other call goes on to the kernel. The supervisor is no security boundary: it can do nothing that the
   container's root can't, and the user namespace is what holds.
 - **Control group (`cgroup.rs`).** init starts no service without a control group that belongs to the
