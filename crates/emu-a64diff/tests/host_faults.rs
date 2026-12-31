@@ -194,9 +194,16 @@ fn cache_maintenance_by_address_on_pages_that_refuse_it_matches_the_host() {
     let zva: u64;
     // SAFETY: reads a register EL0 may read.
     unsafe { core::arch::asm!("mrs {}, dczid_el0", out(reg) zva, options(nomem, nostack)) };
-    let ctr: u64;
-    // SAFETY: as above.
-    unsafe { core::arch::asm!("mrs {}, ctr_el0", out(reg) ctr, options(nomem, nostack)) };
+    // Linux lets EL0 read CTR_EL0; macOS doesn't, and Apple's CPUs refuse these like the interpreter.
+    #[cfg(target_os = "linux")]
+    let ctr: u64 = {
+        let ctr: u64;
+        // SAFETY: reads a register Linux lets EL0 read.
+        unsafe { core::arch::asm!("mrs {}, ctr_el0", out(reg) ctr, options(nomem, nostack)) };
+        ctr
+    };
+    #[cfg(not(target_os = "linux"))]
+    let ctr = 0u64;
     for word in words {
         // With CTR_EL0.IDC the host's `DC CVAU`, and with DIC its `IC IVAU`, ask for nothing, and a CPU
         // may not check the page either.
