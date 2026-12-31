@@ -12,7 +12,7 @@ use sim_core::platform::Platform;
 pub use sim_api_base::parity::parity_ignored;
 
 /// (method, platform, native path, stock path). A method listed here takes
-/// `backend?(auto|native|stock)` in [`METHODS`](crate::METHODS) (a test checks both ways) and
+/// `backend?(auto|native|stock)` in `METHODS` (a test checks both ways) and
 /// calls [`run`] on each platform listed (a dispatch test checks every result says which path
 /// ran). A path that doesn't exist yet is [`Support::Missing`], which `help` shows, and has an
 /// issue for it. Whether the method changes the device isn't written here: it is the catalog's

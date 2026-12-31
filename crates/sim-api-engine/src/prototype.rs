@@ -4,7 +4,7 @@
 //! spec checked by `sim_prototype`'s validator before anything is sent and every landed spec kept in
 //! its revision store.
 //!
-//! One [`Link`] per device lives in the process's [`State`] for that device, shared by every session
+//! One `Link` per device lives in the process's [`State`] for that device, shared by every session
 //! (an MCP client's calls run on several, #4874), opened on the first call that needs the device: over
 //! an `adb forward` on Android, on iOS to the agent the last `prototype_launch` of this process
 //! inserted. A dead connection is reported and dropped, never replayed: the request may have run, and
@@ -20,9 +20,9 @@
 //! capture puts the files its result names on the device the same way.
 //!
 //! `define_backend`, `clear_backend`, `backend_log`, `publish` and `mock_backends` on `show` (#2532) keep the
-//! mock backends its requests and channels may name, in this process ([`host::mocks`]).
+//! mock backends its requests and channels may name, in this process (`host::mocks`).
 //!
-//! `serve` and `stop` (#2533) run a web page of the device's prototypes that follows them ([`preview`]).
+//! `serve` and `stop` (#2533) run a web page of the device's prototypes that follows them (`preview`).
 //!
 //! `device: host-art` (#5769) shows it as an app of its own on this host's ART instead ([`host_art`]): the same
 //! requests and answers over the socket its process was started with.

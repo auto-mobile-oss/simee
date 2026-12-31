@@ -108,7 +108,7 @@ pub fn waits() -> bool {
     !journal().lapsed(|_| None).is_empty()
 }
 
-/// A setter's prior, read before it ran: one [`Item`] per setting it can change.
+/// A setter's prior, read before it ran: one `Item` per setting it can change.
 pub struct Pending {
     device: String,
     owner: String,

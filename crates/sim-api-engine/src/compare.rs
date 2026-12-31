@@ -159,7 +159,7 @@ fn read_file(path: &str) -> Result<Vec<u8>, String> {
     crate::params::read_capped(path, MAX_SOURCE_BYTES, "screenshot_compare and screen_compare")
 }
 
-/// Decodes a PNG once its header says it has at most [`MAX_PIXELS`] pixels: the decoder allocates
+/// Decodes a PNG once its header says it has at most `MAX_PIXELS` pixels: the decoder allocates
 /// the whole image, and a few bytes of header can claim gigabytes.
 pub fn decode_capped(png: &[u8]) -> Result<Frame, String> {
     let (width, height) = png_size(png).ok_or("not a PNG")?;

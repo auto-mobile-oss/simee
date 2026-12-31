@@ -10,7 +10,7 @@
 //!
 //! A request with `"binary": true` takes a result's bytes (`screenshot`'s PNG) raw instead of as
 //! base64: the response line says `"binary": <len>` and exactly that many bytes follow it
-//! ([`Client::call_binary`], docs/api.md).
+//! (`Client::call_binary`, docs/api.md).
 //!
 //! `{"method": "help"}` lists every method; `help {method}` gives one's parameters. Each connection gets its own
 //! thread (one a closed connection left waiting, when there is one) and its own service
@@ -143,9 +143,11 @@ mod gym_check;
 pub use ios::helpers::write_all as write_ios_helpers;
 pub(crate) use sim_api_engine::*;
 pub use sim_api_engine::{
-    Client, NO_SERVER, PrivateStateDir, WITHIN, connect_error, default_device_set, default_socket, desktop_socket, no_server_error,
+    NO_SERVER, PrivateStateDir, WITHIN, connect_error, default_device_set, default_socket, desktop_socket, no_server_error,
     private_state_dir, process_alive, set_long_lived, state_dir, use_state_dir, user_state_dir,
 };
+mod client;
+pub use client::Client;
 #[cfg(test)]
 mod ios_service;
 mod last_action;
@@ -224,7 +226,14 @@ use transport::{Listener, Stream};
 pub use android_logs::end_all as end_android_log_streams;
 pub use camera::{source_device, stop_feeds};
 pub use device_sampler::{DeviceSampler, sample_device};
-pub use forward::{DESKTOP_APP, HANDSHAKE_TIMEOUT, IN_CALLER, forwards, identity, set_app};
+pub use forward::{DESKTOP_APP, HANDSHAKE_TIMEOUT, IN_CALLER, forwards, set_app};
+
+/// What this process is: its version, its build and the hashes of its method table.
+pub fn identity() -> &'static serde_json::Value {
+    // The engine reads the table to hash it, and a front end asks before its first call.
+    table::register_table();
+    forward::identity()
+}
 pub use ios::{flush_input, track_input};
 #[cfg(target_os = "macos")]
 pub use ios::{shutdown_device, upright_turn};

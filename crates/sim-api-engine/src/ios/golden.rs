@@ -164,7 +164,7 @@ fn kept_mid_boot(udid: &str, watchdog: &Watchdog) -> Option<String> {
 /// How [`kept_mid_boot`]'s answer starts.
 const KEPT: &str = "kept";
 
-/// What a golden's build does to devices: the simulator service ([`Service`]), or a test's fake.
+/// What a golden's build does to devices: the simulator service (`Service`), or a test's fake.
 pub trait Devices {
     /// Makes a device: its UDID.
     fn create(&self, name: &str, device_type: &str, runtime: &str) -> Result<String, String>;
@@ -176,7 +176,7 @@ pub trait Devices {
     /// Shuts it down and waits until it is.
     fn shut_down(&self, udid: &str) -> Result<(), String>;
     fn delete(&self, udid: &str) -> Result<(), String>;
-    /// Why it can't be touched now ([`kept_mid_boot`]).
+    /// Why it can't be touched now (`kept_mid_boot`).
     fn stuck(&self, udid: &str) -> Option<String>;
     /// The same devices for another thread.
     fn apart(&self) -> Apart;
@@ -385,7 +385,7 @@ pub struct Want {
     keep: bool,
 }
 
-/// [`ensure`] on `devices`, under the build lock in `state`, which every way out frees.
+/// `ensure` on `devices`, under the build lock in `state`, which every way out frees.
 pub fn ensure_in(devices: &dyn Devices, state: &Path, want: &Want, p: &Value) -> Result<Value, String> {
     let _building = reg::hold_build(state, lock_deadline(), &crate::progress::call_canceled)?;
     let now = reg::read(state)?;

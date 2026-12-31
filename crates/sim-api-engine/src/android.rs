@@ -801,7 +801,7 @@ fn abis_of(d: &sim_android::Device, android: &sim_android::Android) -> Value {
     })
 }
 
-/// [`abis_of`]'s reply for a device that `running` and is `parked` or not, with `read` as the one
+/// `abis_of`'s reply for a device that `running` and is `parked` or not, with `read` as the one
 /// adb shell (never called for a device that isn't running or is parked).
 pub fn abis_value(running: bool, parked: bool, read: impl FnOnce() -> Result<(bool, String), String>) -> Value {
     if !running {

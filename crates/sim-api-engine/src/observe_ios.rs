@@ -3,18 +3,18 @@
 //! its watch loop (`sim_coresim::Watch`, #2119) as the feed's stream of diffs.
 //!
 //! One helper per device ([`Helper`]) in a process that outlives each call
-//! (`crate::holds_across_calls`), kept in [`IOS_CONNS`] as Android keeps its UiAutomation
+//! (`crate::holds_across_calls`), kept in `IOS_CONNS` as Android keeps its UiAutomation
 //! connection: `observe` reads through it, and the device's watch feed watches through the same
 //! one (each read holds its lock), so one process starts one helper per device and asserts
 //! automation mode through one marker. A one-shot call starts a helper and stops it when the call
 //! ends. `observe_stop` lets the feed go first, then drops the kept helper: the helper stops, and an
 //! assert puts the switches back before the call answers.
 //!
-//! A read that fails on the kept helper restarts it in place ([`Helper::restart`]): the old helper
+//! A read that fails on the kept helper restarts it in place (`Helper::restart`): the old helper
 //! stops (an assert's switches and marker go back) before the new one starts, in the same shared
 //! slot, so the feed reads through the replacement too and never a second helper beside it. The
 //! restart is a new reader instance (a new `epoch`); the feed sees it and answers a reset with the
-//! whole frame from the new helper ([`IosStream`]).
+//! whole frame from the new helper (`IosStream`).
 //!
 //! A helper started (or turned) asserting (`automation` left out or `"assert"`, #2228) keeps
 //! asserting until it stops; a call with `automation: "off"` uses it as it is. The default's assert
@@ -28,11 +28,11 @@
 //! The same kept helper answers the device's `defaults` for `locale`, `accessibility`,
 //! `keyboard_layout` and `defaults_read`/`defaults_write` ([`defaults`], #2744), started reporting
 //! when no read started it, so a preference is a socket round trip instead of an in-device spawn.
-//! It asks on a connection of its own ([`PREFS`]), so it doesn't queue behind a read.
+//! It asks on a connection of its own (`PREFS`), so it doesn't queue behind a read.
 //!
 //! `act`'s node actions (#2429, `ios/act.rs`) go through the same helper: a fresh read, the node
 //! found as that read's frame keys it (`ios_wire::locate`), `expect` checked, and the action
-//! performed on the node's AX element from that read ([`act_on`]).
+//! performed on the node's AX element from that read (`act_on`).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
@@ -511,10 +511,10 @@ pub enum DefaultsFailure {
 
 /// What `udid`'s own `defaults` prints for `args` (#2744: `locale`, `accessibility`,
 /// `keyboard_layout`, `defaults_read` and `defaults_write`), answered within `within` by the
-/// device's helper through CFPreferences on a connection of its own ([`PREFS`]):
+/// device's helper through CFPreferences on a connection of its own (`PREFS`):
 /// `Defaults::Stock` for a form it leaves to the device's `defaults`. The first call, or one whose
 /// helper has gone, finds the kept helper (started reporting when no read started it, restarted
-/// when it doesn't answer a ping) through [`IOS_CONNS`] as a read does; a request a cached
+/// when it doesn't answer a ping) through `IOS_CONNS` as a read does; a request a cached
 /// connection couldn't send tries a fresh one once.
 pub fn defaults(set: Option<String>, udid: &str, args: &[String], within: Duration) -> Result<sim_a11y::ios_ax::Defaults, DefaultsFailure> {
     let slot = PREFS.lock().unwrap_or_else(PoisonError::into_inner).entry(udid.to_owned()).or_default().clone();
@@ -546,7 +546,7 @@ const SCREEN_WITHIN: Duration = Duration::from_secs(2);
 const SCREEN_AGAIN: Duration = Duration::from_secs(60);
 
 /// `udid`'s main display as it is now (#6017), from its helper on the preferences' connection
-/// ([`PREFS`]; the helper is started when none runs): Display Zoom changes its size in points, which
+/// (`PREFS`; the helper is started when none runs): Display Zoom changes its size in points, which
 /// nothing on the host says. `None` when the device doesn't say or its helper can't be had; that
 /// isn't tried again for a minute, so each move of a pointer doesn't wait for it.
 pub fn live_screen(set: Option<String>, udid: &str) -> Option<sim_a11y::ios_ax::LiveScreen> {

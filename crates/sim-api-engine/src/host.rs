@@ -173,7 +173,7 @@ impl<S> std::ops::Deref for TestStore<S> {
     }
 }
 
-/// The iOS device set a call naming none uses now: the process's ([`use_device_set`]), else
+/// The iOS device set a call naming none uses now: the process's (`use_device_set`), else
 /// `$SIMEE_IOS_DEVICE_SET`, else `None` (the default set).
 pub fn default_device_set() -> Result<Option<String>, String> {
     params::device_set(&serde_json::Value::Null)

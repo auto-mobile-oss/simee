@@ -36,10 +36,10 @@
 //!   reader read it, every window of every display topmost first; `automobile` is AutoMobile's
 //!   tree of one display (`display`, 0 by default): pruned and occlusion-marked, windows bottom
 //!   first, node keys kept (`sim_a11y::observe_view`, `docs/observe.md` "AutoMobile's view"). A
-//!   watch of a view is its own feed ([`ViewStream`]): it reads the reader's frames, takes the
+//!   watch of a view is its own feed (`ViewStream`): it reads the reader's frames, takes the
 //!   view of each and diffs the views, so its diffs lead from one view to the next and a change
 //!   the view doesn't show isn't one. `supplement: true` (`observe` only, #4468) merges the nodes
-//!   of a `uiautomator dump` into a window the reader couldn't read ([`supplement_frame`]).
+//!   of a `uiautomator dump` into a window the reader couldn't read (`supplement_frame`).
 //!
 //! - **`observe_stop {device}`** (#2173) stops the device's reader and gives back what it holds (on
 //!   Android, the device's one UiAutomation connection; on iOS the helper, which puts back the
@@ -863,7 +863,7 @@ pub fn android_screen_auto(
     ANDROID_CONNS.holding(device, || adb.screen_auto(sdk, layers))
 }
 
-/// `dump` on `device` with the UiAutomation connection handed over ([`released`]).
+/// `dump` on `device` with the UiAutomation connection handed over (`released`).
 pub fn android_screen_stock<T>(
     device: &str,
     adb: &sim_android::apps::Adb,

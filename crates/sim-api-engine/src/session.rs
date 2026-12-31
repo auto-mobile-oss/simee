@@ -4,7 +4,9 @@
 #[cfg(all(any(test, feature = "testing"), unix))]
 use crate::progress::BootHook;
 #[cfg(any(test, feature = "testing"))]
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(any(test, feature = "testing"))]
+use serde_json::json;
 #[cfg(all(any(test, feature = "testing"), unix))]
 use sim_core::platform::Platform;
 

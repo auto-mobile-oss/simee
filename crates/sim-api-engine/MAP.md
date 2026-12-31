@@ -8,7 +8,7 @@
 - `android_files.rs` (the app-file methods (`containers`, `ls`, `read`, `write`, `rm`, `du`, `clear_container`) on Android with iOS's parameters and results, through `sim_android::files` over adb (`run-as`, or root))
 - `android_fingerprint.rs` (`biometric {action: "enroll"}` on Android, #2473: `sim_core::fingerprint_enroll`'s plan over adb and the console)
 - `android_locale_tests.rs` (the Android locale tests that need no method table)
-- `android_mem/` (test fixtures of the Android memory tools)
+- `android_mem.rs` (the memory tools on Android devices, in iOS's result shapes where the platform has the same thing; tests in `android_mem/`)
 - `android_net.rs` (Android's network methods (#416) in iOS's shapes: `network_shape`, `network_state` and `network_clear` through the console's `network` commands (loss on simee's emulator only) and airplane mode for offline)
 - `android_notify.rs` (`push`, `notify` and `biometric` on Android (#419) through `sim_android::notify`: an FCM message, an `am broadcast` with typed extras, and the console's `finger touch`)
 - `android_park.rs` (`park` and `unpark` on Android, #2717: emu's `clock freeze` and `clock resume` over the console, records in `<simee state>/parked/android/`, readiness by adb's shell, the guest's wall clock stepped by the time frozen, and what a call on a parked AVD does first)

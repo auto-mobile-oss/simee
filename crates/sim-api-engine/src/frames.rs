@@ -18,7 +18,7 @@
 //! **Series** (#664): [`install_series_sink`] is the seam the time-series store plugs into, and
 //! [`record_series`] writes one pass of every booted device's last window to it; a store's
 //! recorder calls it every interval, with the host's `host.load_per_cpu` beside each device's
-//! samples ([`crate::StoreSink`] is the store's sink; `simee serve` installs it only when
+//! samples (`crate::StoreSink` is the store's sink; `simee serve` installs it only when
 //! `SIMEE_PERF_SAMPLE` asks, #1248). Until a sink is installed nothing polls.
 
 use std::collections::HashMap;

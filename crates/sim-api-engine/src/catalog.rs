@@ -1,4 +1,4 @@
-//! What each method in [`METHODS`](crate::METHODS) does and where it belongs, beyond its name and
+//! What each method in `METHODS` does and where it belongs, beyond its name and
 //! parameters: its effect (what a front end's approval prompts read: the MCP server's tool
 //! annotations) and its group (the MCP server's toolsets). Every method is classified here on
 //! purpose (a test fails for one that isn't), since a client may auto-approve what is read-only.
@@ -446,7 +446,7 @@ pub fn effect(method: &str) -> Option<Effect> {
 /// The effect of one call, which its arguments can move from its method's [`effect`]. Raised: a
 /// `network_flows` with `reveal: true` returns decrypted bodies and credential headers as sent
 /// (bearer tokens, cookies), and a `network_har` with `bodies` or `reveal` writes them to a file
-/// ([`crate::reveals_secrets`]), so each is `Danger`; a read-only client can't make it and any
+/// (`crate::reveals_secrets`), so each is `Danger`; a read-only client can't make it and any
 /// other confirms it. Lowered: a `farm_ceiling` with no limit given only reads.
 pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if crate::inspect::reveals_secrets(method, params) {

@@ -13,14 +13,14 @@
 //! ([`sim_core::idle::StockCount`], #2622).
 //!
 //! Frames only a system bar drew are not the screen changing (#3938): when a native wait hasn't
-//! ended [`LOOK_AFTER`] in, a thread asks the guest every [`LOOK_EVERY`] which windows drew
+//! ended `LOOK_AFTER` in, a thread asks the guest every `LOOK_EVERY` which windows drew
 //! ([`sim_core::idle_layers`]), and the wait ends once the bars alone did, naming them in
 //! `ignored`. A wait that times out names what was drawing.
 //!
 //! `criterion: jank` (#4477) swaps what counts as still: not "no frames for `quiet_ms`" but
 //! AutoMobile's reading of the app's `dumpsys gfxinfo` ([`sim_core::frames::JankCriterion`]) held
 //! for `quiet_ms` (60 ms by default), after zeroing the app's stats. Android only. Both paths read
-//! the same report ([`JankGuest`]): stock with an adb shell a read, native (#4556, from API 30)
+//! the same report (`JankGuest`): stock with an adb shell a read, native (#4556, from API 30)
 //! through simee's guest agent (`sim_android::settings_agent`), which asks the `gfxinfo` and
 //! activity services for their dumps itself, with no adb shell.
 

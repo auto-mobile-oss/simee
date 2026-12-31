@@ -6,7 +6,7 @@
 //! - The reader must be running (`accessibility {talkback|voiceover: true}` turns it on), and its
 //!   focus readable, before anything is sent: a swipe with it off would scroll the app.
 //! - After a gesture the screen is read until the focus is on another element, for up to
-//!   [`WITHIN`]. A focus that stays is the end of the screen, and the answer says it didn't move. A
+//!   `WITHIN`. A focus that stays is the end of the screen, and the answer says it didn't move. A
 //!   focus that can't be read is `focus_error`, never a guess.
 //! - Activate is a double tap on Android. On iOS it is the accessibility activate action on the
 //!   focused element, unless `via: gesture` asks for the double tap. An app that refuses the action
@@ -313,7 +313,7 @@ impl Refused {
     }
 }
 
-/// What [`press`] did.
+/// What `press` did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pressed {
     /// The gesture was sent, there.
@@ -399,7 +399,7 @@ fn press(remote: &mut dyn Remote, reader: sr::Reader, node: &Refused, at: Option
     }
 }
 
-/// [`press`] on the simulator `udid` with `gesture`, for the node `key` of `window` that `refused_in`
+/// `press` on the simulator `udid` with `gesture`, for the node `key` of `window` that `refused_in`
 /// (`IosActed::refused_in`) shows.
 #[cfg(target_os = "macos")]
 pub fn press_ios(
@@ -418,7 +418,7 @@ pub fn press_ios(
     }
 }
 
-/// [`press`] on the Android device `udid`, which has simee's touch input: TalkBack's double tap on `node`, whose click
+/// `press` on the Android device `udid`, which has simee's touch input: TalkBack's double tap on `node`, whose click
 /// action the app refused. A refused long press (`held`) has no second way: the node is only looked at again.
 pub fn press_android(s: &mut crate::Session, udid: &str, node: &Refused, held: bool) -> Result<Pressed, String> {
     let reader = s.observe.reader(Platform::Android);

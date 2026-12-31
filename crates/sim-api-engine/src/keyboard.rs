@@ -12,7 +12,7 @@
 //!
 //! Android's frame gives the return key only as the IME labels it (in English, and when the IME
 //! exposes its keys at all), so the native path takes it from the focused editor instead: simee's
-//! guest agent reads the `EditorInfo` the input_method service holds ([`WithEditor`], #4260).
+//! guest agent reads the `EditorInfo` the input_method service holds (`WithEditor`, #4260).
 //!
 //! Each path looks first (one read) and refuses there, before anything is sent, so `auto` can
 //! still run stock: an `ime_action` with no keyboard shown or whose return key is another action

@@ -757,7 +757,7 @@ pub fn record_alive(r: &Record) -> bool {
 const START_TOLERANCE_SECS: u64 = 10;
 
 /// Whether two `ps -o lstart=` readings are one process's: equal, or (when both parse) within
-/// [`START_TOLERANCE_SECS`].
+/// `START_TOLERANCE_SECS`.
 pub fn same_start(recorded: &str, now: &str) -> bool {
     recorded == now
         || match (lstart_secs(recorded), lstart_secs(now)) {

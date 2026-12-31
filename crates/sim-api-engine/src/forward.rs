@@ -339,7 +339,7 @@ impl Client {
 
 /// Whether two identities are one build, executable and environment. Not their `directories`: those
 /// that change what a call does are in `env` already, and the rest (a server's own log directory)
-/// may differ. Nor `table_hash`, which only a server's answer has ([`crate::table_hash::identity`]) and `build` implies.
+/// may differ. Nor `table_hash`, which only a server's answer has (`crate::table_hash::identity`) and `build` implies.
 pub fn same_process(a: &Value, b: &Value) -> bool {
     let (Some(a), Some(b)) = (a.as_object(), b.as_object()) else { return false };
     let compared = |(key, _): &(&String, &Value)| *key != "directories" && *key != "table_hash";

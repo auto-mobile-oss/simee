@@ -190,7 +190,6 @@ on:
       - "!crates/sim-api-engine/native/displaytool.entitlements"
       - "!crates/sim-api-engine/native/displaytool.m"
       - "!crates/sim-api-engine/src/duo.rs"
-      - "!crates/sim-api-engine/src/ios.rs"
       - "!crates/sim-coresim/src/carplay.rs"
       - "!crates/sim-coresim/src/display.rs"
       - "!crates/sim-coresim/src/error.rs"

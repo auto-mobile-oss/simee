@@ -784,10 +784,18 @@ def file_differs(f, on_linux):
     return None
 
 
+# A crate whose per-platform modules were split into a crate below it (#2633): its cfg-neutral tests
+# still reach either side through the calls it makes, so it keeps the dispatch point.
+DISPATCHES_THROUGH = {"simee-api": "simee-api-engine"}
+
+
 def dispatch_point(crate):
     """Why every test of the crate runs on macOS (or None): a module declared once per platform
     (`#[cfg(macos)] mod ios;` and `#[cfg(not(macos))] #[path = "ios_unavailable.rs"] mod ios;`) is a
     dispatch point, so a cfg-neutral test anywhere in the crate may reach either side."""
+    below = DISPATCHES_THROUGH.get(crate.name)
+    if below:
+        return "calls %s's modules declared once per platform" % below
     for root, kind in roots(crate):
         if kind not in ("lib", "bin"):
             continue

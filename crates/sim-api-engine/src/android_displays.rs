@@ -24,7 +24,7 @@ pub fn named(p: &Value) -> Option<&str> {
     str_param(p, "display").filter(|name| inventory::is_app_display(name))
 }
 
-/// Refuses `method` for a display only [`METHODS`] take, before any device is touched.
+/// Refuses `method` for a display only `METHODS` take, before any device is touched.
 pub fn takes(method: &str, name: &str) -> Result<(), String> {
     if METHODS.contains(&method) {
         return Ok(());

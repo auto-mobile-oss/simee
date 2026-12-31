@@ -1,11 +1,11 @@
 //! `prototype` with `device: host-art` (#5769): the spec stamped into an app of its own (`prototype_stamp`), which runs
 //! as a process of this host's ART (`host_app`) and stays, so that a patch reaches the running app and it keeps its
-//! state. The app's agent takes the same requests as on a device ([`super::link`]); what the host checks, keeps and
+//! state. The app's agent takes the same requests as on a device (`super::link`); what the host checks, keeps and
 //! answers is the same code too.
 //!
 //! A process belongs to one stamped app for its whole life. `show` always starts a new one: what a patch can't change
-//! needs that, and the state of the one before goes with it. At most [`MOST`] run at once, and one that no call was
-//! about for [`IDLE`] is ended. The app's end of the socket closes when this process ends, however it does, and the app
+//! needs that, and the state of the one before goes with it. At most `MOST` run at once, and one that no call was
+//! about for `IDLE` is ended. The app's end of the socket closes when this process ends, however it does, and the app
 //! ends by that; one that doesn't is ended by the next `show` ([`left`]).
 //!
 //! The app is always confined, with no network and no file outside its folder; the socket it is started with is the one

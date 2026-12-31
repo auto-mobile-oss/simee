@@ -13,7 +13,7 @@
 //!
 //! Android: the click action on the node, AutoMobile's way (`TalkBackTapStrategy`), and for a node that refuses it
 //! TalkBack's focus and double tap (`screen_reader_nav::press_android`). iOS: `act click`, VoiceOver's double tap for an
-//! app that refuses the action included (`ios::act_node`). A tap held for [`LONG_PRESS_MS`] or more is a long press:
+//! app that refuses the action included (`ios::act_node`). A tap held for `LONG_PRESS_MS` or more is a long press:
 //! `long_click`, or iOS's `press_and_hold`.
 //!
 //! An explicit `backend: stock` is refused while TalkBack is on ([`refuse_stock`]).
@@ -232,7 +232,7 @@ pub fn pressed_by(answer: &Value) -> bool {
     answer.get("screen_reader").is_some()
 }
 
-/// Refuses a call that presses an element ([`presses`]) with an explicit `backend: stock` while TalkBack is on, before anything is read:
+/// Refuses a call that presses an element (`presses`) with an explicit `backend: stock` while TalkBack is on, before anything is read:
 /// the stock read, `uiautomator dump`, restarts TalkBack, whose prompt may then cover the page, and the tap lands on that.
 pub fn refuse_stock(s: &mut Session, platform: Platform, udid: &str, method: &str, p: &Value) -> Result<(), String> {
     stock_refusal(platform, method, p, || {
@@ -320,7 +320,7 @@ fn taken(platform: Platform, method: &str, instead: &str) -> String {
     )
 }
 
-/// Whether `e` is [`taken`]'s.
+/// Whether `e` is `taken`'s.
 pub fn was_taken(e: &str) -> bool {
     e.starts_with(code::UNSUPPORTED) && e.contains(" for its own, so it wasn't sent: ")
 }

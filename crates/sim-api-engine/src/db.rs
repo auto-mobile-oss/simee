@@ -126,7 +126,7 @@ pub struct Ran {
     pub stderr: String,
     /// The script's exit status; `None` when it was stopped.
     pub code: Option<i32>,
-    /// The output reached [`OUTPUT_CAP`] and was cut there.
+    /// The output reached `OUTPUT_CAP` and was cut there.
     pub truncated: bool,
 }
 
@@ -465,7 +465,7 @@ const PROBE_ANSWERS: [(&str, Probe); 3] = [
     ("rows", Probe { readable: Some(true), empty: Some(false) }),
 ];
 
-/// The script `db_list` runs per database: [`guard`], then two read-only `sqlite3` runs, one to
+/// The script `db_list` runs per database: `guard`, then two read-only `sqlite3` runs, one to
 /// build a `UNION ALL` of `SELECT 1 FROM <table>` over the tables (views and `sqlite_` tables
 /// aren't user tables) and one to ask it for a single row. No locks are held past the runs.
 pub fn probe_script(rel: &str) -> String {
@@ -706,14 +706,14 @@ fn guard(rel: &str) -> String {
     s
 }
 
-/// The script `if_changed` runs first: [`guard`] and [`STAMP`], no `sqlite3`.
+/// The script `if_changed` runs first: `guard` and [`STAMP`], no `sqlite3`.
 pub fn stamp_script(rel: &str) -> String {
     format!("{}{STAMP}", guard(rel))
 }
 
-/// The script `plan` runs in the database's container: [`guard`], a read's [`STAMP`] (before the
+/// The script `plan` runs in the database's container: `guard`, a read's [`STAMP`] (before the
 /// snapshot's copy or `sqlite3` opens the file, so a commit while it reads moves the next token),
-/// a snapshot when asked, then `sqlite3`, printing its exit status to stderr after [`EXIT_MARK`].
+/// a snapshot when asked, then `sqlite3`, printing its exit status to stderr after `EXIT_MARK`.
 pub fn script(plan: &Plan, rel: &str) -> String {
     use sim_android::apps::shell_quote as q;
     let mut s = guard(rel);
@@ -827,7 +827,7 @@ pub struct Set {
 
 /// The statement that ends each result set in `sqlite3`'s output ([`sqlite_args`] runs it after
 /// every statement): `-quote` prints nothing between sets, and a set's header is a row of quoted
-/// texts like any other row, so only this one's header, [`SET_END_COLUMN`], says where a set ends.
+/// texts like any other row, so only this one's header, `SET_END_COLUMN`, says where a set ends.
 pub const SET_END_SQL: &str = "SELECT 1 AS simee_set_end";
 const SET_END_COLUMN: &str = "simee_set_end";
 

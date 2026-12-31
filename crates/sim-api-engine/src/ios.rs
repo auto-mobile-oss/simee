@@ -1332,7 +1332,7 @@ pub fn flush_input(timeout: Duration) -> bool {
 /// display frame (16.7 ms at 60 Hz), so at 10 ms it missed 11 of 25 taps on a busy host, and at 25 ms
 /// still 2 of 25. 40 ms spans two frames, with a margin.
 pub const TAP_HOLD: Duration = Duration::from_millis(40);
-/// How long `home` and `lock` hold without `hold_ms` on an iPhone or iPad ([`button_hold`]): both
+/// How long `home` and `lock` hold without `hold_ms` on an iPhone or iPad (`button_hold`): both
 /// were recognized 20 of 20 times at every hold from 0 ms to 30 ms, quiet and loaded
 /// (docs/benchmarks.md "iOS input defaults").
 pub const BUTTON_HOLD: Duration = Duration::from_millis(10);
@@ -3865,7 +3865,7 @@ fn retries_helper(lasts: bool, since: Duration) -> bool {
 /// The device's `defaults` with `args`: stdout and stderr (#2744). In a process that keeps the
 /// device's accessibility helper across calls (a server: `crate::holds_across_calls`) the helper
 /// answers what `defaults` prints through CFPreferences, one socket round trip instead of a spawn
-/// (100 to 240 ms), within [`DEFAULTS_HELPER_WITHIN`]; the first call starts the helper. A one-shot
+/// (100 to 240 ms), within `DEFAULTS_HELPER_WITHIN`; the first call starts the helper. A one-shot
 /// call, a form the helper leaves to the stock tool (`ios_ax::defaults_left_to_stock`, or its own
 /// answer), a device whose helper couldn't be had, and a read it didn't answer run the device's own
 /// `defaults`, given what is left of `within` when there is a limit. A write or delete it was sent
@@ -5407,15 +5407,15 @@ pub struct Profile {
     /// profile's table in `sim_trace::launchd_profiles`, in order.
     pub disabled: &'static [&'static str],
     /// PosterBoard stays on for the wallpaper: stop the poster extensions it leaves running once
-    /// the device is settled ([`stop_poster_extensions`]).
+    /// the device is settled (`stop_poster_extensions`).
     pub stops_posters: bool,
 }
 
 /// Profiles `boot {profile}` applies. Each job is disabled in the device's own launchd database
 /// and booted out (stopped now). `boot` of a shut-down device writes the disables into that
-/// database before the boot ([`preset_profile`], and the boot's `disabled_jobs` for a runtime
-/// that reads them, [`boot_jobs`]), so the jobs never start, and when launchd read them all
-/// ([`preset_held`]) nothing is spawned after the boot. A plain reboot keeps
+/// database before the boot (`preset_profile`, and the boot's `disabled_jobs` for a runtime
+/// that reads them, `boot_jobs`), so the jobs never start, and when launchd read them all
+/// (`preset_held`) nothing is spawned after the boot. A plain reboot keeps
 /// the disables on runtimes that read `/private/var/tmp` (iOS 18.6 and newer); on iOS 18.0,
 /// whose launchd reads the `/private/tmp` file CoreSimulator writes, any boot without the
 /// `disabled_jobs` option deletes it. A clone of the device keeps none (a new UDID, a new database): apply the

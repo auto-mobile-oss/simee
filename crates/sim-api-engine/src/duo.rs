@@ -99,7 +99,7 @@ fn request_told(p: &Value, told: impl FnOnce(Orientation) -> Orientation) -> Res
 
 /// `fold` for an iPhone Duo ([`request`]). Answers with the angle SpringBoard left the hinge at
 /// (`angle`, and in `angle_source` what says so; the one asked for, `target`, when nothing does: [`duo::unmoved`]) and its posture (the one asked for, `laptop` or `tent`, when the hinge reached it; `springboard_posture` is SpringBoard's own name for the angle), whether the device
-/// shows its outer screen, the screen in use (`display`, and in `display_source` what says so: [`settle`]) with its size, the space tap, swipe and
+/// shows its outer screen, the screen in use (`display`, and in `display_source` what says so: `settle`) with its size, the space tap, swipe and
 /// touch then take, how the hinge moved, and how long the fold took (`seconds`).
 pub fn fold(device: &Device, p: &Value) -> Result<Value, String> {
     let fold = request(p)?;
@@ -344,7 +344,7 @@ pub fn has_turn(udid: &str) -> bool {
 }
 
 /// Records `turn` as the ask `device`'s running SpringBoard refused, under the same kind of lock
-/// as [`remember_pose_in`]. `None`, or no SpringBoard to key it by, forgets it
+/// as `remember_pose_in`. `None`, or no SpringBoard to key it by, forgets it
 /// ([`forget_turn`]).
 pub fn remember_turn(device: &Device, turn: Option<duo::LastTurn>) {
     let udid = device.info().udid;

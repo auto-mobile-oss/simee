@@ -19,7 +19,7 @@
 //!   `force` is let through: it only shuts the device down as well.
 //!
 //! An undo that hangs (a simulator service that never answers) doesn't keep the device for good: after
-//! [`hold_limit`] the lease table lets others have it, and no later step of that undo touches it. Two limits
+//! `hold_limit` the lease table lets others have it, and no later step of that undo touches it. Two limits
 //! of that are accepted: a shutdown already hung in the simulator service can still land after it, and a
 //! shutdown that fails and is tried again can pass it, which leaves the device behind.
 
@@ -35,7 +35,7 @@ use sim_core::platform::Platform;
 use crate::lease;
 
 /// How long a canceled call waits for what it undoes, then answers with what may be left: less than a
-/// server that shuts down gives its calls ([`crate::DRAIN`]).
+/// server that shuts down gives its calls (`crate::DRAIN`).
 pub const LIMIT: Duration = Duration::from_secs(7);
 
 /// How long an undo may have a device: a simulator's shutdown (120 s) and deletion, an emulator that writes

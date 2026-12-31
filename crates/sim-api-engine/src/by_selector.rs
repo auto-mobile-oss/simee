@@ -10,7 +10,7 @@
 //!   already-checked`), and one that is tapped is read again (AutoMobile's 750 ms of polls) until it
 //!   flipped, an error when it didn't. A row whose one toggle is inside it counts as that toggle.
 //! - **After a `launch`** by this process, the first `tap` (or `type`'s) on an iOS device is held
-//!   until its target has kept its place for [`HOLD_MS`] (#5927), and says so in `after_launch`.
+//!   until its target has kept its place for `HOLD_MS` (#5927), and says so in `after_launch`.
 //! - **`type`** taps the field unless it has the focus already, waits for the focus, then types: text
 //!   never goes to whatever else had it.
 //! - **`swipe`** and **`scroll`** take `direction`, across 80% of the `container` or of the

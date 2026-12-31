@@ -2,7 +2,7 @@
 //!
 //! **`failure: "<reason>"`** is on a result whose call worked but whose goal wasn't met: a wait
 //! that timed out, a plan that didn't pass, a screen that doesn't match. [`of`] reads it from what
-//! the method reports, in one table ([`RULES`]), so a method adds a row, not a field of its own.
+//! the method reports, in one table (`RULES`), so a method adds a row, not a field of its own.
 //! Every existing field stays as it was. An empty list is an answer, not a failure, and carries
 //! none; a call that errors has no result, so no `failure` either. The CLI exits nonzero on it
 //! and MCP's result carries it as a field.

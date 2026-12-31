@@ -1,7 +1,7 @@
 //! `perf_watch` (#2469): a device's recorded samples as a feed, a long poll by cursor over the
 //! performance store (`sim_core::perf::feed`), beside `failures_watch` and `logs_watch`. A device
 //! being watched is sampled (`crate::sample_device`), so the feed moves without
-//! `SIMEE_PERF_SAMPLE`; the sampling ends [`KEEP`] after the last call for the device.
+//! `SIMEE_PERF_SAMPLE`; the sampling ends `KEEP` after the last call for the device.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};

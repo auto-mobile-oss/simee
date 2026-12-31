@@ -345,7 +345,7 @@ impl Clocks {
 /// that did (`native`, `stock`), `sink` takes the rows (`Err`: why there are none). Refused while
 /// one runs on the device; one whose stream ended on its own (a device reboot) is replaced, its
 /// rows already written and its collection not kept (`replaced` says so). Answers once the stream
-/// is attached (or [`LIVE_WITHIN`] passed), so what the caller does next is collected.
+/// is attached (or `LIVE_WITHIN` passed), so what the caller does next is collected.
 pub fn start(
     device: &str,
     filters: Filters,

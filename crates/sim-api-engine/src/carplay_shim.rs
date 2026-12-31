@@ -49,7 +49,7 @@ pub fn prune(launchctl: &mut Launchctl<'_>, data_dir: &Path, keep: &Path) {
 /// stays: [`crate::launchd_env::insert`]). `carplay on` calls this before it attaches the car
 /// display, so the CarPlayApp the attach launches loads the shim: attaching first let that launch
 /// crash ("CarPlay quit unexpectedly") before the shim went in. A CarPlayApp already running
-/// without the shim is stopped ([`stop_app`]) and the attach launches it again, with the shim (a
+/// without the shim is stopped (`stop_app`) and the attach launches it again, with the shim (a
 /// `kickstart` right after the kill blocked past launchctl's timeout); one not running is left
 /// alone. The caller holds the device's [`crate::launchd_env::hold`].
 pub fn inject(launchctl: &mut Launchctl<'_>, shim: &Path) -> Result<(), String> {
@@ -118,7 +118,7 @@ pub fn app_running(launchctl: &mut Launchctl<'_>) -> Result<bool, String> {
 /// `carplay on`'s last check on a runtime with the shim: CarPlayApp is running, so the display
 /// that was just attached has an app drawing it. When CarPlay was already attached (or the shim
 /// went in while CarPlayApp ran, and [`inject`] stopped it) nothing but launchd's keep-alive
-/// brings the app back; this waits for it ([`RESTART_WAIT`]), starts it with `kickstart` if it
+/// brings the app back; this waits for it (`RESTART_WAIT`), starts it with `kickstart` if it
 /// doesn't come, and says so if it still isn't running (#1180).
 pub fn ensure_running(launchctl: &mut Launchctl<'_>) -> Result<(), String> {
     ensure_running_within(launchctl, RESTART_WAIT)
@@ -161,7 +161,7 @@ pub fn uninject(launchctl: &mut Launchctl<'_>) -> Result<(), String> {
 
 /// `carplay off`'s last step, once the display is detached: stops the CarPlayApp that still runs
 /// (disabling CarPlay doesn't end it), so neither the next `carplay on` nor the device's shutdown
-/// stops it through launchd and leaves a crash report ([`stop_app`]), then takes the shim out
+/// stops it through launchd and leaves a crash report (`stop_app`), then takes the shim out
 /// ([`uninject`]). Both run; the first error is returned. The caller holds the device's
 /// [`crate::launchd_env::hold`].
 pub fn detached(launchctl: &mut Launchctl<'_>) -> Result<(), String> {

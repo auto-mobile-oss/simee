@@ -145,7 +145,7 @@ pub fn ios_native_find(data_dir: &Path, p: &Value) -> Result<PathBuf, String> {
 /// (Settings, Safari, Maps) and the system's own (SpringBoard).
 const SYSTEM_APP_DIRS: [&str; 2] = ["Applications", "System/Library/CoreServices"];
 
-/// A system app's bundle: the `.app` directly in one of the runtime root's [`SYSTEM_APP_DIRS`]
+/// A system app's bundle: the `.app` directly in one of the runtime root's `SYSTEM_APP_DIRS`
 /// whose `Info.plist` names `bundle_id` (where `simctl get_app_container` finds it too).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn ios_system_find(runtime_root: &Path, bundle_id: &str) -> Option<PathBuf> {

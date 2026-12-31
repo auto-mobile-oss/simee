@@ -77,7 +77,7 @@ pub fn android_build(files: &[PathBuf]) -> Result<(String, String), String> {
 
 /// An iOS bundle's id and digest. A signed bundle's is its `Info.plist`, its executable and
 /// `_CodeSignature/CodeResources` (which hashes every other file). An unsigned bundle has no seal
-/// to stand for the rest, so its digest is every file's ([`every_file`]): a rebuild that changes
+/// to stand for the rest, so its digest is every file's (`every_file`): a rebuild that changes
 /// only a resource, a framework or `<App>.debug.dylib` is a new build.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn ios_build(app: &Path) -> Result<(String, String), String> {
