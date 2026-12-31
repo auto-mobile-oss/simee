@@ -643,9 +643,9 @@ class Methods:
         params.update(extra)
         return self.call("streams", {k: v for k, v in params.items() if v is not None})
 
-    def record_start(self, *, device: str, audio: Optional[bool] = None, backend: Optional[Literal["auto", "native", "stock"]] = None, keep: Optional[bool] = None, lease_s: Optional[int] = None, logs: Optional[bool] = None, max_duration_s: Optional[int] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, video: Optional[Dict[str, Any]] = None, **extra: Any) -> _r.RecordStartResult:
-        """Record the screen into `recordings/<device>/<id>/` (under the perf store's directory), `video` being {quality?(low|medium|high), fps?(30), max_size?(1280; 0: full size), bitrate?(2500000)}, where quality sets the other three for you (low: 15 fps, 720, 1000000; medium: the defaults; high: 60 fps, full size, 8000000) and one given beside it wins: H.264 in 2 s fMP4 segments (`video/init.mp4`, `seg-N.m4s`, `index.jsonl`) with a manifest kept current while it runs. A recording shares the device's one encode with any stream (and other recordings) in this process: it takes the encoder's fps and max_size unless `video` asks for others, which is refused (stop what uses it, or record at what is in force); a bitrate asked for doesn't change a running encoder, and bitrate_note says so. Returns once the first init segment is written: id, lease_token, state, shared_encoder, fps and max_size in force and bitrate, what the encoder was opened with. lease_s (default 120; 0: none) is how long it lives without record_status {id, lease_token}, the only call that renews it; max_duration_s ends the recording by itself after that many seconds (`record_stop` then answers what it left, and its warnings say `max_duration`), and with it lease_s defaults to none; keep (default true) pins it against pruning; logs (default true) reads the device's log sources into `logs/<source>.jsonl` on the recording clock (Android: `adb logcat` stamped on the guest's monotonic clock, mapped through an adb clock pair read at start and checked again at stop; iOS: `log stream --style ndjson`). audio (default false) records the device's audio output into `audio/` (s16le PCM segments placed by the host time of their first sample, gaps left as gaps; the transcode muxes them into the WebM as Opus), beside any audio_capture_start: iOS through a process tap of its own, macOS 14.2 or later, as the audio tools; Android through a hold on emu's audio tee (simee's emu only), each buffer stamped with the host time the sound card plays it. Living in this process (`simee serve`, the desktop, the CLI, `simee mcp`); ended with record_stop, its lease or the process's exit. Encoded on macOS by VideoToolbox (iOS and Android devices) and on Linux by OpenH264 in a build with `--features openh264` (Android devices only). Android has two paths (`backend`, #3436): native is the above (emu's display socket); stock runs `adb shell screenrecord --bit-rate <b> --size <WxH> --time-limit 180`, starts the next file when one ends, and on record_stop pulls them and cuts them with the host's ffmpeg into the same 2 s segments (an error names ffmpeg when the host has none), so every reader reads either. `auto` takes stock on an emulator with no simee display socket (the stock emulator). The stock path has the lease (`lease_s`, `lease_token`; it ends when the lease lapses or the process exits) and the logs track, and no shared encoder or audio (`video.fps` and `audio` are ignored), takes `video.max_size` and `video.bitrate`, and its frame times are the device's own; it answers backend_used and, after a fallback, fallback_reason Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"device": device, "audio": audio, "backend": backend, "keep": keep, "lease_s": lease_s, "logs": logs, "max_duration_s": max_duration_s, "platform": platform, "set": set, "video": video}
+    def record_start(self, *, device: str, audio: Optional[bool] = None, backend: Optional[Literal["auto", "native", "stock"]] = None, hold_s: Optional[int] = None, keep: Optional[bool] = None, lease_s: Optional[int] = None, logs: Optional[bool] = None, max_duration_s: Optional[int] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, video: Optional[Dict[str, Any]] = None, **extra: Any) -> _r.RecordStartResult:
+        """Record the screen into `recordings/<device>/<id>/` (under the perf store's directory), `video` being {quality?(low|medium|high), fps?(30), max_size?(1280; 0: full size), bitrate?(2500000)}, where quality sets the other three for you (low: 15 fps, 720, 1000000; medium: the defaults; high: 60 fps, full size, 8000000) and one given beside it wins: H.264 in 2 s fMP4 segments (`video/init.mp4`, `seg-N.m4s`, `index.jsonl`) with a manifest kept current while it runs. A recording shares the device's one encode with any stream (and other recordings) in this process: it takes the encoder's fps and max_size unless `video` asks for others, which is refused (stop what uses it, or record at what is in force); a bitrate asked for doesn't change a running encoder, and bitrate_note says so. Returns once the first init segment is written: id, lease_token, state, shared_encoder, fps and max_size in force and bitrate, what the encoder was opened with. lease_s (default 120; 0: none) is how long it lives without record_status {id, lease_token}, the only call that renews it; max_duration_s ends the recording by itself after that many seconds (`record_stop` then answers what it left, and its warnings say `max_duration`), and with it lease_s defaults to none; keep (default true) pins it against pruning; hold_s takes a hold on it for whoever starts it, as recording_hold does, that lasts so many seconds from the recording's end (`hold` in the answer, for recording_release); logs (default true) reads the device's log sources into `logs/<source>.jsonl` on the recording clock (Android: `adb logcat` stamped on the guest's monotonic clock, mapped through an adb clock pair read at start and checked again at stop; iOS: `log stream --style ndjson`). audio (default false) records the device's audio output into `audio/` (s16le PCM segments placed by the host time of their first sample, gaps left as gaps; the transcode muxes them into the WebM as Opus), beside any audio_capture_start: iOS through a process tap of its own, macOS 14.2 or later, as the audio tools; Android through a hold on emu's audio tee (simee's emu only), each buffer stamped with the host time the sound card plays it. Living in this process (`simee serve`, the desktop, the CLI, `simee mcp`); ended with record_stop, its lease or the process's exit. Encoded on macOS by VideoToolbox (iOS and Android devices) and on Linux by OpenH264 in a build with `--features openh264` (Android devices only). Android has two paths (`backend`, #3436): native is the above (emu's display socket); stock runs `adb shell screenrecord --bit-rate <b> --size <WxH> --time-limit 180`, starts the next file when one ends, and on record_stop pulls them and cuts them with the host's ffmpeg into the same 2 s segments (an error names ffmpeg when the host has none), so every reader reads either. `auto` takes stock on an emulator with no simee display socket (the stock emulator). The stock path has the lease (`lease_s`, `lease_token`; it ends when the lease lapses or the process exits) and the logs track, and no shared encoder or audio (`video.fps` and `audio` are ignored), takes `video.max_size` and `video.bitrate`, and its frame times are the device's own; it answers backend_used and, after a fallback, fallback_reason Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "audio": audio, "backend": backend, "hold_s": hold_s, "keep": keep, "lease_s": lease_s, "logs": logs, "max_duration_s": max_duration_s, "platform": platform, "set": set, "video": video}
         params.update(extra)
         return self.call("record_start", {k: v for k, v in params.items() if v is not None})
 
@@ -656,7 +656,7 @@ class Methods:
         return self.call("record_stop", {k: v for k, v in params.items() if v is not None})
 
     def record_status(self, *, device: Optional[str] = None, id: Optional[str] = None, lease_token: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Union[_r.RecordStatusResult, _r.RecordStatusResult2]:
-        """A recording's state, time on the recording clock, bytes and segments written, frames the shared encoder dropped for it, and the lease left. With id and its lease_token it renews the lease; by device (it answers {ring, takes}) or with an id and no token it only reads, so a poller can't keep an abandoned recording alive. A finished recording answers from its manifest Platforms: Android, iOS."""
+        """A recording's state, time on the recording clock, bytes and segments written, frames the shared encoder dropped for it, and the lease left, with files_cursor (higher than the cursor you have from recording_files: there is more to copy; null when it can't be read), `holds` ({label, ttl_s, until_unix_ms}) while programs hold it (recording_hold) and `holds_expired` ({label, ended_unix_ms}), the holds that ran out. With id and its lease_token it renews the lease; by device (it answers {ring, takes}) or with an id and no token it only reads, so a poller can't keep an abandoned recording alive. A finished recording answers from its manifest Platforms: Android, iOS."""
         params: Dict[str, Any] = {"device": device, "id": id, "lease_token": lease_token, "platform": platform, "set": set}
         params.update(extra)
         return self.call("record_status", {k: v for k, v in params.items() if v is not None})
@@ -692,7 +692,7 @@ class Methods:
         return self.call("recordings", {k: v for k, v in params.items() if v is not None})
 
     def recording(self, *, id: str, keep: Optional[bool] = None, label: Optional[str] = None, **extra: Any) -> Dict[str, Any]:
-        """A recording's whole manifest (readable while it is written); keep pins it against pruning (true) or unpins it (false); label names it (an empty label clears the name) Platforms: Android, iOS."""
+        """A recording's whole manifest (readable while it is written), with files_cursor as record_status has it; keep pins it against pruning (true) or unpins it (false); label names it (an empty label clears the name) Platforms: Android, iOS."""
         params: Dict[str, Any] = {"id": id, "keep": keep, "label": label}
         params.update(extra)
         return self.call("recording", {k: v for k, v in params.items() if v is not None})
@@ -727,9 +727,27 @@ class Methods:
         params.update(extra)
         return self.call("recording_export", {k: v for k, v in params.items() if v is not None})
 
-    def recording_delete(self, *, id: str, **extra: Any) -> _r.RecordingDeleteResult:
-        """Delete a recording and its files; one that is still running is refused (stop it first) Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"id": id}
+    def recording_files(self, *, id: str, since: Optional[int] = None, wait_ms: Optional[int] = None, **extra: Any) -> _r.RecordingFilesResult:
+        """What of a recording can be copied now, for a program that copies it while it records or after (docs/recording-format.md, "Copying a recording"). You have the whole recording when an answer says `final: true` and you have copied what it and the answers before it listed: until then call again with the `cursor` it gave as since, and only what is new comes back. Answers {id, state, cursor, final, files, superseded, unreadable, skipped}. Each file is {path (in the recording's directory), kind, bytes, version, promise, sha256?}, where promise says what a copy of its first `bytes` is worth: `sealed` files are written, have a sha256 and won't change (sound segments and attachments while it records, the tracks and logs after the stop, the video once in its final form, the manifest last); `growing` ones (tracks and logs while it records) only get longer, so add what is new; `provisional` ones (the manifest, `perf/samples.jsonl`) may be replaced, so copy them again. Unsealed files are in every answer without `more`, whatever since is. Another `version` than you had for a path means that the file was replaced: drop your copy of it. The video isn't listed before its final form: `video.webm` when the transcode is done, or the segments where none will come. superseded ({path, by}) are files, or directories with a `/` at the end, that are no longer part of it: delete your copies. unreadable are files the host can't read, which `final` doesn't wait for; skipped are links and names it never lists. wait_ms (at most 30000) waits for something after since. more: true says that the answer is full (1000 files): call again with its cursor at once. reset: true says that since is past the end, so this is a whole listing again. The first listing of a finished recording whose files aren't sealed yet reads them all, which takes longer the longer it is; seal_error says why that failed, and the recording isn't final until it works. `holds` and `holds_expired` are as in record_status. The files are raw: they hold typed text, URLs and headers that only recording_export redacts. Hold a finished recording (recording_hold) while you copy it Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"id": id, "since": since, "wait_ms": wait_ms}
+        params.update(extra)
+        return self.call("recording_files", {k: v for k, v in params.items() if v is not None})
+
+    def recording_hold(self, *, id: str, hold: Optional[str] = None, label: Optional[str] = None, ttl_s: Optional[int] = None, **extra: Any) -> _r.RecordingHoldResult:
+        """Hold a recording while you copy it: until recording_release, or the end of the hold, simee doesn't prune it, `reclaim` and recording_delete refuse it, and a transcode leaves the segments it replaced. ttl_s is 1 to 604800 (7 days) and counts from now, or from the end of a recording that is still running. It isn't a way to keep a recording (`recording {keep: true}` is). label (at most 128 bytes) says whose it is, for whoever finds it held. hold renews that hold instead, ttl_s from now; one that ran out or was released is an error: take a new one and list the files again, since some may have gone. At most 16 holds a recording. Only this answer has the hold's id, which recording_release and a renewal need: without it, wait for the end. Answers {id, hold (its id), label, ttl_s, until_unix_ms (null until a running recording ends)}. record_start {hold_s} takes one with the recording Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"id": id, "hold": hold, "label": label, "ttl_s": ttl_s}
+        params.update(extra)
+        return self.call("recording_hold", {k: v for k, v in params.items() if v is not None})
+
+    def recording_release(self, *, hold: str, id: str, **extra: Any) -> _r.RecordingReleaseResult:
+        """Let go of a hold (recording_hold's or record_start's `hold`) when the copy is done; the segments that only holds kept go with the last one. released is false when it was gone already, with expired_unix_ms when it ran out: the copy may then have missed files Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"hold": hold, "id": id}
+        params.update(extra)
+        return self.call("recording_release", {k: v for k, v in params.items() if v is not None})
+
+    def recording_delete(self, *, id: str, force: Optional[bool] = None, **extra: Any) -> _r.RecordingDeleteResult:
+        """Delete a recording and its files; one that is still running is refused (stop it first), and one that a program holds for a copy (recording_hold) is too, saying whose hold it is and until when, unless force is true Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"id": id, "force": force}
         params.update(extra)
         return self.call("recording_delete", {k: v for k, v in params.items() if v is not None})
 
@@ -2414,6 +2432,9 @@ METHOD_NAMES = (
     "recording_attach",
     "recording_track_import",
     "recording_export",
+    "recording_files",
+    "recording_hold",
+    "recording_release",
     "recording_delete",
     "contrast_check",
     "screenshot_compare",
@@ -2789,9 +2810,9 @@ METHOD_HASHES: Dict[str, int] = {
     "stream_status": 0x2906635dd46655c4,
     "stream_stop": 0x7b39bc76b3c93c38,
     "streams": 0x5cd8550fe4f2b46c,
-    "record_start": 0xe33bfd3e30c13531,
+    "record_start": 0xbaeab0ce6d6be808,
     "record_stop": 0x0714c82a88eef8aa,
-    "record_status": 0xa8b976af371c913e,
+    "record_status": 0xf7165baf60643bd7,
     "record_mark": 0xc2f05cc7e75205af,
     "record_track_append": 0x1d816824bda89b40,
     "record_ring": 0x6bb14809e4487545,
@@ -2803,7 +2824,10 @@ METHOD_HASHES: Dict[str, int] = {
     "recording_attach": 0xea3d6cc973511937,
     "recording_track_import": 0xa476c1d19bf78b62,
     "recording_export": 0x62bf5be566aca4c7,
-    "recording_delete": 0xf44e3697118b6996,
+    "recording_files": 0x7160e70e811842e7,
+    "recording_hold": 0x875213d4977c8f12,
+    "recording_release": 0x9000e84835f279bf,
+    "recording_delete": 0xa13f6f7295d8a48c,
     "contrast_check": 0xcb3a7629bb105430,
     "screenshot_compare": 0x1a98cfe97339f6e4,
     "screen_compare": 0x3490c19137b3076c,

@@ -124,6 +124,7 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
     ("focus_navigate", "label", "the text of the element to focus: what the screen shows, not what is typed"),
     ("focus_navigate", "text", "the text of the element to focus: what the screen shows, not what is typed"),
     ("recording", "label", "a name that picks a recording"),
+    ("recording_hold", "label", "whose hold it is, shown to whoever finds the recording held"),
     ("share_sheet", "label", "the target to pick: what the sheet shows, not what is typed"),
     ("recording_events", "q", "a search term over events that are redacted where they are read (docs/design/record-playback.md)"),
     ("plan_runs", "plan", "the name of the plan whose runs to list, not a plan's text"),

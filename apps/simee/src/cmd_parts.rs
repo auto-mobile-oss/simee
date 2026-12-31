@@ -197,7 +197,8 @@ mod tests {
         let parse = |args: &[&str]| Cli::try_parse_from(args).map(|c| c.command);
         assert!(matches!(parse(&["simee", "no-such-command", "--x"]), Ok(Cmd::External(a)) if a == ["no-such-command", "--x"]));
         // Declared after the external variant, and still itself.
-        assert!(matches!(parse(&["simee", "transcode-worker"]), Ok(Cmd::TranscodeWorker)));
+        assert!(matches!(parse(&["simee", "transcode-worker"]), Ok(Cmd::TranscodeWorker { id: None })));
+        assert!(matches!(parse(&["simee", "transcode-worker", "rec-1"]), Ok(Cmd::TranscodeWorker { id: Some(id) }) if id == "rec-1"));
     }
 
     /// After `--` clap takes even a command's name as an external one.

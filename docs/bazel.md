@@ -82,6 +82,10 @@ tests ran and what it left out: the packages it doesn't test on grotz (`xtask`, 
 all code for macOS, since grotz builds for Linux. A few tests of the packages it covers don't run there either (`SKIP`, `CURL` and
 `INTEGRATION_SKIP` in `scripts/bazel-gen.py`, each with why). `SIMEE_GROTZ=off` runs the same packages here.
 
+A remote action that is never answered would hold the run, and the next one in the same checkout, for good. So `scripts/grotz-watch.py`
+ends a run in which nothing has finished for 20 minutes (`SIMEE_GROTZ_STILL`, in seconds), prints what still ran, and nothing counts as
+judged: the packages run here, or the script exits with 90 under `--no-fallback`.
+
 `scripts/check.sh` does it by itself on such a Mac: the tests and the Linux clippy run on grotz beside its other steps. Here it runs the Mac's own
 clippy, and tests only what grotz can't stand for: of the packages the change edits, the tests that their macOS code can change
 (`ci-scope.py mac-filter`), when it edits such code, `simee-whep-tests` when it edits that, and `xtask` when it reaches it. CI tests the rest on macOS after the merge. When

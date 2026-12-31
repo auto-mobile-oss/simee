@@ -259,7 +259,10 @@ impl Rig {
     }
 
     fn manifest(&self, id: &str) -> Manifest {
-        serde_json::from_value(self.call("recording", json!({"id": id})).expect("recording")).expect("a manifest")
+        let mut manifest = self.call("recording", json!({"id": id})).expect("recording");
+        // The call's own, and it moves while a stopped take's files are sealed.
+        manifest.as_object_mut().expect("an object").remove("files_cursor").expect("a cursor");
+        serde_json::from_value(manifest).expect("a manifest")
     }
 
     #[cfg(unix)]
@@ -1634,7 +1637,7 @@ mod owners {
         let err = rec.call("record_start", &json!({}), &mut devices).unwrap_err();
         assert!(err.starts_with("quota: ") && err.contains("because 1 recording is held for a copy"), "{err}");
         let err = rec.call("recording_delete", &json!({"id": id}), &mut devices).unwrap_err();
-        assert!(err.contains(&hold.id) && err.contains("(web player)") && err.contains("release the hold"), "{err}");
+        assert!(!err.contains(&hold.id) && err.contains("`web player` until 20") && err.contains("release the hold"), "{err}");
         assert!(exists(&rig, &id));
         rig.rec.store.release("pixel", &id, &hold.id).unwrap();
         rec.call("recording_delete", &json!({"id": id}), &mut devices).unwrap();

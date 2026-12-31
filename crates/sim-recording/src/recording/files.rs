@@ -514,22 +514,24 @@ fn reset(dir: &Path) -> io::Result<()> {
     replace_file(&path, format!("{{\"seq\":{}}}\n", last.saturating_add(1)).as_bytes())
 }
 
+/// The `seq` of a journal's last whole line (`None` when that isn't one of ours, 0 in an empty one), and
+/// where the next goes.
+fn last_line(file: &File) -> io::Result<(Option<u64>, u64)> {
+    let end = whole_lines_len(file, file.metadata()?.len())?;
+    if end == 0 {
+        return Ok((Some(0), 0));
+    }
+    let start = whole_lines_len(file, end - 1)?;
+    let mut line = vec![0; usize::try_from(end - start).unwrap_or(0)];
+    file.read_exact_at(&mut line, start)?;
+    Ok((seq_of(&line), end))
+}
+
 /// Adds `notes` to `dir`'s journal, all of them or none. The caller holds `manifest.lock`.
 fn append(dir: &Path, notes: &[Note]) -> io::Result<()> {
     if notes.is_empty() {
         return Ok(());
     }
-    // One of its last whole line, and where to go on.
-    let at_end = |file: &File| -> io::Result<(Option<u64>, u64)> {
-        let end = whole_lines_len(file, file.metadata()?.len())?;
-        if end == 0 {
-            return Ok((Some(0), 0));
-        }
-        let start = whole_lines_len(file, end - 1)?;
-        let mut line = vec![0; usize::try_from(end - start).unwrap_or(0)];
-        file.read_exact_at(&mut line, start)?;
-        Ok((seq_of(&line), end))
-    };
     let open = || {
         match open_own(dir, JOURNAL) {
             Err(e) if e.kind() == io::ErrorKind::InvalidInput => reset(dir)?,
@@ -538,12 +540,12 @@ fn append(dir: &Path, notes: &[Note]) -> io::Result<()> {
         private_file().read(true).write(true).create(true).truncate(false).open(dir.join(JOURNAL))
     };
     let mut file = open()?;
-    let (seq, end) = match at_end(&file)? {
+    let (seq, end) = match last_line(&file)? {
         (Some(seq), end) => (seq, end),
         (None, _) => {
             reset(dir)?;
             file = open()?;
-            let (seq, end) = at_end(&file)?;
+            let (seq, end) = last_line(&file)?;
             (seq.ok_or_else(|| io::Error::other("the files journal can't be started over"))?, end)
         }
     };
@@ -635,6 +637,17 @@ impl RecordingStore {
             if pass.still_holds(&dir)? {
                 return Ok(Settled::Done);
             }
+        }
+    }
+
+    /// [`Listing::cursor`] without a listing, from the journal's end: for a caller that only wants to know
+    /// whether there is more than it has.
+    pub fn files_cursor(&self, device: &str, id: &str) -> io::Result<u64> {
+        match open_own(&self.dir(device, id)?, JOURNAL) {
+            Ok(file) => Ok(last_line(&file)?.0.unwrap_or(0)),
+            // No seal yet, or a link that the next seal replaces.
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidInput) => Ok(0),
+            Err(e) => Err(e),
         }
     }
 
