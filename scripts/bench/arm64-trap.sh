@@ -27,9 +27,11 @@
 # budget is 0.10 (IQR / p50; scripts/bench/noise-budgets.tsv). Unpinned stub rows depend on which
 # processors the scheduler picks: one over budget is given as a range, not as a row.
 #
-# --container ID runs every build and measurement with `docker exec` in that running Linux arm64
-# container, which has this repository mounted at the same path, a Rust toolchain, gcc and cpio; the
-# quiet gate and the host record stay this host's. A VM's numbers are never a docs/benchmarks.md row,
+# --container ID runs every measurement with `docker exec` in that running Linux arm64 container,
+# which has this repository mounted at the same path, gcc and python3; the quiet gate and the host
+# record stay this host's. It builds there too when the container has cargo. Without, it builds here
+# for aarch64-unknown-linux-gnu (rustup target) and only links there, so the container also needs
+# ~/.rustup and ~/.cargo mounted at the same paths. A VM's numbers are never a docs/benchmarks.md row,
 # nor are a hosted runner's outside "Shared hosted machines" (docs/research/bench-protocol.md).
 # --build-only builds into target/arm64-trap and stops; --no-build measures what was built, so that
 # a short quiet time is all measurement.
@@ -94,17 +96,49 @@ linux() { ${on_linux[@]+"${on_linux[@]}"} "$@"; }
 work=$BENCH_REPO/target/arm64-trap
 boot_args="console=ttyAMA0 earlycon=pl011,0x9000000 panic=-1 quiet rdinit=/bench"
 
+# Sets `cargo_linux`, the command that builds for the measuring host, and `built`, where under a
+# target directory it leaves the binaries.
+toolchain() {
+  cargo_linux=(linux cargo build)
+  built=""
+  [ -n "$container" ] || return 0
+  linux sh -c 'command -v cargo' >/dev/null 2>&1 && return 0
+  # Compiled here, linked in the container: its gcc and ar stand in for a cross toolchain.
+  local tool
+  mkdir -p "$work/cross" "$work/tmp"
+  for tool in gcc ar; do
+    # shellcheck disable=SC2016 # the wrapper expands them, not this script
+    printf '#!/bin/sh\nexec docker exec -i -w "$PWD" -e TMPDIR="$TMPDIR" %q %s "$@"\n' "$container" "$tool" >"$work/cross/$tool"
+    chmod +x "$work/cross/$tool"
+  done
+  cargo_linux=(env "TMPDIR=$work/tmp" "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=$work/cross/gcc"
+    "CC_aarch64_unknown_linux_gnu=$work/cross/gcc" "AR_aarch64_unknown_linux_gnu=$work/cross/ar"
+    cargo build --target aarch64-unknown-linux-gnu)
+  built=aarch64-unknown-linux-gnu/
+}
+
 # build_tree SOURCE NAME: stub_costs and, with --image, boot_kernel of the tree at SOURCE.
 build_tree() {
   local target=$work/target-$2
-  linux env "CARGO_TARGET_DIR=$target" CARGO_INCREMENTAL=0 cargo build --manifest-path "$1/Cargo.toml" --locked \
+  build_one "$target" --manifest-path "$1/Cargo.toml" --locked \
     --release -p simee-emu-arm64stub --example stub_costs
   mkdir -p "$work/bin/$2"
-  linux cp "$target/release/examples/stub_costs" "$work/bin/$2/"
+  cp "$target/${built}release/examples/stub_costs" "$work/bin/$2/"
   [ -n "$image" ] || return 0
-  linux env "CARGO_TARGET_DIR=$target" CARGO_INCREMENTAL=0 cargo build --manifest-path "$1/Cargo.toml" --locked \
+  build_one "$target" --manifest-path "$1/Cargo.toml" --locked \
     --profile dist -p simee-emu-vmm --example boot_kernel
-  linux cp "$target/dist/examples/boot_kernel" "$work/bin/$2/"
+  cp "$target/${built}dist/examples/boot_kernel" "$work/bin/$2/"
+}
+
+# build_one TARGET_DIR ARGS: cargo build for the measuring host.
+build_one() {
+  local vars=("CARGO_TARGET_DIR=$1" CARGO_INCREMENTAL=0)
+  shift
+  if [ "${cargo_linux[0]}" = linux ]; then
+    linux env "${vars[@]}" cargo build "$@"
+  else
+    env "${vars[@]}" "${cargo_linux[@]}" "$@"
+  fi
 }
 
 if [ "$build" = 1 ]; then
@@ -118,6 +152,7 @@ if [ "$build" = 1 ]; then
   git -C "$BENCH_REPO" archive "$full" | tar -x -C "$old"
   # The same measuring code against both stubs.
   cp "$BENCH_REPO/crates/emu-arm64stub/examples/stub_costs.rs" "$old/crates/emu-arm64stub/examples/"
+  toolchain
   build_tree "$old" before
   build_tree "$BENCH_REPO" traced
   echo "$full" >"$work/bin/before.commit"
@@ -125,8 +160,7 @@ if [ "$build" = 1 ]; then
   rm -f "$BENCH_REPO/target/arm64-trap/initrd/initrd.cpio"
   if [ -n "$image" ]; then
     linux gcc -O2 -static -Wall -o "$work/initrd/root/bench" "$BENCH_REPO/docs/research/arm64-translator/guest-bench.c"
-    # shellcheck disable=SC2016 # $1 is the inner shell's
-    linux sh -c 'cd "$1/root" && find . | cpio -o -H newc --quiet >"$1/initrd.cpio"' sh "$work/initrd"
+    (cd "$work/initrd/root" && find . | cpio -o -H newc --quiet >../initrd.cpio)
     cp "$image/kernel-ranchu" "$work/initrd/kernel"
   fi
 fi
