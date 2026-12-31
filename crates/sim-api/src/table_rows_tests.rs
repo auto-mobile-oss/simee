@@ -69,3 +69,17 @@ fn the_android_crates_rows_say_what_the_catalog_says_they_change() {
         .collect();
     assert_eq!(wrong, [""; 0], "rows whose `mutating` isn't the catalog's");
 }
+
+#[test]
+fn the_methods_the_android_crate_refuses_backend_for_are_declared() {
+    for method in sim_api_android::backend::BYPASSED {
+        assert!(crate::backend::is_declared(method), "{method}");
+    }
+}
+
+#[test]
+fn locale_and_add_media_are_on_both_platforms() {
+    for m in ["locale", "add_media"] {
+        assert_eq!(crate::platforms(m), Platform::ALL, "{m}");
+    }
+}
