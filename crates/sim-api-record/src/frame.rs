@@ -293,7 +293,7 @@ fn glass_time(pictures: &[Picture], display: &str, t_ns: u64, step_ns: u64) -> R
 }
 
 /// The part of `frame` inside `rect`; `None` when that is all of it, or isn't in it.
-fn cut_out(frame: &Frame, rect: &Rect) -> Option<Frame> {
+pub fn cut_out(frame: &Frame, rect: &Rect) -> Option<Frame> {
     let whole = (rect.width, rect.height) == (frame.width, frame.height);
     let inside = rect.x.checked_add(rect.width)? <= frame.width && rect.y.checked_add(rect.height)? <= frame.height;
     if whole || !inside || rect.width == 0 || rect.height == 0 {

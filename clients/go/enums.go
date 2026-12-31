@@ -3787,6 +3787,22 @@ func (v SceneRecordResultState) IsKnown() bool {
 	return false
 }
 
+// SceneRenderResultSource is part of a result.
+type SceneRenderResultSource string
+
+const (
+	SceneRenderResultSourceRecording SceneRenderResultSource = "recording"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v SceneRenderResultSource) IsKnown() bool {
+	switch v {
+	case SceneRenderResultSourceRecording:
+		return true
+	}
+	return false
+}
+
 // ScreenLockResultLock is part of a result.
 type ScreenLockResultLock string
 

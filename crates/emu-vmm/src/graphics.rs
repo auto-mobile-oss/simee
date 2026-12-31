@@ -425,6 +425,10 @@ pub(crate) struct GpuPlace {
     pub(crate) page: u32,
 }
 
+/// How long a render thread that missed the guest's ping sleeps on simee's own arm64 CPU
+/// (`virtio/gpu.rs`, `wake_rings`): all of the guest waits for it.
+const ASG_REWAKE: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// Whether simee's own arm64 CPU runs the guest (`EMU_ARM_CPU`), with no hypervisor to map into.
 fn own_cpu() -> bool {
     #[cfg(hv)]
@@ -523,7 +527,18 @@ pub(crate) fn attach_gpu(
         let (width, height, display, verbose, pages) = (spec.width, spec.height, spec.display.clone(), spec.verbose, spec.pages);
         Box::new(move |renderer| {
             let window = blob_window(place, pages.are_large(), &renderer);
-            virtio::gpu::Gpu::new(virtio::gpu::GpuConfig { width, height, renderer, shm: place.shm, window, pages, display, verbose })
+            let rewake = own_cpu().then_some(ASG_REWAKE);
+            virtio::gpu::Gpu::new(virtio::gpu::GpuConfig {
+                width,
+                height,
+                renderer,
+                shm: place.shm,
+                window,
+                pages,
+                display,
+                verbose,
+                rewake,
+            })
         })
     };
     if !spec.pipe_gles && RENDERER.get().is_none() {

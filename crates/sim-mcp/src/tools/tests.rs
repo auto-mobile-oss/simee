@@ -141,6 +141,7 @@ fn there_is_a_tool_for_every_method_in_the_table() {
 fn descriptions_say_what_a_method_does_where_and_in_what_units() {
     let tools = all();
     let find = |m: &str| tool(&tools, m)["description"].as_str().expect(m).to_owned();
+    assert!(find("scene_render").contains("source {recording: <id>, at_ms}"), "a picture of a recording");
     assert!(find("tap").contains("Platforms: Android, iOS."));
     assert!(find("xr").contains("Platforms: Android."));
     assert!(!find("xr").contains("iOS."));

@@ -148,9 +148,9 @@ pub fn step_at(spans: &[(u64, u64)], t_ms: u64) -> Option<usize> {
 pub fn pose_at(plan: &Plan, t_ms: u64) -> Result<Pose, String> {
     let mut track = Sampler::new(Scene::default(), DEVICE, None);
     for a in plan.actions.iter().take_while(|a| a.at_ms <= t_ms).filter(|a| a.method == SCENE_SET) {
-        track.apply(&script::edit_of(&a.params), a.at_ms as f64 / 1000.0).map_err(|e| format!("step {}: {e}", a.step + 1))?;
+        track.apply(&script::edit_of(&a.params), a.at_ms as f64 / 1000.0, None).map_err(|e| format!("step {}: {e}", a.step + 1))?;
     }
-    Ok(track.pose(t_ms as f64 / 1000.0))
+    Ok(track.pose(t_ms as f64 / 1000.0, None))
 }
 
 /// `text` with step `step` (0-based) given `pose`'s camera: its `yaw`, `pitch`, `zoom` and pan,
