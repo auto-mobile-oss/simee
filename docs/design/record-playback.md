@@ -199,7 +199,7 @@ recordings/<device>/<id>/
   is an *export*) and over the perf store's Gorilla blocks (numeric series only).
   `perf/samples.jsonl` is a copy, not a replacement: the perf store keeps its own retention, and a
   recording must outlive it.
-- **Device state** (`device_state.jsonl`, #6295; read from Android foldables; not yet from iOS, nor in a stock take). Each line is the whole
+- **Device state** (`device_state.jsonl`, #6295; read from Android foldables and the iPhone Duo; not in a stock take). Each line is the whole
   state, so one row answers "how was it at `t`":
   `{"t":1100000000,"angle":9.0,"display":"outer","moving":true,"posture":"closed","rotation":0,"screen":"on","src":{"angle":"console","display":"console"}}`.
   - `angle` is the hinge in degrees, 0 closed and 180 flat. `posture` is `closed`, `half_open`,
@@ -871,7 +871,7 @@ Then:
 | Logs | each `msg` through `redact_text` (`password=`, `token:`, `Bearer ...`); lines that match nothing are untouched |
 | Network | the HAR rules (`sim-netshape/har.rs`): credential headers and secret query values `[redacted]`; bodies dropped (sizes kept) unless the export asks for `bodies`; `bodies` or `reveal` are `Danger` as `network_har` is |
 | Perf | none: numbers |
-| Attachments | a Perfetto or xctrace file can hold command lines, paths and strings. Exported only with `reveal`; otherwise omitted, and the bundle's manifest lists what was left out |
+| Attachments | a Perfetto or xctrace file can hold command lines, paths and strings. Exported only with `reveal`; otherwise omitted, and the bundle's manifest lists what was left out, with why |
 | Video and audio | **not redacted**. Pixels cannot be masked after the fact without knowing where the secrets are. An export sets `warnings: ["video_unredacted"]`, and the export's answer says so. Masking rectangles (drawn by the user, or taken from secure text fields in the accessibility tree) are a follow-up; they apply in the transcode's filter graph and are out of this epic's scope |
 
 The export also writes `redaction: {state: "redacted", rules: <version>}` and the list of tracks

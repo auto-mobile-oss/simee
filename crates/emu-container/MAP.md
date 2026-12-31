@@ -10,6 +10,7 @@ the container backend's host side, safe Rust (Android's userspace in a container
 - `helper.rs` (`pivot_root`, `become-root` and parent-death, via rustix's safe wrappers). Tests use fake trees; `SIMEE_E2E_CONTAINER=1` runs the launcher against the host's kernel.
 - `image.rs` (the official Redroid image pinned by SHA-256; a download only on request)
 - `launch.rs` (the namespaces, id maps, mounts and `/init` arguments as data, run through `unshare(1)`; container root is a subordinate id, never the user's uid or root's)
-- `net.rs` (the container's own network namespace: pasta, slirp4netns or a veth pair, adb only on `127.0.0.1`)
+- `net.rs` (the container's own network namespace: a TAP device for simee's NAT, pasta, slirp4netns or a veth pair, adb only on `127.0.0.1`)
 - `reach.rs` (what a user's container needs from under a directory closed to other users, such as their home, put back at its path inside the container's mount namespace)
 - `select.rs` (KVM, then container, then `tcg`, software mode; `-backend` overrides; `choose` is the one call `apps/emu` makes)
+- `tap.rs` (`eth0` as a TAP device made by a helper inside the container's namespaces, which also connects adb over the guest's loopback)

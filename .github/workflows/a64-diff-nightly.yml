@@ -1,0 +1,72 @@
+name: arm64 diff nightly
+
+# simee's arm64 interpreter against the host's own CPU (crates/emu-a64diff, #6231): every form it compares, with other
+# cases each night, on a Linux arm64 runner and an Apple silicon one, whose CPUs have different features and make
+# different choices. A short run on a push that touches what is compared. Never a required check: a hosted runner's CPU
+# model can change, and with it what a case finds. The log names the CPU, the seed and the rounds; run a failure again
+# with them on such a CPU:
+#   A64DIFF_SEED=<seed> A64DIFF_ROUNDS=<rounds> cargo test --release -p simee-emu-a64diff -- --nocapture
+on:
+  push:
+    branches: [main, work/6231-*, work/a64-*]
+    paths:
+      - crates/emu-a64*/**
+      - .github/workflows/a64-diff-nightly.yml
+  schedule:
+    - cron: "41 6 * * *"
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: Runs of each form
+        default: "10000"
+      seed:
+        description: The first seed; empty for 100 times the run's number
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: a64-diff-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+  RUST_BACKTRACE: short
+
+jobs:
+  compare:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-24.04-arm"]' || '["ubuntu-24.04-arm","macos-26"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - name: The CPU
+        run: |
+          if [[ $RUNNER_OS == Linux ]]; then lscpu; else sysctl machdep.cpu.brand_string hw.optional.arm; fi
+      - run: cargo test --locked --release -p simee-emu-a64diff --no-run
+      - name: Compare
+        env:
+          # A push compares the same cases every time; the other runs have seeds no run before had.
+          ROUNDS: ${{ github.event_name == 'push' && '500' || inputs.rounds || '10000' }}
+          FIRST: ${{ inputs.seed }}
+          NIGHT: ${{ github.run_number }}
+          SEEDS: ${{ github.event_name == 'push' && '1' || '4' }}
+        run: |
+          first=${FIRST:-$((NIGHT * 100))}
+          [[ $GITHUB_EVENT_NAME != push ]] || first=25136
+          rc=0
+          for ((seed = first; seed < first + SEEDS; seed++)); do
+            echo "A64DIFF_SEED=$seed A64DIFF_ROUNDS=$ROUNDS" | tee -a "$GITHUB_STEP_SUMMARY"
+            A64DIFF_SEED=$seed A64DIFF_ROUNDS=$ROUNDS \
+              cargo test --locked --release --no-fail-fast -p simee-emu-a64diff -- --nocapture --test-threads=1 || rc=$?
+          done
+          exit "$rc"
