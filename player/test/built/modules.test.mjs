@@ -17,6 +17,11 @@ for (const name of ["core", "scene"]) {
   });
 }
 
+test("the JavaScript knows the package's version", async () => {
+  const { VERSION } = await import(pathToFileURL(path.join(js, "dist/modules.js")));
+  assert.equal(VERSION, manifest.version);
+});
+
 test("every entry the package names exists, and importing it needs no browser", async () => {
   for (const [entry, { types, default: file }] of Object.entries(manifest.exports)) {
     readFileSync(path.join(js, types));

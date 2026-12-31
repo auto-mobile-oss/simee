@@ -7,7 +7,21 @@ The web player for recordings (#6293): Rust compiled to wasm under a React and s
 - `build.sh`: both wasm modules, then the package's JavaScript, into `js/`; refuses a module that builds Rune's interface code; ends with the size check. `--wasm` needs no npm package
 - `core-web/`: the core wasm module, without 3D; [core-web/MAP.md](core-web/MAP.md)
 - `js/`: the npm package. Its name is in `js/package.json` alone (and the lock file npm writes from it): scripts and tests read it from there. `src/` is TypeScript that `tsc` compiles to `dist/`; `wasm/` is what `build.sh` leaves; git ignores both
+- `js/src/decode.ts`: the video as decoded frames, WebCodecs over the core module's index: seeks that become one, frames decoded ahead, frames that came too late told apart from ones the browser gave no animation frame for, the still for the glass that is off
+- `js/src/element.ts`: `<simee-player>`, for a page without React
+- `js/src/engine.ts`: the player behind the `Player` interface: opening, the one animation-frame loop, seeking, keys, the state, a recording that grows or was replaced, `dispose`
+- `js/src/errors.ts`: `PlayerError` with its codes, and `visible`, which writes out the characters that hide or turn around text
+- `js/src/events.ts`: listeners
+- `js/src/files.ts`: a recording's files over HTTP or a page's own `RecordingSource`: ranges in blocks, retries, abort, tracks as they come in, a file that changed; `signedSource`
+- `js/src/index.ts`: the public entry; `js/src/react.tsx`: the React one (`SimeePlayer`, `usePlayer`, `usePlayerState`, `useTick`)
+- `js/src/lanes.ts`: the timeline's two canvases, painted from the core module's drawing, and the pointer over them
+- `js/src/modules.ts`: loads the two wasm modules, once
+- `js/src/mount.ts`: picture, timeline and the browser's own controls, for the element and `SimeePlayer`
+- `js/src/page.ts`: the page's shadcn colors, and when something was painted
+- `js/src/scene.ts`: the seam for the 3D view, which says why the picture is flat until there is one
+- `js/src/stage.ts`: the flat picture: each screen the recording shows, side by side, the one that is off dimmed
+- `js/src/types.ts`: the public types
 - `scene-web/`: the 3D wasm module, fetched only once a WebGPU adapter is found; [scene-web/MAP.md](scene-web/MAP.md)
 - `scene/`: the 3D device scene, one copy for the desktop, the website and the player; [scene/MAP.md](scene/MAP.md)
 - `size.json`: the most gzipped bytes each part may have
-- `test/`: Node's own test runner and no package (`*.test.mjs` run in ci.yml's `checks` too): `packages.mjs` (what `js/` may install), `size.mjs` (the size check), `server.mjs` and `chrome.mjs` (a page server and the pinned headless Chrome), `webgpu.mjs` with `webgpu.html` (whether that Chrome can draw with WebGPU), `recording.mjs` (reads a recording's folder as a page does), `corpus.json` (what the native reader makes of the committed recordings), `built/` (the package after a build; `core.test.mjs` compares the core module with `corpus.json`)
+- `test/`: Node's own test runner and no package (`*.test.mjs` run in ci.yml's `checks` too): `packages.mjs` (what `js/` may install), `size.mjs` (the size check), `server.mjs` and `chrome.mjs` (a page server and the pinned headless Chrome), `webgpu.mjs` with `webgpu.html` (whether that Chrome can draw with WebGPU), `recording.mjs` (reads a recording's folder as a page does), `corpus.json` (what the native reader makes of the committed recordings), `source.mjs` (imports `js/src` without a build), `fakes.mjs` (a WebCodecs and a server in memory), `built/` (the package after a build; `core.test.mjs` compares the core module with `corpus.json`, `decode.test.mjs` decodes the committed recordings), `browser/` (the player in the pinned Chrome, bundled by Vite under a strict Content-Security-Policy, and `measure.mjs`)

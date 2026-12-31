@@ -12,17 +12,30 @@ const TYPES = {
   ".wasm": "application/wasm",
 };
 
-/** Resolves to the server's address and a function that stops it. A path that leads out of `root` is a 404. */
-export async function serve(root) {
+/**
+ * Resolves to the server's address and a function that stops it. A path that leads out of `root` is a 404. `headers` go
+ * with every answer. `answer(path, request)` may give another body, `{ status, body, headers }`, or a promise of one.
+ */
+export async function serve(root, { headers = {}, answer = () => undefined } = {}) {
   const real = await fs.realpath(root);
   const server = http.createServer(async (req, res) => {
     try {
       const name = decodeURIComponent(new URL(req.url, "http://localhost").pathname);
-      const file = await fs.realpath(path.join(real, name));
-      if (!file.startsWith(real + path.sep)) throw new Error("outside the folder");
-      const body = await fs.readFile(file);
-      res.writeHead(200, { "Content-Type": TYPES[path.extname(file)] ?? "application/octet-stream", "Cache-Control": "no-store" });
-      res.end(body);
+      const own = await answer(name, req);
+      let body = own?.body;
+      if (!own) {
+        const file = await fs.realpath(path.join(real, name));
+        if (!file.startsWith(real + path.sep)) throw new Error("outside the folder");
+        body = await fs.readFile(file);
+      }
+      const type = TYPES[path.extname(name)] ?? "application/octet-stream";
+      const all = { "Content-Type": type, "Cache-Control": "no-store", ...headers, ...own?.headers };
+      const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? "");
+      if (own?.status || !range) return void res.writeHead(own?.status ?? 200, all).end(body);
+      const start = Number(range[1]);
+      const end = Math.min(body.length, range[2] ? Number(range[2]) + 1 : Infinity);
+      if (start >= end) return void res.writeHead(416, { ...all, "Content-Range": `bytes */${body.length}` }).end();
+      res.writeHead(206, { ...all, "Content-Range": `bytes ${start}-${end - 1}/${body.length}` }).end(body.subarray(start, end));
     } catch {
       res.writeHead(404).end();
     }

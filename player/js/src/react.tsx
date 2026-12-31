@@ -1,3 +1,88 @@
-// The React entry. A stub for now: `SimeePlayer` and the hooks come with the engine (#6293).
+// The React entry. Nothing here draws React anew for a frame: `usePlayerState` follows what changes now and then, and
+// `useTick` gives every frame to a function.
+import { type CSSProperties, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { createPlayer } from "./engine.js";
+import { mountPlayer } from "./mount.js";
+import type { Player, PlayerOptions, PlayerState, Tick } from "./types.js";
 
-export type { CoreModule, SceneModule } from "./modules.js";
+export type { Player, PlayerOptions, PlayerState, RecordingSource, Theme, Tick } from "./types.js";
+
+/**
+ * Makes a player for `options.src`, and closes it when that changes or the component goes. A source that is an object must
+ * stay the same one between renders. The other options are taken over by the player as they change, but for `fetch`, which
+ * is read when a player is made.
+ */
+function useOwn(options: PlayerOptions, make: (o: PlayerOptions) => Player | null): Player | null {
+  const [player, setPlayer] = useState<Player | null>(null);
+  const latest = useRef({ options, make });
+  useEffect(() => {
+    latest.current = { options, make };
+  });
+  const { src, view, camera, theme, muted, volume } = options;
+  useEffect(() => {
+    const own = latest.current.make(latest.current.options);
+    setPlayer(own);
+    return () => {
+      own?.dispose();
+      setPlayer(null);
+    };
+  }, [src]);
+  // Not for the options a player was made with: `taken` has those.
+  const taken = useRef<{ player: Player | null; view: unknown; camera: unknown; theme: unknown; muted: unknown; volume: unknown }>(null);
+  useEffect(() => {
+    const was = taken.current;
+    taken.current = { player, view, camera, theme, muted, volume };
+    if (!player || was?.player !== player) return;
+    if (view !== was.view) void player.setView(view ?? "3d");
+    if (camera !== was.camera) player.setCamera(camera ?? "auto");
+    if (theme !== was.theme) player.setTheme(theme ?? null);
+    if (muted !== was.muted) player.setMuted(muted ?? false);
+    if (volume !== was.volume) player.setVolume(volume ?? 1);
+  }, [player, view, camera, theme, muted, volume]);
+  return player;
+}
+
+/** A player for a page's own layout, which puts `stage` and `timeline` where it wants them; null until it is mounted. */
+export function usePlayer(options: PlayerOptions): Player | null {
+  return useOwn(options, createPlayer);
+}
+
+const none = () => () => {};
+const nothing = () => null;
+
+/** What `getState()` says, drawn anew when it changes: a few times a second while playing. */
+export function usePlayerState(player: Player | null): PlayerState | null {
+  return useSyncExternalStore(player ? player.subscribe : none, player ? player.getState : nothing, nothing);
+}
+
+/** Calls `f` in every frame in which the time or the device moved. Change an element in it, not state. */
+export function useTick(player: Player | null, f: (t: Tick) => void): void {
+  const latest = useRef(f);
+  useEffect(() => {
+    latest.current = f;
+  });
+  useEffect(() => player?.onTick((t) => latest.current(t)), [player]);
+}
+
+export interface SimeePlayerProps extends PlayerOptions {
+  className?: string;
+  style?: CSSProperties;
+  /** Gets the player once it is there, and null when it goes. */
+  onPlayer?: (player: Player | null) => void;
+}
+
+/** The whole player with plain controls, as `<simee-player>` has them. */
+export function SimeePlayer({ className, style, onPlayer, ...options }: SimeePlayerProps) {
+  const host = useRef<HTMLDivElement>(null);
+  const player = useOwn(options, (o) => host.current && mountPlayer(host.current, o));
+  const tell = useRef(onPlayer);
+  useEffect(() => {
+    tell.current = onPlayer;
+  });
+  useEffect(() => {
+    if (!player) return;
+    tell.current?.(player);
+    return () => tell.current?.(null);
+  }, [player]);
+  return <div ref={host} className={className} style={style} />;
+}

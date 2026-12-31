@@ -1,0 +1,172 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { memorySource } from "./fakes.mjs";
+import { source } from "./source.mjs";
+
+const { addressOf, Files, folderSource, signedSource } = await source("files");
+const BLOCK = 64 << 10;
+const bytes = (n, seed = 1) => Uint8Array.from({ length: n }, (_, i) => (i * 31 + seed + (i >> 8)) & 255);
+const open = (files, o, f) => {
+  const s = memorySource(files, o);
+  return { log: s.log, source: s, files: new Files(s, { retry: [1, 1], ...f }) };
+};
+/** Not `deepEqual`: it takes minutes to say how two large arrays differ. */
+const equal = (a, b) => assert.ok(Buffer.compare(a, b) === 0, `${a.length} bytes instead of ${b.length}, or others`);
+const refuses = (p, code) => assert.rejects(p, (e) => e.code === code || assert.fail(`${e.code}: ${e.message}`));
+
+test("a range is read in blocks, once, and cut at the file's end", async () => {
+  const v = bytes(3 * BLOCK + 10);
+  const { files, log } = open({ "video.webm": v });
+  const read = (a, b) => files.read("video.webm", a, b).then((r) => (assert.equal(r.total, v.length), r.bytes));
+  equal(await read(5, 20), v.slice(5, 20));
+  equal(await read(10, BLOCK + 1), v.slice(10, BLOCK + 1));
+  equal(await read(BLOCK - 1, 1e9), v.slice(BLOCK - 1));
+  equal(await read(v.length + 5, v.length + 9), new Uint8Array());
+  assert.deepEqual(log, [[0, 1], [1, 2], [2, 4]].map(([a, b]) => `video.webm ${a * BLOCK}-${b * BLOCK}`));
+});
+
+test("two readers of the same bytes make one request", async () => {
+  const v = bytes(BLOCK);
+  const { files, log } = open({ a: v });
+  const [x, y] = await Promise.all([files.read("a", 0, 100), files.read("a", 50, 200)]);
+  equal(x.bytes, v.slice(0, 100));
+  equal(y.bytes, v.slice(50, 200));
+  assert.equal(log.length, 1);
+});
+
+test("a host without ranges is asked once", async () => {
+  const v = bytes(2 * BLOCK);
+  const { files, log } = open({ a: v }, { ranges: false });
+  equal((await files.read("a", 10, 20)).bytes, v.slice(10, 20));
+  equal((await files.read("a", BLOCK, BLOCK + 9)).bytes, v.slice(BLOCK, BLOCK + 9));
+  assert.equal(log.length, 1);
+});
+
+test("what is kept has a limit, and a read larger than it works", async () => {
+  const v = bytes(4 * BLOCK);
+  const { files, log } = open({ a: v }, {}, { keep: 2 * BLOCK });
+  equal((await files.read("a", 0, v.length)).bytes, v);
+  await files.read("a", 3 * BLOCK, v.length);
+  assert.equal(log.length, 1);
+  await files.read("a", 0, 1);
+  assert.equal(log.length, 2, "the oldest block was let go");
+});
+
+test("a passing failure is asked again, and a lasting one says what it is", async () => {
+  const v = bytes(10);
+  let fail = 2;
+  const flaky = open({ a: v }, { answer: () => (fail-- > 0 ? new Response(null, { status: 503 }) : undefined) });
+  equal((await flaky.files.read("a", 0, null)).bytes, v);
+  assert.equal(flaky.log.length, 3);
+  const down = open({}, { answer: () => Promise.reject(new TypeError("Failed to fetch")) });
+  await refuses(down.files.read("a", 0, 5), "fetch");
+  assert.equal(down.log.length, 3);
+  const none = open({});
+  await refuses(none.files.read("a", 0, null), "missing");
+  assert.equal(none.log.length, 1);
+  await refuses(open({}, { answer: () => new Response(null, { status: 403 }) }).files.read("a", 0, null), "fetch");
+  await refuses(open({}, { answer: () => new Response(v, { status: 206 }) }).files.read("a", 0, 5), "fetch");
+});
+
+test("a file that is another one now is `changed`, until `forget`", async () => {
+  const { files, source: s } = open({ a: bytes(3 * BLOCK) });
+  await files.read("a", 0, 5);
+  s.files.a = bytes(3 * BLOCK, 9);
+  await refuses(files.read("a", BLOCK, BLOCK + 5), "changed");
+  s.files.a = bytes(2 * BLOCK, 1);
+  await refuses(files.read("a", BLOCK, BLOCK + 5), "changed");
+  files.forget();
+  equal((await files.read("a", 0, 5)).bytes, s.files.a.slice(0, 5));
+});
+
+test("a read that is given up stops its request unless another waits for it", async () => {
+  let aborted = 0;
+  const hang = (path, range, signal) => new Promise((_, fail) => signal.addEventListener("abort", () => (aborted++, fail(signal.reason))));
+  const { files } = open({}, { answer: hang });
+  const [a, b] = [new AbortController(), new AbortController()];
+  const first = assert.rejects(files.read("a", 0, 5, a.signal));
+  const second = assert.rejects(files.read("a", 0, 5, b.signal));
+  a.abort();
+  await first;
+  await new Promise((done) => setTimeout(done, 150));
+  assert.equal(aborted, 0);
+  b.abort();
+  await second;
+  await new Promise((done) => setTimeout(done, 150));
+  assert.equal(aborted, 1);
+  const third = assert.rejects(files.read("a", 0, 5));
+  files.dispose();
+  await third;
+  assert.equal(aborted, 2);
+});
+
+test("a track comes in pieces, goes on where the connection was cut, and reads on from what there is", async () => {
+  const v = bytes(1000);
+  const cutAt = (n) => {
+    let sent = false;
+    return new ReadableStream({
+      pull(c) {
+        if (sent) return c.error(new TypeError("network"));
+        sent = true;
+        c.enqueue(v.slice(0, n));
+      },
+    });
+  };
+  const got = new Uint8Array(1000);
+  const starts = [];
+  const take = (at, b) => (starts.push(at), got.set(b, at));
+  const cut = open({ t: v }, { answer: (p, r, s, n) => (n === 1 ? new Response(cutAt(300), { headers: { ETag: `"1000-${v[0]}"` } }) : undefined) });
+  assert.equal(await cut.files.stream("t", 0, take), true);
+  equal(got, v);
+  assert.deepEqual(starts.slice(0, 2), [0, 300]);
+
+  const more = open({ t: v });
+  starts.length = 0;
+  await more.files.stream("t", 900, take);
+  assert.deepEqual(starts, [900]);
+  assert.equal(await more.files.stream("t", 1000, () => assert.fail("nothing new")), true);
+  assert.equal(await more.files.stream("none", 0, take), false);
+
+  // A host without ranges sends all of it again: the core module takes a file from 0.
+  const whole = open({ t: v }, { ranges: false });
+  starts.length = 0;
+  await whole.files.stream("t", 900, take);
+  assert.equal(starts[0], 0);
+  // What `take` refuses is no reason to ask again.
+  const refused = open({ t: v });
+  await assert.rejects(refused.files.stream("t", 0, () => { throw new RangeError("no"); }), RangeError);
+  assert.equal(refused.log.length, 1);
+});
+
+test("a path that leads out of the recording is never asked for", async () => {
+  const { files, log } = open({});
+  for (const p of ["../secret", "a/../../b", "/etc/passwd", "", "a//b", "a\\b", "./a"]) await refuses(files.read(p, 0, null), "format");
+  await refuses(files.stream("../x", 0, () => {}), "format");
+  assert.equal(log.length, 0);
+});
+
+test("an address keeps its folder, its query and odd names", async () => {
+  assert.equal(addressOf("https://h.test/runs/1/", "video/a b#?.m4s"), "https://h.test/runs/1/video/a%20b%23%3F.m4s");
+  assert.equal(addressOf("https://h.test/runs/1?k=v", "manifest.json"), "https://h.test/runs/1/manifest.json?k=v");
+  const asked = [];
+  const s = folderSource("https://h.test/r/", async (...a) => (asked.push(a), new Response("x")));
+  await s.read("manifest.json", null, new AbortController().signal);
+  await s.read("v", { start: 3, end: 9 }, new AbortController().signal);
+  assert.deepEqual(asked.map(([u, o]) => [u, o.cache, o.headers]), [
+    ["https://h.test/r/manifest.json", "no-cache", {}],
+    ["https://h.test/r/v", "default", { Range: "bytes=3-8" }],
+  ]);
+});
+
+test("a signed address is signed again once after a 403", async () => {
+  let n = 0;
+  const signed = [];
+  const run = (ok) => signedSource(async (p) => (signed.push(p), `https://h.test/${p}?s=${++n}`), async (u) => new Response(null, { status: ok(u) ? 200 : 403 }));
+  const { signal } = new AbortController();
+  const s = run((u) => u.endsWith("s=2"));
+  assert.equal((await s.read("a", null, signal)).status, 200);
+  assert.equal((await s.read("a", null, signal)).status, 200);
+  assert.equal(signed.length, 2, "the good one is used again");
+  assert.equal((await run(() => false).read("a", null, signal)).status, 403);
+  assert.equal(signed.length, 4);
+});

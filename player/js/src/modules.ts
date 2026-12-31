@@ -5,13 +5,29 @@
 export type CoreModule = typeof import("../wasm/core/core_web.js");
 export type SceneModule = typeof import("../wasm/scene/scene_web.js");
 
+/** The package's own, as `package.json` has it: a test compares them. */
+export const VERSION = "0.0.0";
+
 let core: Promise<CoreModule> | undefined;
 let scene: Promise<SceneModule> | undefined;
 
+/** Why the core module can't be used any more: a panic stops it for every player of the page. */
+let stopped: Error | undefined;
+
+/** Whether `e` says that the core module stopped; no player uses it from then on. */
+export function stops(e: unknown): boolean {
+  if (!(e instanceof WebAssembly.RuntimeError)) return false;
+  stopped ??= new Error("the player's reader stopped; load the page again", { cause: e });
+  return true;
+}
+
 /** The reader and timeline module, loaded once for the page. A failed load can be tried again. */
 export function loadCore(): Promise<CoreModule> {
+  if (stopped) return Promise.reject(stopped);
   core ??= import("../wasm/core/core_web.js").then(async (m) => {
     await m.default();
+    // A cache or a bundler may serve files of two versions.
+    if (m.version() !== VERSION) throw new Error(`the player is ${VERSION} and its wasm module ${m.version()}`);
     return m;
   });
   core.catch(() => (core = undefined));

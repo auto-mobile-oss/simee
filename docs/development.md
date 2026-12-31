@@ -131,9 +131,19 @@ rustup target add wasm32-unknown-unknown       # once
 player/build.sh                                # both wasm modules, the JavaScript, the size check
 node --test 'player/test/*.test.mjs'           # needs no package and no build
 node --test 'player/test/built/*.test.mjs'     # after a build
+export CHROME_BIN=$(scripts/chrome-fetch.sh)   # the pinned Chrome
+node --test 'player/test/browser/*.test.mjs'   # the player in it, on the committed recordings; after a build
+node player/test/browser/measure.mjs <folder>  # how fast it is on one recording
 (cd player && SIMEE_UPDATE_GOLDEN=1 cargo test -p simee-player-core-web --test corpus)   # writes player/test/corpus.json anew
-CHROME_BIN=$(scripts/chrome-fetch.sh) node player/test/webgpu.mjs   # can this Chrome draw with WebGPU?
+node player/test/webgpu.mjs                    # can this Chrome draw with WebGPU?
 ```
+
+The unit tests import `player/js/src/*.ts` as it is (Node takes the types off), so its TypeScript stays erasable
+(`erasableSyntaxOnly`: no enums and no parameter properties) and imports name `.js` files. A page needs no more in its
+Content-Security-Policy than `script-src 'self' 'wasm-unsafe-eval'` and the recordings' host in `connect-src`: the player
+sets styles through the DOM's properties, never with a style element or attribute, and the browser tests refuse any other.
+`stats()` counts a frame that was decoded too late (`late`) apart from one that was ready but for which the browser gave no
+animation frame (`missed`): the second is the machine's, not the player's.
 
 npm packages come from registry.npmjs.org alone, at exact versions with their hashes in `player/js/package-lock.json`, and
 none runs an install script: `player/js/.npmrc` turns them off and `player/test/packages.test.mjs` checks all of it. To
