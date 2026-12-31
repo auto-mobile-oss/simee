@@ -36,6 +36,7 @@ import java.io.BufferedInputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 
 public final class SimeeAudio {
@@ -265,7 +266,9 @@ public final class SimeeAudio {
             }
         });
         policy = builder.build();
-        Object result = AudioManager.class.getMethod("registerAudioPolicyStatic", AudioPolicy.class).invoke(null, policy);
+        Method register = AudioManager.class.getDeclaredMethod("registerAudioPolicyStatic", AudioPolicy.class);
+        register.setAccessible(true);
+        Object result = register.invoke(null, policy);
         if (!result.equals(0)) throw new IllegalStateException("the audio policy was refused: " + result);
     }
 

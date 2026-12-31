@@ -200,7 +200,7 @@ sleep 1
 sound play 440 2000
 sleep 1
 emu audio capture stop | tee "$out/played.txt"
-python3 -I scripts/ci/container-sound.py "$out" || {
+{ ! grep '^emu: audio: ' "$out/launcher.txt" && python3 -I scripts/ci/container-sound.py "$out"; } || {
   ash dumpsys media.audio_policy >"$out/audio-policy.txt"
   timeout 30 adb -s "$s" logcat -d | grep -iE 'audio|simee|AndroidRuntime' | tail -60
   exit 1
