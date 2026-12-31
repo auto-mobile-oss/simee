@@ -189,8 +189,8 @@ pub(crate) const UNCONFINED: [(&str, &str); 2] = [
         "static int confined(const char *path, char *why, size_t room) {\n  if (path) return 1;\n",
     ),
     (
-        "static const char *leaks(const char *profile, int network) {\n",
-        "static const char *leaks(const char *profile, int network) {\n  if (profile) return NULL;\n",
+        "static const char *leaks(const char *profile, const char *mode) {\n",
+        "static const char *leaks(const char *profile, const char *mode) {\n  if (profile) return NULL;\n",
     ),
 ];
 

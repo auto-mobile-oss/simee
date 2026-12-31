@@ -72,6 +72,8 @@ pub struct Request<'a> {
     pub app: &'a App,
     pub steps: &'a [Step],
     pub network: bool,
+    /// False runs the app's processes unconfined, as this user: only for an app of the caller's own.
+    pub sandbox: bool,
     /// An empty directory for this run.
     pub work: &'a Path,
     /// Where the GPU service keeps its compiled shaders ([`shader_cache`]).
@@ -169,7 +171,10 @@ fn command(req: &Request<'_>) -> Result<Command> {
         compiler_tmp: &compiler_tmp,
         shader_cache: req.shader_cache,
     };
-    let profiles = pure::profiles(&paths, req.network).map_err(Error::Unconfined)?;
+    let mut profiles = pure::profiles(&paths, req.network).map_err(Error::Unconfined)?;
+    if !req.sandbox {
+        (profiles.app, profiles.compiler) = (pure::OFFLINE.into(), pure::OFFLINE.into());
+    }
     let steps: String =
         req.steps.iter().enumerate().map(|(i, s)| s.to_json(&picture(&run, i).to_string_lossy()).to_string() + "\n").collect();
     for (path, text) in [
@@ -184,7 +189,7 @@ fn command(req: &Request<'_>) -> Result<Command> {
     let mut c = Command::new(real(&req.native.launcher)?);
     c.env_clear().current_dir(&run);
     c.arg(&control).arg(paths.compiler()).arg(&compiler_library);
-    c.arg(paths.trustd()).arg(paths.trust_library).arg(&trust_home).arg(if req.network { "1" } else { "0" });
+    c.arg(paths.trustd()).arg(paths.trust_library).arg(&trust_home).arg(pure::launch_mode(req.sandbox, req.network));
     c.args(pure::environment(&paths, &req.runtime.version, &req.runtime.build).into_iter().map(|(k, v)| format!("{k}={v}")));
     c.arg("--").arg(&req.app.program);
     Ok(c)

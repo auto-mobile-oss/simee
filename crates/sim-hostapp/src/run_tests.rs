@@ -71,6 +71,7 @@ fn go(dir: &Path, script: &str, timeout: Duration) -> Result<Outcome> {
         app: &app,
         steps: &[Step::Observe, Step::Screenshot(None)],
         network: false,
+        sandbox: true,
         work: &work,
         shader_cache: Path::new("/shaders"),
         timeout,
@@ -219,7 +220,7 @@ int main(void) {
 "#;
 
     /// What the program said under the launcher with these `changes`, confined by the profile that `which` picks.
-    fn said(dir: &Path, changes: &[(&str, &str)], network: bool, which: &dyn Fn(pure::Profiles, &Path) -> String) -> String {
+    fn said(dir: &Path, changes: &[(&str, &str)], mode: &str, which: &dyn Fn(pure::Profiles, &Path) -> String) -> String {
         let dir = std::fs::canonicalize(dir).expect("a real path");
         let xcode = native::xcode().expect("Xcode");
         let launcher = native::launcher_for_test(&dir.join("cache"), &xcode, changes).expect("the launcher");
@@ -245,7 +246,7 @@ int main(void) {
             shader_cache: &run,
         };
         let profile = control.join("app.sb");
-        std::fs::write(&profile, which(pure::profiles(&paths, network).expect("profiles"), &program)).expect("the profile");
+        std::fs::write(&profile, which(pure::profiles(&paths, mode == "1").expect("profiles"), &program)).expect("the profile");
         std::fs::write(dir.join("secret"), "x").expect("a file outside");
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
         let port = listener.local_addr().expect("its address").port();
@@ -257,7 +258,7 @@ int main(void) {
         ];
         // 2: where it says why it doesn't start the program.
         let mut c = Command::new(launcher);
-        c.arg("--confine").arg(profile).args([if network { "1" } else { "0" }, "2"]).args(env).arg("--").arg(&program);
+        c.arg("--confine").arg(profile).args([mode, "2"]).args(env).arg("--").arg(&program);
         let out = c.output().expect("a run");
         std::io::stderr().write_all(&out.stderr).expect("stderr");
         String::from_utf8_lossy(&out.stdout).into_owned()
@@ -274,11 +275,11 @@ int main(void) {
     fn the_app_is_stopped_from_everything_outside_its_folder() {
         let dir = Scratch::new("hostapp-sandbox");
         let want = stopped("Operation not permitted");
-        assert_eq!(said(&dir, &[], false, &|p, _| p.app), want);
+        assert_eq!(said(&dir, &[], "0", &|p, _| p.app), want);
         // The shader compiler's allows its own program, which isn't this one.
         let compiler =
             |p: pure::Profiles, program: &Path| format!("{}(allow process-exec (literal \"{}\"))\n", p.compiler, program.display());
-        assert_eq!(said(&dir, &[], false, &compiler), want, "the shader compiler");
+        assert_eq!(said(&dir, &[], "0", &compiler), want, "the shader compiler");
     }
 
     /// The GPU service's profile, which the launcher takes for itself. It starts no program and reads none, so what tries is let in.
@@ -291,22 +292,31 @@ int main(void) {
     fn the_gpu_service_is_stopped_from_everything_but_its_shader_cache() {
         let dir = Scratch::new("hostapp-sandbox");
         let want = stopped("Operation not permitted");
-        assert_eq!(said(&dir, &[], false, &gpu), want);
+        assert_eq!(said(&dir, &[], "0", &gpu), want);
     }
 
     #[test]
     fn without_the_sandbox_each_of_those_works() {
         let dir = Scratch::new("hostapp-sandbox");
         let all = stopped("yes");
-        assert_eq!(said(&dir, &native::UNCONFINED, false, &|p, _| p.app), all);
-        assert_eq!(said(&dir, &native::UNCONFINED, false, &gpu), all, "the GPU service");
+        assert_eq!(said(&dir, &native::UNCONFINED, "0", &|p, _| p.app), all);
+        assert_eq!(said(&dir, &native::UNCONFINED, "0", &gpu), all, "the GPU service");
+    }
+
+    /// What a caller that runs the app without its sandbox gets (`pure::launch_mode`).
+    #[test]
+    fn an_app_run_without_its_sandbox_reads_outside_its_folder() {
+        let dir = Scratch::new("hostapp-sandbox");
+        assert_eq!(said(&dir, &[], "open", &|p, _| p.app), stopped("yes"));
+        let offline = stopped("yes").replace("connect: yes", "connect: Operation not permitted");
+        assert_eq!(said(&dir, &[], "offline", &|_, _| pure::OFFLINE.into()), offline);
     }
 
     #[test]
     fn the_network_switched_on_opens_nothing_else() {
         let dir = Scratch::new("hostapp-sandbox");
         let want = stopped("Operation not permitted").replace("connect: Operation not permitted", "connect: yes");
-        assert_eq!(said(&dir, &[], true, &|p, _| p.app), want);
+        assert_eq!(said(&dir, &[], "1", &|p, _| p.app), want);
     }
 
     /// The launcher's own five tries, each with a profile that stops the ones before it. What else a profile has to stop
