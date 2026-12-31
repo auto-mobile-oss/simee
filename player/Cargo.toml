@@ -22,6 +22,7 @@ sim-recording = { package = "simee-recording", path = "../crates/sim-recording" 
 rune = { git = "https://github.com/anomalyco/rune", rev = "2dbc911bc05c131f40a56a0d7cef424e5b948df0" }
 rune-gpu = { git = "https://github.com/anomalyco/rune", rev = "2dbc911bc05c131f40a56a0d7cef424e5b948df0", default-features = false }
 rune-wgsl-gpu = { git = "https://github.com/anomalyco/rune", rev = "2dbc911bc05c131f40a56a0d7cef424e5b948df0" }
+serde_json = { version = "1", default-features = false, features = ["std"] }
 js-sys = { version = "0.3", default-features = false }
 # build.sh needs the wasm-bindgen CLI at exactly the version in Cargo.lock.
 wasm-bindgen = { version = "0.2", default-features = false }
@@ -41,3 +42,9 @@ strip = "debuginfo"
 
 [profile.dev.package."*"]
 debug = false
+
+# What CI builds the scene's lints and tests with beside the desktop's, as desktop/ and the root do.
+[profile.ci]
+inherits = "dev"
+debug = false
+incremental = false

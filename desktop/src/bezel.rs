@@ -20,7 +20,7 @@ use sim_core::gesture::{Phase, ScreenEdge};
 use crate::{Input, State, work};
 
 /// How far outside the screen, in points, a press still lands on the bezel.
-pub const BAND: f32 = 24.0;
+pub const BAND: f32 = simee_scene::margins::BAND;
 
 /// How far, in points, a press on the bezel must move before it is a drag. A click that never
 /// moves does nothing, as a click beside the screen did before the bezel existed (on Android the

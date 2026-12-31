@@ -40,7 +40,7 @@ checks() {
     linux) echo "linux-tests" ;;
     linux-lint) echo "linux-lint linux-doc linux-lint-codecs?" ;;
     linux-tls-off) echo "linux-tls-off" ;;
-    mac-cross-lint) echo "mac-lint:lint mac-doc:lint mac-lint-desktop:desktop" ;;
+    mac-cross-lint) echo "mac-lint:lint mac-doc:lint mac-lint-desktop:desktop mac-lint-scene:desktop" ;;
     windows-cross-lint) echo "windows-cross-lint" ;;
     wasm) echo "wasm" ;;
     ondevice-android) echo "ondevice-android" ;;
