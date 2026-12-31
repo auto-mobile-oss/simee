@@ -65,6 +65,12 @@ fn another_writes(newest: Option<i64>, wrote: Option<i64>, now: i64) -> bool {
 /// into the host's store, on a thread of its own: nothing here waits, so the UI thread may call it. No store (no `HOME`) means the thread
 /// ends at once and nothing is recorded.
 pub fn sample_device(device: &str) -> DeviceSampler {
+    sample_device_in(device, crate::default_device_set())
+}
+
+/// [`sample_device`] for a simulator in the iOS device set `set` (`Ok(None)`: the default one): it is found
+/// only there (#6350).
+pub(crate) fn sample_device_in(device: &str, set: Result<Option<String>, String>) -> DeviceSampler {
     let stop = Arc::new(AtomicBool::new(false));
     let (id, flag) = (device.to_owned(), stop.clone());
     let spawned = std::thread::Builder::new().name("simee-perf-device".into()).spawn(move || {
@@ -72,6 +78,7 @@ pub fn sample_device(device: &str) -> DeviceSampler {
         let sink = StoreSink::new(store.clone());
         let only = [id.clone()];
         let mut session = crate::Session::default();
+        session.ios.use_set(set);
         let mut apps = crate::app_series::Sampler::default();
         let mut wrote = None;
         while !flag.load(Ordering::Relaxed) {

@@ -52,6 +52,7 @@ before=(
   'cargo metadata --locked --format-version 1 --manifest-path player/Cargo.toml > /dev/null'
   'bash scripts/host-art/test-dex-names.sh'
   'crates/sim-android/native/build.sh --check'
+  'scripts/check-specs.sh'
 )
 listed=$(bash "$script" --list | cut -f3)
 missing=""

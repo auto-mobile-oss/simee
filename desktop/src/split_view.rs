@@ -32,7 +32,7 @@
 //!
 //! 3D: each pane keeps its own 2D/3D choice and its own camera ([`SplitView::views`]: orbit, zoom
 //! and pan), and every 3D pane draws at once, each its own scene and GPU job in the compositor
-//! ([`scenes`], `scene::gpu::Scene`). The focused pane's camera is the window's
+//! ([`scenes`], `scene::Scene`). The focused pane's camera is the window's
 //! (`State::scene.view3d.view`); a pane's camera moves there as it takes focus and back as it loses it.
 //! Each pane's camera at rest is kept in the tree ([`split::Pose`], [`keep_cameras`]), so a
 //! relaunch puts every 3D pane back where it was looked at from (#1460), pop-outs' panes too.
@@ -2052,7 +2052,7 @@ pub fn split_3d_4_env_scene(s: &mut State) {
     crate::scene::pane_env::fix(s, "D4", &Settings { weather: Some(Weather::Rain), ..lit("daylight") });
 }
 
-/// `n` 3D panes for the environment bench (#1384, `scene::environment::bench_scene`): the demo's
+/// `n` 3D panes for the environment bench (#1384, `scene::envfx::bench_scene`): the demo's
 /// iPhone and `n - 1` more like it, each with a synthetic screen, in a square-ish grid (2x2 for
 /// 4, 3x3 for 9). Panes split in halves, so a row or column of three isn't even: the bench
 /// measures what `n` scenes cost, not a layout. One pane is the stage as it was.
