@@ -256,7 +256,7 @@ fn last_lit(
 ) -> Result<(Arc<Frame>, u64), String> {
     let last = window.last().cloned().ok_or("the decoder gave no frame")?;
     let (mut window, mut looks) = (window, 0);
-    for _ in 0..MAX_READS {
+    for reads in 1.. {
         for (frame, t_ns) in window.iter().rev().filter(|(_, t)| *t >= from_ns) {
             if sim_core::duo::lit(&frame.rgba, frame.width as usize, frame.height as usize, frame.width as usize * 4, BLACK_STEP) {
                 return Ok((frame.clone(), *t_ns));
@@ -266,7 +266,7 @@ fn last_lit(
                 return Ok(last);
             }
         }
-        let Some(earliest) = window.first().map(|(_, t)| *t).filter(|t| *t > from_ns) else { break };
+        let Some(earliest) = window.first().map(|(_, t)| *t).filter(|t| *t > from_ns && reads < MAX_READS) else { break };
         let Ok(earlier) = before(earliest.saturating_sub(step_ns)) else { break };
         window = earlier;
         // A video that begins later answers with its first frame again.
@@ -683,12 +683,12 @@ mod tests {
         assert!(glass_time(&[], "inner", 50, 10).unwrap_err().contains("doesn't say which screen"));
     }
 
-    /// Frames 10 ns apart from 100 on, three read at a time, those in `lit` not black.
+    /// Frames 10 ns apart from 100 on, eight read at a time, those in `lit` not black.
     fn window(lit: &'static [u64]) -> impl Fn(u64) -> Result<Window, String> {
         move |at| {
             let last = (at.max(100) - 100) / 10;
             let frame = |t: u64| Arc::new(Frame { width: 1, height: 1, rgba: vec![if lit.contains(&t) { 200 } else { 0 }, 0, 0, 255] });
-            Ok((last.saturating_sub(2)..=last).map(|n| (frame(100 + n * 10), 100 + n * 10)).collect())
+            Ok((last.saturating_sub(7)..=last).map(|n| (frame(100 + n * 10), 100 + n * 10)).collect())
         }
     }
 
@@ -718,7 +718,7 @@ mod tests {
         };
         let last = before(100_000).unwrap();
         assert_eq!(last_lit(last, 100, 0, 1, before).unwrap().1, 100_000);
-        assert_eq!(read, MAX_LOOKS / 3);
+        assert_eq!(read, MAX_LOOKS / 8);
     }
 
     /// Black frames at `times`, after a lit one at 1 s, read one at a time.
@@ -744,7 +744,7 @@ mod tests {
         assert_eq!(after_a_lit_one(&[20 * S]), (20 * S, 1), "its one black frame is 70 s old");
         assert_eq!(after_a_lit_one(&[89 * S]).0, S, "a still picture until the fold, however old");
         let single: Vec<u64> = (0..100).map(|n| 89 * S + n * 1_000_000).collect();
-        assert_eq!(after_a_lit_one(&single), (89 * S + 99_000_000, MAX_READS + 1), "each read may start ffmpeg");
+        assert_eq!(after_a_lit_one(&single), (89 * S + 99_000_000, MAX_READS), "each read may start ffmpeg");
     }
 
     #[test]

@@ -158,12 +158,16 @@ fn a_frame_at_a_segments_start_is_that_segments_first() {
         let out = rig.call("recording_frame", json!({"id": m.id, "t_ns": t, "display": display})).unwrap();
         (out["display"].as_str().unwrap().to_owned(), out["t_ns"].as_u64().unwrap())
     };
-    const SWAP: u64 = 1_966_666_666;
-    let outer = ("outer".to_owned(), 1_933_333_333);
+    const INDEX: &str = "\"t_ns\":1966666666";
+    const SWAP: u64 = 1_966_655_555;
+    let frames = sim_recording::playback::read_index(&dir, m.video.as_ref().unwrap()).unwrap();
+    let first = frames.times().iter().position(|t| *t == SWAP).unwrap();
+    let outer = ("outer".to_owned(), frames.times()[first - 1]);
     let path = dir.join("video/index.jsonl");
     let index = std::fs::read_to_string(&path).unwrap();
+    assert!(index.contains(INDEX));
     for raw in [SWAP, SWAP + 1_234, SWAP + 11_111] {
-        std::fs::write(&path, index.replace(&format!("\"t_ns\":{SWAP}"), &format!("\"t_ns\":{raw}"))).unwrap();
+        std::fs::write(&path, index.replace(INDEX, &format!("\"t_ns\":{raw}"))).unwrap();
         for display in [None, Some("inner")] {
             assert_eq!(shown(SWAP, display), ("inner".to_owned(), SWAP), "{raw}");
         }
