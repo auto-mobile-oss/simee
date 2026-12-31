@@ -180,8 +180,11 @@ mod tests {
             ),
         )
         .expect("plist");
-        let status =
-            std::process::Command::new(PLUTIL).args(["-convert", "binary1"]).arg(path.join(crate::containers::METADATA)).status().expect("plutil");
+        let status = std::process::Command::new(PLUTIL)
+            .args(["-convert", "binary1"])
+            .arg(path.join(crate::containers::METADATA))
+            .status()
+            .expect("plutil");
         assert!(status.success(), "plutil -convert binary1");
     }
 
