@@ -331,26 +331,22 @@ fn a_take_decodes_each_frame_of_a_posture_change_once() {
     }
 }
 
-/// A seek to the end of a GOP asks the caller on the way whether to go on.
+/// A seek far into a GOP asks the caller on the way whether to go on.
 #[test]
 fn a_seek_can_be_given_up_on_the_way() {
     let c = Copy::new("fold-duo");
-    c.rows("{\"t\":0,\"angle\":0.0}\n");
     let mut fold = c.open().unwrap().unwrap();
-    let last = fold.index.gop(0).end - 1;
+    let last = 2 * SEEK + 4;
+    assert!(fold.index.gop(0).contains(&last), "in the first GOP");
     let mut asked = 0;
+    // It gives up at the second step, before the one that reaches the frame.
     let mut decode = |_: &FrameIndex, from: usize, to: usize, _: bool, _: Out<'_>| {
         asked += 1;
-        assert!(to < last && to - from <= SEEK, "{from}..={to}");
+        assert!(to < last && to - from <= SEEK, "{from}..={to} on the way to {last}");
         if asked == 1 { Ok(()) } else { Err(CANCELED.to_owned()) }
     };
-    // Only the first step: the second would reach the frame.
-    let t = fold.index.times()[last];
-    let mut stop = |index: &FrameIndex, from: usize, to: usize, fresh: bool, out: Out<'_>| {
-        if to == last { Err(CANCELED.to_owned()) } else { decode(index, from, to, fresh, out) }
-    };
-    assert_eq!(fold.at(t, None, &mut stop).err().as_deref(), Some(CANCELED));
-    assert_eq!(asked, 1, "a step before the one with the frame");
+    assert_eq!(fold.frame(last, &mut decode).err().as_deref(), Some(CANCELED));
+    assert_eq!(asked, 2);
 }
 
 /// The transcode ends between the opening of the recording and its first picture: the segments are gone.
