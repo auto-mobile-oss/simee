@@ -167,13 +167,13 @@ impl Executor for Host {
     }
 
     fn run(&mut self, words: &[u32], state: &State, image: &mut Image) -> Run {
-        let (from, to) = (image.window.start & !0xfff, (image.window.end + 0xfff) & !0xfff);
+        // `mprotect` goes by the host's pages, which may be 16 KiB.
+        let host_page = self.page_size.max(0x1000);
+        let (from, to) = (image.window.start / host_page * host_page, image.window.end.div_ceil(host_page) * host_page);
         self.protect(from, to, libc::PROT_READ | libc::PROT_WRITE);
         // SAFETY: the window is inside the mapping and image.
         unsafe { std::ptr::copy_nonoverlapping(image.bytes.as_ptr().add(from), self.memory.add(from), to - from) };
-        // `mprotect` goes by the host's pages, which may be 16 KiB; a page of the image has the
-        // permission of the first page of its host page.
-        let host_page = (self.page_size).max(0x1000);
+        // A page of the image has the permission of the first page of its host page.
         for start in (from..to).step_by(host_page) {
             let protection = match image.access[start / 0x1000] {
                 Access::ReadWrite => libc::PROT_READ | libc::PROT_WRITE,

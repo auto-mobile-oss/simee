@@ -194,7 +194,7 @@ fn cache_maintenance_by_address_on_pages_that_refuse_it_matches_the_host() {
     let zva: u64;
     // SAFETY: reads a register EL0 may read.
     unsafe { core::arch::asm!("mrs {}, dczid_el0", out(reg) zva, options(nomem, nostack)) };
-    // Linux lets EL0 read CTR_EL0; macOS doesn't, and Apple's CPUs refuse these like the interpreter.
+    // Linux lets EL0 read CTR_EL0; macOS isn't known to, and Apple's CPUs refuse these like the interpreter.
     #[cfg(target_os = "linux")]
     let ctr: u64 = {
         let ctr: u64;
