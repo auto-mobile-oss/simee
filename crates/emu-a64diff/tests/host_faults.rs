@@ -33,11 +33,18 @@ fn refused_accesses_match_the_host() {
     assert!(report.groups > 600, "{}", report.groups);
 }
 
-/// A case of one or more words from `state`, where the memory is read and write everywhere.
+/// A case of one or more words from `state`, on memory that is read and write everywhere, or as
+/// `faults::layout` says.
 fn both(words: &[u32], state: &State, interpreter: &mut Interpreter) -> (Outcome, Option<String>) {
+    run_both(words, state, interpreter, true)
+}
+
+fn run_both(words: &[u32], state: &State, interpreter: &mut Interpreter, writable: bool) -> (Outcome, Option<String>) {
     let mut random = Random(5);
     let mut image = faults::image(&mut random);
-    image.access.fill(simee_emu_a64diff::Access::ReadWrite);
+    if writable {
+        image.access.fill(simee_emu_a64diff::Access::ReadWrite);
+    }
     let mut host = Host::new();
     let first = simee_emu_a64diff::Executor::run(&mut host, words, state, &mut image.clone()).outcome;
     (first, compare(&mut host, interpreter, words, state, &image, &Allowed::default()))
@@ -163,7 +170,7 @@ fn a_store_exclusive_to_a_read_only_page_faults_after_its_load_ran() {
                 state.x = core::array::from_fn(|_| random.value());
                 // Aligned, in block 8, the one that may only be read.
                 state.x[1] = DATA + 8 * faults::BLOCK as u64 + 16 * random.below(8) + bytes * random.below(16 / bytes);
-                let (host, difference) = both(&[load, store], &state, &mut Interpreter::new());
+                let (host, difference) = run_both(&[load, store], &state, &mut Interpreter::new(), false);
                 if !matches!(host, Outcome::Fault { write: true, why: Refusal::Denied, .. }) {
                     failures += &format!("{load:08x} {store:08x}: the host said {host:?} at {:x}\n", state.x[1]);
                 }
