@@ -138,7 +138,7 @@ SHA-1, SHA-2 with SHA-512, CRC32, LSE, RDM, SHA-3, SM3, SM4, DotProd and FHM, an
 decoded and run by `emu-a64interp` and compared with the host's CPU by `emu-a64diff` on arm64. A guest that reads these
 registers (the kernel derives `/proc/cpuinfo`'s `Features` and the hwcaps from them) takes its hardware paths: one
 instruction for a SHA-256 block step, an AES round or a CRC32 of eight bytes, not a table or bit loop in guest code. What
-the guest doesn't get is FEAT_MOPS (`CPYF*`, `CPY*`, `SET*`), which the decoder refuses on purpose (above); no guest boot
+the guest doesn't get is FEAT_MOPS (its memory copy and set instructions), which the decoder refuses on purpose (above); no guest boot
 log was read for this note, so which of those paths the image takes is not measured here.
 
 What each of those instructions costs the host is the remaining lever. Host time per instruction in `--release`, on a
