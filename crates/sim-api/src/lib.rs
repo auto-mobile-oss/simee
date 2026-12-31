@@ -39,57 +39,130 @@ pub(crate) use sim_api_base::{
     startup, swipe_edge, synthesize, ui_symbols, wear, work_dir,
 };
 pub use sim_api_base::{host_codecs, sdk_arm_ios, sdk_host, settle};
-mod act_around;
-mod add_files;
-mod android;
-mod android_displays;
-mod android_files;
-mod android_fingerprint;
-mod android_mem;
-mod android_net;
-mod android_notify;
-mod android_park;
-mod android_state;
+// The drivers, in the crate below this one.
+use sim_api_engine::act_around;
+use sim_api_engine::add_files;
+use sim_api_engine::android;
+use sim_api_engine::android_displays;
+use sim_api_engine::android_files;
+use sim_api_engine::android_fingerprint;
+use sim_api_engine::android_mem;
+use sim_api_engine::android_net;
+use sim_api_engine::android_notify;
+use sim_api_engine::android_park;
+use sim_api_engine::android_state;
+use sim_api_engine::android_ui_updates;
+use sim_api_engine::apk_check;
+use sim_api_engine::app_bundle;
+use sim_api_engine::app_info;
+use sim_api_engine::app_list;
+use sim_api_engine::app_series;
+use sim_api_engine::app_shim;
+use sim_api_engine::awake;
+pub use sim_api_engine::backend;
+use sim_api_engine::ble_peripheral;
+use sim_api_engine::by_selector;
+use sim_api_engine::camera_host;
+use sim_api_engine::carplay_shim;
+pub use sim_api_engine::catalog;
+use sim_api_engine::certs;
+use sim_api_engine::compare;
+use sim_api_engine::containers;
+use sim_api_engine::content_seed;
+use sim_api_engine::db;
+use sim_api_engine::device_reset;
+use sim_api_engine::device_sampler;
+use sim_api_engine::device_snapshot;
+use sim_api_engine::doctor;
+#[cfg(target_os = "macos")]
+use sim_api_engine::duo;
+use sim_api_engine::failure;
+use sim_api_engine::focus_navigate;
+use sim_api_engine::forward;
+pub use sim_api_engine::frames;
+use sim_api_engine::highlight;
+use sim_api_engine::host;
+use sim_api_engine::host_app;
+use sim_api_engine::host_app_ios;
+use sim_api_engine::host_test;
+use sim_api_engine::icon_drag_shim;
+use sim_api_engine::idle;
+use sim_api_engine::inspect;
+use sim_api_engine::install_check;
+use sim_api_engine::ios;
+use sim_api_engine::ios_links;
+use sim_api_engine::journal;
+use sim_api_engine::journal_facets;
+use sim_api_engine::keyboard;
+#[cfg(target_os = "macos")]
+use sim_api_engine::launchctl_helper;
+use sim_api_engine::launchctl_slot;
+use sim_api_engine::lease;
+use sim_api_engine::left;
+use sim_api_engine::links;
+use sim_api_engine::lower_memory;
+use sim_api_engine::mem_artifacts;
+use sim_api_engine::nav_reader;
+use sim_api_engine::navigation;
+use sim_api_engine::node_text;
+use sim_api_engine::notification;
+use sim_api_engine::observe;
+use sim_api_engine::observe_handoff;
+#[cfg(target_os = "macos")]
+use sim_api_engine::observe_ios;
+use sim_api_engine::park;
+use sim_api_engine::part_of_screen;
+use sim_api_engine::perf;
+use sim_api_engine::perf_query;
+use sim_api_engine::perf_watch;
+pub use sim_api_engine::prefs;
+use sim_api_engine::prototype;
+use sim_api_engine::prototype_export;
+use sim_api_engine::prototype_stamp;
+use sim_api_engine::push_host;
+use sim_api_engine::reader_press;
+use sim_api_engine::recommend;
+use sim_api_engine::record;
+use sim_api_engine::refuse_early;
+use sim_api_engine::relocate;
+use sim_api_engine::screen_reader_nav;
+pub use sim_api_engine::sdk_events;
+use sim_api_engine::sdk_request;
+use sim_api_engine::session;
+use sim_api_engine::share_sheet;
+pub use sim_api_engine::shutdown;
+use sim_api_engine::signposts;
+#[cfg(unix)]
+use sim_api_engine::stock_stream;
+use sim_api_engine::stream_host;
+use sim_api_engine::system_alert;
+use sim_api_engine::system_alert_ios;
+use sim_api_engine::system_alert_policy;
+use sim_api_engine::talkback_stock;
+use sim_api_engine::tasks;
+use sim_api_engine::tooling_host;
+use sim_api_engine::touch_latency;
+use sim_api_engine::trace;
+use sim_api_engine::ui_state;
+use sim_api_engine::ui_trace;
+use sim_api_engine::ui_uikit;
+use sim_api_engine::undo;
+use sim_api_engine::wait_for;
+use sim_api_engine::xctrace;
 #[cfg(test)]
 mod android_table_tests;
 mod android_test;
-mod android_ui_updates;
-mod apk_check;
-mod app_bundle;
-mod app_info;
-mod app_list;
-// The in-app shim (#2948): only the iOS backend launches with it; its environment is tested everywhere.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod app_shim;
 mod audio_wait;
-mod awake;
-pub mod backend;
-mod ble_peripheral;
-mod by_selector;
-mod ui_state;
-mod wait_for;
 pub(crate) use sim_api_camera as camera;
 // Host tooling and storage, below the table (#3425).
 pub use sim_api_tooling::tooling::stores_runtime;
 pub(crate) use sim_api_tooling::{storage, tooling};
-mod camera_host;
 #[cfg(all(test, unix))]
 mod camera_tests;
 // Only the iOS backend injects it; the injection is tested on every host.
 pub(crate) use sim_api_core::bounded;
 pub use sim_api_core::browser;
 mod call_log;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod carplay_shim;
-pub mod catalog;
-mod certs;
-mod compare;
-mod containers;
-mod content_seed;
-mod db;
-mod doctor;
-#[cfg(target_os = "macos")]
-mod duo;
 mod environment;
 #[cfg(all(test, unix))]
 mod error_codes_tests;
@@ -102,113 +175,46 @@ mod device_incidents;
 pub use device_queue::tear as tear_device_queue;
 mod demo_list;
 mod demo_render;
-mod device_reset;
-mod device_snapshot;
-mod failure;
 mod farm;
 mod farm_metrics;
 mod finish;
-mod focus_navigate;
-mod forward;
-pub mod frames;
 mod gym_check;
-mod highlight;
-mod host;
-mod host_app;
-mod host_app_ios;
-mod host_test;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod icon_drag_shim;
-pub(crate) use host::*;
-pub use host::{
+pub(crate) use sim_api_engine::*;
+pub use sim_api_engine::{
     Client, NO_SERVER, PrivateStateDir, WITHIN, connect_error, default_device_set, default_socket, desktop_socket, no_server_error,
     private_state_dir, process_alive, set_long_lived, state_dir, use_state_dir, user_state_dir,
 };
-mod idle;
-mod inspect;
-mod install_check;
-#[cfg(target_os = "macos")]
-mod ios;
 /// Builds a release's prebuilt simulator helpers (`examples/ios_helpers.rs`).
 #[cfg(target_os = "macos")]
 #[doc(hidden)]
 pub use ios::helpers::write_all as write_ios_helpers;
-#[cfg(not(target_os = "macos"))]
-#[path = "ios_unavailable.rs"]
-mod ios;
 mod last_action;
-mod lease;
-mod left;
 mod plan_run;
 mod plan_runs;
 mod plan_suite;
 mod pool_runner;
 mod pool_timer;
-mod prototype;
-mod prototype_export;
 mod prototype_run;
-mod prototype_stamp;
-mod push_host;
-mod reader_press;
 mod ready;
-mod recommend;
 mod record_calls;
 mod record_touches;
-mod sdk_request;
-mod session;
 mod session_broker;
-mod share_sheet;
-mod talkback_stock;
-// `app_links` on iOS (#3052): swcd's database; only the macOS glue calls it outside tests.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod ios_links;
 #[cfg(test)]
 mod ios_service;
-mod journal;
-mod journal_facets;
-mod keyboard;
-#[cfg(target_os = "macos")]
-mod launchctl_helper;
-// The helper's slot logic; only the macOS glue calls it outside tests.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod launchctl_slot;
 pub(crate) use sim_api_core::launchd_env;
-mod links;
-mod lower_memory;
-mod mem_artifacts;
 mod methods;
 pub mod metrics;
-mod perf_query;
-mod perf_watch;
 #[cfg(test)]
 mod prefs_tests;
-// `act`'s iOS text edits: only macOS's `ios/text.rs` runs them; their tests run everywhere.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod node_text;
-mod notification;
-mod observe;
-mod observe_handoff;
-#[cfg(target_os = "macos")]
-mod observe_ios;
 mod observe_shot;
 mod outputs;
 pub(crate) use sim_api_core::params;
 mod android_widgets;
-mod app_series;
-mod device_sampler;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod park;
-mod part_of_screen;
-mod perf;
 pub mod physical;
-pub mod prefs;
 pub(crate) use sim_api_core::procgroup;
 pub(crate) use sim_api_core::progress;
-mod record;
 #[cfg(test)]
 mod record_tests;
-mod refuse_early;
-mod relocate;
 mod route;
 pub mod scene;
 mod scene_fold;
@@ -218,43 +224,25 @@ mod scene_record;
 pub mod scene_renderer;
 mod scene_view;
 mod schema;
-mod screen_reader_nav;
 pub mod sdk_arm;
-pub mod sdk_events;
-// `signposts` (#3305): the iOS backend starts them; the sessions and their tests build on every host.
-pub mod shutdown;
 mod shutdown_all;
 #[cfg(all(test, unix))]
 mod shutdown_tests;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod signposts;
 mod sleep_hold;
-// A stock tool's stream child (`simctl spawn .. log stream`), reaped: only macOS's iOS backend runs one.
-#[cfg(unix)]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod stock_stream;
 #[cfg(all(test, unix))]
 mod storage_tests;
 // Streams, below the table (#1656).
 pub(crate) use sim_api_stream as stream;
-mod stream_host;
 #[cfg(test)]
 mod stream_tests;
-mod system_alert;
-mod system_alert_ios;
-mod system_alert_policy;
 mod table;
 mod table_hash;
 #[cfg(test)]
 mod table_rows_tests;
-mod tasks;
 /// What the Tear models (`tear/`) reach private code by.
 #[cfg(feature = "tear")]
 pub mod tear_seams;
 mod thumbnail;
-mod tooling_host;
-mod touch_latency;
-mod trace;
 use sim_api_record::transcode;
 /// The transcode queue's pieces for the Tear models (`tear/`).
 #[cfg(feature = "tear")]
@@ -263,20 +251,8 @@ mod transcribe;
 pub(crate) use sim_api_core::transport;
 #[cfg(unix)]
 pub use sim_api_core::transport::hung_up;
-// The iOS navigation reader (#4086): only the iOS backend launches with it; its report reads everywhere.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod nav_reader;
-mod navigation;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod ui_trace;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod ui_uikit;
-mod undo;
 mod usage;
 pub mod video;
-// Only the iOS backend measures; the files and the runner are tested on every host.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod xctrace;
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -485,6 +461,7 @@ fn reply(
 /// Handles one request line, appending its whole reply to `out`: the response line (newline
 /// included) and, for a binary reply, its raw bytes.
 pub fn handle_line_into(session: &mut methods::Session, line: &str, out: &mut Vec<u8>) {
+    table::register_table();
     if let Some(bytes) = reply(line, true, true, out, |m, p| methods::call(session, m, p)) {
         out.extend_from_slice(&bytes);
     }
@@ -754,6 +731,7 @@ pub const DRAIN: Duration = Duration::from_secs(10);
 /// `listening` is called once the socket is bound; its error ends the server.
 #[cfg(unix)]
 pub fn serve(path: &Path, listening: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<i32> {
+    table::register_table();
     // Only `simee serve` looks for tool updates: a test's server or an embedded one never does (#860).
     tooling::check::start_daily(|| Box::new(crate::methods::Session::default()));
     perf::start_sampler();
@@ -769,6 +747,7 @@ pub fn serve(path: &Path, listening: impl FnOnce() -> std::io::Result<()>) -> st
 /// call in flight is cut off. `listening` is called once the pipe is bound; its error ends the server.
 #[cfg(not(unix))]
 pub fn serve(path: &Path, listening: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<i32> {
+    table::register_table();
     tooling::check::start_daily(|| Box::new(crate::methods::Session::default()));
     perf::start_sampler();
     let listener = bind(path)?;
@@ -882,6 +861,7 @@ fn accept_until_done(listener: &Listener, done: &Stream, threads: &Arc<Threads>)
 
 /// Serves on a background thread; returns once the socket is bound.
 pub fn serve_in_background(path: PathBuf) -> std::io::Result<()> {
+    table::register_table();
     serve_in_background_with(path, methods::Session::default)?;
     watch_sessions();
     Ok(())
@@ -906,6 +886,7 @@ pub use call_log::heartbeat as log_heartbeat;
 /// as long as this one runs (#5119), and keeps the host awake while a device is in use (#5563). [`serve`] and [`serve_in_background`] call it; an MCP server
 /// calls it for itself.
 pub fn watch_sessions() {
+    table::register_table();
     session_broker::watch_sessions();
     sleep_hold::start();
 }

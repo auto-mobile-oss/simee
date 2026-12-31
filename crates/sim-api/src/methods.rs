@@ -19,6 +19,9 @@ use crate::places::{Coming, Place};
 use crate::prefs::SessionExt as _;
 use crate::progress::{BootHook, Handoff, call_canceled, call_progress, call_step, client_gone, has_call_hooks, interruptible_watching};
 pub use crate::session::Session;
+#[cfg(all(test, unix))]
+pub(crate) use crate::session::{FakeBoot, FakeBoots};
+pub(crate) use sim_api_engine::table::{path_bytes, pick_simulator};
 
 /// (method, parameters, description). `device` is a UDID, a name, or `booted`. [`platforms`]
 /// says which platforms' devices each method works on.
@@ -4386,75 +4389,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// The boots of the sessions that share it, and the devices that run.
-#[cfg(all(test, unix))]
-pub(crate) struct FakeBoots {
-    pub running: std::sync::Mutex<Vec<Value>>,
-    /// What booting a device does, before it runs or fails to.
-    pub boot: FakeBoot,
-    /// Shuts a device down, or ends its boot.
-    pub stop: FakeBoot,
-    /// The host's lease table: other tests' devices have the same names.
-    pub leases: &'static sim_core::device_lease_store::Store,
-}
-
-#[cfg(all(test, unix))]
-type FakeBoot = Box<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
-
-#[cfg(all(test, unix))]
-impl FakeBoots {
-    pub fn running(&self) -> Vec<Value> {
-        self.running.lock().expect("running").clone()
-    }
-
-    fn one(&self, id: &str) -> Result<(), String> {
-        crate::lease::use_table_in_test(Some(self.leases));
-        crate::undo::refuse(Platform::Android, id)?;
-        crate::progress::launching()?;
-        (self.boot)(id)?;
-        self.running.lock().expect("running").push(json!({"id": id, "platform": "android", "form_factor": "phone"}));
-        Ok(())
-    }
-
-    /// `boot_many` of `p`'s devices, `concurrency` at once.
-    fn many(&self, p: &Value, hook: &dyn BootHook) -> Value {
-        let ids = crate::params::strings(p, "devices");
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let entries = std::sync::Mutex::new(vec![Value::Null; ids.len()]);
-        std::thread::scope(|scope| {
-            for _ in 0..p["concurrency"].as_u64().unwrap_or(1) {
-                scope.spawn(|| {
-                    while let Some((i, id)) =
-                        Some(next.fetch_add(1, std::sync::atomic::Ordering::SeqCst)).and_then(|i| Some((i, ids.get(i)?)))
-                    {
-                        let booted = hook.start(i).and_then(|()| hook.launching(i)).and_then(|()| self.one(id));
-                        let entry = booted.map_or_else(|e| json!({"device": id, "error": e}), |()| json!({"device": id, "boot_s": 1.0}));
-                        hook.finished(i, &entry);
-                        entries.lock().expect("entries")[i] = entry;
-                    }
-                });
-            }
-        });
-        let devices = entries.into_inner().expect("entries");
-        let failed = devices.iter().filter(|d| d.get("error").is_some()).count();
-        json!({"devices": devices, "failed": failed, "unsettled": 0})
-    }
-}
-
-/// The table as `simee-api-core` names it, for the methods that leave this crate (#3380).
-impl sim_api_core::Methods for Session {
-    fn call(&mut self, method: &str, params: &Value) -> Result<Value, String> {
-        call(self, method, params)
-    }
-
-    fn resolve(&mut self, params: &Value) -> Result<(Platform, String), String> {
-        resolve(self, params)
-    }
-
-    fn apart(&mut self) -> Option<sim_api_core::Apart> {
-        let fleet = Fleet::of(self);
-        Some(Box::new(move || Box::new(fleet.session())))
-    }
+/// [`sim_api_core::Methods::apart`] for a [`Session`].
+pub(crate) fn apart(s: &mut Session) -> Option<sim_api_core::Apart> {
+    let fleet = Fleet::of(s);
+    Some(Box::new(move || Box::new(fleet.session())))
 }
 
 /// Methods that work on every platform's devices (or need no device).
@@ -5179,14 +5117,6 @@ pub(crate) fn scene_device_named(s: &mut Session, query: &str, p: &Value) -> Res
     if found { Ok(udid) } else { Err(format!("no device matches `{query}`")) }
 }
 
-/// The UDID of the simulator `query` (a UDID, a name or `booted`) selects among `infos`.
-pub(crate) fn pick_simulator(infos: &[DeviceInfo], query: &str) -> Result<String, String> {
-    match select(infos, query) {
-        Selection::One(i) => Ok(infos[i].udid.clone()),
-        Selection::None => Err(format!("no device matches `{query}`")),
-        Selection::Ambiguous => Err(sim_core::device::ambiguous(infos, query, "a UDID or `platform`")),
-    }
-}
 
 /// The error for `m` called on a `platform` it doesn't reach: where it works, and why not here
 /// when the method has a specific reason.
@@ -5315,6 +5245,7 @@ fn form_factor_rows() -> &'static [(FormFactor, Platform, Value)] {
 /// (`call_trace`); with the metrics endpoint on, each is counted (`metrics`); a server logs each
 /// that fails and counts the ones under way in its heartbeat (`call_log`).
 pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    crate::table::register_table();
     let trace = crate::call_trace::path();
     let log = crate::call_log::Call::enter(method, p);
     if trace.is_none() && log.is_none() && !crate::metrics::enabled() {
@@ -7338,14 +7269,6 @@ fn subject(method: &str, p: &Value) -> String {
     }
 }
 
-/// The bytes under `path` (a file, or a directory's files; links not followed).
-pub(crate) fn path_bytes(path: &std::path::Path) -> u64 {
-    match std::fs::symlink_metadata(path) {
-        Ok(m) if m.is_dir() => std::fs::read_dir(path).into_iter().flatten().flatten().map(|e| path_bytes(&e.path())).sum(),
-        Ok(m) => m.len(),
-        Err(_) => 0,
-    }
-}
 
 /// A [`STEPPED`] method for a caller that watches: a step as it starts and as it ends, checking
 /// for a cancel before the work starts (`install`: after measuring the bundle, its first phase).
