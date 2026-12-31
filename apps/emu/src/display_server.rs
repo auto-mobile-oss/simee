@@ -74,13 +74,52 @@ impl Drop for DisplayServer {
     }
 }
 
+/// What takes the input of the display's clients.
+pub trait Controls: Send + Sync {
+    /// One finger, down (or moved) or lifted at `(x, y)` on the scanout.
+    fn touch(&self, x: i32, y: i32, down: bool);
+    /// Several fingers; a lift's positions mean nothing.
+    fn touches(&self, at: &[(i32, i32)], phase: Phase);
+    /// A key pressed and released, by its Linux keycode.
+    fn key(&self, code: u16);
+    /// Turns the crown or wheel.
+    fn wheel(&self, clicks: i32);
+    /// A client starts (or stops) taking frames.
+    fn watching(&self, on: bool) {
+        let _ = on;
+    }
+}
+
+/// A virtual machine's input devices, once it has them.
+impl Controls for Mutex<Option<emu_vmm::Inputs>> {
+    fn touch(&self, x: i32, y: i32, down: bool) {
+        if let Some(emu_vmm::Inputs { touch: Some(touch), .. }) = &*self.lock().unwrap_or_else(|e| e.into_inner()) {
+            touch.touch(x, y, down);
+        }
+    }
+
+    fn touches(&self, at: &[(i32, i32)], phase: Phase) {
+        if let Some(emu_vmm::Inputs { touch: Some(touch), .. }) = &*self.lock().unwrap_or_else(|e| e.into_inner()) {
+            touch.touches(at, phase);
+        }
+    }
+
+    fn key(&self, code: u16) {
+        if let Some(i) = &*self.lock().unwrap_or_else(|e| e.into_inner()) {
+            i.keyboard.tap_key(code);
+        }
+    }
+
+    fn wheel(&self, clicks: i32) {
+        use emu_vmm::virtio::input::{EV_REL, InputEvent, REL_WHEEL};
+        if let Some(i) = &*self.lock().unwrap_or_else(|e| e.into_inner()) {
+            i.rotary.send(vec![InputEvent::new(EV_REL, REL_WHEEL, sim_core::stream::wheel_units(clicks)), InputEvent::syn()]);
+        }
+    }
+}
+
 /// Starts serving; the socket is removed when the returned guard drops.
-pub fn start(
-    avd_dir: &Path,
-    display: Arc<FrameStore>,
-    inputs: Arc<Mutex<Option<emu_vmm::Inputs>>>,
-    stop: Arc<AtomicBool>,
-) -> Option<DisplayServer> {
+pub fn start(avd_dir: &Path, display: Arc<FrameStore>, inputs: Arc<dyn Controls>, stop: Arc<AtomicBool>) -> Option<DisplayServer> {
     // Made by the instance already; made or tightened here too, as everything that writes in it
     // does: the socket's name and the rings' are the user's alone.
     let dir = match emu_avd::private::private_state_dir(avd_dir) {
@@ -239,7 +278,7 @@ fn parse_fps(line: &str) -> Option<u32> {
     n.parse().ok().filter(|n| FPS.contains(n))
 }
 
-fn client(conn: Stream, display: Arc<FrameStore>, inputs: Arc<Mutex<Option<emu_vmm::Inputs>>>, stop: Arc<AtomicBool>, dir: PathBuf) {
+fn client(conn: Stream, display: Arc<FrameStore>, inputs: Arc<dyn Controls>, stop: Arc<AtomicBool>, dir: PathBuf) {
     let wants = Arc::new(Wants::default());
     // Frames go only to clients that ask (`hello`): input-only connections (one per API touch)
     // get no frame thread.
@@ -254,66 +293,67 @@ fn client(conn: Stream, display: Arc<FrameStore>, inputs: Arc<Mutex<Option<emu_v
             continue;
         }
         let Some(input) = Input::parse(&line) else { continue };
-        let g = inputs.lock().unwrap_or_else(|e| e.into_inner());
-        match (input, g.as_ref()) {
-            (Input::Hello { max_width: mw }, _) => {
+        match input {
+            Input::Hello { max_width: mw } => {
                 wants.set_max_width(mw);
                 // A stream waiting for a newer frame notices the new width now, not at its timeout.
                 display.wake();
                 if let Some(writer) = writer.take() {
-                    let (display, wants, stop, dir) = (display.clone(), wants.clone(), stop.clone(), dir.clone());
+                    let (display, wants, stop, dir, inputs) = (display.clone(), wants.clone(), stop.clone(), dir.clone(), inputs.clone());
                     let _ = std::thread::Builder::new().name("display-frames".into()).spawn(move || {
                         // The last hop on emu's side of every frame: read back, copied and
                         // sent in the frame's own interval, so it mustn't queue behind other
                         // default-class work (docs/research/frame-path-qos.md).
                         emu_hvf::host::set_frame_thread();
                         frame_thread_realtime();
-                        frames(writer, &display, &wants, &stop, &dir)
+                        inputs.watching(true);
+                        frames(writer, &display, &wants, &stop, &dir);
+                        inputs.watching(false);
                     });
                 }
             }
-            (Input::Shared, _) => wants.shared.store(true, Ordering::Relaxed),
-            (Input::Socket, _) => wants.shared.store(false, Ordering::Relaxed),
-            (Input::Rotates, _) => wants.rotates.store(true, Ordering::Relaxed),
-            (Input::Surfaces(name), _) => wants.send_surfaces_to(&name),
-            (Input::Release(seq), _) => wants.release(seq),
-            (Input::Touch { x, y, phase }, Some(emu_vmm::Inputs { touch: Some(touch), .. })) => {
+            Input::Shared => wants.shared.store(true, Ordering::Relaxed),
+            Input::Socket => wants.shared.store(false, Ordering::Relaxed),
+            Input::Rotates => wants.rotates.store(true, Ordering::Relaxed),
+            Input::Surfaces(name) => wants.send_surfaces_to(&name),
+            Input::Release(seq) => wants.release(seq),
+            Input::Touch { x, y, phase } => {
                 // Clients point at the screen they show: upright as the guest rotated its
                 // display, a folded foldable's view from its origin on the scanout.
                 let (x, y) = display.to_scanout(f64::from(x), f64::from(y));
                 match phase {
                     Phase::Down | Phase::Move => {
                         finger_down = true;
-                        touch.touch(x, y, true);
+                        inputs.touch(x, y, true);
                     }
                     Phase::Up => {
                         if finger_down {
-                            touch.touch(x, y, false);
+                            inputs.touch(x, y, false);
                         }
                         finger_down = false;
                     }
                 }
             }
             // Several fingers at once (#1176), each turned onto the scanout as a single touch is.
-            (Input::Touches { points, phase }, Some(emu_vmm::Inputs { touch: Some(touch), .. })) => {
+            Input::Touches { points, phase } => {
                 let at: Vec<(i32, i32)> = points.iter().map(|&(x, y)| display.to_scanout(f64::from(x), f64::from(y))).collect();
                 // Lifts every slot the gesture has down, whatever this line's finger count, so
                 // none stays tracking (the lift's positions aren't sent).
                 let lift_all = |down: usize| {
                     if down > 0 {
-                        touch.touches(&vec![(0, 0); down], Phase::Up);
+                        inputs.touches(&vec![(0, 0); down], Phase::Up);
                     }
                 };
                 match phase {
                     Phase::Down => {
                         lift_all(fingers_down);
-                        touch.touches(&at, Phase::Down);
+                        inputs.touches(&at, Phase::Down);
                         fingers_down = at.len();
                     }
                     // A move with the same fingers down; a move with none down puts them down.
-                    Phase::Move if fingers_down == at.len() => touch.touches(&at, Phase::Move),
+                    Phase::Move if fingers_down == at.len() => inputs.touches(&at, Phase::Move),
                     Phase::Move if fingers_down == 0 => {
-                        touch.touches(&at, Phase::Down);
+                        inputs.touches(&at, Phase::Down);
                         fingers_down = at.len();
                     }
                     Phase::Move => {}
@@ -324,24 +364,14 @@ fn client(conn: Stream, display: Arc<FrameStore>, inputs: Arc<Mutex<Option<emu_v
                 }
             }
             // A console key name, or a raw Linux keycode (as the console's `event send` takes).
-            (Input::Key(name), Some(i)) => {
+            Input::Key(name) => {
                 if let Some(code) = sim_core::goldfish::keycode(&name) {
-                    i.keyboard.tap_key(code);
+                    inputs.key(code);
                 }
             }
             // Clicks become the rotary's units here, once; the console's `event send
             // EV_REL:REL_WHEEL:<n>` stays raw.
-            (Input::Wheel(clicks), Some(i)) => {
-                i.rotary.send(vec![
-                    emu_vmm::virtio::input::InputEvent::new(
-                        emu_vmm::virtio::input::EV_REL,
-                        emu_vmm::virtio::input::REL_WHEEL,
-                        sim_core::stream::wheel_units(clicks),
-                    ),
-                    emu_vmm::virtio::input::InputEvent::syn(),
-                ]);
-            }
-            _ => {}
+            Input::Wheel(clicks) => inputs.wheel(clicks),
         }
     }
     wants.finish();
@@ -1326,7 +1356,8 @@ mod tests {
         // A screen that grows past what the ring was made for (a resolution change) gets a new one.
         rig.store.set_view(None);
         rig.store.posted(270, 750);
-        assert!(frames.next_frame().expect("grown").0.frame >= 8);
+        // The view's end counts the old frame again, which may come first and goes through the old ring.
+        while frames.next_frame().expect("grown").0.height != 750 {}
         assert_ne!(rig.rings(), first);
         assert_eq!(frames.torn, 0);
     }

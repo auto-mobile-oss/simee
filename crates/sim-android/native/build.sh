@@ -63,23 +63,24 @@ fi
 sums() { (cd "$1" && sha256sum "$2.java" "$2.dex"); }
 
 stale=0
-for class in SimeeUi SimeeSettings; do
+for source in "$here/SimeeUi" "$here/SimeeSettings" "$here/../../emu-container/native/SimeeScreen"; do
+  class=${source##*/} home=${source%/*}
   out=$work/$class
   mkdir -p "$out/classes"
-  "$javac" --release 8 -nowarn -Xlint:none -XDsuppressNotes -encoding UTF-8 -cp "$platform" -d "$out/classes" "$here/$class.java"
+  "$javac" --release 8 -nowarn -Xlint:none -XDsuppressNotes -encoding UTF-8 -cp "$platform" -d "$out/classes" "$home/$class.java"
   # --min-api 29: the oldest device the UI server runs on (the settings agent's is 30). Newer APIs are called behind
   # checks of the device's own.
   "$(dirname "$javac")/java" -cp "$cache/$r8" com.android.tools.r8.D8 --release --min-api 29 --lib "$platform" \
     --output "$out" "$out"/classes/*.class
   if ((check)); then
-    cmp -s "$out/classes.dex" "$here/$class.dex" && [[ $(cat "$here/$class.sha256") == "$(sums "$here" "$class")" ]] || {
+    cmp -s "$out/classes.dex" "$home/$class.dex" && [[ $(cat "$home/$class.sha256") == "$(sums "$home" "$class")" ]] || {
       echo "$class.dex is not what $class.java builds: run crates/sim-android/native/build.sh" >&2
       stale=1
     }
   else
-    cp "$out/classes.dex" "$here/$class.dex"
-    sums "$here" "$class" >"$here/$class.sha256"
-    ls -l "$here/$class.dex"
+    cp "$out/classes.dex" "$home/$class.dex"
+    sums "$home" "$class" >"$home/$class.sha256"
+    ls -l "$home/$class.dex"
   fi
 done
 exit "$stale"
