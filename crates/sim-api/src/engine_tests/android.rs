@@ -2419,7 +2419,7 @@ fn the_head_units_screen_refuses_a_backend() {
 
 #[test]
 fn help_lists_both_platforms_for_the_app_methods() {
-    let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+    let help = call(&mut Session::default(), "help", &json!({"full": true})).expect("help");
     for method in ["install", "uninstall", "launch", "terminate", "apps", "open_url", "logs"] {
         let row = help.as_array().and_then(|a| a.iter().find(|x| x["method"] == method)).expect(method);
         assert_eq!(row["platforms"], json!(["android", "ios"]), "{method}");
@@ -2870,7 +2870,7 @@ fn launch_with_malloc_stack_logging_sets_wrap_and_reports_whether_it_took() {
 
 #[test]
 fn processes_kill_and_exec_work_on_both_platforms() {
-    let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+    let help = call(&mut Session::default(), "help", &json!({"full": true})).expect("help");
     for method in ["processes", "kill", "exec"] {
         let row = help.as_array().and_then(|a| a.iter().find(|x| x["method"] == method)).expect(method);
         assert_eq!(row["platforms"], json!(["android", "ios"]), "{method}");
@@ -3256,7 +3256,7 @@ fn exec_refuses_parameters_it_cant_pass_through() {
 }
 
 fn help_row(method: &str) -> Value {
-    let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+    let help = call(&mut Session::default(), "help", &json!({"full": true})).expect("help");
     help.as_array().and_then(|a| a.iter().find(|x| x["method"] == method)).cloned().expect(method)
 }
 
@@ -4009,7 +4009,7 @@ fn a_volume_or_mute_that_does_not_apply_is_an_error() {
 
 #[test]
 fn settle_profile_and_device_types_work_on_both_platforms() {
-    let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+    let help = call(&mut Session::default(), "help", &json!({"full": true})).expect("help");
     for method in ["settle", "profile", "device_types"] {
         let row = help.as_array().and_then(|a| a.iter().find(|x| x["method"] == method)).expect(method);
         assert_eq!(row["platforms"], json!(["android", "ios"]), "{method}");

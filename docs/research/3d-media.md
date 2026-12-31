@@ -102,9 +102,9 @@ a live 3D scene would add to it.
 
 `sim-body` (bodies, meshes, scene, hinges, finishes) builds for `wasm32-unknown-unknown`, and
 `scripts/check.sh` and `cargo xtask check` check it there with `sim-core` (#3655), so the pure half of
-the scene stays liftable. The renderer (`desktop/src/scene/gpu.rs`, `environment.rs`, `offscreen.rs`) takes
-plain data, nothing of the desktop's `State` or `sim_api` (#6293); moving it into a wasm-buildable crate
-is the next step.
+the scene stays liftable. The renderer is a crate of its own, `simee-scene`
+(`player/scene`, #6293): it takes plain data, nothing of the desktop's `State` or `sim_api`, and builds for
+`wasm32-unknown-unknown` too. The desktop draws with it; the website doesn't yet.
 
 Estimates (not measurements):
 

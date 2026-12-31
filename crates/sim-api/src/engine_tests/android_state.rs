@@ -51,7 +51,7 @@ fn shells(adb: &FakeAdb) -> Vec<String> {
 
 #[test]
 fn help_lists_both_platforms_for_the_state_methods() {
-    let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+    let help = call(&mut Session::default(), "help", &json!({"full": true})).expect("help");
     let platforms =
         |method: &str| help.as_array().and_then(|a| a.iter().find(|x| x["method"] == method)).expect(method)["platforms"].clone();
     for method in NAMES {

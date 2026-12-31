@@ -772,7 +772,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // storage, reclaim and storage_mark (#1495)
         "kinds" => Strings,
         "unused_days" => Int,
-        "orphaned" | "broken" | "errors" => Bool,
+        "orphaned" | "broken" | "errors" | "full" => Bool,
         // reclaim's trim (#2751)
         "trim" if method == "reclaim" => Bool,
         // reclaim's dedupe (#2750)
@@ -1475,7 +1475,10 @@ mod tests {
         assert_eq!(schema("recording_frame")["properties"]["display"]["enum"], json!(["outer", "inner"]));
         assert_eq!(tap["properties"]["device"]["description"], "UDID, name or `booted`");
         assert_eq!(schema("devices").get("required"), None, "every parameter is optional");
-        assert_eq!(schema("help"), json!({"type": "object", "properties": {"errors": {"type": "boolean"}}}));
+        assert_eq!(
+            schema("help"),
+            json!({"type": "object", "properties": {"method": {"type": "string"}, "full": {"type": "boolean"}, "errors": {"type": "boolean"}}})
+        );
         assert_eq!(schema("identity"), json!({"type": "object", "properties": {}}));
     }
 

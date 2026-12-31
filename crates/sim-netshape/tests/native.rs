@@ -118,3 +118,20 @@ fn the_thread_local_depth_is_reached_only_through_its_accessor() {
     assert!(uses.iter().any(|l| l.contains("return &g_depth;")), "{uses:?}");
     assert!(src.contains("__attribute__((noinline)) static int *depth(void)"));
 }
+
+/// `host_app`'s build of the shaper (`native/netshape_host.c`), which a run compiles with the host's C compiler as
+/// `simee-emu-hostart` does, and whose Linux wrappers no run on a Mac reaches.
+#[test]
+fn the_shaper_for_host_app_builds() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/netshape_host.c");
+    let out = tmp().join("netshape-host.so");
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+    let mut command = Command::new(&cc);
+    command
+        .args(["-shared", "-fPIC", "-O1", "-Wall", "-Werror", "-Wno-unused-function", "-fvisibility=hidden", "-o"])
+        .arg(&out)
+        .arg(&src)
+        .args(["-pthread", "-ldl"]);
+    let built = command.output().unwrap_or_else(|e| panic!("{cc}: {e}"));
+    assert!(built.status.success(), "{cc} {}: {}", src.display(), String::from_utf8_lossy(&built.stderr));
+}

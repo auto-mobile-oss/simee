@@ -39,6 +39,9 @@ use serde::{Deserialize, Serialize};
 
 /// The shaper's C source, compiled on demand.
 pub const SOURCE: &str = include_str!("../native/netshape.c");
+/// What builds [`SOURCE`], which it includes by the name `netshape.c`, as `host_app`'s shaper in its process on this host
+/// (`emu-hostart`).
+pub const HOST_SOURCE: &str = include_str!("../native/netshape_host.c");
 /// A link stub for the runtime's private libdns_services (the resolver the shaper hooks).
 pub const DNS_SERVICES_TBD: &str = include_str!("../native/libdns_services.tbd");
 /// The in-device proxy tool's source (sets the device's proxy in its own `configd_sim`).

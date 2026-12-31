@@ -429,7 +429,7 @@ fn profile(name: &str) -> Value {
 
 #[test]
 fn help_lists_the_platforms_and_the_ios_only_ones_say_why() {
-    let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+    let help = call(&mut Session::default(), "help", &json!({"full": true})).expect("help");
     let row = |m: &str| help.as_array().and_then(|a| a.iter().find(|x| x["method"] == m)).cloned().expect(m);
     for method in SHARED {
         assert_eq!(row(method)["platforms"], json!(["android", "ios"]), "{method}");
@@ -972,7 +972,7 @@ fn port_reverse_on_a_stopped_device_records_for_the_next_boot_and_delete_clears_
 
 #[test]
 fn port_reverse_is_android_only_and_its_help_says_why_not_ios() {
-    let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+    let help = call(&mut Session::default(), "help", &json!({"full": true})).expect("help");
     let r = help.as_array().and_then(|a| a.iter().find(|x| x["method"] == "port_reverse")).cloned().expect("row");
     assert_eq!(r["platforms"], json!(["android"]));
     assert!(r.to_string().contains("shares the Mac's network"), "{r}");

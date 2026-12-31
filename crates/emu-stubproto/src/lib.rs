@@ -14,6 +14,9 @@
 //! - a [`Thread`] takes each stop once, may be resumed only while in a stop that was taken, and once
 //!   [`Thread::Gone`] stays so whatever is reported;
 //! - [`trapped`] reads a system call's number and the PC after it only for [`SIGSYS`];
+//! - [`Requests`] takes another mapping request only while every one so far was answered;
+//! - [`given_up`] names a process to end only by a forked process's number, and says there is none
+//!   to wait for only after a hang-up;
 //! - [`el0_pstate`] leaves no exception level and no interrupt mask;
 //! - a mapping [`mappable`] allows is whole pages, ends below the stub's region or starts above it,
 //!   and ends inside the host's user addresses.
@@ -76,6 +79,65 @@ pub fn acknowledged(read: i64, value: u64) -> Option<bool> {
         return None;
     }
     Some(value == 1)
+}
+
+/// Whether a stub takes another mapping request. An acknowledgement does not say which request it
+/// answers, so one that was not heard in time would be read as the next one's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Requests {
+    /// Every request so far was answered.
+    #[default]
+    Open,
+    /// One was not: the stub is to be ended.
+    Over,
+}
+
+impl Requests {
+    pub fn may_ask(self) -> bool {
+        match self {
+            Requests::Open => true,
+            Requests::Over => false,
+        }
+    }
+
+    /// After a request: `answer` is what [`acknowledged`] said of it, and `None` when the wait for
+    /// it was given up.
+    pub fn answered(self, answer: Option<bool>) -> Requests {
+        match self {
+            Requests::Open => match answer {
+                Some(_) => Requests::Open,
+                None => Requests::Over,
+            },
+            Requests::Over => Requests::Over,
+        }
+    }
+}
+
+/// What to do next about the process of a fork that was given up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GivenUp {
+    /// It has said its number: end it and wait for it.
+    End(i32),
+    /// No process is left that could say one.
+    NoProcess,
+    /// One may still say its number.
+    Look,
+}
+
+/// `word` is the new process's word for its number, `parent` the forking stub's number, and
+/// `hung_up` whether every holder of the other end of the new process's socket was gone before
+/// `word` was read.
+pub fn given_up(word: u32, parent: u32, hung_up: bool) -> GivenUp {
+    match forked_id(word, parent) {
+        Some(pid) => GivenUp::End(pid),
+        None => {
+            if hung_up {
+                GivenUp::NoProcess
+            } else {
+                GivenUp::Look
+            }
+        }
+    }
 }
 
 /// `WIFSTOPPED`: whether a `waitpid` status is a stop rather than an end.

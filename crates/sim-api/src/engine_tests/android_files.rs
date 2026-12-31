@@ -48,7 +48,7 @@ fn run(f: &mut Fixture, method: &str, p: Value) -> Result<Value, String> {
 
 #[test]
 fn help_lists_both_platforms_for_the_file_methods() {
-    let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+    let help = call(&mut Session::default(), "help", &json!({"full": true})).expect("help");
     for method in sim_api_engine::android_files::METHODS {
         let row = help.as_array().and_then(|a| a.iter().find(|x| x["method"] == *method)).expect(method);
         assert_eq!(row["platforms"], json!(["android", "ios"]), "{method}");

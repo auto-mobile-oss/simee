@@ -47,11 +47,11 @@ fn call_in_process_needs_no_server_and_refuses_an_unknown_parameter() {
     };
     let ok = run("{}");
     assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
-    let refused = run(r#"{"method":"x"}"#);
+    let refused = run(r#"{"nope":"x"}"#);
     let _ = std::fs::remove_dir_all(&dir);
     assert!(!refused.status.success());
     let err = String::from_utf8_lossy(&refused.stderr);
-    assert!(err.contains("`help` has no parameter `method`"), "{err}");
+    assert!(err.contains("`help` has no parameter `nope`"), "{err}");
 }
 
 /// #5119: only the one-shot CLI may ask for a longer idle window, up to 60 minutes, and every way it

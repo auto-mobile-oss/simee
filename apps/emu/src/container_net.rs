@@ -15,8 +15,8 @@ pub struct Net {
     conditions: Arc<Mutex<sim_core::network::Conditions>>,
     flows: Arc<Mutex<sim_core::network::NatFlows>>,
     redirects: Arc<emu_vmm::net::redirect::Redirects>,
-    /// Only its data gate: a container has no modem.
-    telephony: emu_vmm::telephony::Telephony,
+    /// The modem of the guest's radio, whose data gate the NAT reads.
+    telephony: Arc<emu_vmm::telephony::Telephony>,
     /// Another program carries the frames, so nothing here changes them.
     absent: AtomicBool,
 }
@@ -25,7 +25,12 @@ impl Net {
     /// What the command line asks for (`-netspeed`, `-netdelay`, `-dns-server`, `-http-proxy`, `-tcpdump`).
     pub fn new(opts: &crate::args::Opts) -> Result<Net> {
         let flows = crate::instance::nat_flows(opts)?;
-        Ok(Net { conditions: Arc::new(Mutex::new(opts.network)), flows: Arc::new(Mutex::new(flows)), ..Net::default() })
+        let telephony = Arc::new(emu_vmm::telephony::Telephony::with_setup(crate::instance::modem_setup(opts)));
+        Ok(Net { conditions: Arc::new(Mutex::new(opts.network)), flows: Arc::new(Mutex::new(flows)), telephony, ..Net::default() })
+    }
+
+    pub fn telephony(&self) -> &Arc<emu_vmm::telephony::Telephony> {
+        &self.telephony
     }
 
     /// The console's commands about the network; none for any other, or without a NAT to do them.
@@ -128,7 +133,7 @@ mod tests {
         assert!(run("gsm data sideways").expect("an answer").starts_with("KO: bad state"));
         assert_eq!(run("proxy clear").as_deref(), Some("OK"));
         assert_eq!(run("redir list").as_deref(), Some("no active redirections\r\nOK"));
-        // A call needs a modem.
+        // Not the network's.
         for other in ["gsm call 5551234", "gsm status", "sensor status"] {
             assert_eq!(run(other), None, "{other}");
         }

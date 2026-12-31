@@ -20,7 +20,7 @@ name: Windows desktop smoke
 on:
   push:
     branches: [main]
-    # The desktop and every crate it builds (desktop/Cargo.toml's path dependencies and theirs; `scripts/ci-scope.py check` finds one missing),
+    # The desktop and every crate it builds (desktop/Cargo.toml's path dependencies and theirs, with the 3D scene in player/scene; `scripts/ci-scope.py check` finds one missing),
     # what they inherit from the root workspace, and this job's own files.
     paths:
       - "desktop/**"
@@ -74,6 +74,8 @@ on:
       - "crates/sim-plan/**"
       - "crates/sim-prototype/**"
       - "crates/sim-recording/**"
+      - "player/Cargo.toml"
+      - "player/scene/**"
       - "assets/brand/**"
       - "Cargo.toml"
       - ".cargo/**"

@@ -2,7 +2,7 @@
 
 <!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
 
-no-root network shaping: `native/netshape.c` (the injected socket/DNS shaper, built on demand with Xcode's simulator clang and cached by source hash; its portable core is tested on the host by `native/netshape_test.c` through `tests/native.rs`).
+no-root network shaping: `native/netshape.c` (the injected socket/DNS shaper, built on demand with Xcode's simulator clang and cached by source hash; `native/netshape_host.c` builds the same code for `host_app`'s process on this host, #6177; its portable core is tested on the host by `native/netshape_test.c` through `tests/native.rs`).
 
 - `breakpoint.rs` (breakpoints (#709): rules, edits, and the registry of what is held, every hold with a timeout; the relays hold through the same mockers)
 - `capture.rs` (what the proxy keeps of one HTTP request while inspection is on, logged as a `Flow`, all bodies and header lists counted against one 64 MiB budget)

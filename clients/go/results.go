@@ -3027,7 +3027,7 @@ type HelpResult2Item struct {
 type HelpResultItem struct {
 	Doc       string                  `json:"doc"`
 	Method    string                  `json:"method"`
-	Params    string                  `json:"params"`
+	Params    *string                 `json:"params,omitzero"`
 	Physical  *HelpResultItemPhysical `json:"physical,omitzero"`
 	Platforms []string                `json:"platforms"`
 }

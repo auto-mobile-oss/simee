@@ -170,6 +170,13 @@ pub fn open_recording(host: &'static dyn Host, id: &str) -> Result<(std::path::P
     global(host)?.open(id)
 }
 
+/// One of the files that `recording_files` lists of recording `id`, open: `None` when there is no such
+/// recording or it doesn't list `path` now ([`RecordingStore::open_listed`]). Without `reveal` it opens only an
+/// [`is_plain_file`], and the manifest is the one a redacted bundle would have.
+pub fn open_recording_file(host: &'static dyn Host, id: &str, path: &str, reveal: bool) -> Result<Option<ReadableFile>, String> {
+    global(host)?.open_file(id, path, reveal)
+}
+
 /// Stops every take of this process, finishing its files: for the server's exit.
 pub fn stop_all() {
     if let Some(recorders) = GLOBAL.get() {
@@ -186,7 +193,8 @@ pub const UNCOUNTED: &str = "_uncounted";
 pub use client_tracks::{CLIENT_TRACK_METHODS, check_once};
 pub use decoder::{Codec, FfmpegPipe, RecordingDecoder, SHOWN_BEFORE, VideoStream, host_codec};
 pub use events::{as_source, note_input};
-pub use files::hold_ttl_s;
+pub use export_bundle::is_plain_file;
+pub use files::{Body, ReadableFile, hold_ttl_s, open_file_in};
 pub use frame::cut_out;
 pub use logs::{Format as LogFormat, LogSource, LogSources};
 pub use ring::RingUsage;
@@ -1647,7 +1655,8 @@ fn starts_owner(method: &str, p: &Value) -> bool {
     method == "record_start" || (method == "record_ring" && ring::arms(p))
 }
 
-fn no_recording(id: &str) -> String {
+/// What a call that names a recording there isn't is told.
+pub fn no_recording(id: &str) -> String {
     format!("no recording `{id}`: `recordings` lists them")
 }
 

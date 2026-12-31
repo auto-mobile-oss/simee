@@ -137,6 +137,8 @@ simee with #6392, aece07c3c):
 | `help` (about 530 KB) | 89.9 | 108.2 | 1056.2 |
 
 MCP `help` costs far more than the same call on the socket because its output is about 530 KB.
+The `help` row is of the call as it was then, with every entry whole (now `help {full: true}`); the summary that
+`help` answers since is [not yet measured](benchmarks-pending.md).
 
 - On a kept connection the server spends under 1 µs on a no-op (parse, dispatch, response line);
   the rest is the socket round trip. A larger result costs building it and writing it
@@ -367,7 +369,7 @@ The result says which path ran: `backend_used` (`native` or `stock`), plus `fall
 added to object results only: an object result gains the fields (every `screenshot` object result
 carries `backend_used`, with or without `backend`), and a result that isn't an object is unchanged.
 Every method with two backends answers an object. On a folded foldable an `auto` fallback to stock
-captures the default display, while native captures the outer screen. `help` lists each such method's paths per platform under `backends`
+captures the default display, while native captures the outer screen. `help {method}` gives such a method's paths per platform under `backends`
 (`{"android": {"native": "all", "stock": "all"}}`; `{"since": 17}` is an OS major version minimum,
 `"missing"` a path that has an issue and no code yet). A route of a method that has one path
 refuses `backend`: Android's `screenshot` with `display: car` is the head unit's.
@@ -466,7 +468,7 @@ is `pm uninstall -k`: the app goes, its data and cache wait for its next install
 Coverage (counted from the method table below on 2026-12-12; recount with
 `git grep -l 'backend?' docs/api/methods | wc -l`): 63 of the 301 methods take
 `backend?`. The rest have one path today, so "two backends per capability" is the rule for new
-methods and a coverage that is still growing, not a statement about every method. `help`'s
+methods and a coverage that is still growing, not a statement about every method. `help {full: true}`'s
 `backends` lists, per method and platform, which path exists and which is `"missing"`.
 
 The stock screenshot shows the main display only; `simctl` and `screencap` each get 30 s. A method's two paths are checked against each
@@ -479,7 +481,8 @@ Every method has a page of its own in [docs/api/methods/](api/methods/), named f
 toolset that serves it, whether it runs as a task, its parameters and what it does. The pages are
 generated from the method table (`cargo xtask docs`; a test fails when one is stale), one file each,
 so two changes that add methods don't edit the same lines (#4292). `simee call help` lists them all
-from a running build.
+from a running build, with each one's platforms and the first sentence of its description;
+`help '{"method":"tap"}'` gives one method's whole entry and `{"full":true}` every entry (#6390).
 
 `rotate` returns `{orientation}` on iOS. On an iPhone Duo it also returns `via` (`relay` or
 `sweep`, the path that turned it), `seconds`, `shown` (the orientation the lit screen shows
