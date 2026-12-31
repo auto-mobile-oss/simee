@@ -508,6 +508,18 @@ const WITHHELD: &[(&str, &str, &str)] = &[
          running recording; records the perf store commits during one are attached on their own. A file on the host isn't offered over MCP",
     ),
     (
+        "recording_track_import",
+        "path",
+        "Add a whole track of your own rows to a finished recording `id`: `rows` (1000 rows and 1 MiB a call), objects as \
+         `record_track_append` describes them. Every row has `t_ns`, or `t_ms` with `clock: \"unix_ms\"`, placed by the recording's clock \
+         readings (with the default `clock: \"recording\"` a time is ns from the recording's start). Rows are sorted by time. A row up to a \
+         second after the recording's end is written at the end with its own time in `at`, and moved counts it; a later one is left out, and \
+         skipped counts it. A time that happened twice because the clock was set back is taken as the later one (ambiguous counts them); one \
+         the clock jumped over is placed at the recording's next clock reading (jumped counts them). A track of that name with the same rows \
+         is left as it is (unchanged); another one is refused, unless `replace` puts yours in its place. `track`, `label` and `color` are as \
+         in `record_track_append`. A call that names a field twice in one object is refused",
+    ),
+    (
         "wait_idle",
         "path",
         "Wait until the screen is still: no frame has changed it for quiet_ms (200 on Android, 300 through its stock backend and on iOS), at most timeout_ms (fails if it kept changing). \
@@ -549,16 +561,16 @@ fn withheld(method: &str) -> Option<&'static str> {
     WITHHELD.iter().find(|(m, ..)| *m == method).map(|(_, p, _)| *p)
 }
 
-/// Withheld parameters that name a file to read, not an image to write (the rest of [`WITHHELD`]).
-const INPUT_FILES: &[&str] = &["recording_attach"];
+/// The methods whose withheld parameter names a file to read, not an image to write (the rest of
+/// [`WITHHELD`]), with what a client gives instead.
+const INPUT_FILES: &[(&str, &str)] =
+    &[("recording_attach", "name the capture with `record_id`"), ("recording_track_import", "give the `rows`")];
 
 /// What a call with a withheld parameter is told: an output path's image comes back in the
 /// result; an input file is one the host reads, which MCP doesn't offer (#4205).
 fn withheld_refusal(method: &str, param: &str) -> String {
-    if INPUT_FILES.contains(&method) {
-        format!(
-            "`{param}` isn't available through MCP: `{method}` would read a file from the host; name the capture with `record_id` instead"
-        )
+    if let Some((_, instead)) = INPUT_FILES.iter().find(|(m, _)| *m == method) {
+        format!("`{param}` isn't available through MCP: `{method}` would read a file from the host; {instead} instead")
     } else {
         format!("`{param}` isn't available through MCP: `{method}` returns the image in its result")
     }

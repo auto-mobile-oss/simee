@@ -1272,6 +1272,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Append a marker with label to a running recording's events at the recording clock's now (the device's newest running recording with \
          `device`, which also marks the device's ring, so a clip saved later carries it); returns its t_ns",
     ),
+    crate::record::CLIENT_TRACK_METHODS[0],
     (
         "record_ring",
         "device, seconds?, bytes?, logs?; iOS: set?",
@@ -1329,6 +1330,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          is one attachment. Works on a running recording too, and the perf store's own data is never changed. Records the perf store commits while a recording of the same device is \
          running (Perfetto traces, xctrace, `ui_updates`, heap dumps, memgraphs, budget breaches) are attached the same way, without a call. A `path` copy stops at 256 MiB and 10000 files and directories and is refused past them, and isn't offered over MCP (a record is). A range's end past the recording is cut to it, and a start past it is refused. Answers {id, attached, attachments}",
     ),
+    crate::record::CLIENT_TRACK_METHODS[1],
     (
         "recording_export",
         "id, format(har|perfetto|automobile_plan|webm|mp4|bundle), path?, range?, redact?, reveal?, replace?",
@@ -4638,6 +4640,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "record_stop",
     "record_status",
     "record_mark",
+    "record_track_append",
     "record_ring",
     "record_save",
     "recordings",
@@ -4645,6 +4648,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "recording_events",
     "recording_frame",
     "recording_attach",
+    "recording_track_import",
     "recording_export",
     "recording_delete",
     "contrast_check",

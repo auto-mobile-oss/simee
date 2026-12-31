@@ -1824,10 +1824,12 @@ impl Guard {
             "record_status"
                 | "record_stop"
                 | "record_mark"
+                | "record_track_append"
                 | "recording"
                 | "recording_events"
                 | "recording_frame"
                 | "recording_attach"
+                | "recording_track_import"
                 | "recording_export"
                 | "recording_delete"
         ) && let Some(id) = params.get("id").and_then(Value::as_str)

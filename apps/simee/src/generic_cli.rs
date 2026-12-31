@@ -124,7 +124,16 @@ pub fn params(method: &str, args: &[String]) -> Result<Value, String> {
             None if ty == "boolean" && words.peek().is_none_or(|w| w.starts_with("--")) => None,
             None => Some(words.next().ok_or_else(|| format!("`--{name}` needs a value"))?.clone()),
         };
-        out.insert(key, typed(name, ty, raw)?);
+        if key == "rows"
+            && let Some(text) = raw.as_deref().filter(|t| t.trim_start().starts_with('['))
+        {
+            sim_api::check_once(method, text.as_bytes())?;
+        }
+        let value = typed(name, ty, raw).map_err(|e| {
+            // What someone typed or marked secret isn't shown back.
+            if sim_core::redact::is_content_field(method, &key) { format!("`--{name}` takes JSON, and this isn't") } else { e }
+        })?;
+        out.insert(key, value);
     }
     Ok(Value::Object(out))
 }
@@ -250,6 +259,17 @@ mod tests {
                 assert!(schema["properties"].get(key).is_some(), "{method} {key}");
             }
         }
+    }
+
+    /// Of two `secret` lists in a row the parser keeps one, and a value typed is not shown back (#6296).
+    #[test]
+    fn rows_with_a_field_twice_or_that_are_no_json_are_refused_without_their_text() {
+        for rows in [r#"[{"title":"hunter2","secret":["/title"],"secret":[]}]"#, r#"[{"title":"hunter2""#] {
+            let e = params("record_track_append", &args(&["--id", "r", "--track", "t", "--rows", rows])).expect_err("refused");
+            assert!(!e.contains("hunter2"), "{e}");
+        }
+        let ok = params("record_track_append", &args(&["--id", "r", "--track", "t", "--rows", r#"[{"kind":"point"}]"#])).expect("ok");
+        assert_eq!(ok["rows"], json!([{"kind": "point"}]));
     }
 
     #[test]

@@ -114,6 +114,7 @@ var methodHashes = [...]uint64{
 	0x0714c82a88eef8aa, // record_stop
 	0xa8b976af371c913e, // record_status
 	0xc2f05cc7e75205af, // record_mark
+	0x1d816824bda89b40, // record_track_append
 	0x6bb14809e4487545, // record_ring
 	0x8cf327bdc940cf66, // record_save
 	0xe0f543d26f87b420, // recordings
@@ -121,6 +122,7 @@ var methodHashes = [...]uint64{
 	0x645207f7eee45c9a, // recording_events
 	0x02da9bcba55cca51, // recording_frame
 	0xea3d6cc973511937, // recording_attach
+	0xa476c1d19bf78b62, // recording_track_import
 	0x62bf5be566aca4c7, // recording_export
 	0xf44e3697118b6996, // recording_delete
 	0xcb3a7629bb105430, // contrast_check

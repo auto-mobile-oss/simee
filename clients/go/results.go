@@ -6571,6 +6571,19 @@ type RecordStatusResultSpan struct {
 	T1Ns int64 `json:"t1_ns"`
 }
 
+// RecordTrackAppendResult is part of a result.
+type RecordTrackAppendResult struct {
+	Bytes          int64   `json:"bytes"`
+	Count          int64   `json:"count"`
+	ID             string  `json:"id"`
+	Moved          int64   `json:"moved"`
+	RedactedFields int64   `json:"redacted_fields"`
+	Repeated       bool    `json:"repeated"`
+	Track          string  `json:"track"`
+	Warning        *string `json:"warning,omitzero"`
+	Written        int64   `json:"written"`
+}
+
 // RecordingAttachResult is part of a result.
 type RecordingAttachResult struct {
 	Attached    RecordingAttachResultAttached `json:"attached"`
@@ -6668,6 +6681,22 @@ type RecordingSummary struct {
 type RecordingSummarySpan struct {
 	T0Ns int64 `json:"t0_ns"`
 	T1Ns int64 `json:"t1_ns"`
+}
+
+// RecordingTrackImportResult is part of a result.
+type RecordingTrackImportResult struct {
+	Ambiguous      int64  `json:"ambiguous"`
+	Bytes          int64  `json:"bytes"`
+	Count          int64  `json:"count"`
+	ID             string `json:"id"`
+	Jumped         int64  `json:"jumped"`
+	Moved          int64  `json:"moved"`
+	RedactedFields int64  `json:"redacted_fields"`
+	Replaced       bool   `json:"replaced"`
+	Skipped        int64  `json:"skipped"`
+	Track          string `json:"track"`
+	Unchanged      bool   `json:"unchanged"`
+	Written        int64  `json:"written"`
 }
 
 // RecordingsResult is part of a result.

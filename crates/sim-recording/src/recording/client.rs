@@ -19,7 +19,8 @@
 //!
 //! **Wall times.** An import may give Unix times, placed by the recording's clock readings. When
 //! the wall clock was set back, a stretch of it happened twice: a time in it is taken as the later
-//! one, and counted as ambiguous.
+//! one, and counted as ambiguous. When it jumped ahead (the host slept, or the clock was set forward), a
+//! time it jumped over is taken as when the recorder saw the jump, and counted as jumped.
 //!
 //! **Open spans.** A `span` or `call` whose end isn't known is sent with `open: true` and closed by
 //! a later `end` row with its `id`; [`join`] puts the two together for a reader.
@@ -437,46 +438,90 @@ pub fn check(value: &Value, stamps: Stamps, place: Place) -> Result<Checked, Str
     Ok(Checked { place, time, row })
 }
 
-/// A line's object, and whether a field is there twice.
-struct Fields {
-    map: Map<String, Value>,
-    twice: bool,
+/// Whether some object in the JSON text `json` names a field twice, however the name is escaped. A
+/// JSON reader keeps one of the two without a word, and the other `secret` may be the one that
+/// counts: its value would be written. So it is asked of the text, before anything reads it. Text
+/// that can't be read (it isn't JSON, or nests over 128 deep) counts as one that does.
+pub fn names_twice(json: &[u8]) -> bool {
+    struct Once;
+    impl<'de> Deserialize<'de> for Once {
+        fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Once, D::Error> {
+            from.deserialize_any(Once)
+        }
+    }
+    impl<'de> serde::de::Visitor<'de> for Once {
+        type Value = Once;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("JSON with each field once")
+        }
+        fn visit_unit<E>(self) -> Result<Once, E> {
+            Ok(Once)
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<Once, E> {
+            Ok(Once)
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<Once, E> {
+            Ok(Once)
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<Once, E> {
+            Ok(Once)
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<Once, E> {
+            Ok(Once)
+        }
+        fn visit_str<E>(self, _: &str) -> Result<Once, E> {
+            Ok(Once)
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut from: A) -> Result<Once, A::Error> {
+            while from.next_element::<Once>()?.is_some() {}
+            Ok(Once)
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut from: A) -> Result<Once, A::Error> {
+            let mut names = std::collections::HashSet::new();
+            while let Some(name) = from.next_key::<String>()? {
+                if !names.insert(name) {
+                    return Err(serde::de::Error::custom("a field twice"));
+                }
+                from.next_value::<Once>()?;
+            }
+            Ok(Once)
+        }
+    }
+    serde_json::from_slice::<Once>(json).is_err()
 }
 
-impl<'de> Deserialize<'de> for Fields {
-    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Fields, D::Error> {
-        struct Read;
-        impl<'de> serde::de::Visitor<'de> for Read {
-            type Value = Fields;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("an object")
-            }
-            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut from: A) -> Result<Fields, A::Error> {
-                let mut read = Fields { map: Map::new(), twice: false };
-                while let Some((field, value)) = from.next_entry::<String, Value>()? {
-                    read.twice |= read.map.insert(field, value).is_some();
-                }
-                Ok(read)
-            }
-        }
-        from.deserialize_map(Read)
+/// One JSON text of a client's. The parser's message is left out: it may quote the text.
+fn read(json: &[u8], place: &dyn std::fmt::Display) -> Result<Value, String> {
+    let value = serde_json::from_slice(json).map_err(|_| format!("{place} isn't one JSON value in UTF-8"))?;
+    if names_twice(json) {
+        return Err(format!("{place}: it has a field twice"));
     }
+    Ok(value)
+}
+
+/// The lines of a file that aren't blank, each with its place.
+fn lines(bytes: &[u8]) -> impl Iterator<Item = (Place, &[u8])> {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let blank = |line: &[u8]| line.iter().all(u8::is_ascii_whitespace);
+    bytes.split(|&b| b == b'\n').enumerate().filter(move |(_, l)| !blank(l)).map(|(i, line)| (Place::Line(i + 1), line))
 }
 
 /// The rows of a file, one JSON object a line; blank lines are skipped. A row with a field twice is
-/// refused: JSON readers keep one of the two, and the other `secret` may be the one that counts.
+/// refused ([`names_twice`]).
 pub fn check_lines(bytes: &[u8], stamps: Stamps) -> impl Iterator<Item = Result<Checked, String>> {
-    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-    bytes.split(|&b| b == b'\n').enumerate().filter(|(_, l)| !l.iter().all(u8::is_ascii_whitespace)).map(move |(i, line)| {
-        let place = Place::Line(i + 1);
-        // The parser's message is left out: it may quote the line.
-        let value = match serde_json::from_slice::<Fields>(line) {
-            Ok(read) if read.twice => return Err(format!("{place}: it has a field twice")),
-            Ok(read) => Value::Object(read.map),
-            Err(_) => serde_json::from_slice(line).map_err(|_| format!("{place} isn't one JSON object in UTF-8"))?,
+    lines(bytes).map(move |(place, line)| check(&read(line, &place)?, stamps, place))
+}
+
+/// The rows a person types or pipes, for a call's `rows`: a JSON list, or one row a line. They are
+/// checked by the call; here, only that no field is there twice.
+pub fn rows_of(text: &[u8]) -> Result<Vec<Value>, String> {
+    if text.trim_ascii_start().starts_with(b"[") {
+        return match read(text, &"the list of rows")? {
+            Value::Array(rows) => Ok(rows),
+            _ => Err("the rows are a JSON list".into()),
         };
-        check(&value, stamps, place)
-    })
+    }
+    lines(text).map(|(place, line)| read(line, &place)).collect()
 }
 
 /// The size of a call's `rows` and a fingerprint of them, to tell a repeated `batch` from a reused id.
@@ -547,6 +592,8 @@ pub struct Batch {
     pub skipped: u64,
     /// Rows whose wall time happened twice in the recording; the later one was taken.
     pub ambiguous: u64,
+    /// Rows whose wall time the clock jumped over; the time of its next reading was taken.
+    pub jumped: u64,
     /// Values taken out.
     pub redacted: u64,
     pub after: Ledger,
@@ -622,6 +669,16 @@ impl Ledger {
     }
 }
 
+/// How well a row's time is known on the recording's clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fit {
+    Sure,
+    /// The wall clock was set back and passed it twice.
+    Twice,
+    /// The wall clock jumped over it.
+    Jumped,
+}
+
 /// The recording's clock, for rows sent after it stopped.
 #[derive(Clone, Debug)]
 pub struct Timeline {
@@ -632,10 +689,10 @@ pub struct Timeline {
 }
 
 impl Timeline {
-    /// A Unix time on the recording's clock, and whether the wall clock passed it twice (it was set
-    /// back): then the later one. A stamp is cut to its millisecond, so one taken in the recording's
-    /// first may read as before it: that is its start.
-    fn of_unix_ms(&self, ms: u64) -> Result<(u64, bool), String> {
+    /// A Unix time on the recording's clock: the later one when the wall clock passed it twice, and
+    /// the next reading's when it jumped over it. A stamp is cut to its millisecond, so one taken in
+    /// the recording's first may read as before it: that is its start.
+    fn of_unix_ms(&self, ms: u64) -> Result<(u64, Fit), String> {
         const BEFORE: &str = "its `t_ms` is before the recording's start";
         let read = &self.map.snapshots;
         let first =
@@ -644,14 +701,18 @@ impl Timeline {
             )?;
         let ns = ms.checked_mul(1_000_000).ok_or("its `t_ms` is too large")?;
         if ns < first {
-            return if first - ns < 1_000_000 { Ok((0, false)) } else { Err(BEFORE.into()) };
+            return if first - ns < 1_000_000 { Ok((0, Fit::Sure)) } else { Err(BEFORE.into()) };
         }
         // A reading holds until the next one. A time past that is one the wall clock jumped over, at the next's.
         let (mut held, mut jumped) = (Vec::new(), None);
         for (i, s) in read.iter().enumerate().filter(|(_, s)| s.unix_ns <= ns) {
             let mono = s.mono_ns.saturating_add(ns - s.unix_ns);
-            match read.get(i + 1).map(|next| next.mono_ns).filter(|&next| next <= mono) {
-                Some(next) => jumped = Some(next),
+            match read.get(i + 1).filter(|next| next.mono_ns <= mono) {
+                // How far the clock jumped, not how far into the jump this time is.
+                Some(next) => {
+                    jumped =
+                        Some((next.mono_ns, next.unix_ns.saturating_sub(s.unix_ns).saturating_sub(next.mono_ns.saturating_sub(s.mono_ns))))
+                }
                 None => held.push(mono),
             }
         }
@@ -660,17 +721,21 @@ impl Timeline {
         if held.iter().any(|&mono| mono <= end) {
             held.retain(|&mono| mono <= end);
         }
-        let mono = held.last().copied().or(jumped).ok_or(BEFORE)?;
-        // Closer than this is a clock being trimmed, not one set back.
-        let twice = held.first().is_some_and(|&earlier| mono.saturating_sub(earlier) > SLEW_NS as u64);
-        Ok((mono.checked_sub(self.origin_mono_ns).ok_or(BEFORE)?, twice))
+        // Closer than this is a clock being trimmed, not one that was set.
+        let far = |ns: u64| ns > SLEW_NS as u64;
+        let (mono, fit) = match (held.first(), held.last(), jumped) {
+            (Some(&earlier), Some(&later), _) => (later, if far(later.saturating_sub(earlier)) { Fit::Twice } else { Fit::Sure }),
+            (_, _, Some((next, by))) => (next, if far(by) { Fit::Jumped } else { Fit::Sure }),
+            _ => return Err(BEFORE.into()),
+        };
+        Ok((mono.checked_sub(self.origin_mono_ns).ok_or(BEFORE)?, fit))
     }
 
-    /// A row's time from the recording's start, and whether it is ambiguous.
-    fn place(&self, time: Option<u64>, stamps: Stamps) -> Result<(u64, bool), String> {
+    /// A row's time from the recording's start.
+    fn place(&self, time: Option<u64>, stamps: Stamps) -> Result<(u64, Fit), String> {
         let time = time.ok_or_else(|| format!("it has no `{}`, which an import needs", stamps.fields().0))?;
         match stamps {
-            Stamps::Recording => Ok((time, false)),
+            Stamps::Recording => Ok((time, Fit::Sure)),
             Stamps::UnixMs => self.of_unix_ms(time),
         }
     }
@@ -689,7 +754,8 @@ pub fn arrange(rows: impl IntoIterator<Item = Result<Checked, String>>, stamps: 
     for r in rows {
         let Checked { place, time, mut row } = r?;
         let named = |e: String| format!("{place}: {e}");
-        let (asked, twice) = on.place(time, stamps).map_err(named)?;
+        let (asked, fit) = on.place(time, stamps).map_err(named)?;
+        let twice = fit == Fit::Twice;
         let mut asked = i64::try_from(asked).unwrap_or(i64::MAX);
         let link = Link::of(&row);
         // A wall clock set back may put an end before its start: it is not before it for that.
@@ -713,6 +779,7 @@ pub fn arrange(rows: impl IntoIterator<Item = Result<Checked, String>>, stamps: 
         row.at = (row.t != asked).then_some(asked);
         out.moved += u64::from(row.at.is_some());
         out.ambiguous += u64::from(twice);
+        out.jumped += u64::from(fit == Fit::Jumped);
         out.redacted += row.redacted.len() as u64;
         let line = line_of(&row).map_err(named)?;
         bytes += line.len() as u64 + 1;

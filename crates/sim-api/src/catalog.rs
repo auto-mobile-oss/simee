@@ -126,8 +126,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "stream_stop" => Destroy,
         // A recording writes files under the state directory and encodes the screen (#1040); stopping
         // it twice changes nothing more; `recording` with `keep` sets a flag (`call_effect`).
-        "record_start" | "record_mark" => Act,
-        "record_stop" | "recording_attach" => Set,
+        "record_start" | "record_mark" | "record_track_append" => Act,
+        "record_stop" | "recording_attach" | "recording_track_import" => Set,
         // The ring (#1049) holds the screen in memory; arming it twice changes nothing. A save
         // writes a new recording, as a start does.
         "record_ring" => Set,

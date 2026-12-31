@@ -19958,6 +19958,92 @@
     },
     {
       "deprecated": null,
+      "description": "Add rows of your own (an agent's transcript and tool calls, a test's steps, an app's log) to a running recording, as the track `track` (1 to 32 lowercase letters, digits, `_` and `-`), made by its first rows; label (at most 80 characters) and color (`#rrggbb`) are how a player shows it, and an empty one clears it. Each of `rows` is an object with a `kind`: point {title, body?}; span {title, d_ns or open: true, id?, parent?, body?, ok?}; text {role, body, title?}; call {title, args?, result?, error?, ok?, d_ns or open: true, id?, parent?, body?}; log {level: trace, debug, info, warn, error or fatal, body, source?}; end {id, ok?, result?, error?}, which closes the span or call sent with `open: true` and that id. Any of them takes `data` (any JSON), `t_ns` (nanoseconds from the recording's start; now without it) and `secret`, a list of JSON pointers into the row (`/args/password`), in one list: the values there are never written, only the pointers are. What isn't marked is stored as sent. A call that names a field twice in one object is refused, since one of two `secret` lists would be lost. Rows are stored in time order: one up to 2 s older than the track's last is written at that one's time with its own in `at`, and an older one is refused, so send a long span when it starts, with `open: true`. All rows are written or none. batch is an id of your own for the call: sent again with the same rows, label and color (after a lost answer) it is answered as before with `repeated: true` and nothing is written, and with others it is refused; each track remembers its last 64. After the recording stopped only the process that recorded it still answers one, while it runs; any other says the recording isn't running. At most 16 tracks, 1000 rows and 1 MiB a call, 16 KiB a row, 16 levels of nesting, 100000 rows and 64 MiB a track. The always-on ring takes no client tracks. Returns {id, track, written, moved, redacted_fields, count, bytes, repeated, warning?}",
+      "input_schema": {
+        "properties": {
+          "batch": {
+            "type": "string"
+          },
+          "color": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "rows": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "track": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "track",
+          "rows"
+        ],
+        "type": "object"
+      },
+      "name": "record_track_append",
+      "output_schema": {
+        "properties": {
+          "bytes": {
+            "type": "integer"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "moved": {
+            "type": "integer"
+          },
+          "redacted_fields": {
+            "type": "integer"
+          },
+          "repeated": {
+            "type": "boolean"
+          },
+          "track": {
+            "type": "string"
+          },
+          "warning": {
+            "type": "string"
+          },
+          "written": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "track",
+          "written",
+          "moved",
+          "redacted_fields",
+          "count",
+          "bytes",
+          "repeated"
+        ],
+        "type": "object"
+      },
+      "parameters": "id, track, rows, label?, color?, batch?",
+      "platforms": [
+        "Android",
+        "iOS"
+      ],
+      "toolsets": [
+        "record"
+      ]
+    },
+    {
+      "deprecated": null,
       "description": "The device's always-on ring: the last `seconds` (5 to 600) of its screen, events and (with logs, off unless asked: its log sources' cost per device isn't measured yet, #1059) log lines kept in memory, for record_save to keep. seconds arms the ring (again: resizes it; nothing arms one implicitly), 0 disarms it, and without it the call reads {armed, seconds, bytes, fill, owner, note?}. bytes is its memory budget (default 48 MiB, video plus tracks), which admission counts. No lease and no id: it lives in memory in the device's recorder owner, which must be a long-lived process (`simee serve`, the desktop, `simee mcp`), and is gone when that process exits. It shares the device's encoder at the recorder's defaults (30 fps, max_size 1280, 1 s GOP)",
       "input_schema": {
         "properties": {
@@ -20539,6 +20625,114 @@
         "type": "object"
       },
       "parameters": "id, record_id? | path?, kind?, t0_ns?, t1_ns?, name?",
+      "platforms": [
+        "Android",
+        "iOS"
+      ],
+      "toolsets": [
+        "record"
+      ]
+    },
+    {
+      "deprecated": null,
+      "description": "Add a whole track of your own rows to a finished recording `id`: `rows` as record_track_append takes them (at most 1000 and 1 MiB), or `path`, a file on this host with one row a line as JSON (at most 64 MiB; not offered over MCP), one of the two. Every row needs its time: `t_ns` from the recording's start, or with clock `unix_ms` the wall time `t_ms` (and a length `d_ms`), placed by the recording's own clock readings. Rows may come in any order. One before the recording's start is refused, and then nothing is written. One up to 1 s after its end is written at the end with its own time in `at` and counted in moved; a later one is left out and counted in skipped. When the host's clock was set back during the recording, a wall time that happened twice is taken as the later one, and ambiguous counts those rows; one the clock jumped over (the host slept, or its clock was set forward) is placed at the recording's next clock reading, and jumped counts those. A track of that name is refused unless replace is true, except the same rows again, which change nothing (`unchanged: true`). Limits, label, color and `secret` as in record_track_append; the file at path is left as it is, secrets included. Returns {id, track, written, moved, skipped, ambiguous, jumped, redacted_fields, count, bytes, replaced, unchanged}",
+      "input_schema": {
+        "properties": {
+          "clock": {
+            "enum": [
+              "recording",
+              "unix_ms"
+            ],
+            "type": "string"
+          },
+          "color": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "replace": {
+            "type": "boolean"
+          },
+          "rows": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "track": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "track"
+        ],
+        "type": "object"
+      },
+      "name": "recording_track_import",
+      "output_schema": {
+        "properties": {
+          "ambiguous": {
+            "type": "integer"
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "jumped": {
+            "type": "integer"
+          },
+          "moved": {
+            "type": "integer"
+          },
+          "redacted_fields": {
+            "type": "integer"
+          },
+          "replaced": {
+            "type": "boolean"
+          },
+          "skipped": {
+            "type": "integer"
+          },
+          "track": {
+            "type": "string"
+          },
+          "unchanged": {
+            "type": "boolean"
+          },
+          "written": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "track",
+          "written",
+          "moved",
+          "skipped",
+          "ambiguous",
+          "jumped",
+          "redacted_fields",
+          "count",
+          "bytes",
+          "replaced",
+          "unchanged"
+        ],
+        "type": "object"
+      },
+      "parameters": "id, track, rows? | path?, clock?(recording|unix_ms), label?, color?, replace?",
       "platforms": [
         "Android",
         "iOS"
