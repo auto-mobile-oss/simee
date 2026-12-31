@@ -105,11 +105,12 @@ const PICTURE_IN_PICTURE: &str = "prototype_platform_media_pip_v1";
 /// The platform modules the viewer registers itself (`makeSystemRegistry` and its notifications) and links, which the
 /// table doesn't say: its `ios` is what the renderer does in any app. A stamped app advertises these; the viewer
 /// itself has no player, so not the `media` ones.
-pub const VIEWER_CAPABILITIES: [&str; 19] = [
+pub const VIEWER_CAPABILITIES: [&str; 20] = [
     "prototype_links_v1",
     "prototype_platform_audio_v1",
     "prototype_platform_battery_v1",
     "prototype_platform_biometric_v1",
+    "prototype_platform_cast_v1",
     "prototype_platform_connectivity_v1",
     "prototype_platform_links_v1",
     "prototype_platform_location_v1",

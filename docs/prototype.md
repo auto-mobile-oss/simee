@@ -415,6 +415,7 @@ device. It works the same way on Android and on iOS simulators:
 | `event: battery.changed`, `power.changed`, `audio.changed`, `connectivity.changed` with some of the module's values | `/platform/<module>` shows them, over the device's own, and the handler runs |
 | `event: location.updated` with `latitude` and `longitude` (and any of the fix's other fields) | `/platform/location` shows the fix, `location.request` answers with it, permission or not; the event carries only `accuracyM` and `approximate`, as a real one does |
 | `event: ble.adapter` with `state` and `peripherals` | the `ble.*` calls answer from those peripherals ("Bluetooth Low Energy" below) |
+| `event: cast.routesChanged`, `cast.session*`, `cast.remoteVolume` | the simulated cast route ("Casting" below) |
 | any of these with `data: {}` | back to the device's own readings |
 | `event: sensors.shake`, `biometric.attemptFailed` with `data: {}` | the handler runs |
 | `event: auth.sessionExpired` with `data: {}` | the fake sign-in ends as if its time were up, and the handler runs; refused when nobody is signed in |
@@ -686,6 +687,37 @@ so `connection` is never `connecting`, and a link the host turns off with the ad
 - **Checked** on an API 36 emulator against `ble_peripheral` (2026-12-30): the prompt, a scan, connect,
   read, write, a notification, unsubscribe, disconnect, a lost link and Bluetooth turned off. Not on a
   physical device, nor on API 31 to 35.
+
+## Casting
+
+A spec with `cast` and `media` in `requires.platform` can draw a `castButton` for a player. There is no
+Google Cast or AirPlay sender yet ([#4091](https://github.com/auto-mobile-oss/simee/issues/4091)): the
+module has the simulated route alone, on both platforms, so a real TV is never found or contacted.
+
+Until a host describes a route the button is disabled, `/platform/cast/state` is `unavailable` and every
+`cast.*` call answers `unavailable` (`hardware_unavailable`):
+
+```json
+{"action": "simulate", "id": "tv", "event": "cast.routesChanged", "data": {"state": "notConnected", "routeCount": 1}}
+```
+
+- A press connects the button's player to "Simulated TV": `cast.sessionStarting`, then half a second later
+  `cast.sessionStarted`. `protocol` is `googleCast` on Android and `airplay` on iOS. A button whose
+  `protocols` leave this platform's out draws nothing.
+- While it is connected the player runs on a stand-in receiver, which is a clock: `media.play`, `pause`,
+  `seek` and the player's state work as usual, with no picture or sound and nothing fetched.
+- A press while connected, or `cast.disconnect`, ends the session (`cast.sessionEnded`) and the player goes
+  on from that position on this device. `cast.stop` ends it and leaves the player paused.
+  `cast.setVolume` answers `cast.remoteVolume`.
+- Only a player whose source is an `http(s)` URL can be cast; an `asset` or a `sample` gives
+  `cast.sessionFailed` with `media_not_castable`.
+- A host can also drive a session with `cast.sessionStarting`, `sessionStarted`, `sessionEnded`,
+  `sessionFailed` and `remoteVolume`, with a real event's data. One that can't follow from the state is
+  refused. There is no `{}` reset; the next `show` starts again.
+
+CtrlProxy's overlay, saved prototypes, stamped apps and the iOS agent have the module. ProtoViewer does
+not, on either platform: it has no media players. A stamped app plays no media from a URL itself, so there
+a cast player plays only on the stand-in receiver.
 
 ## Asking for location
 
@@ -1118,6 +1150,7 @@ The contract walk is complete; what is missing is the semantic modules AutoMobil
 (file names are AutoMobile's, by the corpus groups they decide):
 
 - media: `videoPlayer` plays one file ("The `videoPlayer` node" above); queues and the built-in samples don't play yet
+- casting: the simulated route only ("Casting" above); no Google Cast or AirPlay sender
 - strict policy: secure storage and the library boundary are ported (`policy.rs`: 20 `secure-storage-*`, 27 `strict-library-*`, 5 `share-secure-*`, `custom-shader-library`, plus 8 `realtime-review-secure-*`, 2 `realtime-review-host-*` and 2 `request-upload-secure-*`); the library's sensitive-sink taint (`sensitive_sinks.rs`, the 42 `library-sensitive/` fixtures) and sensitive platform modules (`platform.rs`, the 7 `library-modules/` fixtures) are too, the request action rules (`request_checks.rs`: URLs, forbidden and line-broken headers, bodies, `into`, `append`, keyed writes, data actions, generated values, reserved names) and the `storage.keys` cross references are ported, and the rest of `strict-*` (style polish, motion) belongs to the groups below
 - the capability gate table is ported (`gates.rs`, `platform_gates.rs`: AutoMobile's 73 gates in its order, then the 40 it generates from `platformModules`; the refusal names the gate capabilities sorted, then the declared ones; 138 fixtures: 115 `strict-gate-*`, 12 `realtime-*`, 4 `routes-*`, 2 `request-upload-*`, 2 `glass-*`, `share-no-capability`, `adaptive-unsupported` and `custom-shader-without-capability`); the preflight-only capabilities (anchors, chromeless fullscreen, dead taps, the large budget) are not gates and are not computed
 - platform calls are ported (`platform.rs`: the call table, declared modules, permissions and background modes, arguments, the share, `links.open` and `permissions.request` argument rules, `into`, user gestures, and the strict policy's share and map marker asset inventory; 217 fixtures: 93 `platform-*`, 43 `share-*`, 27 `notify-*`, 18 `open-*`, 12 `gesture-*` and 24 others); the platform root blocks are ported too (`platform_blocks.rs`, in AutoMobile's `ROOT_BLOCK_CHECKS` order: realtime channels with their URL, header, protocol, callback, `statusKey`, reconnect and route rules, the auth, commerce, location, sensors and notifications blocks, media players and queues, `videoPlayer`, `map`, `webView`, captions, `castButton`, `cameraPreview` and `requires`; 126 fixtures: 54 `realtime-*`, 32 `media-*`, 13 `webview-*`, 7 `camera-*`, 5 `map-*` and 15 others); so are the other platform uses (`platform.rs`, AutoMobile's `useError` in scan order: `platform.on` handlers against the module's events and the sensors block, `{platform}` reads and `{platform:/...}` placeholders against each module's state keys (realtime channels, media players, notification channels), `equals`/`notEquals` against the union of a key's per-platform values, `{event}` scope, the commerce catalog, camera preview and webView call rules, and reserved emit names; 53 fixtures: 32 `platform-*`, 5 `notify-*`, 3 `media-*`, 3 `sensors-*`, 2 `commerce-*`, 2 `realtime-*`, 2 `webview-*` and 4 others); the realtime, notifications and media call rules are too (`realtime.rs`, `notify.rs`, `media.rs`, slotted into `module_call_error`; the timer and chat scroll rules are `timers.rs` and `chat_scroll.rs`); the auth call rules are not

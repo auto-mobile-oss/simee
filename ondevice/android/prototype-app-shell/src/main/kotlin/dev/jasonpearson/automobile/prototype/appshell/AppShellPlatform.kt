@@ -13,6 +13,7 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAudioRecorderMod
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAuthModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeBiometricModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeBleModule
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeCastModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeCommerceModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeLocationModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMediaModule
@@ -58,6 +59,8 @@ internal fun appShellPlatform(
         appShellMediaFiles(activity.assets, media),
         pictureInPicture = AndroidPictureInPicture(activity),
       ),
+      // The simulated route only (#4091).
+      PrototypeCastModule(),
       PrototypeAudioRecorderModule(
         AndroidPrototypeMicrophone(activity.applicationContext),
         media.recordings,

@@ -236,6 +236,7 @@ class PrototypeRuntimeIsolationTest {
         "notifications",
         "sensors",
         "ble",
+        "cast",
         "connectivity",
         "battery",
         "power",
