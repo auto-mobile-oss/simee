@@ -3338,7 +3338,7 @@ pub(crate) fn record_frames(
 ) -> usize {
     let Ok(devices) = s.ctx().and_then(|c| c.devices().map_err(err)) else { return 0 };
     let booted: Vec<String> = devices.iter().map(Device::info).filter(|d| d.state == DeviceState::Booted).map(|d| d.udid).collect();
-    crate::frames::ios::forget_except(&booted);
+    crate::frames::ios::forget_except(&booted, only);
     let mut written = 0;
     for udid in booted.into_iter().filter(|u| only.is_none_or(|o| o.contains(u))) {
         match crate::frames::ios::running(&udid, window_s) {

@@ -12,7 +12,7 @@ use sim_core::perf::feed::Cursor;
 use sim_core::perf::store::{Store, Window};
 use sim_core::perf::{METRICS, valid_metric};
 
-use crate::device_sampler::{DeviceSampler, sample_device};
+use crate::device_sampler::{DeviceSampler, sample_device_in};
 use crate::params::{err, need_str, opt_whole, str_param, strings};
 
 /// The longest one call waits, as for the other feeds.
@@ -59,10 +59,18 @@ impl Ask<'_> {
     }
 }
 
+/// The iOS device set a call works in (`None`: the default one), or why it can't be used.
+type CallSet = Result<Option<String>, String>;
+
 /// `perf_watch` on the host's store.
 pub(crate) fn call(store: &Store, p: &Value) -> Result<Value, String> {
+    call_sampling(store, p, &keep_sampling)
+}
+
+/// [`call`], with `sample` to keep the device sampled in the iOS device set the call works in.
+fn call_sampling(store: &Store, p: &Value, sample: &dyn Fn(&str, CallSet)) -> Result<Value, String> {
     let ask = Ask::parse(p)?;
-    keep_sampling(ask.device);
+    sample(ask.device, crate::params::device_set(p));
     watch(store, &ask, POLL)
 }
 
@@ -109,8 +117,8 @@ fn sampled() -> MutexGuard<'static, Option<HashMap<String, (DeviceSampler, Insta
     SAMPLED.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Samples `device` until [`KEEP`] after the last call for it.
-fn keep_sampling(device: &str) {
+/// Samples `device`, in the iOS device set `set`, until [`KEEP`] after the last call for it.
+fn keep_sampling(device: &str, set: CallSet) {
     let mut held = sampled();
     let held = held.get_or_insert_default();
     if let Some((_, used)) = held.get_mut(device) {
@@ -131,7 +139,7 @@ fn keep_sampling(device: &str) {
     });
     // Without the thread nothing would end the sampling, so none starts.
     if spawned.is_ok() {
-        held.insert(device.to_owned(), (sample_device(device), Instant::now()));
+        held.insert(device.to_owned(), (sample_device_in(device, set), Instant::now()));
     }
 }
 
@@ -154,6 +162,22 @@ mod tests {
 
     fn poll(store: &Store, p: Value) -> Value {
         watch(store, &Ask::parse(&p).expect("params"), TICK).expect("watch")
+    }
+
+    /// #6350: the sampler looked for a simulator in the process's device set, whatever set the call named.
+    #[cfg(unix)]
+    #[test]
+    fn a_watched_device_is_sampled_in_the_device_set_the_call_names() {
+        let (t, _) = store("perf-watch-set");
+        let asked = std::cell::RefCell::new(Vec::new());
+        let sample = |device: &str, set| asked.borrow_mut().push((device.to_owned(), set));
+        for p in
+            [json!({"device": "phone", "set": "/nonexistent/private"}), json!({"device": "phone", "set": ""}), json!({"device": "phone"})]
+        {
+            call_sampling(&t, &p, &sample).expect("watch");
+        }
+        let sets = [Ok(Some("/nonexistent/private".to_owned())), Ok(None), crate::default_device_set()];
+        assert_eq!(asked.into_inner(), sets.map(|set| ("phone".to_owned(), set)));
     }
 
     #[test]

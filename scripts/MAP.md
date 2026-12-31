@@ -2,6 +2,8 @@
 
 <!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
 
+- `a64-ips-asm.py` (assembles `crates/emu-a64interp/tests/ips/*.S`, the arm64 interpreter's kernel-like benchmark programs, into `programs.rs` with each instruction beside its word; `--check` for staleness; needs clang with its AArch64 target)
+- `a64-ips-compare.sh` (the arm64 interpreter's guest instructions a second before and after a change on this host: the base ref in a worktree with the benchmark copied in, both built, run alternately, medians and ratios per program; `.github/workflows/a64-ips.yml` runs it on a hosted arm64 runner)
 - `adb-build.sh` (adb and fastboot for arm64 Linux from AOSP's platform-tools sources, static, packed as the `platform-tools` package; `crates/emu-sdk/adb-pin.txt` is its one pin; `.github/workflows/adb-arm64.yml` runs it, #2238)
 - `am-checkout.sh` (sourced: `am_checkout` prints the AutoMobile checkout's path (the argument, `$AUTO_MOBILE_DIR`, then `../auto-mobile`) and `am_require_xcode` stops with the fix when `xcode-select` points at an Xcode that is gone)
 - `android-bench-summary.sh` (summarizes `android-bench.sh` results and flags CPU-starved runs by comparing each run's `vcpu0_runs` with the median of its kind, boot type and group)
@@ -74,7 +76,7 @@
 - `check-new-crates.sh` (lists publishable workspace crates crates.io has never heard of and stops with the steps (a first version is published by hand), #1430; `--strict` also fails when the index can't be asked)
 - `check-package-files.py`: fails a published crate whose `include` leaves out a file it compiles in, a module or its build script, which otherwise shows only when a release builds the packages; reads the sources and `cargo package --list`, compiles nothing; CI's `checks` job runs it
 - `check-porting-map.py`: fails when a simee method named in docs/automobile-tool-matrix.md's porting map is not in `METHODS` (#2537); CI's `checks` job runs it
-- `check-specs.sh` (tlala over every config in `docs/specs`, each with its expected exit code: a passing config passes, a seeded-gap config still fails; `models.yml` runs it, #2286, #2792, #5163)
+- `check-specs.sh` (tlala over every config in `docs/specs`, each with its expected exit code: a passing config passes, a seeded-gap config still fails; the `repo` lane of `ci/checks.sh` runs it, so `ci-ok` needs it, #2286, #2792, #5163)
 - `check-tmp-leaks.sh` (runs the workspace tests with a private `$TMPDIR` and fails when they leave `simee-*`, `sa-*`, `tlc-*`, `emu-*` or `sim-*` directories behind; the tests step of the pre-push checks, #2754)
 - `check-volumes.sh` (mounts ext4, XFS, Btrfs, exFAT, tmpfs, overlayfs and NFS, or APFS and exFAT disk images on a Mac, and runs emu-avd's file system probe and a device's clone, write and move on each, #5614)
 - `chrome-fetch.sh` (the same for the Chrome for Testing build `simee-whep-tests` plays streams in)

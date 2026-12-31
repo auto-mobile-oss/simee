@@ -304,10 +304,10 @@ pub struct ExportArgs {
 #[derive(clap::Args, Debug)]
 pub struct EventsArgs {
     id: String,
-    /// events, logs, network, perf or signposts.
-    #[arg(long, value_parser = ["events", "logs", "network", "perf", "signposts"])]
+    /// events, logs, network, perf, signposts or client (rows added with `record track`).
+    #[arg(long, value_parser = ["events", "logs", "network", "perf", "signposts", "client"])]
     track: String,
-    /// The log file, when the recording has several (logs only).
+    /// The log file or the client's track, when the recording has several.
     #[arg(long)]
     source: Option<String>,
     /// From this time (nanoseconds on the recording clock), inclusive.

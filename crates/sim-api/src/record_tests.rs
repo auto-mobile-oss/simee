@@ -30,6 +30,17 @@ fn the_host_answers_as_the_recording_tests_host_does() {
     }
 }
 
+/// #6350: a request on `owner.sock` was looked up in the default device set, whatever set it named. Only a
+/// Mac's session has a set.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_request_to_the_owner_is_looked_up_in_the_device_set_it_names() {
+    let set = |p: serde_json::Value| crate::record::session_for(&p).ios.set();
+    assert_eq!(set(json!({"device": "phone", "set": "/nonexistent/private"})), Ok(Some("/nonexistent/private".to_owned())));
+    assert_eq!(set(json!({"device": "phone", "set": ""})), Ok(None), "the default set");
+    assert_eq!(set(json!({"device": "phone"})), crate::default_device_set(), "none named: this process's");
+}
+
 /// `owner.sock` on the real wire: a result, an error as it was said, and a second call on one connection.
 #[cfg(unix)]
 #[test]

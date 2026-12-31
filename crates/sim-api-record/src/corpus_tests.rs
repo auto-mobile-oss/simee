@@ -71,6 +71,15 @@ fn every_recording_lists_and_its_tracks_page() {
             let typed = rows.iter().any(|r| r.to_string().contains("hello"));
             assert!(!typed, "{name}: what was typed shows only with `reveal`");
         }
+        for t in &m.tracks.client {
+            let page = |reveal: bool| {
+                let p = json!({"id": m.id, "track": "client", "source": t.name, "limit": 1000, "reveal": reveal});
+                rig.call("recording_events", p).unwrap()
+            };
+            assert_eq!(page(false)["rows"].as_array().unwrap().len() as u64, t.count, "{name}: {}", t.name);
+            assert!(!page(false).to_string().contains("not-marked"), "{name}: {}", t.name);
+            assert_eq!(page(true).to_string().contains("not-marked"), t.name == "agent", "{name}: {}", t.name);
+        }
     }
 }
 
@@ -186,7 +195,11 @@ fn every_export_takes_every_recording() {
             let path = rig.root.join(format!("{name}.{format}"));
             let out = rig.call("recording_export", json!({"id": m.id, "format": format, "path": path.to_str()}));
             out.unwrap_or_else(|e| panic!("{name} as {format}: {e}"));
-            assert!(std::fs::metadata(&path).unwrap().len() > 0, "{name} as {format}");
+            let bytes = std::fs::read(&path).unwrap();
+            assert!(!bytes.is_empty(), "{name} as {format}");
+            let has = |text: &str| bytes.windows(text.len()).any(|w| w == text.as_bytes());
+            let shown = format == "perfetto" && !m.tracks.client.is_empty();
+            assert_eq!((has("client agent: Agent"), has("not-marked")), (shown, false), "{name} as {format}");
         }
     }
 }
@@ -262,10 +275,13 @@ fn more_kinds(rig: &Rig, all: &mut Vec<Entry>) {
     });
     // The commit's rename is done and its manifest isn't written: the segments are what counts.
     make("webm-not-said", "both-video-forms", "a005", &|_, m| m.video.as_mut().unwrap().state = VideoState::Segments);
-    make("client", "fold-duo", "a006", &|dir, m| {
-        std::fs::create_dir_all(dir.join("client")).unwrap();
-        std::fs::write(dir.join("client/agent.jsonl"), "{\"t\":1,\"kind\":\"point\",\"title\":\"x\"}\n").unwrap();
-        m.tracks.client = vec![ClientTrack { name: "agent".into(), file: "client/agent.jsonl".into(), count: 1, ..Default::default() }];
+    // One client's track was lost, another's entry names a file that isn't one, and a third names the events.
+    make("client", "webm", "a006", &|dir, m| {
+        std::fs::remove_file(dir.join("client/steps.jsonl")).unwrap();
+        std::fs::write(dir.join("notes.jsonl"), "{\"t\":1,\"kind\":\"point\",\"title\":\"x\"}\n").unwrap();
+        for file in ["notes.jsonl", "events.jsonl"] {
+            m.tracks.client.push(ClientTrack { name: file.replace(".jsonl", ""), file: file.into(), ..Default::default() });
+        }
     });
     // What the manifest names and the recording lost.
     make("lost", "audio-pcm", "a007", &|dir, m| {
@@ -322,6 +338,12 @@ fn named_files(m: &Manifest) -> Vec<String> {
     out.extend(m.video.iter().map(|v| form(v.state, v.file.as_deref().unwrap_or("no name"), "video")));
     out.extend(m.audio.iter().map(|a| form(a.state, "video.webm", "audio")));
     out
+}
+
+/// The client's tracks, by name.
+fn client_rows(rig: &Rig, m: &Manifest, name: &str, reveal: bool) -> Vec<Value> {
+    let page = rig.call("recording_events", json!({"id": m.id, "track": "client", "source": name, "limit": 1000, "reveal": reveal}));
+    page.unwrap()["rows"].as_array().unwrap().clone()
 }
 
 /// Every page of a track, as simee's reader answers it.
@@ -412,6 +434,11 @@ fn a_bundle_and_its_directory_agree() {
                 (old, new) => assert_eq!(old.is_err(), new.is_err(), "{at}: {track}: {old:?} and {new:?}"),
             }
         }
+        for t in &read.tracks.client {
+            let (old, new) = (client_rows(&rig, m, &t.name, reveal), client_rows(&away, &read, &t.name, true));
+            assert_eq!((&old, new.len() as u64), (&new, t.count), "{at}: {}", t.name);
+            assert_eq!(json!(new).to_string().contains("not-marked"), reveal && t.name == "agent", "{at}: {}", t.name);
+        }
         for file in after.iter().filter(|f| ["video", "audio", "attachments"].iter().any(|d| f.starts_with(d))) {
             assert!(std::fs::read(dir.join(file)).unwrap() == std::fs::read(new.join(file)).unwrap(), "{at}: {file}");
         }
@@ -437,7 +464,12 @@ fn a_bundle_and_its_directory_agree() {
         let fold = |m: &Manifest| {
             let mut m = m.clone();
             m.redaction = Default::default();
-            (m.attachments, m.tracks.client) = Default::default();
+            m.attachments.clear();
+            if name == "client" {
+                m.tracks.client.clear();
+            }
+            // A rebuilt manifest doesn't count what was marked secret, and the bundle does.
+            m.tracks.client.iter_mut().for_each(|t| t.redacted_fields = 0);
             m.tracks.extra.retain(|_, v| v.get("file").is_none());
             // A recorder that was killed never counted.
             m.tracks.events.iter_mut().for_each(|t| t.count = 0);
@@ -474,7 +506,17 @@ fn a_bundle_and_its_directory_agree() {
             "audio-both" => assert_eq!(why("audio"), Some("duplicate")),
             "both-video-forms" => assert_eq!(why("video"), Some("duplicate")),
             "webm-not-said" => assert_eq!(why("video.webm"), Some("duplicate")),
-            "client" => assert_eq!(why("client/agent.jsonl"), Some("unsupported")),
+            "client" => {
+                let names: Vec<_> = read.tracks.client.iter().map(|t| t.name.as_str()).collect();
+                assert_eq!(names, ["agent"], "{at}");
+                assert_eq!((why("client/steps.jsonl"), why("notes.jsonl")), (Some("missing"), Some("unknown")));
+                // Read as a client's, the events would show what was typed.
+                let read = rig.call("recording_events", json!({"id": m.id, "track": "client", "source": "events"}));
+                assert!(read.unwrap_err().contains("no client track `events`"), "{at}");
+                let trace = rig.root.join("trace");
+                rig.call("recording_export", json!({"id": m.id, "format": "perfetto", "path": trace.to_str()})).unwrap();
+                assert!(!std::fs::read(&trace).unwrap().windows(5).any(|w| w == b"hello"), "{at}");
+            }
             "unknown-fields" => assert_eq!(why("future/heart.jsonl"), Some("unknown")),
             "lost" => {
                 let missing = ["audio", "video", "perf/samples.jsonl"].map(why);
