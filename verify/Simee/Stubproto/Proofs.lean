@@ -14,6 +14,9 @@ open Aeneas Aeneas.Std Result
 
 namespace simee.stubproto
 
+deriving instance DecidableEq for Report
+deriving instance DecidableEq for Thread
+
 /-! ## Start-up words -/
 
 /-- vCPU `n`'s mailbox is page `n` of the channel's second half, inside it; there is none past
@@ -27,13 +30,11 @@ theorem mailbox_at_spec (vcpu : U64) :
   · simp only [WP.spec_ok]; scalar_tac
   · have h : vcpu.val < 8 := by scalar_tac
     step as ⟨ i, hi, _ ⟩
-    have h12 : (12#u32 : U32).val = 12 := by rfl
     have hi' : i.val = vcpu.val * 4096 := by
-      rw [hi, h12, Nat.shiftLeft_eq]
+      rw [hi, Nat.shiftLeft_eq]
       apply Nat.mod_eq_of_lt
       simp [U64.size_def, U64.numBits_def]; omega
     step as ⟨ i1, h1 ⟩
-    simp only [WP.spec_ok]
     refine ⟨h, ?_, ?_⟩ <;> scalar_tac
 
 /-- The ready word says ready exactly when it is not zero. -/
@@ -58,7 +59,8 @@ theorem thread_id_spec (word : U32) :
     · have h1 : word.val < 2147483648 := by scalar_tac
       have hc := UScalar.hcast_inBounds_spec .I32 word (by scalar_tac)
       simp only [lift, WP.spec_ok] at hc
-      simp only [lift, bind_tc_ok, WP.spec_ok]
+      show WP.spec (ok (some (UScalar.hcast .I32 word))) _
+      rw [WP.spec_ok]
       exact ⟨hc, by omega, h1⟩
 
 /-- A forked stub's process number is a positive `i32` other than its parent's. -/
@@ -79,9 +81,19 @@ theorem forked_id_spec (word parent : U32) :
 /-- The acknowledgement counts only once all eight bytes came, and only 1 says it worked. -/
 theorem acknowledged_spec (read : I64) (value : U64) :
     acknowledged read value ⦃ r =>
-      if read = 8#i64 then r = some (decide (value = 1#u64)) else r = none ⦄ := by
+      if read.val = 8 then r = some (decide (value = 1#u64)) else r = none ⦄ := by
   unfold acknowledged
-  split <;> simp_all
+  split
+  · rename_i h
+    have : read.val ≠ 8 := by
+      intro e
+      have h8 : read = 8#i64 := IScalar.eq_of_val_eq (by rw [e]; rfl)
+      simp [h8] at h
+    simp [this]
+  · rename_i h
+    have : read = 8#i64 := by simpa using h
+    subst this
+    simp
 
 /-! ## `waitpid`'s status -/
 
@@ -103,11 +115,11 @@ theorem status_as_u32 (status : I32) :
     exact BitVec.signExtend_eq status.bv
   show (IScalar.hcast .U32 status).bv.toNat = _
   rw [h]
-  rfl
 
 theorem is_stop_spec (status : I32) : is_stop status ⦃ r => r = true ↔ Stops status ⦄ := by
   unfold is_stop Stops
-  simp only [lift, bind_tc_ok, WP.spec_ok, decide_eq_true_eq]
+  show WP.spec (ok (decide ((IScalar.hcast .U32 status &&& 255#u32) = 127#u32))) _
+  rw [WP.spec_ok, decide_eq_true_eq]
   have h : (IScalar.hcast .U32 status &&& 255#u32).val = status.bv.toNat % 256 := by
     rw [UScalar.val_and, status_as_u32]
     exact Nat.and_two_pow_sub_one_eq_mod _ 8
@@ -121,23 +133,21 @@ theorem stop_signal_spec (status : I32) :
   step as ⟨ i1, h1, _ ⟩
   have h2 : (i1 &&& 255#u32).val = status.bv.toNat / 256 % 256 := by
     rw [UScalar.val_and, h1, status_as_u32]
-    have : (8#i32 : I32).toNat = 8 := by rfl
-    rw [this, Nat.shiftRight_eq_div_pow]
+    rw [Nat.shiftRight_eq_div_pow]
     exact Nat.and_two_pow_sub_one_eq_mod _ 8
   have hlt : status.bv.toNat / 256 % 256 < 256 := Nat.mod_lt _ (by decide)
   have hc := UScalar.hcast_inBounds_spec .I32 (i1 &&& 255#u32) (by rw [h2]; scalar_tac)
   simp only [lift, WP.spec_ok] at hc
-  simp only [WP.spec_ok]
-  refine ⟨?_, hlt⟩
-  rw [hc, h2]
+  show WP.spec (ok (UScalar.hcast .I32 (i1 &&& 255#u32))) _
+  rw [WP.spec_ok]
+  exact ⟨by rw [hc, h2], hlt⟩
 
 theorem stop_event_spec (status : I32) : stop_event status ⦃ r => r.val = eventOf status ⦄ := by
   unfold stop_event eventOf
   simp only [lift, bind_tc_ok]
   step as ⟨ i1, h1, _ ⟩
   rw [h1, status_as_u32]
-  have : (16#i32 : I32).toNat = 16 := by rfl
-  rw [this, Nat.shiftRight_eq_div_pow]
+  rw [Nat.shiftRight_eq_div_pow]
 
 /-- `report`: a failed call, the thread's own status, or nothing. -/
 theorem report_spec (result tid status : I32) :
@@ -201,8 +211,8 @@ theorem heard_spec (t : Thread) (r : Report) : t.heard r ⦃ h => HeardAs t r h 
           if i = 0#u32 then do
             let i1 ← stop_signal s
             ok ({ thread := Thread.Unread i1, go_on := false } : Heard)
-          else ok { thread := same, go_on := true }
-        else ok { thread := Thread.Gone, go_on := false }) ⦃ h =>
+          else ok ({ thread := same, go_on := true } : Heard)
+        else ok ({ thread := Thread.Gone, go_on := false } : Heard)) ⦃ h =>
           if ¬ Stops s then h.thread = .Gone ∧ h.go_on = false
           else if eventOf s = 0 then
             (∃ x : I32, h.thread = .Unread x ∧ x.val = signalOf s) ∧ h.go_on = false
@@ -314,9 +324,30 @@ theorem step1_spec (t : Thread) (o : Op) :
     unfold step1
     step with heard_spec as ⟨ h, hh ⟩
     unfold HeardAs at hh
-    cases t <;> cases r <;> simp_all [unread, reportsStop] <;>
-      (rename_i s; by_cases hs : Stops s <;> by_cases he : eventOf s = 0 <;> simp_all <;>
-        (obtain ⟨⟨x, hx, _⟩, _⟩ := hh; simp [hx]))
+    try simp only [WP.spec_ok]
+    by_cases hg : t = .Gone
+    · rw [if_pos hg] at hh
+      simp [hg, hh.1, unread]
+    · rw [if_neg hg] at hh
+      refine ⟨?_, fun e => absurd e hg⟩
+      cases r with
+      | Nothing =>
+        simp only at hh
+        simp [hh.1, reportsStop]
+      | Failed =>
+        simp only at hh
+        simp [hh.1, unread]
+      | Status s =>
+        simp only at hh
+        split at hh
+        · simp [hh.1, unread]
+        · rename_i hs
+          have hs' : Stops s := Decidable.of_not_not hs
+          split at hh
+          · rename_i he
+            obtain ⟨⟨x, hx, _⟩, _⟩ := hh
+            simp [hx, unread, reportsStop, hs', he]
+          · simp [hh.1, reportsStop]
   | take =>
     unfold step1 Thread.take
     cases t <;> simp [unread, reportsStop]
@@ -344,6 +375,19 @@ theorem run_spec (ops : List Op) (t : Thread) :
 
 /-! ## A stop's fields and the registers' words -/
 
+/-- Reading a slot of an array that has it. -/
+theorem read_slot {n : Usize} (a : Array U64 n) (i : Usize) (h : i.val < a.val.length) :
+    a.index_usize i = ok (a.val[i.val]!) := by
+  have hs := Array.index_usize_spec a i (by simpa using h)
+  cases x : a.index_usize i with
+  | ret r =>
+    rw [x] at hs
+    have hr : r = a.val[i.val] := by simpa using hs
+    rw [hr]
+    simp [h]
+  | vis e k => rw [x] at hs; simp at hs
+  | div => rw [x] at hs; simp at hs
+
 /-- A stop's fields come from their places; the call's number and the PC after it are read from
 `siginfo_t` only for `SIGSYS` (31). -/
 theorem trapped_spec (signal : I32) (info : Array U64 16#usize) (general : Array U64 34#usize) :
@@ -352,19 +396,27 @@ theorem trapped_spec (signal : I32) (info : Array U64 16#usize) (general : Array
       t.sp = general.val[31]! ∧ t.pstate = general.val[33]! ∧
       if signal = 31#i32 then t.syscall.val = (info.val[3]!).val % 4294967296 ∧ t.pc = info.val[2]!
       else t.syscall.val = 0 ∧ t.pc = general.val[32]! ⦄ := by
-  unfold trapped SIGSYS
   have hi : info.val.length = 16 := info.property
   have hg : general.val.length = 34 := general.property
+  have i1 : info.index_usize 1#usize = ok (info.val[1]!) := read_slot info _ (by rw [hi]; decide)
+  have i2 : info.index_usize 2#usize = ok (info.val[2]!) := read_slot info _ (by rw [hi]; decide)
+  have i3 : info.index_usize 3#usize = ok (info.val[3]!) := read_slot info _ (by rw [hi]; decide)
+  have g31 : general.index_usize 31#usize = ok (general.val[31]!) := read_slot general _ (by rw [hg]; decide)
+  have g32 : general.index_usize 32#usize = ok (general.val[32]!) := read_slot general _ (by rw [hg]; decide)
+  have g33 : general.index_usize 33#usize = ok (general.val[33]!) := read_slot general _ (by rw [hg]; decide)
+  unfold trapped SIGSYS
   by_cases h : signal = 31#i32
   all_goals
-    simp only [h, ↓reduceIte, bind_assoc, bind_tc_ok]
-    step*
-    simp_all [UScalar.cast_val_eq, UScalar.hcast]
+    simp only [h, ↓reduceIte, i1, i2, i3, g31, g32, g33, lift, bind_tc_ok, bind_ok, bind_assoc_eq, WP.spec_ok]
+    simp [UScalar.cast_val_eq, UScalar.hcast]
+  all_goals rfl
 
 /-- What `PSTATE_USER` is. -/
-theorem pstate_user : PSTATE_USER = ok 4076870656#u64 := by
+theorem pstate_user : PSTATE_USER ⦃ m => m.bv = 4076870656#64 ⦄ := by
   unfold PSTATE_USER
-  rfl
+  step*
+  simp_all
+  decide
 
 /-- `el0_pstate` keeps only the bits user code owns: nothing of the exception level, the execution
 state or the interrupt masks (bits 0 to 9), and applying it again changes nothing. -/
@@ -372,11 +424,9 @@ theorem el0_pstate_spec (pstate : U64) :
     el0_pstate pstate ⦃ r => r.bv = pstate.bv &&& 4076870656#64 ∧ r.bv &&& 1023#64 = 0#64 ∧
       r.bv &&& 4076870656#64 = r.bv ⦄ := by
   unfold el0_pstate
-  rw [pstate_user]
-  simp only [bind_tc_ok, WP.spec_ok, UScalar.bv_and]
-  have h : (4076870656#u64 : U64).bv = 4076870656#64 := by rfl
-  rw [h]
-  refine ⟨rfl, ?_, ?_⟩
+  step with pstate_user as ⟨ m, hm ⟩
+  simp only [UScalar.bv_and, hm]
+  refine ⟨trivial, ?_, ?_⟩
   · rw [BitVec.and_assoc]
     have : (4076870656#64 &&& 1023#64 : BitVec 64) = 0#64 := by decide
     rw [this, BitVec.and_zero]
@@ -390,10 +440,10 @@ theorem holds_sve_spec (header : U64) :
   simp only [lift, bind_tc_ok, WP.spec_ok]
   have h : (i &&& 1#u64).val = header.val / 4294967296 % 2 := by
     rw [UScalar.val_and, hi]
-    have : (32#i32 : I32).toNat = 32 := by rfl
-    rw [this, Nat.shiftRight_eq_div_pow]
+    rw [Nat.shiftRight_eq_div_pow]
     exact Nat.and_one_is_mod _
-  rw [bne_iff_ne, ne_eq, UScalar.eq_equiv, h]
+  show WP.spec (ok ((i &&& 1#u64) != 0#u64)) _
+  rw [WP.spec_ok, bne_iff_ne, ne_eq, UScalar.eq_equiv, h]
   have : (0#u64 : U64).val = 0 := by rfl
   rw [this]
   omega
@@ -425,7 +475,7 @@ theorem vector_word_spec (status : VectorStatus) :
   have hlo : (UScalar.cast .U64 status.fpsr).val = status.fpsr.val := U32.cast_U64_val_eq _
   have hhi : (UScalar.cast .U64 status.fpcr).val = status.fpcr.val := U32.cast_U64_val_eq _
   have h2' : i2.val = status.fpcr.val <<< 32 := by
-    rw [h2, h32, hhi]
+    rw [h2, hhi]
     apply Nat.mod_eq_of_lt
     rw [Nat.shiftLeft_eq]
     simp [U64.size_def, U64.numBits_def]; omega
