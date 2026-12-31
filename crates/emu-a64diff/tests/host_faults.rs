@@ -72,8 +72,9 @@ fn a_misaligned_exclusive_is_an_alignment_fault_on_both() {
                     for _ in 0..rounds {
                         let mut state = State::new();
                         state.x = core::array::from_fn(|_| random.value());
-                        // A misaligned address: not a multiple of the size, in a page that is there.
-                        state.x[1] = DATA + 0x2_0000 + 16 * random.below(8) + bytes * random.below(2) + 1 + random.below(bytes - 1);
+                        // A misaligned address that crosses a 16-byte granule, so that a CPU with FEAT_LSE2
+                        // (which lets the rest through) refuses it too, in a page that is there.
+                        state.x[1] = DATA + 0x2_0000 + 16 * (1 + random.below(8)) - 1 - random.below(bytes - 1);
                         let (host, difference) = both(&[word], &state, &mut Interpreter::new());
                         if !matches!(host, Outcome::Fault { why: Refusal::Alignment, .. }) {
                             failures += &format!("{word:08x}: the host said {host:?} at {:x}\n", state.x[1]);

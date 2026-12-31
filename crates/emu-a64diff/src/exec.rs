@@ -224,6 +224,9 @@ pub struct Allowed {
     /// Whether an alignment fault's direction (read or write) isn't compared: for an atomic, which
     /// is both, the architecture leaves it to the CPU.
     pub alignment_direction: bool,
+    /// Whether, when both fault, only the base register and SP are compared: a load of several
+    /// registers that faults at one may have written the others, or not.
+    pub partial_loads: bool,
 }
 
 /// Where two runs differ, as text, or `None`.
@@ -242,8 +245,9 @@ pub fn differences(first: (&str, &Run, &Image), second: (&str, &Run, &Image), al
     }
     // After an abort both leave the registers as they were; what matters is that they agree.
     let (s, t) = (&a.state, &b.state);
+    let partial = allowed.partial_loads && matches!((a.outcome, b.outcome), (Outcome::Fault { .. }, Outcome::Fault { .. }));
     for n in 0..8 {
-        if s.x[n] != t.x[n] {
+        if s.x[n] != t.x[n] && !(partial && n != 1) {
             let _ = writeln!(out, "  x{n}: {} {:x}, {} {:x}", first.0, s.x[n], second.0, t.x[n]);
         }
     }
@@ -251,7 +255,7 @@ pub fn differences(first: (&str, &Run, &Image), second: (&str, &Run, &Image), al
         let _ = writeln!(out, "  sp: {} {:x}, {} {:x}", first.0, s.sp, second.0, t.sp);
     }
     for n in 0..32 {
-        if s.v[n] != t.v[n] {
+        if s.v[n] != t.v[n] && !partial {
             let _ = writeln!(out, "  v{n}: {} {:032x}\n       {} {:032x}", first.0, s.v[n], second.0, t.v[n]);
         }
     }

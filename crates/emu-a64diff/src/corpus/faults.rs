@@ -158,7 +158,9 @@ pub fn compare_all(
         let mut random = Random::of(seed, &format!("faults {name}"));
         for _ in 0..rounds {
             let mut word = general::vary(&mut random, word, name);
-            if random.below(4) == 0 {
+            // Not `LDAPUR` and `STLUR`: their offset isn't a multiple of their size, and an ordered
+            // access at an address that isn't one is the CPU's to refuse or not (FEAT_LSE2).
+            if random.below(4) == 0 && !matches!(insn.op, Op::Ldapur | Op::Ldapurs | Op::Stlur) {
                 let same = |b: u32| decode(b).is_some_and(|b| general::group(&b).as_deref() == Some(name.as_str()));
                 word = on_stack(word, &same).unwrap_or(word);
             }
@@ -223,6 +225,8 @@ fn run_one(
         fault_spill: 64,
         // A read-modify-write that is misaligned: the CPU's syndrome says read or write as it likes.
         alignment_direction: atomic,
+        // Several loads and one of them faults: those before it may or may not have written their registers.
+        partial_loads: matches!(decode(word).map(|insn| insn.args), Some(Args::Pair { .. } | Args::Structure { .. })),
         ..Allowed::default()
     };
     report.compared += 1;
