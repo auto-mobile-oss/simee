@@ -66,6 +66,22 @@ pub fn trim_heap() -> u64 {
     0
 }
 
+/// [`trim_heap`] on a thread of its own, `after` from now, for a boot that just completed: the
+/// threads that started the guest's renderer contexts have freed up to 60 MiB that their heaps
+/// keep resident, at some boots and not at others (#6433). With `verbose`, says how much went back.
+/// The thread's result is that, in bytes.
+pub fn trim_heap_later(after: std::time::Duration, verbose: bool) -> std::io::Result<std::thread::JoinHandle<u64>> {
+    std::thread::Builder::new().name("trim-heap".into()).spawn(move || {
+        std::thread::sleep(after);
+        let t = std::time::Instant::now();
+        let bytes = trim_heap();
+        if verbose && bytes > 0 {
+            eprintln!("emu: boot: {} MiB of freed memory given back to the host in {} ms", bytes >> 20, t.elapsed().as_millis());
+        }
+        bytes
+    })
+}
+
 /// Heaps glibc may spread this process's threads over. Its default is 8 for each CPU.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 const HEAPS: libc::c_int = 8;
@@ -889,6 +905,18 @@ mod tests {
         let id = host_boot().expect("this host says");
         assert!(id.len() >= 32 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-'), "{id}");
         assert_eq!(host_boot(), Some(id));
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn memory_freed_between_blocks_still_in_use_goes_back_to_the_host() {
+        // 64 MiB in blocks below glibc's mmap threshold, so they come from a heap. Every 16th stays,
+        // so freeing the others can't shrink the heap and only a trim returns them.
+        let blocks: Vec<Vec<u8>> = (0..1024).map(|_| vec![1u8; 64 << 10]).collect();
+        let kept: Vec<Vec<u8>> = blocks.into_iter().enumerate().filter_map(|(i, b)| (i % 16 == 0).then_some(b)).collect();
+        let back = trim_heap_later(std::time::Duration::ZERO, false).expect("a thread").join().expect("trims");
+        assert!(back >= 32 << 20, "{back} bytes went back");
+        assert_eq!(std::hint::black_box(kept).len(), 64);
     }
 
     #[test]

@@ -454,6 +454,12 @@ memory haven't been measured on a quiet host ([owed](benchmarks-pending.md)).
 one large packet takes ([#5894](https://github.com/auto-mobile-oss/simee/issues/5894)); `adb pull` is slower on them
 ([why](#performance-notes)). Up to 0.7.0, `adb exec-out` could end early there with exit code 0 and part of the output.
 
+**Freed memory goes back after each boot** (#6433). glibc's heaps keep what a boot's threads freed, so `emu` trims them about a
+second after `boot completed` and again between a reboot's two machines. In 40 reboots on three GitHub runners (2026-12-31,
+API 36, lavapipe), what `emu` holds beside the guest's RAM was 259 to 282 MiB with that trim and 259 to 352 MiB without it,
+where it sat at either of two levels about 60 MiB apart; a trim took 8 to 9 ms at the median. `malloc_stats` showed
+130 to 133 MiB in use after each of 40 boots, so it isn't a leak.
+
 **arm64.** The rest of this section. Android has booted on arm64 KVM in a nested VM only, not on bare metal.
 
 `emu` also runs the stock board on arm64 Linux under KVM

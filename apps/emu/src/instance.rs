@@ -870,6 +870,10 @@ impl Instance {
                         }
                         // On stdout, like the launch line: tools can watch for it.
                         println!("emu: boot completed in {:.1}s", started.elapsed().as_secs_f64());
+                        // A second on, when the boot's last threads are done (#6433).
+                        if let Err(e) = emu_hvf::host::trim_heap_later(std::time::Duration::from_secs(1), verbose) {
+                            eprintln!("emu: the memory the boot freed stays with emu: {e}");
+                        }
                         for change in [&locale, &refresh_rate].into_iter().flatten() {
                             change.change();
                         }
