@@ -360,13 +360,13 @@ impl Hypervisor {
         let start = clock.count();
         // Off unless `EMU_ARM_SAMPLE` names a file (`sample.rs`), and with translation, whose
         // instructions aren't stepped one by one.
-        let mut sampler = translator.is_none().then(|| sample::Sampler::from_env(idx)).flatten();
+        done.sampler = translator.is_none().then(|| sample::Sampler::from_env(idx)).flatten();
         while let Some((entry, x0)) = boot.take().or_else(|| self.shared.turned_on(idx, cpus)) {
             let mut board = self.board(idx, cpus, clock, native.is_some());
             let mut cpu = CpuState::new(idx as u64);
             cpu.pc = entry;
             cpu.x[0] = x0;
-            let off = self.run(&mut board, &mut cpu, &mut native, &mut translator, &mut done, &mut sampler, start);
+            let off = self.run(&mut board, &mut cpu, &mut native, &mut translator, &mut done, start);
             self.shared.shootdown.leave(idx);
             at = (cpu.pc, cpu.pstate.el);
             if !off {
@@ -378,7 +378,7 @@ impl Hypervisor {
             }
             self.shared.turn_off(idx, cpus);
         }
-        if let Some(sampler) = &mut sampler {
+        if let Some(sampler) = &mut done.sampler {
             sampler.flush(done.instructions);
         }
         eprintln!("emu: {}, stopped at pc {:#x} (EL{})", done.line(idx, &clock, clock.count() - start), at.0, at.1);
@@ -398,7 +398,6 @@ impl Hypervisor {
         native: &mut Option<Native>,
         translator: &mut Option<Translator>,
         done: &mut Done,
-        sampler: &mut Option<sample::Sampler>,
         start: u64,
     ) -> bool {
         let (idx, cpus, clock) = (board.idx, board.cpus, board.clock);
@@ -413,7 +412,8 @@ impl Hypervisor {
         let mut report = board.count().saturating_add(every);
         shared.shootdown.enter(idx);
         // The instruction count of the next sample; never, without a sampler.
-        let mut sample_at = sampler.as_mut().map_or(u64::MAX, |s| done.instructions + s.interval());
+        let at = done.instructions;
+        let mut sample_at = done.sampler.as_mut().map_or(u64::MAX, |s| at + s.interval());
         // The count of instructions at which the clock is read next.
         let mut look = done.instructions.saturating_add(LOOK_EVERY);
         while !cpus.is_stopping() {
@@ -465,7 +465,7 @@ impl Hypervisor {
                         done.interrupts += 1;
                     }
                     if done.instructions >= sample_at
-                        && let Some(sampler) = sampler
+                        && let Some(sampler) = &mut done.sampler
                     {
                         sample_at = done.instructions + sampler.interval();
                         sampled = Some(sampler.before(cpu, &mut mmu, board, interpret > 0));
@@ -513,7 +513,7 @@ impl Hypervisor {
                 done.shooting += board.count() - began;
             }
             if let Some(before) = sampled
-                && let Some(sampler) = sampler
+                && let Some(sampler) = &mut done.sampler
             {
                 sampler.after(before, done.instructions);
             }
@@ -564,6 +564,8 @@ struct Done {
     /// Barriers that waited for other vCPUs to drop translations, and the ticks they took.
     shootdowns: u64,
     shooting: u64,
+    /// `EMU_ARM_SAMPLE`'s, while this vCPU is interpreted.
+    sampler: Option<sample::Sampler>,
 }
 
 impl Done {
