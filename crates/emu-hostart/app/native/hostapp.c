@@ -162,15 +162,15 @@ static int32_t bind_socket(env e, object c, object fd, int64_t network) { return
 static uint8_t flight;
 static int32_t (*nio_connect)(env, object, uint8_t, object, object, int32_t);
 static int32_t (*nio_send)(env, object, uint8_t, object, int64_t, int32_t, object, int32_t);
-static int32_t unreachable(env e) {
+static int32_t no_route(env e) {
   THROW_NEW(e)(e, FIND_CLASS(e)(e, "java/net/ConnectException"), "Network is unreachable");
   return 0;
 }
 static int32_t connect_unless_flight(env e, object c, uint8_t v6, object fd, object to, int32_t port) {
-  return __atomic_load_n(&flight, __ATOMIC_RELAXED) ? unreachable(e) : nio_connect(e, c, v6, fd, to, port);
+  return __atomic_load_n(&flight, __ATOMIC_RELAXED) ? no_route(e) : nio_connect(e, c, v6, fd, to, port);
 }
 static int32_t send_unless_flight(env e, object c, uint8_t v6, object fd, int64_t at, int32_t n, object to, int32_t port) {
-  return __atomic_load_n(&flight, __ATOMIC_RELAXED) ? unreachable(e) : nio_send(e, c, v6, fd, at, n, to, port);
+  return __atomic_load_n(&flight, __ATOMIC_RELAXED) ? no_route(e) : nio_send(e, c, v6, fd, at, n, to, port);
 }
 EXPORT void Java_simee_host_Natives_flightSockets(env e, object c, uint8_t on) { __atomic_store_n(&flight, on, __ATOMIC_RELAXED); }
 // Puts the checks before the natives of sun.nio.ch.Net and DatagramChannelImpl; `connect` and `send` are the functions they had.
