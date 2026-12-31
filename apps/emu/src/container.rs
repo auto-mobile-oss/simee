@@ -40,14 +40,16 @@ struct Console {
     avd_name: String,
     instance_id: Option<String>,
     stop: Arc<AtomicBool>,
+    screen: Arc<Screen>,
 }
 
-const COMMANDS: [(&str, &str); 5] = [
+const COMMANDS: [(&str, &str); 6] = [
     ("help|h|?", "print a list of commands"),
     ("kill", "kill the emulator instance"),
     ("quit|exit", "quit control session"),
     ("ping", "check if the emulator is alive"),
     ("avd", "control virtual device execution"),
+    ("event", "simulate hardware events"),
 ];
 
 impl console::Served for Console {
@@ -62,6 +64,13 @@ impl console::Served for Console {
             ["avd", "name", ..] => format!("{}\r\nOK", self.avd_name),
             ["avd", "id", ..] => format!("{}\r\nOK", self.instance_id.as_ref().unwrap_or(&self.avd_name)),
             ["avd", "status", ..] => "virtual device is running\r\nOK".into(),
+            ["avd", what, ..] => {
+                format!("KO: 'avd {what}' isn't available on a device in a container (docs/android.md, \"Container backend\")")
+            }
+            ["event", event @ ..] => match self.screen.event(event) {
+                Ok(()) => "OK".into(),
+                Err(why) => format!("KO: {why}"),
+            },
             [name, ..] if console::is_command(name) => {
                 format!("KO: '{name}' isn't available on a device in a container (docs/android.md, \"Container backend\")")
             }
@@ -193,6 +202,17 @@ fn plan_text(avd: &emu_avd::Avd, opts: &args::Opts, rootfs: &Path, step: (image:
     .join("\n")
 }
 
+/// What tools read to know the device is an emulator and which one: AutoMobile turns its accessibility service on
+/// through settings only there, and the image, made for servers, says neither.
+fn props(name: &str) -> Vec<String> {
+    let mut props = vec!["ro.kernel.qemu=1".to_owned()];
+    // An argument of `/init` holds no spaces, which a name made by hand may have.
+    if !name.contains(char::is_whitespace) {
+        props.push(format!("androidboot.qemu.avd_name={name}"));
+    }
+    props
+}
+
 /// Boots the AVD in a container and runs it until it ends, the console's `kill` or a signal.
 pub fn boot(
     env: &emu_avd::Env,
@@ -243,14 +263,14 @@ pub fn boot(
     }
     let (img, _) = image::pinned(ANDROID.0, arch).context("no container image for this host")?;
     let keys = emu_avd::adbkey::android_dir().context("no home directory for adb's key")?;
-    let screen = Screen::create(&state, display(&avd))?;
+    let screen = Arc::new(Screen::create(&state, display(&avd))?);
     let spec = Spec {
         dir: state.join("container"),
         rootfs: paths.rootfs,
         entrypoint: img.entrypoint.iter().map(|s| (*s).to_owned()).collect(),
         display: display(&avd),
         gpu: GpuMode::Guest,
-        props: vec![],
+        props: props(&avd.name),
         adb_port,
         adb_auth: AdbAuth::host_keys(&keys)?,
         screen: Some(screen.file().to_owned()),
@@ -264,7 +284,7 @@ pub fn boot(
     if opts.verbose {
         eprintln!("emu: container network: {:?}\nemu: container init: {}", plan.net.uplink, plan.init.join(" "));
     }
-    let console = Console { avd_name: avd.name.clone(), instance_id: opts.instance_id.clone(), stop: stop.clone() };
+    let console = Console { avd_name: avd.name.clone(), instance_id: opts.instance_id.clone(), stop: stop.clone(), screen: screen.clone() };
     console::serve(console_port, console)?;
     if let Some(spec) = &opts.report_console {
         crate::report_console::report(spec, console_port).map_err(anyhow::Error::msg)?;
@@ -274,7 +294,6 @@ pub fn boot(
     // Removed as it goes out of scope, on every way out of here.
     let _advert =
         console::Advertisement::write(&avd.name, &avd.dir, console_port, adb_port, opts.instance_id.as_deref(), "backend=container\n");
-    let screen = Arc::new(screen);
     let _display = display_server::start(&avd.dir, screen.frames(), screen.clone(), stop.clone());
     // On stdout: launchers watch for the first line and the `emulator-<port>` serial.
     println!("emu: {} on emulator-{console_port} (adb port {adb_port}), in a container", avd.name);
@@ -340,7 +359,13 @@ mod tests {
     use console::Served as _;
 
     fn console() -> Console {
-        Console { avd_name: "Test_AVD".into(), instance_id: None, stop: Arc::default() }
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let dir =
+            std::env::temp_dir().join(format!("emu-container-console-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let screen = Screen::create(&dir, Display { width: 4, height: 4, dpi: 160, fps: None }).expect("screen");
+        std::fs::remove_dir_all(&dir).expect("its file stays open");
+        Console { avd_name: "Test_AVD".into(), instance_id: None, stop: Arc::default(), screen: Arc::new(screen) }
     }
 
     #[test]
@@ -350,11 +375,17 @@ mod tests {
         assert_eq!((c.command(&["avd", "name"]), c.command(&["avd", "id"])), ("Test_AVD\r\nOK".into(), "Test_AVD\r\nOK".into()));
         let named = Console { instance_id: Some("farm-7".into()), ..console() };
         assert_eq!(named.command(&["avd", "id"]), "farm-7\r\nOK");
-        for hardware in ["sensor", "gsm", "sms", "geo", "power", "event", "finger", "network"] {
+        for hardware in ["sensor", "gsm", "sms", "geo", "power", "finger", "network"] {
             let reply = c.command(&[hardware, "x"]);
             assert!(reply.starts_with("KO: ") && reply.contains("in a container"), "{hardware}: never a false OK: {reply}");
         }
+        let snapshot = c.command(&["avd", "snapshot", "save", "x"]);
+        assert!(snapshot.starts_with("KO: 'avd snapshot'") && snapshot.contains("in a container"), "{snapshot}");
+        let early = c.command(&["event", "send", "EV_KEY:102:1"]);
+        assert!(early.starts_with("KO: ") && early.contains("starting"), "no guest yet: {early}");
+        assert!(c.command(&["event", "send", "EV_KEY:nope:1"]).contains("unknown key"));
         assert_eq!(c.command(&["frobnicate"]), "KO: unknown command, try 'help'");
+        assert_eq!((props("box").len(), props("my box").len()), (2, 1), "a name with a space is left out");
         let help = c.command(&["help"]);
         assert!(help.contains("avd") && !help.contains("sensor"), "{help}");
         c.kill();
