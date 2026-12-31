@@ -1252,10 +1252,13 @@ fn a_failing_retry_keeps_the_audio_and_is_bounded() {
     assert!(dir.join("audio").is_dir() && is_audio_pending(&m));
     repair();
     // ffmpeg fails: the same.
+    // An earlier retry was cut off after it put its WebM in place: the manifest is made to say so (#6298).
+    fs::OpenOptions::new().append(true).open(dir.join(WEBM)).unwrap().write_all(b"more").unwrap();
     let webm = fs::read(dir.join(WEBM)).unwrap();
     rig.flag("fail");
     assert!(matches!(retry_audio(&rig.store, &rig.env, "dev", &id).unwrap(), Outcome::Failed(_)));
     let m = rig.manifest("dev", &id);
+    assert_eq!(m.video.as_ref().unwrap().bytes, webm.len() as u64);
     assert_eq!(m.audio.map(|a| a.state), Some(VideoState::Segments));
     assert!(m.warnings.iter().any(|w| w.starts_with("audio_kept:")));
     assert!(dir.join("audio").is_dir());

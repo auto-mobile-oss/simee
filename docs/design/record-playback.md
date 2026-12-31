@@ -209,7 +209,8 @@ recordings/<device>/<id>/
   change, so a copy only ever adds to them. `perf/samples.jsonl` can be copied too, but the stop may replace
   it to fill its gaps: copy it again when it is sealed. So can the manifest, and a copy cut short that has
   it opens as `partial` with its device and clock. A file that is replaced (a client's track imported again)
-  gets a new `version`: what was copied of the old one is dropped, not added to. The files are raw: they hold typed text, URLs and
+  gets a new `version`: what was copied of the old one is dropped, not added to. A file the host can't read
+  is named as `unreadable` and not waited for: the rest is complete without it. The files are raw: they hold typed text, URLs and
   headers that only an export redacts.
 - **Log line**: `{"t": ns, "src_t"?: ns, "lvl": "E", "tag": "...", "pid": 1, "msg": "..."}`.
   `src_t` is the source's own stamp, kept so a mapping can be redone.

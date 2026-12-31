@@ -3024,7 +3024,7 @@ mod sealed {
     }
 
     /// An encoder that ends by itself leaves nobody to stop the take for as long as its caller likes: its
-    /// files seal then, and nothing is added to them after.
+    /// files seal then, and again after a marker.
     #[test]
     fn a_take_that_ended_by_itself_is_sealed_before_its_stop() {
         let rig = Rig::new();
@@ -3032,12 +3032,43 @@ mod sealed {
         rig.call("record_mark", json!({"id": id, "label": "while it runs"})).unwrap();
         rig.rec.take(&id).unwrap().fail_tick.store(true, Ordering::SeqCst);
         wait_until("the take to seal", || files(&rig, &id).complete);
-        let events = rig.dir("pixel", &id).join("events.jsonl");
-        let sealed = std::fs::read(&events).unwrap();
-        let late = rig.call("record_mark", json!({"id": id, "label": "after"})).unwrap_err();
-        assert!(late.contains("has ended"), "{late}");
-        assert_eq!(std::fs::read(&events).unwrap(), sealed);
-        assert!(files(&rig, &id).complete);
+        let version = |l: &Listing| l.files.iter().find(|f| f.path == "events.jsonl").unwrap().version;
+        let before = files(&rig, &id);
+        // A caller that hasn't heard of the end can still mark, as it could before there were seals.
+        rig.call("record_mark", json!({"id": id, "label": "after"})).unwrap();
+        wait_until("the marker to be sealed", || files(&rig, &id).complete);
+        assert!(version(&files(&rig, &id)) > version(&before));
+        let events = std::fs::read_to_string(rig.dir("pixel", &id).join("events.jsonl")).unwrap();
+        assert!(events.contains("while it runs") && events.contains("after"), "{events}");
+        assert_eq!(rig.manifest(&id).markers, 2);
+
+        // By device it is still the newest, and an armed ring gets the marker too.
+        rig.call("record_ring", json!({"seconds": 60})).unwrap();
+        let both = rig.call("record_mark", json!({"device": "pixel", "label": "both"})).unwrap();
+        assert!(both["marked"][0]["id"] == json!(id) && both["ring_t_ns"].is_u64(), "{both}");
+
+        // Sound and logs that come only now are not read into files that are sealed.
+        wait_until("that marker to be sealed", || files(&rig, &id).complete);
+        let stops = Arc::new(AtomicUsize::new(0));
+        let stop = || {
+            let stops = stops.clone();
+            Box::new(move || {
+                stops.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        let take = rig.rec.take(&id).unwrap();
+        take.start_audio(crate::audio::AudioSource { next: Box::new(|| panic!("it was read")), stop: stop() });
+        take.start_logs(vec![crate::logs::LogSource {
+            name: "logcat".into(),
+            clock: "host-wall".into(),
+            format: crate::logs::Format::Logcat(sim_core::logline::LogcatFormat::Epoch),
+            timebase: None,
+            lines: Box::new(std::io::empty()),
+            stop: stop(),
+        }]);
+        assert_eq!(stops.load(Ordering::SeqCst), 2);
+        let dir = rig.dir("pixel", &id);
+        assert!(!dir.join("audio").exists() && !dir.join("logs").exists() && files(&rig, &id).complete);
         rig.call("record_stop", json!({"id": id})).unwrap();
         wait_until("it to be whole after the stop", || files(&rig, &id).complete);
     }

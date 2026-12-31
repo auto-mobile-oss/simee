@@ -812,7 +812,15 @@ pub(crate) fn retry_audio(store: &RecordingStore, env: &Env, device: &str, id: &
     let _ = fs::remove_dir_all(dir.join(WORK));
     let failed = |why: String| -> Result<Outcome, String> {
         let warning = format!("{AUDIO_RETRY_FAILED}{}", masked(&why, Some(&dir)));
-        store.update(device, id, |m| m.warnings.push(warning)).map_err(|e| e.to_string())?;
+        let size = fs::metadata(dir.join(WEBM)).map(|f| f.len());
+        let change = |m: &mut Manifest| {
+            m.warnings.push(warning);
+            // A retry that a crash or an error cut off may have left its WebM in the old one's place.
+            if let (Some(v), Ok(size)) = (m.video.as_mut(), size) {
+                v.bytes = size;
+            }
+        };
+        store.update(device, id, change).map_err(|e| e.to_string())?;
         Ok(Outcome::Failed(why))
     };
     match result {

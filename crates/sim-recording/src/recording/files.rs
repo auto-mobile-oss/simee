@@ -24,6 +24,10 @@
 //! The manifest seals last. An edit after that (a label, an attachment) seals it again with a new
 //! `seq`; a later line for a path replaces the earlier one.
 //!
+//! A file that can't be read (no permission, a bad disk) isn't waited for: its line says so
+//! (`{"seq":13,"path":"audio/seg-000002.pcm","unreadable":true}`), it is in [`Listing::unreadable`], and
+//! the rest is whole without it. Each settle tries it again.
+//!
 //! A file that may be replaced (a client's track imported again) is taken back with [`withdraw`] first.
 //! That raises its [`Listed::version`], so nobody takes the new file for a longer or an unchanged old one.
 //!
@@ -31,7 +35,7 @@
 //! time: after a crash, a full disk, or on a recording made before this. The journal is never the only
 //! place a fact is: a file whose size isn't its line's, or a manifest whose hash isn't, isn't sealed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::Path;
@@ -137,13 +141,16 @@ pub struct Listing {
     pub state: State,
     /// The journal's last `seq`: what sealed later has a higher one.
     pub cursor: u64,
-    /// Every file is sealed, the manifest too: `files` is the whole recording.
+    /// Every file that can be read is sealed, the manifest too: `files` is the whole recording, but for
+    /// what `unreadable` names.
     pub complete: bool,
     /// By path, the manifest last.
     pub files: Vec<Listed>,
     pub superseded: Vec<Superseded>,
     /// What is there and never listed: links, and names another host couldn't have.
     pub skipped: Vec<String>,
+    /// Files, or with a `/` at the end directories, that this host couldn't read when it sealed the others.
+    pub unreadable: Vec<String>,
 }
 
 /// How a [`RecordingStore::settle`] ended.
@@ -207,9 +214,29 @@ fn belongs(m: &Manifest, path: &str) -> bool {
     match path.split_once('/') {
         Some(("video", _)) => video_is_final(m) && !is_webm(m),
         Some(("audio", _)) => !audio_is_superseded(m),
+        // Rows whose manifest couldn't be written are taken back once the lock is let go.
+        Some(("client", _)) => {
+            let track = path.strip_suffix("idx").map_or_else(|| path.to_owned(), |p| format!("{p}jsonl"));
+            m.tracks.client.iter().any(|t| t.file == track)
+        }
         None if path == WEBM => video_is_final(m) && is_webm(m),
         _ => true,
     }
+}
+
+/// Whether the manifest is the one of the WebM that is there. A retry that got the sound in renames its WebM
+/// before it writes the manifest, and a crash can fall between them.
+fn describes_video(m: &Manifest, walk: &Walk) -> bool {
+    let said = m.video.as_ref().map_or(0, |v| v.bytes);
+    !is_webm(m) || said == 0 || walk.files.get(WEBM).is_none_or(|&size| size == said)
+}
+
+/// Whether `e` is about the file, so that waiting for it is no use, and not about this process (no more
+/// descriptors, no memory).
+fn is_unreadable(e: &io::Error) -> bool {
+    // `EIO`, and Windows' `ERROR_CRC`.
+    let bad_disk = if cfg!(windows) { 23 } else { 5 };
+    e.kind() == io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(bad_disk)
 }
 
 /// The recording's own files with their sizes, and what was passed over.
@@ -217,6 +244,8 @@ fn belongs(m: &Manifest, path: &str) -> bool {
 struct Walk {
     files: BTreeMap<String, u64>,
     skipped: Vec<String>,
+    /// Directories, with a `/` at the end.
+    unreadable: Vec<String>,
 }
 
 impl Walk {
@@ -233,6 +262,10 @@ impl Walk {
             Ok(entries) => entries,
             // A transcode removes `audio/` meanwhile.
             Err(e) if e.kind() == io::ErrorKind::NotFound && depth > 0 => return Ok(()),
+            Err(e) if depth > 0 && is_unreadable(&e) => {
+                self.unreadable.push(prefix.to_owned());
+                return Ok(());
+            }
             Err(e) => return Err(e),
         };
         for entry in entries {
@@ -330,6 +363,9 @@ impl AttachmentSeals {
         // The walk goes by where a file will be, whatever the attachment is called.
         let prefix = "attachments/x/";
         walk.enter(&attachments.join(part), prefix, 1)?;
+        if !walk.unreadable.is_empty() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let files = walk.files.keys().filter_map(|p| p.strip_prefix(prefix));
         let sealed: io::Result<Vec<Sealed>> = files.map(|p| seal_file(attachments, &format!("{part}/{p}"))).collect();
         Ok(AttachmentSeals(sealed?).below(part))
@@ -353,6 +389,7 @@ impl AttachmentSeals {
 enum Note {
     Sealed(Sealed),
     Superseded { path: String, by: Option<String> },
+    Unreadable(String),
 }
 
 /// What the journal says now.
@@ -360,6 +397,7 @@ enum Note {
 struct Journal {
     sealed: BTreeMap<String, (Sealed, u64)>,
     superseded: Vec<Superseded>,
+    unreadable: BTreeSet<String>,
     /// The last line that took each path back.
     versions: BTreeMap<String, u64>,
     /// The line a journal that was started over begins with: every file's version is at least this.
@@ -408,13 +446,17 @@ impl Journal {
             return None;
         }
         self.superseded.retain(|s| s.path != path);
+        self.unreadable.remove(&path);
         if let Some(by) = v.get("superseded_by") {
             self.sealed.retain(|p, _| *p != path && !(path.ends_with('/') && p.starts_with(&path)));
+            self.unreadable.retain(|p| !(path.ends_with('/') && p.starts_with(&path)));
             self.versions.insert(path.clone(), seq);
             self.superseded.push(Superseded { path, by: by.as_str().map(str::to_owned), seq });
         } else if let (Some(bytes), Some(sha256)) = (v.get("bytes"), v.get("sha256")) {
             let sha256 = sha256.as_str().filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))?.to_owned();
             self.sealed.insert(path.clone(), (Sealed { path, bytes: bytes.as_u64()?, sha256 }, seq));
+        } else if v.get("unreadable") == Some(&Value::Bool(true)) {
+            self.unreadable.insert(path);
         }
         Some(())
     }
@@ -492,6 +534,7 @@ fn append(dir: &Path, notes: &[Note]) -> io::Result<()> {
             Note::Sealed(s) => {
                 json!({"seq": seq, "path": s.path, "kind": classify(&s.path), "bytes": s.bytes, "sha256": s.sha256})
             }
+            Note::Unreadable(path) => json!({"seq": seq, "path": path, "unreadable": true}),
             Note::Superseded { path, by } => json!({"seq": seq, "path": path, "superseded_by": by}),
         };
         serde_json::to_writer(&mut text, &line)?;
@@ -592,7 +635,8 @@ impl RecordingStore {
         let walk = Walk::of(&dir)?;
         let mut files = Vec::new();
         // Whether every file is sealed, and there as its line says.
-        let mut whole = true;
+        let mut whole = describes_video(&m, &walk);
+        let mut unreadable = walk.unreadable;
         for (path, (sealed, seq)) in journal.sealed.iter().filter(|(p, _)| *p != MANIFEST && belongs(&m, p)) {
             let Some(kind) = classify(path) else { continue };
             if walk.files.get(path) != Some(&sealed.bytes) {
@@ -604,6 +648,10 @@ impl RecordingStore {
         }
         for path in walk.files.keys().filter(|p| !journal.sealed.contains_key(*p) && belongs(&m, p)) {
             let Some(kind) = classify(path) else { continue };
+            if journal.unreadable.contains(path) {
+                unreadable.push(path.clone());
+                continue;
+            }
             whole = false;
             if let Some((bytes, promise)) = open_part(&dir, path, kind)? {
                 files.push(Listed { path: path.clone(), kind, bytes, promise, version: journal.version(path) });
@@ -617,7 +665,9 @@ impl RecordingStore {
         // One that is there again isn't gone.
         let mut superseded = journal.superseded;
         superseded.retain(|s| !files.iter().any(|f| f.path == s.path));
-        Ok(Listing { state: m.state, cursor: journal.cursor, complete: line.is_some(), files, superseded, skipped: walk.skipped })
+        unreadable.sort();
+        let (state, cursor, complete, skipped) = (m.state, journal.cursor, line.is_some(), walk.skipped);
+        Ok(Listing { state, cursor, complete, files, superseded, skipped, unreadable })
     }
 }
 
@@ -633,7 +683,7 @@ fn open_part(dir: &Path, path: &str, kind: Kind) -> io::Result<Option<(u64, Prom
     };
     let file = match open_own(dir, path) {
         Ok(file) => file,
-        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidInput) => return Ok(None),
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidInput) || is_unreadable(&e) => return Ok(None),
         Err(e) => return Err(e),
     };
     let len = file.metadata()?.len();
@@ -695,6 +745,7 @@ fn settle_once(dir: &Path) -> io::Result<Option<Vec<u8>>> {
     if !gone.is_empty() {
         journal = Journal::read(dir)?;
     }
+    let mut changed = !gone.is_empty();
     for batch in left.chunks(BATCH) {
         let mut sealed = Vec::new();
         let mut failed = None;
@@ -703,9 +754,16 @@ fn settle_once(dir: &Path) -> io::Result<Option<Vec<u8>>> {
                 Ok(s) => sealed.push(s),
                 // Removed meanwhile (`audio/` by a transcode): the manifest says so, or it is gone.
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) if is_unreadable(&e) => {
+                    if !journal.unreadable.contains(*path) {
+                        note(&[Note::Unreadable((*path).clone())])?;
+                        changed = true;
+                    }
+                }
                 Err(e) => failed = Some(e),
             }
         }
+        changed |= !sealed.is_empty();
         let all = note_read(dir, &journal, sealed)?;
         // The manifest isn't sealed over a file that couldn't be read.
         if let Some(e) = failed {
@@ -717,7 +775,6 @@ fn settle_once(dir: &Path) -> io::Result<Option<Vec<u8>>> {
     }
     if video_is_final(&m) {
         let _lock = lock_present(dir)?;
-        let changed = !gone.is_empty() || !left.is_empty();
         let now = Sealed::of_bytes(MANIFEST, &seen);
         // Changed since: the caller comes again.
         if fs::read(dir.join(MANIFEST))? == seen && (changed || manifest_was.as_deref() != Some(now.sha256.as_str())) {

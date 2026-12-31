@@ -45,6 +45,11 @@ writes them now. A path in it is relative, with `/` between its parts; refuse on
 simee's own files may also be there: `manifest.lock`, `live.lock`, `.manifest.json.tmp`, `video.webm.part`, `video.tmp/`
 and any other name this page doesn't have. Skip them. They aren't part of the format and may change or go at any time.
 
+`files.jsonl` and `seal.lock` are among them. simee keeps in `files.jsonl` which files are written for good, with their
+sizes and checksums, to tell a program that copies a recording what it can take (#6298). Don't parse it, change it or
+copy it: its lines are simee's own, and a line counts only with the checks simee makes of the files as they are now. A
+recording without it, or with a damaged one, is as good as any. A copy needs neither file.
+
 ## Time
 
 Every time in a recording is in nanoseconds from the recording's start, unless its name says otherwise: `t` in a track's

@@ -1,6 +1,5 @@
 #![allow(clippy::unwrap_used)]
 
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -10,7 +9,7 @@ use sim_core::scratch::Scratch;
 use super::*;
 use crate::recording::audio::Writer;
 use crate::recording::track::{TrackReader, TrackWriter};
-use crate::recording::{Attachment, Audio, Clock, Device, EventsTrack, LogTrack, Origin, OriginKind, PerfTrack, Video};
+use crate::recording::{Attachment, Audio, ClientTrack, Clock, Device, EventsTrack, LogTrack, Origin, OriginKind, PerfTrack, Video};
 
 const DEV: &str = "pixel";
 const RATE: u32 = 48_000;
@@ -158,6 +157,16 @@ impl Take {
             self.store.update(DEV, &self.id, |m| m.span.t1_ns = t).unwrap();
         }
         self.steps += 1;
+    }
+
+    /// A client's track of these rows, as the manifest names it.
+    fn client(&self, name: &str, rows: &[u8]) -> PathBuf {
+        let file = format!("client/{name}.jsonl");
+        fs::create_dir_all(self.dir.join("client")).unwrap();
+        fs::write(self.dir.join(&file), rows).unwrap();
+        let entry = ClientTrack { name: name.into(), file: file.clone(), ..ClientTrack::default() };
+        self.store.update(DEV, &self.id, |m| m.tracks.client.push(entry)).unwrap();
+        self.dir.join(file)
     }
 
     fn attach(&self, name: &str, bytes: &[u8]) {
@@ -705,9 +714,7 @@ fn a_replaced_track_is_another_version_and_never_a_longer_one() {
             let root = Scratch::new("files-replaced");
             let mut take = Take::new(root.path());
             take.step();
-            fs::create_dir(take.dir.join("client")).unwrap();
-            let file = take.dir.join("client/steps.jsonl");
-            fs::write(&file, &old).unwrap();
+            let file = take.client("steps", old.as_bytes());
             fs::write(file.with_extension("idx"), [0; 16]).unwrap();
             let live = take.files();
             assert_eq!(*promise(&live, "client/steps.jsonl"), Promise::Growing);
@@ -749,8 +756,7 @@ fn a_file_replaced_while_it_was_read_isnt_sealed_as_the_old_one() {
     let root = Scratch::new("files-raced");
     let mut take = Take::new(root.path());
     take.step();
-    fs::create_dir(take.dir.join("client")).unwrap();
-    fs::write(take.dir.join("client/steps.jsonl"), b"{\"t\":1}\n").unwrap();
+    take.client("steps", b"{\"t\":1}\n");
     drop(take.finish());
     let seen = Journal::read(&take.dir).unwrap();
     let read = ["client/steps.jsonl", "events.jsonl"].map(|p| seal_file(&take.dir, p).unwrap());
@@ -772,9 +778,7 @@ fn a_file_replaced_while_it_was_read_isnt_sealed_as_the_old_one() {
 fn a_tracks_length_is_read_under_the_manifests_lock() {
     let root = Scratch::new("files-locked");
     let take = Take::new(root.path());
-    let file = take.dir.join("client/steps.jsonl");
-    fs::create_dir(take.dir.join("client")).unwrap();
-    fs::write(&file, b"{\"t\":1}\n").unwrap();
+    let file = take.client("steps", b"{\"t\":1}\n");
     let (cut, stop) = (AtomicBool::new(false), AtomicBool::new(false));
     std::thread::scope(|scope| {
         scope.spawn(|| {
@@ -820,4 +824,85 @@ fn a_seal_that_waited_for_a_delete_leaves_nothing_behind() {
     gone(take.store.settle(DEV, &take.id).map(drop));
     let left: Vec<_> = fs::read_dir(&take.dir).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(left, ["manifest.lock"]);
+}
+
+/// A client's rows whose manifest couldn't be written are taken back after the lock is let go: until the
+/// manifest names the track, nobody is told of them.
+#[test]
+fn a_track_the_manifest_does_not_name_is_not_offered() {
+    let root = Scratch::new("files-unnamed");
+    let mut take = Take::new(root.path());
+    take.step();
+    take.client("steps", b"{\"t\":1}\n");
+    fs::write(take.dir.join("client/other.jsonl"), b"{\"t\":1}\n").unwrap();
+    let live = take.files();
+    assert_eq!(*promise(&live, "client/steps.jsonl"), Promise::Growing);
+    assert!(!paths(&live).contains(&"client/other.jsonl"), "{live:#?}");
+}
+
+/// #6298: a retry that got the sound in renames its WebM before it writes the manifest. A settle between
+/// the two, or after a crash there, doesn't call the older manifest the recording's last.
+#[test]
+fn a_new_webm_with_the_older_manifest_is_not_complete() {
+    let root = Scratch::new("files-swap");
+    let mut take = Take::new(root.path());
+    take.step();
+    drop(take.finish());
+    fs::write(take.dir.join(WEBM), b"no sound").unwrap();
+    let says = |bytes: u64| {
+        let change = |m: &mut Manifest| m.video = Some(Video { bytes, ..video(VideoState::Webm) });
+        take.store.update(DEV, &take.id, change).unwrap();
+    };
+    says(8);
+    take.settle();
+    assert!(take.files().complete);
+    let swap = |_: &mut Manifest| withdraw(&take.dir, WEBM).and_then(|()| fs::write(take.dir.join(WEBM), b"with sound"));
+    take.store.update(DEV, &take.id, swap).unwrap().unwrap();
+    take.settle();
+    let between = take.files();
+    assert!(!between.complete && *promise(&between, MANIFEST) == Promise::Provisional, "{between:#?}");
+    says(10);
+    take.settle();
+    assert!(take.files().complete);
+}
+
+/// #6298: a file nobody can read doesn't keep the recording open for ever: the listing names it, once, and
+/// it is sealed when it can be read again.
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_read_is_named_and_not_waited_for() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let chmod = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    let root = Scratch::new("files-unreadable");
+    let mut take = Take::new(root.path());
+    take.step();
+    drop(take.finish());
+    take.store.update(DEV, &take.id, |m| m.video = Some(video(VideoState::Failed))).unwrap();
+    let (audio, bad) = (take.dir.join("audio"), take.dir.join("audio/extra.pcm"));
+    fs::write(&bad, b"sound").unwrap();
+    chmod(&bad, 0);
+    if File::open(&bad).is_ok() {
+        return; // root reads everything
+    }
+    take.settle();
+    let listing = take.files();
+    assert!(listing.complete && !paths(&listing).contains(&"audio/extra.pcm"), "{listing:#?}");
+    assert_eq!(listing.unreadable, ["audio/extra.pcm"]);
+    take.settle();
+    assert_eq!(take.files(), listing, "said once");
+
+    chmod(&bad, 0o600);
+    take.settle();
+    let whole = take.files();
+    assert!(whole.complete && whole.unreadable.is_empty() && whole.cursor > listing.cursor);
+    assert!(matches!(promise(&whole, "audio/extra.pcm"), Promise::Sealed { .. }));
+
+    chmod(&audio, 0);
+    take.settle();
+    let shut = take.files();
+    chmod(&audio, 0o700);
+    assert!(shut.complete, "{shut:#?}");
+    assert_eq!(shut.unreadable, ["audio/"]);
+    take.settle();
+    assert_eq!(paths(&take.files()), paths(&whole));
 }

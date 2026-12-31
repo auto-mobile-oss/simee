@@ -19,6 +19,7 @@ use sim_encode::hub::{RecvError, Subscription};
 use sim_encode::stream::AccessUnit;
 use sim_recording::recording::events::Event;
 use sim_recording::recording::feed::gap_warning;
+use sim_recording::recording::files::withdraw;
 use sim_recording::recording::track::{DiskSink, TrackSink, append_row};
 use sim_recording::recording::{Audio, EventsTrack, NetworkTrack, PerfTrack, RecordingStore, State, Transcode, Video, VideoState};
 
@@ -314,16 +315,22 @@ impl Take {
         };
         let count = {
             let mut sink = self.events();
+            let mut append = || {
+                append_row(&mut *sink, &event).map_err(|e| e.to_string())?;
+                sink.mark(event.t);
+                sink.flush();
+                sink.error().map_or(Ok(sink.lines()), |e| Err(format!("events.jsonl: {e}")))
+            };
             if self.finished.load(Ordering::SeqCst) {
-                return Err(format!("recording `{}` has ended: a marker goes in while it records", self.id));
+                // The take ended by itself and wasn't stopped yet: its events may be sealed.
+                let written =
+                    self.update(|_| withdraw(&self.dir, "events.jsonl").map_err(|e| format!("files.jsonl: {e}")).and_then(|()| append()));
+                // Also when it failed: what was taken back is to be sealed again.
+                crate::files::settle_soon(&self.store, &self.device, &self.id);
+                written??
+            } else {
+                append()?
             }
-            append_row(&mut *sink, &event).map_err(|e| e.to_string())?;
-            sink.mark(event.t);
-            sink.flush();
-            if let Some(e) = sink.error() {
-                return Err(format!("events.jsonl: {e}"));
-            }
-            sink.lines()
         };
         self.progress().markers += 1;
         self.update(|m| {
@@ -455,6 +462,12 @@ impl Take {
     /// track now, and its count when the take ends. A source that can't be read is a warning.
     pub fn start_logs(&self, sources: Vec<LogSource>) {
         let mut taps = self.logs.lock().unwrap_or_else(|p| p.into_inner());
+        // Under the lock `finish` takes them by: a take that ended already reads no logs.
+        if self.finished.load(Ordering::SeqCst) {
+            drop(taps);
+            sources.into_iter().for_each(|source| (source.stop)());
+            return;
+        }
         for source in sources {
             let name = source.name.clone();
             let opened = DiskSink::open(&self.dir.join(logs::file(&name))).map_err(|e| format!("{}: {e}", logs::file(&name)));
@@ -549,8 +562,15 @@ impl Take {
         };
         let (store, device, id) = (self.store.clone(), self.device.clone(), self.id.clone());
         let seal = move |closed| store.seal(&device, &id, closed);
+        let mut slot = self.audio.lock().unwrap_or_else(|p| p.into_inner());
+        // Under the lock `finish` takes it by: a take that ended already gets no sound, and no file
+        // that would still be written while the others are sealed.
+        if self.finished.load(Ordering::SeqCst) {
+            drop(slot);
+            return (source.stop)();
+        }
         match AudioTap::start(source, self.dir.clone(), self.origin_mono_ns, first, seal) {
-            Ok(tap) => *self.audio.lock().unwrap_or_else(|p| p.into_inner()) = Some(tap),
+            Ok(tap) => *slot = Some(tap),
             Err(e) => self.warn(format!("error: audio: {e}")),
         }
     }
@@ -586,7 +606,7 @@ impl Take {
         }
     }
 
-    fn update(&self, change: impl FnOnce(&mut sim_recording::recording::Manifest)) -> Result<(), String> {
+    fn update<R>(&self, change: impl FnOnce(&mut sim_recording::recording::Manifest) -> R) -> Result<R, String> {
         self.store.update(&self.device, &self.id, change).map_err(|e| format!("manifest: {e}"))
     }
 
@@ -607,8 +627,8 @@ impl Take {
         // The lock goes before `ended` says so: whoever sees the take over finds no holder.
         *self.live.lock().unwrap_or_else(|p| p.into_inner()) = None;
         self.progress().ended = true;
-        // An encoder or a file that ended by itself: the stop may be long in coming, and has a clock pair to
-        // add at most, which seals the manifest again.
+        // An encoder or a file that ended by itself: the stop may be long in coming. Its clock pair, or a
+        // marker until then, seals what it changes again.
         if !self.stop.load(Ordering::SeqCst) {
             self.settle_files();
         }
