@@ -138,11 +138,15 @@ it is not requeued.
     hold's id, label and end. A transcode runs and commits, but `video/` and `audio/` stay. They go with the last
     release, or once the hold has ended at the next prune or the next start of a transcode worker, which also
     remove what a crash between the commit and the removal left.
+  - A hold keeps files from being removed, not from being replaced by a newer version: the WebM when a retry gets its
+    sound in, a client's track that is imported again. The listing then gives the file another version.
   - A hold and a removal can't cross: both happen under `manifest.lock`, where the files are renamed to a hidden
     `.gone-*` name before they are deleted. A hold that was granted finds all the segments, or a manifest that names the WebM.
   - `hold.json` is apart from the manifest, whose sealed bytes a hold must not change. Its times are wall time: set
     back, the clock doesn't make a hold longer than its length from then on; set forward, it ends holds early. A damaged
-    file counts as one hold of 7 days.
+    file counts as one hold of 7 days from its last change. On a full disk a release changes one byte of the file in place.
+  - A take whose process died has ended: `storage` and `reclaim` mark a held one `partial`, as `recordings` does, so that
+    its holds run out.
   - Held bytes count toward the quota. A take refused for it is told how many bytes only holds keep.
   - An older simee on the same host doesn't know of holds and may prune a held recording.
 - **Backlog bound.** Segments awaiting a transcode count toward the quota and have their own

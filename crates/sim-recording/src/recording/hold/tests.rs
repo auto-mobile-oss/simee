@@ -380,7 +380,8 @@ fn a_changed_clock_never_makes_a_hold_longer() {
 /// The time of a hold on a recording that is still being made counts from its end, however that comes.
 #[test]
 fn a_hold_on_a_running_take_counts_from_its_end() {
-    let before = now_ms();
+    // A file's time can be some milliseconds behind the clock.
+    let before = now_ms() - 1000;
     for crashed in [false, true] {
         let rec = Rec::live("hold-live");
         // Two days into a take, it hasn't begun.
@@ -513,6 +514,79 @@ fn the_last_hold_can_be_released_when_nothing_can_be_written() {
     assert_eq!(rec.store.holds(DEV, &rec.id).unwrap().active, std::slice::from_ref(&hold));
     assert!(rec.store.release(DEV, &rec.id, &hold.id).unwrap());
     assert!(rec.has_neither() && !rec.has(HOLDS));
+}
+
+/// Nor does one of several holds need room to go, and the file is whole at every moment of it.
+#[test]
+fn each_of_two_holds_can_be_released_when_nothing_can_be_written() {
+    let rec = Rec::committed("hold-full-two");
+    let a = rec.hold();
+    let label = format!("\"id\":\"{}\"", a.id);
+    let b = rec.store.hold(DEV, &rec.id, None, Some(&label)).unwrap();
+    let release = |hold: &Hold| rec.store.release(DEV, &rec.id, &hold.id).unwrap();
+    let before = fs::read(rec.dir.join(HOLDS)).unwrap();
+    fs::create_dir(rec.dir.join(format!(".{HOLDS}.tmp"))).unwrap();
+    assert!(release(&a));
+    let after = fs::read(rec.dir.join(HOLDS)).unwrap();
+    assert_eq!((before.len(), before.iter().zip(&after).filter(|(x, y)| x != y).count()), (after.len(), 1), "one byte, in place");
+    assert_eq!(rec.store.holds(DEV, &rec.id).unwrap().active, std::slice::from_ref(&b));
+    assert!(!release(&a), "it was released before");
+    assert!(rec.store.renew_hold(DEV, &rec.id, &a.id, None, None).is_err());
+    assert!(rec.has_both(), "the other client's hold stands");
+    assert!(release(&b));
+    assert!(rec.has_neither() && !rec.has(HOLDS));
+}
+
+/// With room again, the next change drops what was only marked.
+#[test]
+fn a_marked_release_is_dropped_by_the_next_write() {
+    let rec = Rec::committed("hold-full-after");
+    let (a, b) = (rec.hold(), rec.hold());
+    mark_released(&rec.dir, &a.id).unwrap();
+    let c = rec.hold();
+    assert_eq!(rec.store.holds(DEV, &rec.id).unwrap().active, [b, c]);
+    assert!(!fs::read_to_string(rec.dir.join(HOLDS)).unwrap().contains(&a.id[1..]));
+    assert_eq!(mark_released(&rec.dir, &a.id).unwrap_err().kind(), io::ErrorKind::NotFound);
+}
+
+/// A damaged file that stays as it is counts from its last change, not from each look at it.
+#[test]
+fn a_damaged_file_that_cant_be_replaced_doesnt_hold_forever() {
+    let (now, longest) = (now_ms(), MAX_TTL_S * 1000);
+    for is_dir in [false, true] {
+        let rec = Rec::committed("hold-stuck");
+        let path = rec.dir.join(HOLDS);
+        if is_dir {
+            fs::create_dir(&path).unwrap();
+        } else {
+            fs::write(&path, b"{").unwrap();
+            fs::create_dir(rec.dir.join(format!(".{HOLDS}.tmp"))).unwrap();
+        }
+        // The second look is what began the 7 days again.
+        for at in [now, now + longest - HOUR] {
+            rec.store.sweep_at(at).unwrap();
+            assert!(rec.has_both() && active(&rec.dir, at).len() == 1, "directory: {is_dir}");
+        }
+        let later = now + longest + HOUR;
+        assert!(active(&rec.dir, later).is_empty(), "directory: {is_dir}");
+        rec.store.sweep_at(later).unwrap();
+        assert!(rec.has_neither(), "directory: {is_dir}");
+    }
+}
+
+/// The same for a hold whose time begins with the recording's end, when that can't be written down.
+#[test]
+fn a_start_that_cant_be_written_isnt_a_new_one_at_every_look() {
+    let rec = Rec::live("hold-start-stuck");
+    rec.hold();
+    fs::create_dir(rec.dir.join(format!(".{HOLDS}.tmp"))).unwrap();
+    rec.stop();
+    rec.commit();
+    let now = now_ms();
+    rec.store.sweep_at(now + HOUR / 2).unwrap();
+    assert!(rec.has_both());
+    rec.store.sweep_at(now + HOUR).unwrap();
+    assert!(rec.has_neither());
 }
 
 /// A refused take says when holds are why there is no room, and doesn't blame them for more.

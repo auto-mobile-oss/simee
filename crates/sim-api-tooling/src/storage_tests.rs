@@ -758,8 +758,14 @@ struct Recorder {
 }
 
 impl sim_api_core::Methods for Recorder {
-    fn call(&mut self, method: &str, _params: &Value) -> Result<Value, String> {
-        Err(format!("unexpected {method}"))
+    /// `recording`, as it answers for a take whose process died.
+    fn call(&mut self, method: &str, params: &Value) -> Result<Value, String> {
+        assert_eq!(method, "recording");
+        let id = params["id"].as_str().expect("id");
+        assert_ne!(id, self.live, "it is being written");
+        let store = sim_recording::recording::RecordingStore::new(&self.root);
+        store.update("pixel", id, |m| m.state = sim_recording::recording::State::Partial).map_err(|e| e.to_string())?;
+        Ok(Value::Null)
     }
 
     fn resolve(&mut self, _params: &Value) -> Result<(Platform, String), String> {
@@ -805,9 +811,9 @@ fn a_held_recording_is_not_selected_and_names_its_hold() {
     let (held, live) = (make(), make());
     let hold = store.hold("pixel", &held, None, Some("web player")).expect("hold");
     store.hold("pixel", &live, None, None).expect("hold");
-    let s = Recorder { root: root.path().to_owned(), live: live.clone() };
-    let why = |id: &str| {
-        let items = recordings(&s, true).expect("recordings");
+    let mut s = Recorder { root: root.path().to_owned(), live: live.clone() };
+    let mut why = |id: &str| {
+        let items = recordings(&mut s, true).expect("recordings");
         model::protection(items.iter().find(|i| i.id == id).expect("item"))
     };
     let text = why(&held).expect("protected");
@@ -815,4 +821,27 @@ fn a_held_recording_is_not_selected_and_names_its_hold() {
     assert_eq!(why(&live).as_deref(), Some("in use"), "it is being written, which is what counts");
     store.release("pixel", &held, &hold.id).expect("release");
     assert_eq!(why(&held), None);
+}
+
+/// #6298: the hold on a take whose process died ends too, though nothing but `storage` or `reclaim` looks at it.
+#[test]
+fn a_hold_on_a_crashed_take_begins_to_run_out() {
+    use sim_recording::recording::{Clock, Device, Origin, RecordingStore, State};
+    let root = temp("held-crashed");
+    let store = RecordingStore::new(root.path());
+    let make = || {
+        let device = Device { id: "pixel".into(), ..Device::default() };
+        let made = store.create(device, Origin::default(), Clock::start("CLOCK_MONOTONIC", 0, 1_795_000_000_000_000_000)).expect("create");
+        store.hold("pixel", &made.manifest.id, None, None).expect("hold");
+        made.manifest.id
+    };
+    let (dead, live) = (make(), make());
+    let items = recordings(&mut Recorder { root: root.path().to_owned(), live: live.clone() }, true).expect("recordings");
+    let by = |id: &str| items.iter().find(|i| i.id == id).expect("item").in_use_by.join(", ");
+    assert!(by(&dead).contains(" until 20"), "an end that comes: {}", by(&dead));
+    assert_eq!(by(&live), "");
+    let state = |id: &str| store.open("pixel", id).expect("open").manifest.state;
+    assert_eq!((state(&dead), state(&live)), (State::Partial, State::Recording));
+    assert!(store.holds("pixel", &dead).expect("holds").active[0].until_unix_ms().is_some());
+    assert_eq!(store.holds("pixel", &live).expect("holds").active[0].until_unix_ms(), None);
 }

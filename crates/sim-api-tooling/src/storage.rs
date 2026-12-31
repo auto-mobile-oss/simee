@@ -445,7 +445,10 @@ fn links(s: &mut dyn crate::Ctx, sets: &[String]) -> Result<BTreeMap<String, Vec
 
 /// The recordings on this host, one item each: in use while a process writes it or a client holds
 /// it, kept as its manifest says; `bytes` only when `sizes`.
-fn recordings(s: &dyn crate::Ctx, sizes: bool) -> Result<Vec<Item>, String> {
+///
+/// The time of a hold on a take counts from the take's end, which a crash doesn't write down. So a held take that
+/// no process writes is read through `recording` first, which marks it `partial`: its holds end from then on.
+fn recordings(s: &mut dyn crate::Ctx, sizes: bool) -> Result<Vec<Item>, String> {
     let root = s.recordings_root()?;
     if !root.is_dir() {
         return Ok(Vec::new());
@@ -454,9 +457,17 @@ fn recordings(s: &dyn crate::Ctx, sizes: bool) -> Result<Vec<Item>, String> {
     let usage = store.usage(None).map_err(|e| e.to_string())?;
     Ok(usage
         .into_iter()
-        .map(|u| {
+        .map(|mut u| {
             let dir = store.dir(&u.device, &u.id).ok();
             let live = s.has_live_owner(&store, &u.device, &u.id);
+            let crashed = !live && u.state.is_some_and(|state| state.is_live());
+            if crashed
+                && !u.holds.is_empty()
+                && s.call("recording", &json!({"id": u.id})).is_ok()
+                && let Ok(holds) = store.holds(&u.device, &u.id)
+            {
+                u.holds = holds.active;
+            }
             Item {
                 platform: None,
                 kind: Some(Kind::Recording),
