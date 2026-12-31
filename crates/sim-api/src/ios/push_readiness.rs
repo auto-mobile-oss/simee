@@ -89,7 +89,7 @@ fn probe(d: &Device, id: &str, app: Result<PathBuf, String>) -> Result<Value, St
 /// This Mac: its chip, macOS and the Xcode simee uses.
 fn host() -> Host {
     let xcode = sim_apple_tooling::xcode_host::developer_dir().ok().and_then(|dir| crate::doctor::xcode(&dir)).map(|(v, _)| v);
-    Host { xcode, ..crate::session_broker::push_host() }
+    Host { xcode, ..crate::push_host::push_host() }
 }
 
 /// The entitlements of the app's executable: a simulator build's `__entitlements` section, else its
