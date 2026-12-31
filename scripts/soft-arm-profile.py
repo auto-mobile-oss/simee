@@ -19,7 +19,7 @@ import re
 # activity. Order matters: what a caller is for comes after what the leaf is plainly doing.
 ACTIVITIES = [
     ("page clearing and copying", r"^(__pi_)?(clear_page|copy_page|clear_highpage|copy_highpage)|^__pi_memset|^__memset|^memset"),
-    ("memcpy and user copies", r"^(__pi_)?mem(cpy|move|cmp|chr)|^__arch_(copy|clear)|copy_(from|to)_(iter|user)|^str(n?cmp|len|nlen|scpy)"),
+    ("memcpy and user copies", r"^(__pi_)?mem(c(py|mp|hr)|move)|^__arch_(copy|clear)|copy_(from|to)_(iter|user)|^str(n?cmp|len|nlen|scpy)"),
     ("verity and hashing", r"verity|sha(1|256|512)|crc32|dm_bufio|fsverity"),
     ("decompression", r"lz4|z_erofs|zstd|inflate|LZ4|decompress"),
     ("disk and block", r"virtio_?blk|virtblk|blk_|bio_|submit_bio|dm_|scsi|^bdev"),

@@ -90,7 +90,8 @@ impl Sampler {
                     break;
                 }
                 let (next, lr) = record.split_at(8);
-                let (next, lr) = (u64::from_le_bytes(next.try_into().unwrap_or_default()), u64::from_le_bytes(lr.try_into().unwrap_or_default()));
+                let (next, lr) =
+                    (u64::from_le_bytes(next.try_into().unwrap_or_default()), u64::from_le_bytes(lr.try_into().unwrap_or_default()));
                 if lr == 0 || next == frame {
                     break;
                 }

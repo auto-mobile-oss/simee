@@ -27,22 +27,22 @@ while kill -0 "$pid" 2>/dev/null && ! grep -aq "$done_line" "$log" && [ $((SECON
 ran=$((SECONDS - start))
 # Symbols are this boot's (the kernel's addresses are random), so they are read before it ends.
 if [ -n "${EMU_ARM_SAMPLE:-}" ] && grep -aq "$done_line" "$log"; then
-	# The output of a root shell line in the guest, which takes minutes on this CPU.
-	guest() {
-		local params
-		params=$(python3 -I -c 'import json, sys; print(json.dumps({"device": sys.argv[1], "program": "sh",
+  # The output of a root shell line in the guest, which takes minutes on this CPU.
+  guest() {
+    local params
+    params=$(python3 -I -c 'import json, sys; print(json.dumps({"device": sys.argv[1], "program": "sh",
 "args": ["-c", sys.argv[2]], "root": True, "timeout_s": 1800, "max_bytes": 1 << 26}))' "$avd" "$1")
-		SIMEE_ADB=native SIMEE_IN_PROCESS=1 "${SIMEE_BIN:?}" call exec "$params" |
-			python3 -I -c 'import json, sys; r = json.load(sys.stdin); sys.stdout.write(r["stdout"]); sys.exit(r.get("truncated", False))'
-	}
-	for _ in 1 2 3 4 5; do
-		guest 'echo 0 > /proc/sys/kernel/kptr_restrict; cat /proc/kallsyms' >"$dir/kallsyms" && break
-		sleep 60
-	done
-	guest 'cat /proc/modules' >"$dir/modules" || echo "soft-arm-android: no module list"
-	guest 'cat /proc/cmdline' >"$dir/cmdline" || echo "soft-arm-android: no command line"
-	guest 'zcat /proc/config.gz' >"$dir/config" || echo "soft-arm-android: no kernel config"
-	echo "soft-arm-android: $(wc -l <"$dir/kallsyms") symbols, after $((SECONDS - start)) s"
+    SIMEE_ADB=native SIMEE_IN_PROCESS=1 "${SIMEE_BIN:?}" call exec "$params" |
+      python3 -I -c 'import json, sys; r = json.load(sys.stdin); sys.stdout.write(r["stdout"]); sys.exit(r.get("truncated", False))'
+  }
+  for _ in 1 2 3 4 5; do
+    guest 'echo 0 > /proc/sys/kernel/kptr_restrict; cat /proc/kallsyms' >"$dir/kallsyms" && break
+    sleep 60
+  done
+  guest 'cat /proc/modules' >"$dir/modules" || echo "soft-arm-android: no module list"
+  guest 'cat /proc/cmdline' >"$dir/cmdline" || echo "soft-arm-android: no command line"
+  guest 'zcat /proc/config.gz' >"$dir/config" || echo "soft-arm-android: no kernel config"
+  echo "soft-arm-android: $(wc -l <"$dir/kallsyms") symbols, after $((SECONDS - start)) s"
 fi
 kill -INT "$pid" 2>/dev/null || echo "soft-arm-android: emu had already exited"
 wait "$pid" 2>/dev/null || true
