@@ -71,6 +71,7 @@ fn go(dir: &Path, script: &str, timeout: Duration) -> Result<Outcome> {
         app: &app,
         steps: &[Step::Observe, Step::Screenshot(None)],
         network: false,
+        dns: None,
         sandbox: true,
         work: &work,
         shader_cache: Path::new("/shaders"),

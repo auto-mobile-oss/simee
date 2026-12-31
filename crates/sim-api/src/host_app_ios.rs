@@ -31,6 +31,7 @@ struct Request {
     runtime: Option<String>,
     force: bool,
     network: bool,
+    dns: Option<String>,
     sandbox: bool,
     lines: Vec<String>,
     steps: Vec<Step>,
@@ -38,14 +39,13 @@ struct Request {
 }
 
 /// Android's own parameters, and why an iOS app has none of them.
-const NOT_HERE: [(&str, &str); 7] = [
+const NOT_HERE: [(&str, &str); 6] = [
     ("activity", "an iOS app has one way in"),
     ("grant", "host_app can't give an iOS app a permission yet"),
     ("animations", "host_app can't turn an iOS app's animations off yet"),
     ("strict", "no list of reviewed answers exists for iOS, so every run is inexact"),
     ("install", "the iOS runtime is Xcode's to install: Settings, Components"),
     ("system_image", "`runtime` names the iOS version"),
-    ("dns", "host_app can't answer an iOS app's names yet"),
 ];
 
 impl Request {
@@ -60,6 +60,11 @@ impl Request {
             }
         }
         let sandbox = opt_bool(p, "sandbox")?.unwrap_or(true);
+        let network = opt_bool(p, "network")?.unwrap_or(!sandbox);
+        let dns = sim_core::host_app::dns(&p["dns"])?;
+        if dns.is_some() && !network {
+            return Err("`dns` needs a network: `network: true`, or `sandbox: false` without `network: false`".into());
+        }
         let (lines, steps) = steps_of(p)?;
         pure::check_steps(&steps)?;
         Ok(Request {
@@ -67,7 +72,8 @@ impl Request {
             runtime: str_param(p, "runtime").map(str::to_owned),
             force: opt_bool(p, "force")?.unwrap_or(false),
             sandbox,
-            network: opt_bool(p, "network")?.unwrap_or(!sandbox),
+            network,
+            dns,
             lines,
             steps,
             timeout: timeout_of(p)?,
@@ -144,6 +150,7 @@ fn act(req: &Request, found: &Found) -> Result<Value, String> {
         app: &found.app,
         steps: &req.steps,
         network: req.network,
+        dns: req.dns.as_deref(),
         sandbox: req.sandbox,
         work: &work.0,
         shader_cache: &shaders,
