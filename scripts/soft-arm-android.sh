@@ -16,12 +16,25 @@ dir=${SOFT_ARM_DIR:-$PWD/target/soft-arm-boot}
 mkdir -p "$dir"
 log=$dir/android.log
 
-EMU_ARM_CPU=interpreter "$emu" -avd "$avd" -port 5580 -no-window -no-audio -no-snapshot -verbose -show-kernel >"$log" 2>&1 &
+# shellcheck disable=SC2086 # Words of their own.
+EMU_ARM_CPU=interpreter "$emu" -avd "$avd" -port 5580 -no-window -no-audio -no-snapshot -verbose -show-kernel ${SOFT_ARM_EMU_ARGS:-} >"$log" 2>&1 &
 pid=$!
 echo "soft-arm-android: pid $pid, up to $limit s, log $log"
 start=$SECONDS
 done_line='emu: boot completed'
-while kill -0 "$pid" 2>/dev/null && ! grep -aq "$done_line" "$log" && [ $((SECONDS - start)) -lt "$limit" ]; do sleep 10; done
+stalls=0
+while kill -0 "$pid" 2>/dev/null && ! grep -aq "$done_line" "$log" && [ $((SECONDS - start)) -lt "$limit" ]; do
+    sleep 10
+    # DIAGNOSTIC (#6233): the host's side of a guest that stalls.
+    if grep -aq 'detected stalls on CPUs' "$log"; then
+        stalls=$((stalls + 1))
+        if [ "$stalls" = 1 ] || [ "$stalls" = 30 ]; then
+            sudo gdb -p "$pid" -batch -ex 'set pagination off' -ex 'thread apply all bt 25' >"$dir/threads-$stalls.txt" 2>&1 || true
+            ps -L -p "$pid" -o tid,comm,time,pcpu,stat,wchan:30 >"$dir/cpu-$stalls.txt" || true
+        fi
+        [ "$stalls" -lt 90 ] || break
+    fi
+done
 ran=$((SECONDS - start))
 kill -INT "$pid" 2>/dev/null || echo "soft-arm-android: emu had already exited"
 wait "$pid" 2>/dev/null || true
