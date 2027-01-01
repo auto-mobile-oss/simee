@@ -233,7 +233,8 @@ options:
                     qemu-props set most names as vendor.NAME and SELinux decides which it may set,
                     so the image's own properties (debug.sf.*, ro.surface_flinger.*) can't be
                     changed this way (docs/research/idle-vsync.md). In a container
-                    (-backend container), ro.* and androidboot.* names go to init's arguments
+                    (-backend container), ro.* and androidboot.* names go to init's arguments and
+                    the rest are set by an init script before anything starts
   -timezone ZONE    the guest's time zone, a zoneinfo name such as Europe/Paris (default: the
                     host's)
   -change-locale L  the guest's locale, such as fr-FR; also -change-language fr and

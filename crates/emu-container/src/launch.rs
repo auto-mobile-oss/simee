@@ -99,6 +99,9 @@ pub struct Spec {
     /// A Vulkan driver (an Android HAL module) in place of the image's SwiftShader.
     pub vulkan: Option<PathBuf>,
     pub limits: Limits,
+    /// Properties init sets before anything starts (`setprop`), for names it can't take as arguments (which are `ro.*`
+    /// and `androidboot.*` only).
+    pub setprops: Vec<(String, String)>,
 }
 
 /// The driver the image's `ro.hardware.vulkan=pastel` names.
@@ -643,6 +646,11 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
         steps.push(Step::Mkdir(program.parent().expect("the file has a directory").to_path_buf()));
         steps.extend(bound(&hal.program, program));
     }
+    if !spec.setprops.is_empty() {
+        let rc = at(PROPS_RC);
+        steps.push(Step::Mkdir(rc.parent().expect("the file has a directory").to_path_buf()));
+        steps.push(Step::Write { path: rc, content: props_rc(&spec.setprops), mode: 0o644 });
+    }
     let codecs = at(CODECS_RC);
     steps.push(Step::Mkdir(codecs.parent().expect("the file has a directory").to_path_buf()));
     steps.push(Step::Write { path: codecs, content: CODECS.into(), mode: 0o644 });
@@ -839,6 +847,18 @@ const CODECS: &str = "on property:debug.stagefright.ccodec=0
     setprop debug.stagefright.c2inputsurface -1
     setprop debug.stagefright.ccodec 4
 ";
+
+/// Properties a user asked for with `-prop` that init's arguments can't carry.
+const PROPS_RC: &str = "vendor/etc/init/simee-props.rc";
+
+/// The init script that sets them as early as init runs anything.
+fn props_rc(props: &[(String, String)]) -> String {
+    let mut rc = String::from("on early-init\n");
+    for (name, value) in props {
+        rc.push_str(&format!("    setprop {name} {}\n", quote(value)));
+    }
+    rc
+}
 
 /// Where the guest's `ueventd` reads the vendor's settings. Android asks for a 16 MB socket buffer
 /// there, more than `net.core.rmem_max` lets anyone but the host's root have, and `ueventd` aborts
@@ -1436,6 +1456,7 @@ mod tests {
             audio: None,
             vulkan: None,
             limits: Limits::default(),
+            setprops: vec![],
         }
     }
 
@@ -1453,6 +1474,17 @@ mod tests {
 
     fn plan_of(spec: &Spec, view: &FakeView) -> Plan {
         plan(spec, view, root_map(), helper()).expect("plan")
+    }
+
+    #[test]
+    fn properties_init_cannot_take_as_arguments_are_set_by_a_script() {
+        let mut s = spec();
+        s.setprops = vec![("config.disable_bluetooth".into(), "true".into())];
+        let p = plan_of(&s, &host());
+        let want = "on early-init\n    setprop config.disable_bluetooth 'true'\n";
+        assert!(p.steps.contains(&Step::Write { path: p.root.join(PROPS_RC), content: want.into(), mode: 0o644 }));
+        let none = plan_of(&spec(), &host());
+        assert!(!none.steps.iter().any(|s| matches!(s, Step::Write { path, .. } if path.ends_with(PROPS_RC))));
     }
 
     #[test]
