@@ -12,6 +12,8 @@ code. Every claim carries one tag:
 - **[inferred]**: reasoned from the above and from reading the code, not run. These are the
   spike's questions (section 7).
 
+Measured on arm64 hosted runners, 2027-01-01: [arm64-speed/container.md](arm64-speed/container.md).
+
 ## Status after the research (2026-11-28)
 
 Owner decisions of 2026-11-27 settle what the recommendation below left open. The container backend

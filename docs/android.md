@@ -1666,7 +1666,8 @@ of its own. `sensor` and `rotate` set the sensors a virtual machine has, `gsm` a
 `-dry-run` prints what a boot would run, what it would download first and what the host lacks.
 AutoMobile's harness drives it on both architectures (`.github/workflows/container-launch.yml`, weekly): what fails there is
 the missing hardware, listed in `scripts/ci/x86-harness-expected.tsv`.
-**Not yet:** app firewall and data usage rules, and choosing it without being asked.
+**Not yet:** app firewall and data usage rules, and choosing it without being asked. Without KVM, a boot of a virtual machine prints one line saying what a container would do on this host, or the one step that would let it (`select::advice`). `-prop NAME=VALUE` sets `ro.*` and `androidboot.*` properties in init's arguments and any other name from an init script at `late-init`.
+On GitHub's arm64 runners it boots in 8 to 12 s and starts apps in 0.3 to 0.7 s: [research/arm64-speed/container.md](research/arm64-speed/container.md) (shared runners, so not in `docs/benchmarks.md`).
 
 **The screen** is on `display.sock`, as a virtual machine's is, for simee's window, `simee` and any other client. A
 program of simee's in the container (`crates/emu-container/native/SimeeScreen.java`) mirrors the main display and copies
@@ -1822,7 +1823,7 @@ The research, environment matrix and the cited Redroid numbers are in
   unprivileged user (it failed before `pivot` set the signal again: `/init` outlived `unshare`).
 - **Booted on hosted runners:** `container-launch.yml`'s `boot` jobs boot it as an unprivileged user on Ubuntu 24.04, x86-64 and
   arm64, from directories closed to other users, and check adb, the network, the home screen, Settings, the console
-  and that nothing is left after `kill`. No boot time or memory is published: nothing was measured on a quiet host.
+  and that nothing is left after `kill`. No boot time or memory is published here: nothing was measured on a quiet host (the shared runner's are in [research/arm64-speed/container.md](research/arm64-speed/container.md)).
   slirp4netns was not run end to end. `SIMEE_E2E_CONTAINER=1 cargo nextest run -p simee-emu-container` runs the namespace tests
   against the host's kernel.
 

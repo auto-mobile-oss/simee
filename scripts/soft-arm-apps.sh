@@ -160,7 +160,7 @@ from=$(now_ms)
 # Swipes are placed by the display's size (on 1080x2400: x 500, y 1500 and 500), so that a smaller screen is swiped too.
 size=$(sh_ 60 "wm size" | sed -n 's/^Physical size: //p' | tail -1)
 width=${size%x*} height=${size#*x}
-case $width$height in *[!0-9]* | '') width=1080 height=2400 ;; esac
+case $width$height in *[!0-9]* | '') width=1080 height=2400 ;; *) ;; esac
 x=$((width * 46 / 100)) low=$((height * 625 / 1000)) high=$((height * 208 / 1000))
 for _ in 1 2 3 4 5 6 7 8 9 10; do
   sh_ 120 "input swipe $x $low $x $high 300"

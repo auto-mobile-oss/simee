@@ -25,7 +25,7 @@ say() { echo "$*" | tee -a "$result"; }
 now_ms() { date +%s%3N; }
 
 export SIMEE_IMAGE_TIMING=1 # the first boot says what preparing the image took
-home=$(mktemp -d) # closed to other users, as a home directory
+home=$(mktemp -d)           # closed to other users, as a home directory
 export ANDROID_HOME=$home/sdk ANDROID_AVD_HOME=$home/avd
 unset ANDROID_SDK_ROOT
 mkdir -p "$ANDROID_HOME" "$ANDROID_AVD_HOME"
@@ -41,7 +41,10 @@ say "HOST $(uname -r) $(uname -m) cpus $(nproc) mem_kb $(awk '/MemTotal/ {print 
 say "HOST binder-module $(modinfo -n binder_linux 2>/dev/null || echo none) $(grep -c binder /proc/filesystems) in /proc/filesystems"
 say "HOST cpu $(lscpu | sed -n 's/^Model name: *//p' | head -1) tag $tag"
 
-"$emu" -create-avd bench -backend container -lcd 720x1280@320 >/dev/null || { say "FAIL create-avd"; exit 1; }
+"$emu" -create-avd bench -backend container -lcd 720x1280@320 >/dev/null || {
+  say "FAIL create-avd"
+  exit 1
+}
 # shellcheck disable=SC2206 # EMU_ARGS is words
 extra=(${EMU_ARGS:-})
 
@@ -102,13 +105,19 @@ group_dir() { find /sys/fs/cgroup -type d -name "simee-container-$pid-*.scope" -
 mem() {
   local g
   g=$(group_dir)
-  [ -n "$g" ] || { say "FAIL no control group"; return; }
+  [ -n "$g" ] || {
+    say "FAIL no control group"
+    return
+  }
   say "MEM $1 current_mb $(($(cat "$g/memory.current") / 1048576)) peak_mb $(($(cat "$g/memory.peak" 2>/dev/null || echo 0) / 1048576)) anon_mb $(($(sed -n 's/^anon //p' "$g/memory.stat") / 1048576)) file_mb $(($(sed -n 's/^file //p' "$g/memory.stat") / 1048576)) shmem_mb $(($(sed -n 's/^shmem //p' "$g/memory.stat") / 1048576))"
 }
 cpu_usec() { sed -n 's/^usage_usec //p' "$(group_dir)/cpu.stat"; }
 stop() {
   timeout 20 adb -s "$serial" emu kill >/dev/null 2>&1
-  for _ in $(seq 100); do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
+  for _ in $(seq 100); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.2
+  done
   kill -INT "$pid" 2>/dev/null
   wait "$pid" 2>/dev/null
   pid=''

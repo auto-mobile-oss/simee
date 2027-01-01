@@ -102,9 +102,6 @@ pub struct Spec {
     /// Properties init sets before anything starts (`setprop`), for names it can't take as arguments (which are `ro.*`
     /// and `androidboot.*` only).
     pub setprops: Vec<(String, String)>,
-    /// Whether Android has the Bluetooth feature the image declares. Its stack has no working controller here and
-    /// aborts in a loop, which holds System UI's start (and so `sys.boot_completed`) back for seconds.
-    pub bluetooth: bool,
 }
 
 /// The driver the image's `ro.hardware.vulkan=pastel` names.
@@ -654,11 +651,6 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
         steps.push(Step::Mkdir(rc.parent().expect("the file has a directory").to_path_buf()));
         steps.push(Step::Write { path: rc, content: props_rc(&spec.setprops), mode: 0o644 });
     }
-    if !spec.bluetooth {
-        let xml = at(NO_BLUETOOTH_XML);
-        steps.push(Step::Mkdir(xml.parent().expect("the file has a directory").to_path_buf()));
-        steps.push(Step::Write { path: xml, content: NO_BLUETOOTH.into(), mode: 0o644 });
-    }
     let codecs = at(CODECS_RC);
     steps.push(Step::Mkdir(codecs.parent().expect("the file has a directory").to_path_buf()));
     steps.push(Step::Write { path: codecs, content: CODECS.into(), mode: 0o644 });
@@ -854,16 +846,6 @@ const CODECS_RC: &str = "vendor/etc/init/simee-codecs.rc";
 const CODECS: &str = "on property:debug.stagefright.ccodec=0
     setprop debug.stagefright.c2inputsurface -1
     setprop debug.stagefright.ccodec 4
-";
-
-/// What takes the Bluetooth feature away, by the mechanism Redroid's own `redroid-removed-permissions.xml` is for: Android's
-/// system server then starts no Bluetooth service and the stack's app is never started.
-const NO_BLUETOOTH_XML: &str = "vendor/etc/permissions/simee-removed-permissions.xml";
-const NO_BLUETOOTH: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>
-<permissions>
-    <unavailable-feature name=\"android.hardware.bluetooth\" />
-    <unavailable-feature name=\"android.hardware.bluetooth_le\" />
-</permissions>
 ";
 
 /// Properties a user asked for with `-prop` that init's arguments can't carry.
@@ -1476,7 +1458,6 @@ mod tests {
             vulkan: None,
             limits: Limits::default(),
             setprops: vec![],
-            bluetooth: true,
         }
     }
 
@@ -1497,21 +1478,11 @@ mod tests {
     }
 
     #[test]
-    fn bluetooth_is_taken_away_only_when_asked() {
-        let p = plan_of(&spec(), &host());
-        assert!(!p.steps.iter().any(|s| matches!(s, Step::Write { path, .. } if path.ends_with(NO_BLUETOOTH_XML))));
-        let mut off = spec();
-        off.bluetooth = false;
-        let p = plan_of(&off, &host());
-        assert!(p.steps.contains(&Step::Write { path: p.root.join(NO_BLUETOOTH_XML), content: NO_BLUETOOTH.into(), mode: 0o644 }));
-    }
-
-    #[test]
     fn properties_init_cannot_take_as_arguments_are_set_by_a_script() {
         let mut s = spec();
-        s.setprops = vec![("config.disable_bluetooth".into(), "true".into())];
+        s.setprops = vec![("debug.simee.example".into(), "true".into())];
         let p = plan_of(&s, &host());
-        let want = "on late-init\n    setprop config.disable_bluetooth 'true'\n";
+        let want = "on late-init\n    setprop debug.simee.example 'true'\n";
         assert!(p.steps.contains(&Step::Write { path: p.root.join(PROPS_RC), content: want.into(), mode: 0o644 }));
         let none = plan_of(&spec(), &host());
         assert!(!none.steps.iter().any(|s| matches!(s, Step::Write { path, .. } if path.ends_with(PROPS_RC))));
