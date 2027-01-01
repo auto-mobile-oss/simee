@@ -1285,6 +1285,13 @@ pub fn kept_pose_at(kept: &str, key: &KeptPose) -> Option<(f64, u64)> {
         .filter(|(a, _)| (CLOSED..=OPEN).contains(a))
 }
 
+/// Seconds for which the last sweep of `udid` kept in `kept` still holds the pose against the relay ([`SWEEP_LOCK_S`]),
+/// whichever SpringBoard it was told. `None` when none does.
+pub fn held_s(kept: &str, udid: &str, now_s: u64) -> Option<u64> {
+    let at = kept.lines().rev().find(|l| l.split('\t').next() == Some(udid))?.split('\t').nth(4)?.parse::<u64>().ok()?;
+    SWEEP_LOCK_S.checked_sub(now_s.saturating_sub(at)).filter(|left| *left > 0)
+}
+
 /// `kept` with the device's line dropped and, given `angle`, one for `key` last (the most recently
 /// used), malformed lines dropped, at most [`KEPT_POSES`] lines (the oldest go). `None` forgets the
 /// device: a fold about to move its hinge.
@@ -1820,6 +1827,14 @@ mod tests {
         assert!(turn_plan(Via::Relay, Some("why".into())).is_err_and(|e| e.contains("why")));
         assert_eq!(turn_plan(Via::Sweep, None), Ok((vec![TurnPath::Sweep], None)));
         assert_eq!(turn_plan(Via::Sweep, Some("why".into())), Ok((vec![TurnPath::Sweep], None)), "an asked-for sweep reports no fallback");
+    }
+
+    #[test]
+    fn a_sweep_holds_the_pose_for_a_while() {
+        let key = KeptPose { udid: "A", springboard: 7, started_s: 1 };
+        let kept = poses_with("B\t1\t1\t0\t100\n", &key, Some(180.0), 50);
+        assert_eq!([50, 54, 60, 61, 900].map(|now| held_s(&kept, "A", now)), [Some(11), Some(7), Some(1), None, None]);
+        assert_eq!((held_s(&kept, "C", 50), held_s("", "A", 50), held_s("A\tx\n", "A", 50)), (None, None, None));
     }
 
     #[test]

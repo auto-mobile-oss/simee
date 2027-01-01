@@ -57,6 +57,16 @@ white A on orange, in place of the app's icon.
 
 `playground_notifications_are_found_opened_answered_and_cleared` in `apps/simee/tests/e2e.rs` drives it.
 
+## Fold
+
+A page for `fold_stress` (#6421) that fits a foldable's screen, or breaks as it folds. Open it with `automobile://playground/demos/fold?mode=good`:
+
+| Mode | What it does |
+| --- | --- |
+| `good` | Fills the screen in use, a button in its bottom corner |
+| `crash` | Ends when the screens swap twice within 2.5 s, which a whole close and open at the check's pace can do |
+| `stale` | Keeps the size of the screen it was opened on |
+
 ## Plans
 
 `Playground/test-plans/` has a plan that searches the Playground's list and opens what it finds, and a
