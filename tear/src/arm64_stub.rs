@@ -77,19 +77,53 @@ pub enum Word {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Act {
-    Spawn { bad: Option<u32> },
-    Trap { vcpu: usize, signal: i32 },
-    GroupStop { vcpu: usize },
-    Exit { vcpu: usize },
-    Killed { vcpu: usize },
-    Vanish { vcpu: usize },
-    Doom { vcpu: usize },
-    Kick { vcpu: usize },
-    Wait { vcpu: usize },
-    Tick { late: bool },
-    Resume { vcpu: usize, fails: bool },
-    Stray { vcpu: usize, result: i32, status: i32 },
-    Guest { vcpu: usize, word: Word, value: u32 },
+    Spawn {
+        bad: Option<u32>,
+    },
+    Trap {
+        vcpu: usize,
+        signal: i32,
+    },
+    GroupStop {
+        vcpu: usize,
+    },
+    Exit {
+        vcpu: usize,
+    },
+    Killed {
+        vcpu: usize,
+    },
+    Vanish {
+        vcpu: usize,
+    },
+    Doom {
+        vcpu: usize,
+    },
+    Kick {
+        vcpu: usize,
+    },
+    Wait {
+        vcpu: usize,
+    },
+    Tick {
+        late: bool,
+    },
+    /// Another vCPU's `Wake::post` while the wait is in its call.
+    Wake,
+    Resume {
+        vcpu: usize,
+        fails: bool,
+    },
+    Stray {
+        vcpu: usize,
+        result: i32,
+        status: i32,
+    },
+    Guest {
+        vcpu: usize,
+        word: Word,
+        value: u32,
+    },
     Drop,
 }
 
@@ -212,6 +246,8 @@ pub struct Stub {
     mailboxes: BTreeMap<u64, u32>,
     killed: bool,
     waiting: Option<(usize, Phase)>,
+    /// A wake posted since the wait began.
+    woken: bool,
     last: String,
 }
 
@@ -231,6 +267,7 @@ impl Stub {
             mailboxes: BTreeMap::new(),
             killed: false,
             waiting: None,
+            woken: false,
             last: "spawned".into(),
         };
         // What the stub's own code writes before any guest code runs in its process.
@@ -325,9 +362,12 @@ impl Stub {
                     None
                 }
             }
-            // stub.rs:758-760.
+            // stub.rs:758-764: a wake ends the wait unless a stop is there, and is not lost: the caller waits again.
             Phase::Check => {
-                if late && self.vcpus[i].thread.take().signal.is_none() {
+                if self.woken && self.vcpus[i].thread.take().signal.is_none() {
+                    self.woken = false;
+                    Some("woken".into())
+                } else if late && self.vcpus[i].thread.take().signal.is_none() {
                     if self.vcpus[i].thread.traced()
                         && let Some(signal) = self.kernel[i].handed
                     {
@@ -474,7 +514,11 @@ impl Supervisor {
                 }
                 stub.kernel[vcpu].kick();
             }
-            Act::Wait { vcpu } if free => stub.waiting = Some((vcpu, Phase::Poll)),
+            Act::Wait { vcpu } if free => {
+                stub.waiting = Some((vcpu, Phase::Poll));
+                stub.woken = false;
+            }
+            Act::Wake => stub.woken |= stub.waiting.is_some(),
             Act::Wait { .. } => {}
             Act::Tick { late } => stub.tick(late)?,
             Act::Resume { vcpu, fails } if free => stub.resume(vcpu, fails, bug)?,
@@ -576,6 +620,7 @@ impl Test for StubTest {
             Choice::exact(Act::Spawn { bad: None }).weight(6),
             Choice::exact(Act::Tick { late: false }).weight(30),
             Choice::exact(Act::Tick { late: true }).weight(8),
+            Choice::exact(Act::Wake).weight(3),
             Choice::exact(Act::Drop).weight(1),
         ];
         for bad in [0, 0x8000_0000, u32::MAX] {

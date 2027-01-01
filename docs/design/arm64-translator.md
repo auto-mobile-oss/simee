@@ -188,7 +188,18 @@ runs the guest's EL0 in stubs (`hv/soft_arm/native_el0.rs`). It is off by defaul
   range, so a guest's page by page range flush stays one, a full set widens a range, and the kernel's half is left
   out. An address invalidation reaches other ASIDs' stubs only if they hold a global page. A stub that never runs
   again is never looked through; when a stub is made, those whose whole ASID was invalidated are brought up to date and
-  the empty ones ended, so an exited process's stub does not linger. A local `TLBI VMALLE1`, with which Linux starts its ASIDs over, ends every stub.
+  the empty ones ended, so an exited process's stub does not linger. A vCPU whose stub thread is running serves what the
+  others broadcast without stopping it (`Native::settle`, `EMU_ARM_NATIVE_LIVE`): the poster wakes the vCPU's wait
+  (`Wake`) instead of signaling the thread, and the vCPU looks up again the ranges its running space has and makes the
+  mapper's requests under the thread, before it answers the `DSB`. A page taken away is gone when the mapper's request
+  returns, as the host's `munmap` reaches every CPU, so no stale mapping outlives the `DSB`; the thread's next touch
+  faults as any does. What can't be made under a running thread (every page of the space, its code, a request that
+  failed) stops it first, by the kick that serves every other request of the board, and the vCPU answers only once the
+  thread is stopped: if the kick's wait times out as well, the stub's process is ended and waited for before the answer.
+  A request the mapper leaves unanswered ends the stub (a late answer would read as the next request's); the running
+  thread is stopped first where it can be (`Stub::salvage`), so that the guest goes on in the interpreter from the
+  registers it stopped with, not from those it was last resumed with. A wake never puts off what the board asked for: the
+  wait that ends early looks at the board's request and at the timer before it waits again. A local `TLBI VMALLE1`, with which Linux starts its ASIDs over, ends every stub.
 - **Faults and calls.** A system call, a fault the tables explain and any other stop put the thread's registers back
   into the CPU, and the interpreter runs the instruction there: the guest's exception is the architecture's, with no
   second path that builds it.
@@ -273,6 +284,15 @@ on the request page; `rt_sigprocmask` to the empty set, `gettid`, `prctl(PR_SET_
 starts, and the forker writes it again each time; a guest that wins that race redirects or loses its own process's
 descriptors, which it has no call to use.
 
+
+**Seed.** A new guest address space gets a stub that is a fork of a seed, not a new `spawn`: each vCPU's first stub is
+the seed, which has no mappings and never runs guest code (`Native::new_stub`, `EMU_ARM_NATIVE_SEED=0` for the old way).
+`spawn` forks and executes the whole emulator, which took 8 ms on average and tens on a busy host; the forker's copy is a
+small process's (0.15 ms on a quiet host, docs/research/arm64-translator.md "A forked stub"). Every stub of a vCPU then holds the seed's keys, and shares them: native user code turns the instruction and data keys
+off (`no_pac`), but not the generic key that `PACGA` uses, so guest processes on one vCPU can compute each other's
+`PACGA` values, which separate stubs could not. The keys are the seed's own, made when it was executed, and no guest code
+ever ran in the seed, so they hold nothing of the host's or a guest's. The protocol is the same fork the guest's own `fork` needs. `NativeStub.tla` models one fork of one stub, not hundreds from one seed; what repeats is the same call on a seed that runs no guest code, so each is that one.
+
 ### Vector registers
 
 A guest thread keeps `V0` to `V31`, `FPSR` and `FPCR` (`Regs`), and a supervisor that moves guest threads between stub
@@ -293,7 +313,7 @@ Offering SVE would mean switching records of up to 8 KiB, and `ZA` many times th
 ### The cost of a stop
 
 A traced thread in a stop sleeps, so each resume wakes it on its CPU. The supervisor spins on `waitpid`, then yields,
-then sleeps between looks; it has nothing to block on with a time limit. `PTRACE_SYSEMU` instead of the filter's trap
+then sleeps between looks; it has nothing to block on with a time limit. How long each side spins before it sleeps is 20,000 loads, and 200 when the guest has as many vCPUs as the host has CPUs: spinning then takes the CPUs the vCPUs need (`EMU_ARM_NATIVE_SPIN` says otherwise). `PTRACE_SYSEMU` instead of the filter's trap
 was not taken: at a system call stop arm64 uses `x7` for the direction and restores it over what the tracer wrote. The
 measurements in [research](../research/arm64-translator.md#the-stub) are of the signal handler design; what tracing
 costs beside it is in [research](../research/arm64-translator.md#a-trapped-call-before-and-after-tracing).
