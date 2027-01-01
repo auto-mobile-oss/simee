@@ -166,10 +166,18 @@ impl Code {
         };
         // SAFETY: both ranges are inside their mappings.
         let (write, run) = unsafe { (self.write.add(at).cast_const(), self.run.add(at)) };
-        each(write, line(ctr >> 16), true);
+        // `CTR_EL0.IDC` (bit 28) says the data cache needn't be cleaned for code to see the
+        // write, `DIC` (bit 29) that the instruction cache needn't be invalidated (Arm ARM D23.2,
+        // `CTR_EL0`); the barriers stay. Each of the two loops is a broadcast that a patched
+        // branch paid for by itself.
+        if ctr & (1 << 28) == 0 {
+            each(write, line(ctr >> 16), true);
+        }
         // SAFETY: a barrier.
         unsafe { core::arch::asm!("dsb ish", options(nostack)) };
-        each(run, line(ctr), false);
+        if ctr & (1 << 29) == 0 {
+            each(run, line(ctr), false);
+        }
         // SAFETY: barriers.
         unsafe { core::arch::asm!("dsb ish", "isb", options(nostack)) };
     }

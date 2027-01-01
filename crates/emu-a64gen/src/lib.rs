@@ -24,7 +24,7 @@ pub mod map;
 #[cfg(test)]
 mod tests;
 
-pub use block::{Block, LIMIT, block};
+pub use block::{Block, LIMIT, NEXT_CALL, NEXT_DIRECT, NEXT_INDIRECT, NEXT_RETURN, block};
 pub use emu_a64dec::Feature;
 pub use gate::{Gate, gate};
 

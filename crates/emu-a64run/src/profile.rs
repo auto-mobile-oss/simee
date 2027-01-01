@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::hash::{BuildHasherDefault, Hasher};
 
 use emu_a64gen::Reason;
 
@@ -36,11 +37,35 @@ fn frequency() -> u64 {
     1
 }
 
+/// A multiplying hash: the tables are read on every exit, and SipHash would be most of what a
+/// profile costs.
+#[derive(Default)]
+struct Quick(u64);
+
+impl Hasher for Quick {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(u64::from(b));
+        }
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+type Table<K> = HashMap<K, Total, BuildHasherDefault<Quick>>;
+
 /// What the exit was, for the table: the reason and, for the interpreter's instruction, what
 /// kind it is.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum Exit {
-    Next,
+    /// Which branch: `emu_a64gen::NEXT_RETURN` and the others.
+    Next(u16),
     Link,
     Budget,
     Svc,
@@ -58,7 +83,7 @@ pub(crate) enum Exit {
 impl Exit {
     pub(crate) fn of(reason: Reason) -> Exit {
         match reason {
-            Reason::Next => Exit::Next,
+            Reason::Next => Exit::Next(0),
             Reason::Link => Exit::Link,
             Reason::Budget => Exit::Budget,
             Reason::Svc => Exit::Svc,
@@ -70,7 +95,7 @@ impl Exit {
 
     fn name(self) -> String {
         match self {
-            Exit::Next => "next".into(),
+            Exit::Next(kind) => format!("next-{}", ["return", "indirect", "call", "direct"][usize::from(kind & 3)]),
             Exit::Link => "link".into(),
             Exit::Budget => "budget".into(),
             Exit::Svc => "svc".into(),
@@ -103,8 +128,8 @@ struct Open {
 
 #[derive(Default)]
 pub(crate) struct Profile {
-    by_exit: HashMap<(Exit, u8), Total>,
-    by_pc: HashMap<(u64, u8), Total>,
+    by_exit: Table<(Exit, u8)>,
+    by_pc: Table<(u64, u8)>,
     open: Option<Open>,
     /// Ticks inside translated code (and the gate), and how many times it was entered.
     inside: Total,

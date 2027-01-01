@@ -139,6 +139,8 @@ pub struct Translator {
     host: Features,
     /// EL0 is the caller's to run.
     leaves_at_el0: bool,
+    /// A run may end up to a block past its budget instead of at the instruction.
+    past_budget: bool,
     stats: Stats,
     counts: Box<Counts>,
     /// Where host time goes around translated code, when `EMU_ARM_TRANSLATE_PROFILE` is set.
@@ -168,6 +170,7 @@ impl Translator {
             registers: [0; 5],
             host,
             leaves_at_el0: false,
+            past_budget: false,
             stats: Stats::default(),
             counts: Box::default(),
             profile: std::env::var_os("EMU_ARM_TRANSLATE_PROFILE").filter(|v| v != "0").map(|_| Box::default()),
@@ -187,6 +190,14 @@ impl Translator {
     /// the guest's user code some other way.
     pub fn leave_at_el0(&mut self) {
         self.leaves_at_el0 = true;
+    }
+
+    /// Lets a run end after the block that spends its budget, up to [`emu_a64gen::LIMIT`] - 1
+    /// instructions past it, instead of interpreting the instructions that are left one at a
+    /// time. [`Ran::instructions`] says how many ran. For a caller that uses the budget to look
+    /// around now and then, and doesn't need it kept to the instruction.
+    pub fn run_past_budget(&mut self) {
+        self.past_budget = true;
     }
 
     pub fn stats(&self) -> Stats {
@@ -437,8 +448,9 @@ impl Translator {
     /// Translated code from `entry` until something has to be done outside it.
     fn execute(&mut self, cpu: &mut CpuState, entry: usize, pending: bool, budget: u64, instructions: &mut u64) -> Outcome {
         // The budget's sign says it is spent.
-        let budget = budget.min(i64::MAX as u64);
-        self.load(cpu, pending, budget);
+        let budget = budget.min(i64::MAX as u64 / 2);
+        let slack = if self.past_budget { emu_a64gen::LIMIT as u64 - 1 } else { 0 };
+        self.load(cpu, pending, budget + slack);
         let mut view = view(cpu).unwrap_or(0);
         let mut entry = entry;
         // The instruction and budget of the last miss that was filled and tried again: the same
@@ -458,7 +470,11 @@ impl Translator {
             unsafe { self.code.run(entry, &mut self.area) };
             let Some(reason) = Reason::from_code(self.area.get(area::REASON)) else { break Reason::Interpret };
             if let Some(profile) = &mut self.profile {
-                profile.came_out(Exit::of(reason), self.area.get(area::PC), u8::from(view != 0));
+                let exit = match Exit::of(reason) {
+                    Exit::Next(_) => Exit::Next(self.area.get(area::DETAIL) as u16),
+                    exit => exit,
+                };
+                profile.came_out(exit, self.area.get(area::PC), u8::from(view != 0));
             }
             if let Reason::Miss { view: missed, write } = reason {
                 // Fill the entry and run the instruction again, from the area's registers: no trip
@@ -516,7 +532,7 @@ impl Translator {
             cpu.pc = self.area.get(area::PC);
         }
         self.store(cpu);
-        let done = budget - self.area.get(area::BUDGET).min(budget);
+        let done = (budget + slack) - self.area.get(area::BUDGET).min(budget + slack);
         *instructions += done;
         self.stats.translated += done;
         match reason {

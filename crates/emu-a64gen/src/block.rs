@@ -20,6 +20,13 @@ pub const LIMIT: usize = 32;
 /// The words of a block's head: it takes its instructions from the budget.
 const HEAD: usize = 4;
 
+/// What [`Reason::Next`] leaves in the area's detail word: which kind of branch missed the jump
+/// cache. Only a profile reads it.
+pub const NEXT_RETURN: u16 = 0;
+pub const NEXT_INDIRECT: u16 = 1;
+pub const NEXT_CALL: u16 = 2;
+pub const NEXT_DIRECT: u16 = 3;
+
 /// `DC ZVA`'s block, as `DCZID_EL0` tells the guest.
 const ZVA_BYTES: u32 = emu_a64cpu::id::ZVA_BYTES as u32;
 
@@ -227,12 +234,13 @@ impl Generator {
             self.leave(Reason::Link);
         } else {
             self.immediate(T0, target);
-            self.jump();
+            self.jump(NEXT_DIRECT);
         }
     }
 
-    /// Goes to the guest address in `T0` by the jump cache.
-    fn jump(&mut self) {
+    /// Goes to the guest address in `T0` by the jump cache; a miss says by `kind` which way it
+    /// came.
+    fn jump(&mut self, kind: u16) {
         self.push(asm::ubfx(T1, T0, 2, area::JUMPS.trailing_zeros()));
         self.push(asm::add_imm(T1, T1, area::jump_cache(self.mode.view) >> 4, false));
         self.push(asm::add_extended(T1, SP, T1, 3, 4));
@@ -241,6 +249,8 @@ impl Generator {
         self.push(asm::compare_branch(true, true, T1, 2));
         self.push(asm::br(T2));
         self.push(asm::str(T0, SP, area::PC));
+        self.push(asm::movz(T1, kind, 0));
+        self.push(asm::str(T1, SP, area::DETAIL));
         self.leave(Reason::Next);
     }
 
@@ -394,7 +404,11 @@ impl Generator {
                 if insn.op == Op::Blr {
                     self.link_register(pc);
                 }
-                self.jump();
+                self.jump(match insn.op {
+                    Op::Ret => NEXT_RETURN,
+                    Op::Br => NEXT_INDIRECT,
+                    _ => NEXT_CALL,
+                });
                 return Some(Emitted::Ended);
             }
             Args::Fp { size, .. }

@@ -317,6 +317,31 @@ fn a_loop_with_calls_runs_translated() {
     assert!(stats.interpreted < 100 && stats.translated > 50_000, "{stats:?}");
 }
 
+/// A caller that lets a run pass its budget gets no trip through the interpreter for what is
+/// left of it, and is told how many instructions ran.
+#[test]
+fn a_budget_may_be_passed_by_a_block_when_asked() {
+    let mut translator = Translator::new().unwrap();
+    translator.run_past_budget();
+    let mut random = Random(3);
+    let mut cpu = cpu(&mut random);
+    pointers(&mut cpu, &mut random);
+    let program = loop_program(10_000);
+    let mut theirs = machine(&program);
+    let mut ours = machine(&program);
+    translator.map(BASE, Arc::new(RamRange::new(ours.ram.clone(), BASE, SIZE as usize).unwrap()));
+    let (mut their_cpu, mut mmu, mut their_mmu) = (cpu.clone(), Box::new(Mmu::new()), Box::new(Mmu::new()));
+    for budget in [1, 2, 3, 10, 31, 32, 33, 100, 1000] {
+        let ran = translator.run(&mut cpu, &mut mmu, &mut ours, None, budget);
+        assert!(ran.instructions >= budget && ran.instructions < budget + 32, "{budget}: {ran:?}");
+        for _ in 0..ran.instructions {
+            assert_eq!(step(&mut their_cpu, &mut their_mmu, &mut theirs), Step::Next);
+        }
+        assert_eq!(cpu, their_cpu, "after a budget of {budget}, {} instructions", ran.instructions);
+    }
+    assert!(translator.stats().interpreted < 20, "{:?}", translator.stats());
+}
+
 /// One load from each of 700 pages, more than the TLB holds: every load misses once, and the
 /// interpreter runs none of them.
 #[test]
