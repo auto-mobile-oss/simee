@@ -15,7 +15,7 @@ on:
       boots:
         description: >-
           The boots, as JSON: native ("0": guest user code interpreted, "1": native), trims (EMU_ARM_TRIMS: default, none, or
-          names), cores (the vCPU count), order (EMU_ARM_TRANSLATE values to boot with one after another on one runner,
+          names), cores (the vCPU count), cache ("private" for a code cache each), cache_mb (its size), order (EMU_ARM_TRANSLATE values to boot with one after another on one runner,
           space-separated; "+native-0" or "+native-1" after one overrides native for that boot), name (the artifact's). Several run
           side by side, on a runner each
         default: '[{"name":"native-1-cores-4","native":"1","cores":"4","trims":"default","order":"0 1"},{"name":"native-0-cores-4","native":"0","cores":"4","trims":"default","order":"0 1"}]'
@@ -213,6 +213,9 @@ jobs:
           ORDER: ${{ matrix.order || '0 1' }}
           EMU_ARM_NATIVE: ${{ matrix.native }}
           EMU_ARM_TRIMS: ${{ matrix.trims }}
+          # "private": a code cache for each vCPU, as before (#6235); anything else, one for all.
+          EMU_ARM_CACHE: ${{ matrix.cache }}
+          EMU_ARM_CACHE_MB: ${{ matrix.cache_mb }}
           SECONDS_A_BOOT: ${{ inputs.seconds }}
           SAMPLE: ${{ inputs.sample }}
           EMU_ARM_SAMPLE_EVERY: "32768"

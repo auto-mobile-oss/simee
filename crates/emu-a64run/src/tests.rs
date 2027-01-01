@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use emu_a64cpu::{CpuState, sctlr};
 use emu_a64dec::{Args, decode};
+use emu_a64gen::{Features, Mode};
 use emu_a64interp::{Env, Mmu, Step, step};
 use emu_hvf::{GuestRam, RamRange};
 
@@ -726,6 +727,207 @@ fn the_hosts_fpcr_comes_back() {
         compare(&program, cpu, &mut translator, &format!("case {case}"));
         assert_eq!(fpcr(), before, "case {case}");
     }
+}
+
+const SMALL: cache::Geometry = cache::Geometry { region: 1 << 9, chunk: 1 << 8, least: 1 << 7 };
+
+fn key(pc: u64) -> Key {
+    Key { pc, page: pc & !0xfff, mode: Mode { view: 0, memory: true, check_sp: false, host: Features::NONE } }
+}
+
+/// Puts a block of `len` words in the next room of `chunk`, and the index.
+fn add(cache: &Cache, chunk: &mut Chunk, pc: u64, len: usize) -> Found {
+    let at = chunk.next;
+    assert!(at + len <= chunk.end);
+    // SAFETY: the chunk is this test's.
+    unsafe { cache.code.put(at, &vec![emu_a64gen::asm::b(1); len]) };
+    chunk.next += len;
+    match cache.publish(key(pc), Some(at), cache.drops()) {
+        Ok(Published::Added(Some(found))) => found,
+        _ => panic!("not added"),
+    }
+}
+
+/// Fills chunks and regions until `wanted` evictions have started: the keys added, in order.
+fn fill_until(cache: &Cache, wanted: u64) -> Vec<(u64, Found)> {
+    let mut made = Vec::new();
+    let mut chunk = cache.chunk().unwrap();
+    for pc in (0x10_0000u64..).step_by(0x40) {
+        if chunk.end - chunk.next < 64 {
+            chunk = match cache.chunk() {
+                Some(chunk) => chunk,
+                None => break,
+            };
+        }
+        made.push((pc, add(cache, &mut chunk, pc, 16)));
+        if cache.evictions() >= wanted {
+            break;
+        }
+    }
+    made
+}
+
+#[test]
+fn the_oldest_region_is_evicted_whole_and_written_again_only_when_no_one_holds_it() {
+    let cache = Cache::of(4, SMALL).unwrap();
+    let cpu = cache.register();
+    let made = fill_until(&cache, 1);
+    assert_eq!(cache.evictions(), 1);
+    // The first region's blocks are gone, the later ones are not.
+    let region = |f: &Found| f.at / SMALL.region;
+    for (pc, found) in &made {
+        let known = cache.lookup(&key(*pc)).map(|f| f.unwrap());
+        assert_eq!(known.is_none(), region(found) == 0, "{pc:#x} in region {}", region(found));
+    }
+    // A vCPU that holds the cache at the count before keeps the region from being written.
+    let held = cache.pin(&cpu) - 1;
+    cpu.pinned.store(held, std::sync::atomic::Ordering::SeqCst);
+    let mut chunk = None;
+    for _ in 0..1000 {
+        chunk = cache.chunk();
+        if chunk.is_none() {
+            break;
+        }
+    }
+    assert!(chunk.is_none(), "a chunk was handed out while a vCPU still held the cache at the count before");
+    cache.unpin(&cpu);
+    let chunk = cache.chunk().expect("nobody holds the region now");
+    assert!(chunk.next >= cache.geometry.region * 2 || chunk.next < cache.geometry.region, "{}", chunk.next);
+}
+
+#[test]
+fn a_link_into_a_region_is_put_back_when_it_is_evicted() {
+    let cache = Cache::of(4, SMALL).unwrap();
+    let mut chunk = cache.chunk().unwrap();
+    let target = add(&cache, &mut chunk, 0x1000, 16);
+    // The site is in the last region, as a block there would be: a branch to 4 words on.
+    let site = cache.geometry.region * 4 - 8;
+    let original = emu_a64gen::asm::b(4);
+    // SAFETY: the words are this test's.
+    unsafe { cache.code.put(site, &[original]) };
+    assert_eq!(cache.link(site, &key(0x1000), target), Linked::Made);
+    assert_eq!(cache.code.word(site), emu_a64gen::asm::b(target.at as i32 - site as i32));
+    // Again: the branch is linked already.
+    assert_eq!(cache.link(site, &key(0x1000), target), Linked::Not);
+    fill_until(&cache, 1);
+    assert_eq!(cache.code.word(site), original);
+    assert!(cache.lookup(&key(0x1000)).is_none());
+}
+
+#[test]
+fn a_link_waits_for_a_vcpu_that_has_not_synchronized_for_the_block() {
+    let cache = Cache::of(4, SMALL).unwrap();
+    let cpu = cache.register();
+    let mut chunk = cache.chunk().unwrap();
+    let target = add(&cache, &mut chunk, 0x1000, 16);
+    let site = chunk.next;
+    // SAFETY: the word is this test's.
+    unsafe { cache.code.put(site, &[emu_a64gen::asm::b(4)]) };
+    // In translated code since before the block.
+    cpu.running.store(target.seq - 1, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(cache.link(site, &key(0x1000), target), Linked::Later);
+    let mut synced = 0;
+    cache.enter(&cpu, &mut synced);
+    assert_eq!(synced, target.seq);
+    assert_eq!(cache.link(site, &key(0x1000), target), Linked::Made);
+    cache.leave(&cpu);
+}
+
+#[test]
+fn a_block_made_from_bytes_read_before_a_drop_is_not_added() {
+    let cache = Cache::of(4, SMALL).unwrap();
+    let mut chunk = cache.chunk().unwrap();
+    let before = cache.drops();
+    assert!(!cache.drop_page(0x1000));
+    assert!(matches!(cache.publish(key(0x1000), Some(chunk.next), before), Err(Refused::Dropped)));
+    let found = add(&cache, &mut chunk, 0x1000, 16);
+    assert_eq!(cache.lookup(&key(0x1000)), Some(Some(found)));
+    assert!(cache.drop_page(0x1000));
+    assert_eq!(cache.lookup(&key(0x1000)), None);
+}
+
+/// `x0` counts up to `rounds * adds`: a straight line of `adds` instructions, repeated.
+fn long_program(rounds: u16, adds: usize) -> Vec<u32> {
+    let mut program = vec![0xd280_0000, 0xd280_0001 | (u32::from(rounds) << 5)];
+    program.extend(std::iter::repeat_n(0x9100_0400, adds));
+    program.push(0xd100_0421); // sub x1, x1, #1
+    let back = -(adds as i32 + 1);
+    program.push(0xb500_0001 | (((back as u32) & 0x7_ffff) << 5)); // cbnz x1, top
+    program.push(HVC);
+    program
+}
+
+fn run_to_hvc(translator: &mut Translator, ours: &mut Machine, seed: u64) -> u64 {
+    let mut cpu = cpu(&mut Random(seed));
+    let mut mmu = Box::new(Mmu::new());
+    let step = loop {
+        let came = translator.run(&mut cpu, &mut mmu, ours, None, 10_000).step;
+        if came != Step::Next {
+            break came;
+        }
+    };
+    assert!(matches!(step, Step::Hypercall(_)), "{step:?}");
+    cpu.x[0]
+}
+
+#[test]
+fn a_cache_too_small_for_the_program_evicts_and_the_program_still_runs_right() {
+    let (rounds, adds) = (3, 2_000);
+    let mut ours = machine(&long_program(rounds, adds));
+    let mut translator = Translator::over(Cache::of(4, SMALL).unwrap()).unwrap();
+    translator.map(BASE, Arc::new(RamRange::new(ours.ram.clone(), BASE, SIZE as usize).unwrap()));
+    assert_eq!(run_to_hvc(&mut translator, &mut ours, 9), u64::from(rounds) * adds as u64);
+    assert!(translator.stats().flushes > 0, "{} {:?}", translator.report(), translator.stats());
+}
+
+#[test]
+fn vcpus_sharing_a_cache_make_a_block_once_and_run_it_right_while_regions_are_evicted() {
+    let (rounds, adds) = (6, 2_000);
+    let ours = machine(&long_program(rounds, adds));
+    let first = Translator::over(Cache::of(4, SMALL).unwrap()).unwrap();
+    let mut translators = vec![first];
+    for _ in 0..2 {
+        translators.push(translators[0].sibling().unwrap());
+    }
+    let done: Vec<(u64, Stats)> = std::thread::scope(|scope| {
+        let threads: Vec<_> = translators
+            .into_iter()
+            .enumerate()
+            .map(|(i, mut translator)| {
+                let ram = ours.ram.clone();
+                scope.spawn(move || {
+                    translator.map(BASE, Arc::new(RamRange::new(ram.clone(), BASE, SIZE as usize).unwrap()));
+                    let mut machine = Machine { ram };
+                    (run_to_hvc(&mut translator, &mut machine, 10 + i as u64), translator.stats())
+                })
+            })
+            .collect();
+        threads.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    for (x0, stats) in &done {
+        assert_eq!(*x0, u64::from(rounds) * adds as u64, "{stats:?}");
+    }
+    assert!(done[0].1.flushes > 0, "{:?}", done[0].1);
+}
+
+#[test]
+fn a_sibling_runs_what_another_vcpu_made_and_hears_of_code_that_changed() {
+    let mut ours = machine(&[0xd280_0020, HVC]);
+    let mut a = Translator::new().unwrap();
+    let mut b = a.sibling().unwrap();
+    for translator in [&mut a, &mut b] {
+        translator.map(BASE, Arc::new(RamRange::new(ours.ram.clone(), BASE, SIZE as usize).unwrap()));
+    }
+    assert_eq!(run_to_hvc(&mut a, &mut ours, 1), 1);
+    assert_eq!(run_to_hvc(&mut b, &mut ours, 2), 1);
+    assert_eq!((a.stats().blocks, b.stats().blocks), (1, 0), "{}", b.report());
+    // New code, and `IC` by a, heard by both.
+    ours.ram.write(CODE, &0xd280_0040u32.to_le_bytes()).unwrap();
+    a.code_changed(Some(CODE));
+    b.code_changed(Some(CODE));
+    assert_eq!(run_to_hvc(&mut b, &mut ours, 3), 2);
+    assert_eq!(run_to_hvc(&mut a, &mut ours, 4), 2);
+    assert_eq!((a.stats().blocks, b.stats().blocks), (1, 1));
 }
 
 /// Not a check: how fast each runs the loop. `cargo test --release -p simee-emu-a64run -- --ignored --nocapture speed`

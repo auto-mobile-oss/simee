@@ -63,8 +63,11 @@ pub(crate) struct Code {
     words: usize,
 }
 
-// SAFETY: the mappings belong to this value alone; writing takes `&mut self`.
+// SAFETY: the mappings belong to this value alone. Threads share it by writing disjoint ranges
+// (`put`) and single words that code may be running (`patch`), which the cache's books allow.
 unsafe impl Send for Code {}
+// SAFETY: as above; nothing else of it changes.
+unsafe impl Sync for Code {}
 
 impl Code {
     #[cfg(target_os = "macos")]
@@ -94,6 +97,27 @@ impl Code {
         if unsafe { libc::ftruncate(fd.as_raw_fd(), bytes as libc::off_t) } != 0 {
             return Err(failed);
         }
+        // A test run under an emulator that doesn't see a write through one mapping of a file as
+        // a change of code in the other asks for one mapping, as writable as it is executable.
+        #[cfg(test)]
+        if std::env::var_os("SIMEE_TEST_ONE_MAPPING").is_some() {
+            // SAFETY: a shared mapping of the whole file at an address the host picks.
+            let at = unsafe {
+                libc::mmap(
+                    core::ptr::null_mut(),
+                    bytes,
+                    libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
+                    libc::MAP_SHARED,
+                    fd.as_raw_fd(),
+                    0,
+                )
+            };
+            return if at == libc::MAP_FAILED {
+                Err(failed)
+            } else {
+                Ok(Code { write: at.cast(), run: at.cast::<u32>().cast_const(), words: bytes / 4 })
+            };
+        }
         let map = |protection| {
             // SAFETY: a shared mapping of the whole file at an address the host picks.
             let at = unsafe { libc::mmap(core::ptr::null_mut(), bytes, protection, libc::MAP_SHARED, fd.as_raw_fd(), 0) };
@@ -107,29 +131,61 @@ impl Code {
         }
     }
 
-    pub(crate) fn words(&self) -> usize {
-        self.words
-    }
-
     /// Puts `code` at word `at`, ready for this thread to run.
-    pub(crate) fn put(&mut self, at: usize, code: &[u32]) {
+    ///
+    /// # Safety
+    /// No other thread writes the range, or runs code in it, meanwhile.
+    pub(crate) unsafe fn put(&self, at: usize, code: &[u32]) {
         assert!(at <= self.words && code.len() <= self.words - at, "past the end of the code cache");
         self.writable(true);
         // SAFETY: the range is inside the writing mapping (checked above), which nothing else
-        // writes, and `code` is not part of it.
+        // writes (the caller's), and `code` is not part of it.
         unsafe { core::ptr::copy_nonoverlapping(code.as_ptr(), self.write.add(at), code.len()) };
         self.writable(false);
         self.published(at, code.len());
     }
 
+    /// What the word at `at` is.
+    pub(crate) fn word(&self, at: usize) -> u32 {
+        assert!(at < self.words);
+        // SAFETY: a word of the mapping, which is written whole (`patch`) or not while it is read.
+        unsafe { (*self.write.add(at).cast::<core::sync::atomic::AtomicU32>()).load(core::sync::atomic::Ordering::Relaxed) }
+    }
+
+    /// Replaces the words at `sites` (word index, new word), each a branch: an instruction that
+    /// another thread may be running is changed by one store when it is one of those the Arm
+    /// ARM allows (B2.2.5), and a `B` is.
+    ///
+    /// # Safety
+    /// Each site holds a `B`, and so does its new word.
+    pub(crate) unsafe fn patch(&self, sites: &[(usize, u32)]) {
+        self.writable(true);
+        for &(at, word) in sites {
+            assert!(at < self.words);
+            // SAFETY: a word of the writing mapping, stored whole.
+            unsafe { (*self.write.add(at).cast::<core::sync::atomic::AtomicU32>()).store(word, core::sync::atomic::Ordering::Relaxed) };
+        }
+        self.writable(false);
+        for &(at, _) in sites {
+            self.published(at, 1);
+        }
+    }
+
+    /// Context synchronization: what this thread fetches from now on is what other threads
+    /// published before (Arm ARM B2.2.5: each thread that runs code another wrote does it).
+    pub(crate) fn synchronize() {
+        // SAFETY: a barrier.
+        unsafe { core::arch::asm!("isb", options(nostack)) };
+    }
+
     #[cfg(target_os = "macos")]
-    fn writable(&mut self, on: bool) {
+    fn writable(&self, on: bool) {
         // SAFETY: changes what this thread may do with `MAP_JIT` memory, nothing else.
         unsafe { libc::pthread_jit_write_protect_np(i32::from(!on)) };
     }
 
     #[cfg(target_os = "linux")]
-    fn writable(&mut self, _on: bool) {}
+    fn writable(&self, _on: bool) {}
 
     /// Makes what was written at `words` words from `at` what the CPU fetches.
     #[cfg(target_os = "macos")]

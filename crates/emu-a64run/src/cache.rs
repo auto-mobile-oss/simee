@@ -1,0 +1,490 @@
+//! The code cache all of a machine's vCPUs share (#6235): the memory, which blocks are in it and
+//! what they link to, and when a region of it may be written again.
+//!
+//! **Where blocks go.** The cache is `REGIONS` regions, handed out in a ring. A vCPU takes a chunk
+//! of the region being filled and puts blocks in it one after another, with no lock; it takes the
+//! books' lock to add a block to the index. When every region but the last has been handed out
+//! the oldest is evicted whole: its blocks leave the index, the branches that lead into it from
+//! other regions are put back as they were made (they leave for Rust again), and the region waits
+//! until no vCPU that could be running its code is left.
+//!
+//! **Who could be.** A vCPU that holds something of the cache (an entry it found, a chunk) pins the
+//! eviction count it saw, and lets go before the interpreter runs. An eviction raises the count,
+//! and the region is free when every pin is gone or newer. A vCPU looks at the count when it pins,
+//! and empties its jump cache and lookups if it has changed.
+//!
+//! **New code.** A block is complete (stored, its data cache cleaned, its instruction cache
+//! invalidated) before the index has it. A thread that runs code another thread wrote must then
+//! execute `ISB` (Arm ARM B2.2.5), so a vCPU does before it enters translated code if a block was
+//! published since its last `ISB`, and a link to a block is made only when every vCPU that is in
+//! translated code has done that since the block was published.
+//!
+//! **Old code.** A guest that changes code runs `IC` for it. The call that hears of that for a page
+//! takes the page's blocks out of the index and counts `drops`; a block that was made from bytes read
+//! before a drop is refused when it is added. So what is in the index after a vCPU has heard is
+//! from the new bytes, and what it still holds from before is only what the guest's own rules allow
+//! it to run until it is told.
+
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hash, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+use emu_a64gen::{Gate, Mode};
+
+use crate::Error;
+use crate::code::Code;
+
+/// How the cache is divided, in words. A branch reaches 128 MiB either way, which is how large
+/// the cache may be.
+#[derive(Clone, Copy)]
+pub(crate) struct Geometry {
+    /// What is evicted at once.
+    pub region: usize,
+    /// What a vCPU fills without asking.
+    pub chunk: usize,
+    /// A chunk smaller than this is not worth handing out: a block takes a thousand words at most.
+    pub least: usize,
+}
+
+impl Geometry {
+    pub(crate) const DEFAULT: Geometry = Geometry { region: 1 << 20, chunk: 1 << 16, least: 1 << 12 };
+}
+/// The cache's size in MiB: what `EMU_ARM_CACHE_MB` may say, and the default.
+const MEGABYTES: std::ops::RangeInclusive<usize> = 16..=120;
+const DEFAULT_MEGABYTES: usize = 120;
+
+/// A cheap hash for keys made of addresses, which the guest doesn't choose a way to collide
+/// (`std`'s is built to resist that, and was the largest cost of finding a block).
+#[derive(Default)]
+pub(crate) struct Quick(u64);
+
+impl Hasher for Quick {
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(u64::from(b));
+        }
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    fn finish(&self) -> u64 {
+        // The multiplication leaves its entropy high, and the table indexes by the low bits.
+        self.0 ^ (self.0 >> 32)
+    }
+}
+
+pub(crate) type Quickly = BuildHasherDefault<Quick>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Key {
+    pub pc: u64,
+    /// The physical page `pc` translates to.
+    pub page: u64,
+    pub mode: Mode,
+}
+
+impl Hash for Key {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        // Equal keys have equal addresses and views, which is all a hash needs; the rest of the
+        // mode tells keys apart when the table compares them.
+        state.write_u64(self.pc);
+        state.write_u64(self.page ^ u64::from(self.mode.view));
+    }
+}
+
+/// A block that is in the cache: where, and the number it was published with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Found {
+    pub at: usize,
+    pub seq: u64,
+}
+
+/// What the index has of a key. `at` is 0 where the first instruction isn't translated.
+#[derive(Clone, Copy)]
+struct Entry {
+    at: u32,
+    region: u16,
+    seq: u64,
+}
+
+impl Entry {
+    fn found(self) -> Option<Found> {
+        (self.at != 0).then_some(Found { at: self.at as usize, seq: self.seq })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum State {
+    Fresh,
+    Filling,
+    Full,
+    /// Its blocks are out of the index; free when no pin is older than this count.
+    Draining(u64),
+}
+
+struct Region {
+    state: State,
+    /// Where the first chunk starts, where the next does, and where the region ends, in words.
+    start: usize,
+    next: usize,
+    end: usize,
+    /// What was put in the index while it was filling.
+    keys: Vec<Key>,
+    /// The branches in other regions that lead to blocks here.
+    incoming: Vec<u32>,
+}
+
+struct Books {
+    index: HashMap<Key, Entry, Quickly>,
+    /// The physical pages `index` has something of, and the keys of each.
+    pages: HashMap<u64, Vec<Key>, Quickly>,
+    regions: Vec<Region>,
+    filling: usize,
+    /// The branches that lead into another region: where, and the word they had.
+    linked: HashMap<u32, u32, Quickly>,
+    cpus: Vec<Arc<Cpu>>,
+}
+
+/// A vCPU, as far as the cache needs to know it.
+pub(crate) struct Cpu {
+    /// The eviction count the vCPU holds the cache at, or 0.
+    pub(crate) pinned: AtomicU64,
+    /// While it is in translated code: the number of the last block it is certain to have
+    /// synchronized for. `u64::MAX` while it isn't.
+    pub(crate) running: AtomicU64,
+}
+
+/// What a vCPU fills with blocks, until it is full or the region is evicted.
+#[derive(Clone, Copy)]
+pub(crate) struct Chunk {
+    pub next: usize,
+    pub end: usize,
+    /// The eviction count when it was handed out: a chunk is good for no longer than the vCPU holds
+    /// the cache at it.
+    pub epoch: u64,
+}
+
+/// Why a block was not added.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Refused {
+    /// Code changed since its bytes were read.
+    Dropped,
+    /// The chunk's region was evicted.
+    Evicted,
+}
+
+/// What [`Cache::publish`] did.
+pub(crate) enum Published {
+    /// The block is in the index now.
+    Added(Option<Found>),
+    /// Another vCPU's was there first.
+    Had(Option<Found>),
+}
+
+/// What [`Cache::link`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Linked {
+    Made,
+    /// A vCPU in translated code hasn't synchronized for the target yet.
+    Later,
+    /// The target or the branch isn't what it was: evicted, dropped or linked by another.
+    Not,
+}
+
+pub(crate) struct Cache {
+    pub(crate) geometry: Geometry,
+    pub(crate) code: Code,
+    pub(crate) gate: Gate,
+    books: RwLock<Books>,
+    /// Counts evictions.
+    epoch: AtomicU64,
+    /// Counts what makes a block made from bytes read earlier wrong.
+    drops: AtomicU64,
+    /// The number of the last block added.
+    published: AtomicU64,
+    evictions: AtomicU64,
+}
+
+impl Cache {
+    pub(crate) fn new() -> Result<Arc<Cache>, Error> {
+        let megabytes = std::env::var("EMU_ARM_CACHE_MB")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|n| MEGABYTES.contains(n))
+            .unwrap_or(DEFAULT_MEGABYTES);
+        Cache::of((megabytes << 18) / Geometry::DEFAULT.region, Geometry::DEFAULT)
+    }
+
+    /// A cache of `regions` regions.
+    pub(crate) fn of(regions: usize, geometry: Geometry) -> Result<Arc<Cache>, Error> {
+        assert!(regions >= 4 && geometry.chunk <= geometry.region && geometry.least <= geometry.chunk);
+        let region_words = geometry.region;
+        let code = Code::new(regions * region_words * 4)?;
+        let gate = emu_a64gen::gate();
+        // SAFETY: nothing else has the cache yet.
+        unsafe { code.put(0, &gate.code) };
+        let first = gate.code.len().next_multiple_of(16);
+        let regions = (0..regions)
+            .map(|r| Region {
+                state: if r == 0 { State::Filling } else { State::Fresh },
+                start: if r == 0 { first } else { r * region_words },
+                next: if r == 0 { first } else { r * region_words },
+                end: (r + 1) * region_words,
+                keys: Vec::new(),
+                incoming: Vec::new(),
+            })
+            .collect();
+        let books = Books {
+            index: HashMap::default(),
+            pages: HashMap::default(),
+            regions,
+            filling: 0,
+            linked: HashMap::default(),
+            cpus: Vec::new(),
+        };
+        Ok(Arc::new(Cache {
+            geometry,
+            code,
+            gate,
+            books: RwLock::new(books),
+            epoch: AtomicU64::new(1),
+            drops: AtomicU64::new(1),
+            published: AtomicU64::new(0),
+            evictions: AtomicU64::new(0),
+        }))
+    }
+
+    fn region_of(&self, word: usize) -> usize {
+        word / self.geometry.region
+    }
+
+    fn read(&self) -> RwLockReadGuard<'_, Books> {
+        self.books.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write(&self) -> RwLockWriteGuard<'_, Books> {
+        self.books.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn register(&self) -> Arc<Cpu> {
+        let cpu = Arc::new(Cpu { pinned: AtomicU64::new(0), running: AtomicU64::new(u64::MAX) });
+        self.write().cpus.push(cpu.clone());
+        cpu
+    }
+
+    pub(crate) fn unregister(&self, cpu: &Arc<Cpu>) {
+        cpu.pinned.store(0, SeqCst);
+        cpu.running.store(u64::MAX, SeqCst);
+        self.write().cpus.retain(|c| !Arc::ptr_eq(c, cpu));
+    }
+
+    /// How many times a region has been evicted.
+    pub(crate) fn evictions(&self) -> u64 {
+        self.evictions.load(SeqCst)
+    }
+
+    /// Holds the cache at its eviction count until [`Cache::unpin`], and says which.
+    pub(crate) fn pin(&self, cpu: &Cpu) -> u64 {
+        loop {
+            let epoch = self.epoch.load(SeqCst);
+            cpu.pinned.store(epoch, SeqCst);
+            if self.epoch.load(SeqCst) == epoch {
+                return epoch;
+            }
+        }
+    }
+
+    pub(crate) fn unpin(&self, cpu: &Cpu) {
+        cpu.pinned.store(0, SeqCst);
+    }
+
+    /// The count that says what makes a block from bytes read now wrong.
+    pub(crate) fn drops(&self) -> u64 {
+        self.drops.load(SeqCst)
+    }
+
+    /// The vCPU is about to run translated code: synchronizes it for every block published so
+    /// far, when it hasn't, and says so. `synced` is the last number it did it for.
+    pub(crate) fn enter(&self, cpu: &Cpu, synced: &mut u64) {
+        loop {
+            let published = self.published.load(SeqCst);
+            cpu.running.store(published, SeqCst);
+            if self.published.load(SeqCst) == published {
+                if published != *synced {
+                    Code::synchronize();
+                    *synced = published;
+                }
+                return;
+            }
+        }
+    }
+
+    pub(crate) fn leave(&self, cpu: &Cpu) {
+        cpu.running.store(u64::MAX, SeqCst);
+    }
+
+    /// What the index has for `key`: `None` if nothing.
+    pub(crate) fn lookup(&self, key: &Key) -> Option<Option<Found>> {
+        self.read().index.get(key).map(|e| e.found())
+    }
+
+    /// A chunk to put blocks in, or `None` if there is none yet: the oldest region is waiting
+    /// for the vCPUs that might run its code.
+    pub(crate) fn chunk(&self) -> Option<Chunk> {
+        let mut b = self.write();
+        loop {
+            let r = b.filling;
+            let region = &mut b.regions[r];
+            if region.end - region.next >= self.geometry.least {
+                let start = region.next;
+                region.next = (start + self.geometry.chunk).min(region.end);
+                return Some(Chunk { next: start, end: region.next, epoch: self.epoch.load(SeqCst) });
+            }
+            region.state = State::Full;
+            let n = (r + 1) % b.regions.len();
+            let state = b.regions[n].state;
+            match state {
+                State::Fresh => {}
+                State::Draining(pin) if self.drained(&b, pin) => self.reset(&mut b, n),
+                State::Draining(_) => return None,
+                State::Full => {
+                    self.evict(&mut b, n);
+                    return None;
+                }
+                State::Filling => return None,
+            }
+            b.filling = n;
+            b.regions[n].state = State::Filling;
+            // The region after it is the oldest: it goes while this one fills.
+            let m = (n + 1) % b.regions.len();
+            if m != n && b.regions[m].state == State::Full {
+                self.evict(&mut b, m);
+            }
+        }
+    }
+
+    fn drained(&self, b: &Books, epoch: u64) -> bool {
+        b.cpus.iter().all(|c| {
+            let pinned = c.pinned.load(SeqCst);
+            pinned == 0 || pinned >= epoch
+        })
+    }
+
+    fn reset(&self, b: &mut Books, r: usize) {
+        let region = &mut b.regions[r];
+        region.state = State::Fresh;
+        region.next = region.start;
+    }
+
+    /// Takes region `r`'s blocks out and the links into it, and starts waiting for the vCPUs that
+    /// could be in it.
+    fn evict(&self, b: &mut Books, r: usize) {
+        self.evictions.fetch_add(1, SeqCst);
+        let keys = std::mem::take(&mut b.regions[r].keys);
+        let mut pages = Vec::new();
+        for key in keys {
+            if b.index.get(&key).is_some_and(|e| usize::from(e.region) == r) {
+                b.index.remove(&key);
+                pages.push(key.page);
+            }
+        }
+        pages.sort_unstable();
+        pages.dedup();
+        for page in pages {
+            if let Some(keys) = b.pages.get_mut(&page) {
+                let index = &b.index;
+                keys.retain(|k| index.contains_key(k));
+                if keys.is_empty() {
+                    b.pages.remove(&page);
+                }
+            }
+        }
+        // The branches in this region go with it; those into it are put back as they were made.
+        b.linked.retain(|&site, _| self.region_of(site as usize) != r);
+        let sites = std::mem::take(&mut b.regions[r].incoming);
+        let mut restore = Vec::new();
+        for site in sites {
+            if let Some(word) = b.linked.remove(&site) {
+                restore.push((site as usize, word));
+            }
+        }
+        for region in &mut b.regions {
+            region.incoming.retain(|&site| self.region_of(site as usize) != r);
+        }
+        // SAFETY: each site is a `B` that `link` replaced with a `B`, and is put back.
+        unsafe { self.code.patch(&restore) };
+        let epoch = self.epoch.fetch_add(1, SeqCst) + 1;
+        b.regions[r].state = State::Draining(epoch);
+    }
+
+    /// Adds the block made at `at` (a chunk's), or the first instruction's not being translated
+    /// (`None`), for `key`. `drops` is what [`Cache::drops`] said before its bytes were read.
+    pub(crate) fn publish(&self, key: Key, at: Option<usize>, drops: u64) -> Result<Published, Refused> {
+        let mut b = self.write();
+        if self.drops.load(SeqCst) != drops {
+            return Err(Refused::Dropped);
+        }
+        if let Some(e) = b.index.get(&key) {
+            return Ok(Published::Had(e.found()));
+        }
+        let region = at.map_or(b.filling, |at| self.region_of(at));
+        if matches!(b.regions[region].state, State::Draining(_)) {
+            return Err(Refused::Evicted);
+        }
+        let seq = self.published.load(SeqCst) + 1;
+        b.index.insert(key, Entry { at: at.unwrap_or(0) as u32, region: region as u16, seq });
+        b.regions[region].keys.push(key);
+        b.pages.entry(key.page).or_default().push(key);
+        self.published.store(seq, SeqCst);
+        Ok(Published::Added(at.map(|at| Found { at, seq })))
+    }
+
+    /// Makes the branch at `site` go to the block `target` that the index has for `key`.
+    pub(crate) fn link(&self, site: usize, key: &Key, target: Found) -> Linked {
+        let mut b = self.write();
+        let alive = b.index.get(key).is_some_and(|e| e.found() == Some(target));
+        let (from, to) = (self.region_of(site), self.region_of(target.at));
+        if !alive || matches!(b.regions[from].state, State::Draining(_)) || b.linked.contains_key(&(site as u32)) {
+            return Linked::Not;
+        }
+        if !b.cpus.iter().all(|c| c.running.load(SeqCst) >= target.seq) {
+            return Linked::Later;
+        }
+        if from != to {
+            b.linked.insert(site as u32, self.code.word(site));
+            b.regions[to].incoming.push(site as u32);
+        }
+        // SAFETY: the site is the `B` that a block leaves by, made for a link.
+        unsafe { self.code.patch(&[(site, emu_a64gen::asm::b(target.at as i32 - site as i32))]) };
+        Linked::Made
+    }
+
+    /// The guest says code in the physical page may have changed: its blocks are not found again.
+    /// Whether it had any.
+    pub(crate) fn drop_page(&self, page: u64) -> bool {
+        self.drops.fetch_add(1, SeqCst);
+        if !self.read().pages.contains_key(&page) {
+            return false;
+        }
+        let mut b = self.write();
+        let Some(keys) = b.pages.remove(&page) else { return false };
+        for key in keys {
+            b.index.remove(&key);
+        }
+        true
+    }
+
+    /// Any code may have changed.
+    pub(crate) fn drop_all(&self) {
+        self.drops.fetch_add(1, SeqCst);
+        let mut b = self.write();
+        b.index.clear();
+        b.pages.clear();
+        for region in &mut b.regions {
+            region.keys.clear();
+        }
+    }
+}

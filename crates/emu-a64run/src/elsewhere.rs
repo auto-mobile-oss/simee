@@ -26,13 +26,19 @@ impl Code {
         Err(Error::Unavailable)
     }
 
-    pub(crate) fn words(&self) -> usize {
+    pub(crate) unsafe fn put(&self, _at: usize, _code: &[u32]) {
         match self.0 {}
     }
 
-    pub(crate) fn put(&mut self, _at: usize, _code: &[u32]) {
+    pub(crate) fn word(&self, _at: usize) -> u32 {
         match self.0 {}
     }
+
+    pub(crate) unsafe fn patch(&self, _sites: &[(usize, u32)]) {
+        match self.0 {}
+    }
+
+    pub(crate) fn synchronize() {}
 
     pub(crate) fn address(&self, _entry: usize) -> u64 {
         match self.0 {}

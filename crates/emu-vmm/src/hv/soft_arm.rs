@@ -291,12 +291,15 @@ impl Hypervisor {
                 *self.translate.get_or_init(|| asked)
             }
         };
-        let mut translators = Vec::with_capacity(count);
+        let mut translators: Vec<Option<Translator>> = Vec::with_capacity(count);
+        // One code cache for all the vCPUs, unless `EMU_ARM_CACHE=private` asks for one each.
+        let shared = std::env::var("EMU_ARM_CACHE").map_or(true, |v| v != "private");
         for _ in 0..count {
-            translators.push(if translate { Some(self.translator(self.native.is_some())?) } else { None });
+            let sibling = translators.first().and_then(Option::as_ref).filter(|_| shared).map(Translator::sibling);
+            translators.push(if translate { Some(self.translator(self.native.is_some(), sibling)?) } else { None });
         }
         if translate {
-            eprintln!("emu: the guest's code is translated");
+            eprintln!("emu: the guest's code is translated, {} code cache", if shared { "one shared" } else { "a private" });
         }
         // One counter for all of them.
         let clock = Clock::new(self.native.is_some());
@@ -312,8 +315,11 @@ impl Hypervisor {
     }
 
     /// One vCPU's translator, over the machine's RAM.
-    fn translator(&self, native: bool) -> anyhow::Result<Translator> {
-        let mut translator = Translator::new()?;
+    fn translator(&self, native: bool, sibling: Option<Result<Translator, emu_a64run::Error>>) -> anyhow::Result<Translator> {
+        let mut translator = match sibling {
+            Some(sibling) => sibling?,
+            None => Translator::new()?,
+        };
         for ram in self.ram.lock().unwrap_or_else(PoisonError::into_inner).iter() {
             let len = usize::try_from(ram.len())?;
             let range = RamRange::new(ram.clone(), ram.base(), len).ok_or_else(|| anyhow::anyhow!("guest RAM in pieces"))?;

@@ -5,8 +5,9 @@
 The host side of simee's own arm64 CPU translator (#6235): arm64 Linux and macOS hosts, elsewhere `Translator::new`
 answers `Unavailable`. The one crate of the translator with `unsafe`.
 
+- `cache.rs` (the code cache the vCPUs share: regions and chunks, the index of blocks, links, eviction and the pins that say when a region may be written again)
 - `code.rs` (the code cache's memory, `MAP_JIT` or two mappings of a memory file, and the vCPU's area)
 - `counts.rs` (what is left to the interpreter by kind of instruction, and why the TLB and code cache are emptied)
 - `elsewhere.rs` (the same names on every other host)
-- `lib.rs` (`Translator`: blocks, links, the software TLB's misses, invalidation, and the interpreter for the rest)
+- `lib.rs` (`Translator`: one vCPU's lookups of blocks, its software TLB's misses, invalidation, and the interpreter for the rest)
 - `tests.rs` (translated code against the interpreter, and a speed measurement, ignored)
