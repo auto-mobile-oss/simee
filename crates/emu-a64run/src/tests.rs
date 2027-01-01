@@ -933,7 +933,7 @@ fn add(cache: &Cache, chunk: &mut Chunk, pc: u64, len: usize) -> Found {
     // SAFETY: the chunk is this test's.
     unsafe { cache.code.put(at, &vec![emu_a64gen::asm::b(1); len]) };
     chunk.next += len;
-    match cache.publish(key(pc), Some(at), cache.drops(), cache.all(), 0) {
+    match cache.publish(key(pc), Some(at), cache.drops(), cache.all(), Some(0)) {
         Ok(Published::Added(Some(found))) => found,
         _ => panic!("not added"),
     }
@@ -1009,6 +1009,8 @@ fn a_link_into_a_region_is_put_back_when_it_is_evicted() {
 fn a_link_waits_for_a_vcpu_that_has_not_synchronized_for_the_block() {
     let cache = Cache::of(4, SMALL).unwrap();
     let cpu = cache.register();
+    // With a second, they share the cache: what a vCPU alone needn't do is done.
+    let _other = cache.register();
     let mut chunk = cache.chunk().unwrap();
     let target = add(&cache, &mut chunk, 0x1000, 16);
     let site = chunk.next;
@@ -1032,7 +1034,7 @@ fn after_ic_iallu_a_block_is_found_again_if_its_page_is_as_it_was_and_gone_if_no
     let at = chunk.next;
     // SAFETY: the words are this test's.
     unsafe { cache.code.put(at, &[emu_a64gen::asm::b(1); 8]) };
-    assert!(matches!(cache.publish(key(0x1000), Some(at), cache.drops(), cache.all(), hash(1)), Ok(Published::Added(Some(_)))));
+    assert!(matches!(cache.publish(key(0x1000), Some(at), cache.drops(), cache.all(), Some(hash(1))), Ok(Published::Added(Some(_)))));
     let kept = cache.drops();
     assert!(matches!(cache.lookup(&key(0x1000)), Lookup::Hit(Some(_))));
     cache.drop_all();
@@ -1056,7 +1058,7 @@ fn a_block_of_another_content_of_the_page_drops_the_blocks_made_from_the_old() {
         // SAFETY: the words are this test's.
         unsafe { cache.code.put(at, &[emu_a64gen::asm::b(1); 8]) };
         chunk.next += 8;
-        cache.publish(key(pc), Some(at), cache.drops(), cache.all(), hash)
+        cache.publish(key(pc), Some(at), cache.drops(), cache.all(), Some(hash))
     };
     assert!(matches!(add(0x10_0000, 1), Ok(Published::Added(Some(_)))));
     assert!(matches!(add(0x10_0040, 1), Ok(Published::Added(Some(_)))));
@@ -1070,17 +1072,51 @@ fn a_block_of_another_content_of_the_page_drops_the_blocks_made_from_the_old() {
 }
 
 #[test]
+fn a_page_is_read_whole_and_hashed_when_it_has_no_blocks_or_ic_has_run_since() {
+    let cache = Cache::of(4, SMALL).unwrap();
+    let mut chunk = cache.chunk().unwrap();
+    let mut add = |pc: u64, hash: Option<u128>| {
+        let at = chunk.next;
+        // SAFETY: the words are this test's.
+        unsafe { cache.code.put(at, &[emu_a64gen::asm::b(1); 8]) };
+        chunk.next += 8;
+        cache.publish(key(pc), Some(at), cache.drops(), cache.all(), hash)
+    };
+    let page = 0x10_0000;
+    assert!(cache.page_needs_hash(page));
+    assert!(matches!(add(page, None), Err(Refused::NeedsHash)));
+    assert!(matches!(add(page, Some(5)), Ok(Published::Added(_))));
+    // Known to be of what it holds: the block's bytes are enough.
+    assert!(!cache.page_needs_hash(page));
+    assert!(matches!(add(page + 0x40, None), Ok(Published::Added(_))));
+    // After `IC` for it, or for everything, the whole page is read again, and a block is not added without.
+    for ic in [
+        |c: &Cache| {
+            c.drop_page(0x10_0000);
+        },
+        |c: &Cache| c.drop_all(),
+    ] {
+        ic(&cache);
+        assert!(cache.page_needs_hash(page));
+        assert!(matches!(add(page + 0x80, None), Err(Refused::NeedsHash)));
+        // As it was: the blocks are known again. (A new key each time.)
+        assert!(matches!(add(page + 0x80 + 0x40 * cache.all(), Some(5)), Ok(Published::Added(_))));
+        assert!(!cache.page_needs_hash(page));
+    }
+}
+
+#[test]
 fn what_a_region_lists_is_bounded_and_a_full_index_is_emptied() {
     let cache = Cache::with_table(4, SMALL, 10).unwrap();
     // One key whose page changes back and forth: its entry is added and dropped again and again, and uses no code.
     for n in 0..100_000u128 {
-        assert!(matches!(cache.publish(key(0x10_0000), None, cache.drops(), cache.all(), n % 2), Ok(Published::Added(None))));
+        assert!(matches!(cache.publish(key(0x10_0000), None, cache.drops(), cache.all(), Some(n % 2)), Ok(Published::Added(None))));
     }
     assert!(cache.listed() <= 2 * 4096 + 1, "{}", cache.listed());
     // More distinct keys than the index has slots: it never refuses for good.
     let mut added = 0;
     for n in 0..5_000u64 {
-        if let Ok(Published::Added(_)) = cache.publish(key(0x20_0000 + 4 * n), None, cache.drops(), cache.all(), 7) {
+        if let Ok(Published::Added(_)) = cache.publish(key(0x20_0000 + 4 * n), None, cache.drops(), cache.all(), Some(7)) {
             added += 1;
         }
     }
@@ -1126,7 +1162,7 @@ fn a_block_made_from_bytes_read_before_a_drop_is_not_added() {
     let mut chunk = cache.chunk().unwrap();
     let before = cache.drops();
     assert!(!cache.drop_page(0x1000));
-    assert!(matches!(cache.publish(key(0x1000), Some(chunk.next), before, cache.all(), 0), Err(Refused::Dropped)));
+    assert!(matches!(cache.publish(key(0x1000), Some(chunk.next), before, cache.all(), Some(0)), Err(Refused::Dropped)));
     let found = add(&cache, &mut chunk, 0x1000, 16);
     assert_eq!(hit(&cache, 0x1000), Some(Some(found)));
     assert!(cache.drop_page(0x1000));

@@ -27,6 +27,7 @@
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, BuildHasherDefault, Hasher};
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -236,6 +237,8 @@ pub(crate) enum Refused {
     Evicted,
     /// The index has no room.
     Full,
+    /// The page has no blocks known to be of what it holds: the bytes must be read with the page, and hashed.
+    NeedsHash,
 }
 
 /// What [`Cache::publish`] did.
@@ -284,6 +287,9 @@ pub(crate) struct Cache {
     table: Table,
     /// For each of `Books::infos`, the `IC IALLU` count when its page was last known to hold what it did.
     checked: Box<[AtomicU64]>,
+    /// More than one vCPU has registered: the protocols between vCPUs are needed. They cost a store and a
+    /// load ordered after it at each way into translated code, which one vCPU alone doesn't pay.
+    shared: std::sync::atomic::AtomicBool,
     /// Counts evictions.
     epoch: AtomicU64,
     /// Counts what makes a block made from bytes read earlier wrong.
@@ -368,6 +374,7 @@ impl Cache {
             table: Table::new(table_bits),
             // SAFETY: atomics, for which zero is a value; the system gives the memory as it is touched.
             checked: unsafe { Box::<[AtomicU64]>::new_zeroed_slice(1 << PAGE_BITS).assume_init() },
+            shared: std::sync::atomic::AtomicBool::new(false),
             epoch: AtomicU64::new(1),
             drops: AtomicU64::new(1),
             all: AtomicU64::new(1),
@@ -396,7 +403,10 @@ impl Cache {
 
     pub(crate) fn register(&self) -> Arc<Cpu> {
         let cpu = Arc::new(Cpu { pinned: AtomicU64::new(0), running: AtomicU64::new(u64::MAX) });
-        self.write().cpus.push(cpu.clone());
+        let mut b = self.write();
+        b.cpus.push(cpu.clone());
+        // Set before the second translator runs: `Translator::sibling` makes them all first.
+        self.shared.store(b.cpus.len() > 1, SeqCst);
         cpu
     }
 
@@ -428,6 +438,12 @@ impl Cache {
 
     /// Holds the cache at its eviction count until [`Cache::unpin`], and says which.
     pub(crate) fn pin(&self, cpu: &Cpu) -> u64 {
+        if !self.shared.load(Relaxed) {
+            // Nobody else to wait for this: what an eviction of this vCPU's own does is done by it.
+            let epoch = self.epoch.load(Relaxed);
+            cpu.pinned.store(epoch, Relaxed);
+            return epoch;
+        }
         loop {
             let epoch = self.epoch.load(SeqCst);
             cpu.pinned.store(epoch, SeqCst);
@@ -438,7 +454,7 @@ impl Cache {
     }
 
     pub(crate) fn unpin(&self, cpu: &Cpu) {
-        cpu.pinned.store(0, SeqCst);
+        cpu.pinned.store(0, if self.shared.load(Relaxed) { SeqCst } else { Relaxed });
     }
 
     /// The count that says what makes a block from bytes read now wrong.
@@ -449,6 +465,10 @@ impl Cache {
     /// The vCPU is about to run translated code: synchronizes it for every block published so
     /// far, when it hasn't, and says so. `synced` is the last number it did it for.
     pub(crate) fn enter(&self, cpu: &Cpu, synced: &mut u64) {
+        if !self.shared.load(Relaxed) {
+            // A vCPU synchronizes for what it wrote when it wrote it.
+            return;
+        }
         loop {
             let published = self.published.load(SeqCst);
             cpu.running.store(published, SeqCst);
@@ -463,7 +483,9 @@ impl Cache {
     }
 
     pub(crate) fn leave(&self, cpu: &Cpu) {
-        cpu.running.store(u64::MAX, SeqCst);
+        if self.shared.load(Relaxed) {
+            cpu.running.store(u64::MAX, SeqCst);
+        }
     }
 
     /// What the index has for `key`.
@@ -601,26 +623,48 @@ impl Cache {
         self.held_evicting.fetch_add(began.elapsed().as_nanos() as u64, SeqCst);
     }
 
+    /// Whether a block for a page should be made from a read of the whole page, for its hash: the
+    /// page has no blocks, or `IC` has been run for it since they were known to be from what it holds.
+    /// Otherwise the bytes of the block are enough: nothing has told of a change.
+    pub(crate) fn page_needs_hash(&self, page: u64) -> bool {
+        let all = self.all.load(SeqCst);
+        let b = self.read();
+        let Some(&id) = b.pages.get(&page) else { return true };
+        let known = u64::from(b.infos[id as usize].generation) << ALL_BITS | all;
+        self.checked[id as usize].load(SeqCst) != known
+    }
+
     /// Adds the block made at `at` (a chunk's), or the first instruction's not being translated
-    /// (`None`), for `key`. It was made from the page's bytes that `hash` is the hash of; `drops`
-    /// and `all` are what [`Cache::drops`] and [`Cache::all`] said before those bytes were read.
+    /// (`None`), for `key`. `drops` and `all` are what [`Cache::drops`] and [`Cache::all`] said
+    /// before its bytes were read, and `hash` the hash of the page that they were read with, when it
+    /// was asked for ([`Cache::page_needs_hash`]).
     ///
     /// A page whose blocks were made from bytes with another hash loses them: the blocks of a page
     /// are all from one content.
-    pub(crate) fn publish(&self, key: Key, at: Option<usize>, drops: u64, all: u64, hash: u128) -> Result<Published, Refused> {
+    pub(crate) fn publish(&self, key: Key, at: Option<usize>, drops: u64, all: u64, hash: Option<u128>) -> Result<Published, Refused> {
         let mut b = self.write();
         let packed = key.packed();
         if self.drops.load(SeqCst) != drops {
             return Err(Refused::Dropped);
         }
+        // What the page has now: its number, and whether a hash is wanted of it.
+        let now = self.all.load(SeqCst);
+        let page = b.pages.get(&key.page).copied();
+        let stale =
+            page.is_none_or(|id| self.checked[id as usize].load(SeqCst) != u64::from(b.infos[id as usize].generation) << ALL_BITS | now);
+        if stale && hash.is_none() {
+            return Err(Refused::NeedsHash);
+        }
         if let Some(e) = self.table.peek(packed).map(Entry::of) {
-            if b.infos[e.id()].hash != hash {
+            if hash.is_some_and(|h| b.infos[e.id()].hash != h) {
                 // The page is not what that block was made from.
                 self.remove_page(&mut b, e.id() as u32);
             } else {
                 // Its page holds what these bytes are: known so at `all`, which is as late as the
                 // bytes were read.
-                self.checked[e.id()].fetch_max(e.known(all), SeqCst);
+                if hash.is_some() {
+                    self.checked[e.id()].fetch_max(e.known(all), SeqCst);
+                }
                 return Ok(Published::Had(e.found()));
             }
         }
@@ -637,8 +681,9 @@ impl Cache {
             return Err(Refused::Evicted);
         }
         let (id, known) = match b.pages.get(&key.page).copied() {
-            Some(id) if b.infos[id as usize].hash == hash => (id, None),
+            Some(id) if hash.is_none_or(|h| b.infos[id as usize].hash == h) => (id, None),
             found => {
+                let Some(hash) = hash else { return Err(Refused::NeedsHash) };
                 if let Some(id) = found {
                     self.remove_page(&mut b, id);
                 }
@@ -656,6 +701,13 @@ impl Cache {
                 (id, Some(generation))
             }
         };
+        // A page that was stale and whose hash is the one its blocks have is known again.
+        if let (Some(hash), None, true) = (hash, known, stale)
+            && b.infos[id as usize].hash == hash
+        {
+            let generation = b.infos[id as usize].generation;
+            self.checked[id as usize].fetch_max(u64::from(generation) << ALL_BITS | all, SeqCst);
+        }
         let generation = known.unwrap_or(b.infos[id as usize].generation);
         let seq = self.published.load(SeqCst) + 1;
         // Before the block is in the index, so that no vCPU finds it with a count that leaves it
@@ -698,7 +750,7 @@ impl Cache {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_arch = "aarch64"))]
     pub(crate) fn listed(&self) -> usize {
         self.read().regions.iter().map(|r| r.keys.len()).sum()
     }

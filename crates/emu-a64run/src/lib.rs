@@ -231,16 +231,7 @@ impl Translator {
     pub fn report(&self) -> String {
         let hz = code::Code::tick_hz() as f64;
         let c = &self.counts;
-        format!(
-            "{}; {}; in seconds: table lookups {:.1}, entering code {:.1}, linking {:.1}, hashing pages {:.1}; {}",
-            c.report(),
-            self.cache.report(),
-            c.lookup_ticks as f64 / hz,
-            c.enter_ticks as f64 / hz,
-            c.link_ticks as f64 / hz,
-            c.hash_ticks as f64 / hz,
-            resident()
-        )
+        format!("{}; {}; hashing pages {:.1} s; {}", c.report(), self.cache.report(), c.hash_ticks as f64 / hz, resident())
     }
 
     /// Forgets every translation of an address: the TLB and the jump caches. For an invalidation
@@ -623,9 +614,7 @@ impl Translator {
         }
         let physical = self.fetch(cpu, pc)?;
         let key = Key { pc, page: physical & !0xfff, mode };
-        let from = code::Code::ticks();
         let looked = self.cache.lookup(&key);
-        self.counts.lookup_ticks += code::Code::ticks() - from;
         let found = match looked {
             Lookup::Hit(found) => {
                 self.counts.found += 1;
@@ -666,9 +655,7 @@ impl Translator {
         if found.at != at {
             return;
         }
-        let from = code::Code::ticks();
         let linked = self.cache.link(site, &key, found);
-        self.counts.link_ticks += code::Code::ticks() - from;
         match linked {
             Linked::Made => self.counts.linked += 1,
             Linked::Later => self.counts.link_later += 1,
@@ -682,18 +669,24 @@ impl Translator {
         let pc = key.pc;
         for _ in 0..TRIES {
             let (drops, all) = (self.cache.drops(), self.cache.all());
-            // The page is read once, and the block and the hash are of that copy.
+            // A page that has blocks known to be of what it holds needs only the block's bytes. Otherwise the
+            // page is read once, and the block and the hash are of that copy.
+            let needs = self.cache.page_needs_hash(key.page);
+            let start = (pc & 0xfff) as usize;
+            let room = (0x1000 - start).min(4 * emu_a64gen::LIMIT);
             let mut page = [0; 0x1000];
-            let (ram, offset) = self.ram(key.page, 0x1000)?;
-            if !ram.view.read(offset, &mut page) {
+            let (from, len) = if needs { (0, 0x1000) } else { (start, room) };
+            let (ram, offset) = self.ram(key.page + from as u64, len as u64)?;
+            if !ram.view.read(offset, &mut page[from..from + len]) {
                 return None;
             }
             let began = Instant::now();
-            let from = code::Code::ticks();
-            let hash = cache::hash_page(&page);
-            self.counts.hash_ticks += code::Code::ticks() - from;
-            let start = (pc & 0xfff) as usize;
-            let room = (0x1000 - start).min(4 * emu_a64gen::LIMIT);
+            let hash = needs.then(|| {
+                let from = code::Code::ticks();
+                let hash = cache::hash_page(&page);
+                self.counts.hash_ticks += code::Code::ticks() - from;
+                hash
+            });
             let words: Vec<u32> = page[start..start + room].as_chunks::<4>().0.iter().map(|&w| u32::from_le_bytes(w)).collect();
             let mut at = self.room(self.cache.geometry.least)?;
             let mut made = emu_a64gen::block(pc, &words, key.mode, at as u32, &self.cache.gate);
@@ -726,7 +719,7 @@ impl Translator {
                     self.counts.made_twice += 1;
                     return Some(found);
                 }
-                Err(Refused::Dropped) => self.counts.refused_dropped += 1,
+                Err(Refused::Dropped | Refused::NeedsHash) => self.counts.refused_dropped += 1,
                 Err(Refused::Evicted) => {
                     self.counts.refused_evicted += 1;
                     self.chunk = None;
@@ -750,9 +743,7 @@ impl Translator {
         let reason = loop {
             // Taken anew each time: what ran in between may have borrowed `cpu`.
             self.area.set(area::V, cpu.fp.v.as_mut_ptr().addr() as u64);
-            let from = code::Code::ticks();
             self.cache.enter(&self.cpu, &mut self.synced);
-            self.counts.enter_ticks += code::Code::ticks() - from;
             // SAFETY: the cache starts with the gate, `entry` is a block in the index at the
             // count this translator holds the cache at (`find`), and the TLB's entries are pages
             // of `ram`, which lives as long as this value (`fill`). `V` is the address of `cpu`'s
