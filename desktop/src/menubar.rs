@@ -209,7 +209,14 @@ fn device(s: &State) -> Vec<Row> {
     let mut rows = Vec::new();
     for e in device_menu::entries(d, Facts::of(s, &d.udid)) {
         match e {
-            Entry::Item(i) => rows.push(line(&i)),
+            Entry::Item(i) => {
+                rows.push(line(&i));
+                // The other direction, which the menu of one device doesn't have (#6472).
+                if i.pick == Pick::HostApp {
+                    let [_, (entry, why)] = crate::host_app::menu(s);
+                    rows.push(Row::Line(Line { entry, why, access: None }));
+                }
+            }
             Entry::Submenu { items, .. } => rows.extend(items.iter().map(line)),
             Entry::Separator => rows.push(Row::Separator),
         }
@@ -224,6 +231,7 @@ fn device_id(p: Pick) -> &'static str {
         Pick::OwnWindow => "device-own-window",
         Pick::SplitRight => "device-split-right",
         Pick::SplitBelow => "device-split-below",
+        Pick::HostApp => "device-host-app",
         Pick::Rename => "device-rename",
         Pick::Duplicate => "device-duplicate",
         Pick::Boot => "device-boot",
@@ -251,7 +259,7 @@ fn device_action(p: Pick) -> fn(&mut State, &mut Tx) {
             }
         };
     }
-    picks!(MainWindow, OwnWindow, SplitRight, SplitBelow, Rename, Duplicate, Boot, ShutDown, Restart, Erase, Reveal, Copy, Delete)
+    picks!(MainWindow, OwnWindow, SplitRight, SplitBelow, HostApp, Rename, Duplicate, Boot, ShutDown, Restart, Erase, Reveal, Copy, Delete)
 }
 
 fn pick_device(s: &mut State, p: Pick, tx: &mut Tx) {
