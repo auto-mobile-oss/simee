@@ -66,6 +66,8 @@ async function inPage(query, f, { width = 1280, height = 1200, media = [], ready
   const { read, send } = tab;
   try {
     await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+    // Linux has scrollbars that take 15 px of the page, a phone and a Mac have none that do.
+    await send("Emulation.setScrollbarsHidden", { hidden: true });
     await send("Emulation.setEmulatedMedia", { features: media });
     await send("Page.enable");
     await send("Page.addScriptToEvaluateOnNewDocument", { source: WATCH });
@@ -342,7 +344,8 @@ test("3D and the camera are off while the picture is flat, and the menu says why
 });
 
 test("at phone width nothing is cut off, and the row that is chosen stands under the timeline", async () => {
-  for (const width of [320, 375]) {
+  // The first is the narrowest phone's with a scrollbar beside the page.
+  for (const width of [305, 320, 375]) {
     await inPage("?run=fold-duo", async (page) => {
       await page.read("(recording.select({ track: 'network', row: 0 }), recording.selectRange({ t0: 1e9, t1: 2e9 }), recording.hideLanes(['perf']), true)");
       await page.until("recording.getState().selected && recording.getState().range");
@@ -425,7 +428,8 @@ test("while it loads it says so without moving for who wants less motion; a fail
   try {
     await inPage("?run=webm", async (page) => {
       await page.until("document.querySelector('[data-slot=recording-stage] .animate-spin')");
-      assert.match(await page.text("[data-slot=recording-player] > [role=status]"), /Loading/);
+      // A render after the picture's: a screen reader hears what changes in a place that is there already.
+      await page.until("document.querySelector('[data-slot=recording-player] > [role=status]').textContent.includes('Loading')");
       const moving = "[...document.querySelectorAll('[data-slot=recording-player] *')].filter((e) => getComputedStyle(e).animationName !== 'none').length";
       assert.equal(await page.read(moving), 0);
       assert.equal(await page.read(`document.querySelector('${label("Play")}').ariaDisabled`), "true");
