@@ -43,7 +43,7 @@ sh_ 60 "settings put system screen_off_timeout 2147483647; svc power stayon true
 sh_ 900 "am wait-for-broadcast-idle" >/dev/null 2>&1
 sleep 60
 sh_ 60 "wm size; wm density; getprop ro.hardware.egl; getprop ro.hardware.vulkan; getprop debug.hwui.renderer; getprop ro.surface_flinger.max_frame_buffer_acquired_buffers; dumpsys display | grep -m3 -iE 'fps|mode'" | sed 's/^/GUEST /' | tee -a "$result"
-sh_ 60 "ps -A -T -o PID,TID,NAME" >"$out/ps.txt" 2>&1
+sh_ 60 "ps -A -T -o PID,TID,NAME" >"$out/frames-ps.txt" 2>&1
 # emu's animations trim sets the scales a little after `boot completed`: wait for it (FRAMES_WAIT_TRIM=1).
 if [ "${FRAMES_WAIT_TRIM:-0}" = 1 ]; then
   for _ in $(seq 60); do
@@ -120,9 +120,9 @@ measure() {
   # emu's own counts of graphics submissions and pings, 30 s at a time (-verbose), those reported while the swipes ran.
   [ -z "${EMU_LOG:-}" ] || grep -a 'emu: gpu: .* submissions' "$EMU_LOG" | tail -n +$((gpu_from + 1)) | sed "s/^/$v GPU /" | tee -a "$result"
   sh_ 300 "dumpsys gfxinfo $pkg framestats" >"$out/framestats-$v.txt"
-  sh_ 60 "ps -A -T -o PID,TID,NAME" >"$out/ps-$v.txt" 2>&1
+  sh_ 60 "ps -A -T -o PID,TID,NAME" >"$out/frames-ps-$v.txt" 2>&1
   python3 -I "$py" stages "$out/framestats-$v.txt" | sed "s/^/$v /" | tee -a "$result"
-  python3 -I "$py" threads "$out/guest-before.txt" "$out/guest-after.txt" 14 "$out/ps-$v.txt" | sed "s/^THREAD/GUEST-THREAD/; s/^/$v /" | tee -a "$result"
+  python3 -I "$py" threads "$out/guest-before.txt" "$out/guest-after.txt" 14 "$out/frames-ps-$v.txt" | sed "s/^THREAD/GUEST-THREAD/; s/^/$v /" | tee -a "$result"
   [ -z "${EMU_PID:-}" ] || python3 -I "$py" threads "$out/host-before.txt" "$out/host-after.txt" 14 | sed "s/^THREAD/HOST-THREAD/; s/^/$v /" | tee -a "$result"
   echo "$v HOSTCPU $(cat "$out/hostcpu-before.txt") ## $(cat "$out/hostcpu-after.txt")" | tee -a "$result"
 }

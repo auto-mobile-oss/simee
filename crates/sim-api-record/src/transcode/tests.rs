@@ -147,8 +147,13 @@ fn plan<'a>(preset: Preset, audio: Option<AudioIn<'a>>) -> Plan<'a> {
         sync: "-fps_mode",
         hold: None,
         fit: None,
+        color: Color::SCREEN,
     }
 }
+
+/// What every pass says about the picture's colors, as literals: ffmpeg's own names, not simee's constant.
+const LABEL: &str = "setparams=range=tv:color_primaries=bt709:color_trc=iec61966-2-1:colorspace=bt709";
+const COLORS: &str = "-vf setparams=range=tv:color_primaries=bt709:color_trc=iec61966-2-1:colorspace=bt709 -color_range tv -color_primaries bt709 -color_trc iec61966-2-1 -colorspace bt709";
 
 const COMMON: &str = "-y -hide_banner -nostdin -loglevel error -nostats -progress pipe:1 -i /w/run-0.mp4 -map 0:v:0 -c:v libvpx-vp9 -b:v 0";
 
@@ -158,20 +163,20 @@ fn the_size_preset_is_two_passes_and_the_fast_preset_one() {
     assert_eq!(
         args(&p, 1).join(" "),
         format!(
-            "{COMMON} -crf 36 -deadline good -cpu-used 2 -row-mt 1 -tune-content screen -g 60 -auto-alt-ref 0 -fps_mode vfr -enc_time_base:v 1/1000 -pass 1 -passlogfile /w/pass -an -f null -"
+            "{COMMON} -crf 36 -deadline good -cpu-used 2 -row-mt 1 -tune-content screen -g 60 -auto-alt-ref 0 -fps_mode vfr -enc_time_base:v 1/1000 {COLORS} -pass 1 -passlogfile /w/pass -an -f null -"
         )
     );
     assert_eq!(
         args(&p, 2).join(" "),
         format!(
-            "{COMMON} -crf 36 -deadline good -cpu-used 2 -row-mt 1 -tune-content screen -g 60 -auto-alt-ref 0 -fps_mode vfr -enc_time_base:v 1/1000 -pass 2 -passlogfile /w/pass -an -f webm /r/video.webm.part"
+            "{COMMON} -crf 36 -deadline good -cpu-used 2 -row-mt 1 -tune-content screen -g 60 -auto-alt-ref 0 -fps_mode vfr -enc_time_base:v 1/1000 {COLORS} -pass 2 -passlogfile /w/pass -an -f webm /r/video.webm.part"
         )
     );
     let fast = plan(Preset::Fast, None);
     assert_eq!(
         args(&fast, 1).join(" "),
         format!(
-            "{COMMON} -crf 38 -deadline good -cpu-used 5 -row-mt 1 -tune-content screen -g 60 -auto-alt-ref 0 -fps_mode vfr -enc_time_base:v 1/1000 -an -f webm /r/video.webm.part"
+            "{COMMON} -crf 38 -deadline good -cpu-used 5 -row-mt 1 -tune-content screen -g 60 -auto-alt-ref 0 -fps_mode vfr -enc_time_base:v 1/1000 {COLORS} -an -f webm /r/video.webm.part"
         )
     );
     assert!(!args(&p, 2).iter().any(|a| a == "-copyts"));
@@ -184,7 +189,7 @@ fn the_frame_time_option_is_the_one_the_probe_found() {
     let mut p = plan(Preset::Fast, None);
     p.sync = "-vsync";
     let a = args(&p, 1).join(" ");
-    assert!(a.contains("-auto-alt-ref 0 -vsync vfr -enc_time_base:v 1/1000 -an") && !a.contains("-fps_mode"), "{a}");
+    assert!(a.contains("-auto-alt-ref 0 -vsync vfr -enc_time_base:v 1/1000 -vf setparams=") && !a.contains("-fps_mode"), "{a}");
 }
 
 #[test]
@@ -712,16 +717,18 @@ fn every_pass_encodes_on_a_millisecond_time_base() {
 }
 
 #[test]
-fn a_hold_clones_the_last_frame_to_the_end_in_every_pass_and_none_is_no_filter() {
+fn a_hold_clones_the_last_frame_to_the_end_in_every_pass_and_none_is_only_the_label() {
     let mut p = plan(Preset::Size, None);
     for pass in 1..=2 {
-        assert!(!args(&p, pass).iter().any(|a| a == "-vf"), "no hold, no filter");
+        let a = args(&p, pass);
+        let at = a.iter().position(|a| a == "-vf").expect("the colors' label");
+        assert_eq!(a[at + 1], LABEL, "no hold, only the label");
     }
     p.hold = Some(Hold { last_ns: 1_966_666_666, end_ns: 3_500_000_000 });
     for pass in 1..=2 {
         let a = args(&p, pass);
         let at = a.iter().position(|a| a == "-vf").expect("the hold's filter");
-        assert_eq!(a[at + 1], "tpad=stop_mode=clone:stop=1,setpts=if(gt(PTS*TB\\,1.967666666)\\,3.500000000/TB\\,PTS)");
+        assert_eq!(a[at + 1], format!("{LABEL},tpad=stop_mode=clone:stop=1,setpts=if(gt(PTS*TB\\,1.967666666)\\,3.500000000/TB\\,PTS)"));
     }
 }
 
@@ -820,7 +827,7 @@ fn fold_recording(rig: &crate::read_tests::Rig) -> (String, PathBuf) {
 }
 
 /// The host's ffmpeg. Without one the test prints SKIP and passes, unless `SIMEE_REQUIRE_FFMPEG` is set (CI's is).
-fn ffmpeg_or_skip() -> Option<Report> {
+pub(crate) fn ffmpeg_or_skip() -> Option<Report> {
     match ffmpeg::status().require() {
         Ok(report) => Some(report.clone()),
         Err(why) => {
@@ -831,7 +838,7 @@ fn ffmpeg_or_skip() -> Option<Report> {
     }
 }
 
-fn host_env(report: &Report) -> Env {
+pub(crate) fn host_env(report: &Report) -> Env {
     Env {
         ffmpeg: report.clone(),
         wrappers: Vec::new(),
@@ -932,7 +939,7 @@ fn the_fit_is_one_graph_with_the_hold_in_every_pass() {
     for pass in 1..=2 {
         let a = args(&p, pass);
         let at = a.iter().position(|a| a == "-vf").expect("a filter");
-        assert!(a[at + 1].starts_with("scale=w=2*floor(") && a[at + 1].contains(",pad=880:1280:"), "{}", a[at + 1]);
+        assert!(a[at + 1].starts_with(&format!("{LABEL},scale=w=2*floor(")) && a[at + 1].contains(",pad=880:1280:"), "{}", a[at + 1]);
         assert!(a[at + 1].contains(",setsar=1,tpad="), "then the hold, in one graph: {}", a[at + 1]);
         assert_eq!(a.iter().filter(|a| *a == "-vf").count(), 1, "ffmpeg takes the last -vf only");
     }

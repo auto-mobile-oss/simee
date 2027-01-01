@@ -16,7 +16,8 @@ on:
         description: >-
           The boots, as JSON: native ("0": guest user code interpreted, "1": native), trims (EMU_ARM_TRIMS: default, none, or
           names), cores (the vCPU count), order (EMU_ARM_TRANSLATE values to boot with one after another on one runner,
-          space-separated; "+native-0" or "+native-1" after one overrides native for that boot), name (the artifact's). Several run
+          space-separated; "+native-0" or "+native-1" after one overrides native for that boot), name (the artifact's), seq (instead of
+          order: steps of scripts/soft-arm-boot-seq.sh, such as "fresh again clone", with EMU_ARM_TRANSLATE in "translate", and "kernel": "0" boots without -show-kernel). Several run
           side by side, on a runner each
         default: '[{"name":"native-1-cores-4","native":"1","cores":"4","trims":"default","order":"0 1"},{"name":"native-0-cores-4","native":"0","cores":"4","trims":"default","order":"0 1"}]'
       apps:
@@ -26,7 +27,8 @@ on:
       frames:
         description: >-
           "1": after each boot, scroll Settings under variants and say where a frame's time goes (scripts/soft-arm-frames.sh), and skip
-          the other jobs; a boots entry's "env" ("NAME=value NAME=value") is set for that boot's emu and its "args" are added to emu's arguments
+          the other jobs. An order entry may end in "@" and comma-separated knobs for that boot alone: NAME=value is set in emu's
+          environment (CORES=n is the vCPU count; a + in a value is a comma), anything else is an argument of emu
         default: "0"
       base:
         description: >-
@@ -210,13 +212,21 @@ jobs:
         run: |
           export ANDROID_HOME=$RUNNER_TEMP/sdk ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk
           n=0 status=0
+          if [ -n "$SEQ" ]; then
+            # The guest's own shutdown and the settle need adb, which Google publishes no build of for arm64 Linux.
+            sudo apt-get install -yq --no-install-recommends android-tools-adb
+            mkdir -p "$ANDROID_HOME/platform-tools"
+            ln -sf "$(command -v adb)" "$ANDROID_HOME/platform-tools/adb"
+            # shellcheck disable=SC2086
+            scripts/soft-arm-boot-seq.sh target/dist/emu "$TRANSLATE" "$CORES" "$SECONDS_A_BOOT" $SEQ || status=1
+            { echo '```'; cat results.txt; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+            exit "$status"
+          fi
           for entry in $ORDER; do
             n=$((n + 1))
-            # An entry may end in "@" and comma-separated knobs for that boot alone: NAME=value is set in emu's environment
-            # (CORES=n is the vCPU count; a + in a value is a comma), anything else is an argument of emu.
             knobs=
             if [[ $entry == *@* ]]; then knobs=${entry#*@} entry=${entry%%@*}; fi
-            cores=$CORES benv=$BOOT_ENV bargs=$BOOT_ARGS
+            cores=$CORES benv='' bargs=''
             for knob in ${knobs//,/ }; do
               case $knob in CORES=*) cores=${knob#CORES=} ;; *=*) benv="$benv ${knob//+/,}" ;; *) bargs="$bargs $knob" ;; esac
             done
@@ -226,13 +236,13 @@ jobs:
             if [[ $translate == base-* ]]; then emu=target/base/dist/emu translate=${translate#base-}; fi
             target/dist/emu -provision 36 -tag default -abi arm64-v8a -create-avd "soft$n" -no-golden
             boot=$PWD/target/soft-arm-boot/$n-translate-$tag-native-$native
-            if [ "$FRAMES" = 1 ]; then export SIMEE_BIN=$PWD/target/release/simee; fi
             if [ "$SAMPLE" = true ] && [ "$translate" = 0 ]; then
               export EMU_ARM_SAMPLE=$boot/samples SIMEE_BIN=target/release/simee
             else
               unset EMU_ARM_SAMPLE
             fi
             ok=booted
+            if [ "$FRAMES" = 1 ]; then export SIMEE_BIN=$PWD/target/release/simee; fi
             # shellcheck disable=SC2086
             env $benv FRAMES_AVD=soft$n EMU_ARM_NATIVE=$native EMU_ARM_TRANSLATE=$translate SOFT_ARM_DIR=$boot SOFT_ARM_PERF=1 \
               scripts/soft-arm-android.sh "$emu" "soft$n" "$SECONDS_A_BOOT" -cores "$cores" $bargs | tee out.txt || { ok=FAILED status=1; }
@@ -250,13 +260,14 @@ jobs:
         env:
           CORES: ${{ matrix.cores }}
           ORDER: ${{ matrix.order || '0 1' }}
+          SEQ: ${{ matrix.seq }}
+          SOFT_ARM_SHOW_KERNEL: ${{ matrix.kernel || '1' }}
+          TRANSLATE: ${{ matrix.translate || '1' }}
           EMU_ARM_NATIVE: ${{ matrix.native }}
           EMU_ARM_TRIMS: ${{ matrix.trims }}
-          BOOT_ENV: ${{ matrix.env }}
-          BOOT_ARGS: ${{ matrix.args }}
-          FRAMES: ${{ inputs.frames }}
           SECONDS_A_BOOT: ${{ inputs.seconds }}
           SAMPLE: ${{ inputs.sample }}
+          FRAMES: ${{ inputs.frames }}
           EMU_ARM_SAMPLE_EVERY: "32768"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -265,6 +276,10 @@ jobs:
           path: |
             results.txt
             target/soft-arm-boot/*/android.log
+            target/soft-arm-boot/*/ps.txt
+            target/soft-arm-boot/*-create.txt
+            target/avd/*.avd/simee/golden-build.log
+            target/soft-arm-boot/*.out
             target/soft-arm-boot/*/logcat.txt*
             target/soft-arm-boot/*/perf.txt
             target/soft-arm-boot/*/perf.log
@@ -276,12 +291,11 @@ jobs:
             target/soft-arm-boot/*/dropbox*.txt
             target/soft-arm-boot/*/tombstones.txt
             target/soft-arm-boot/*/gfxinfo.txt
-            target/soft-arm-boot/*/frames.txt
+            target/soft-arm-boot/*/frames*.txt
             target/soft-arm-boot/*/perf-frames.txt
             target/soft-arm-boot/*/simpleperf-*.txt
             target/soft-arm-boot/*/screencap-*.txt
             target/soft-arm-boot/*/framestats-*.txt
-            target/soft-arm-boot/*/ps*.txt
             target/soft-arm-boot/*/guest-*.txt
             target/soft-arm-boot/*/host-*.txt
             target/soft-arm-boot/*/proc.txt

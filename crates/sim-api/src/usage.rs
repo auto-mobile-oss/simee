@@ -10,6 +10,7 @@ use crate::methods::Session;
 
 /// Every running device's usage, costliest first, with simee's own and the host's totals.
 pub fn devices_usage(s: &mut Session) -> Result<Value, String> {
+    crate::table::register_table();
     let mut v = labeled(s, &sim_host::global().usage())?;
     if v["devices"].as_array().is_some_and(|rows| !rows.is_empty()) {
         put_link_ids(&mut v, &crate::links::device_links_of(s, None));

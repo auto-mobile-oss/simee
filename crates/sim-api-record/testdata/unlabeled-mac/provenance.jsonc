@@ -1,0 +1,7 @@
+{
+  "provenance": "generated",
+  "summary": "a card of known colors recorded by simee on a Mac before its H.264 said its colors, as segments and as the WebM made of them, 256 and 768 pixels wide (#6476)",
+  "source": "crates/sim-api-record/src/color_tests.rs, `write_the_fixture`, run at commit bcd7c996f's encoder with VideoToolbox on macOS 27.3 and ffmpeg 9.1",
+  "license": "Apache-2.0, as simee",
+  "date": "2026-12-31",
+}

@@ -24,6 +24,8 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::{self, Read, Seek, SeekFrom};
 
+use sim_core::color::Color;
+
 use crate::playback::{SegmentLine, segment_lines, segments_base};
 use crate::recording::{Manifest, VideoState};
 use crate::untrusted::{self, Error};
@@ -127,7 +129,7 @@ pub struct Encoded {
 /// What a decoder is set up with.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Config {
-    /// As WebCodecs names it: `vp09.00.31.08`, `avc1.42c01e`, `opus`, `pcm-s16`.
+    /// As WebCodecs names it: `vp09.00.31.08.01.01.13.01.00`, `avc1.42c01e`, `opus`, `pcm-s16`.
     pub codec: String,
     /// 0 for sound.
     pub width: u32,
@@ -798,7 +800,7 @@ impl Webm {
             return Err(Error::Format(format!("{}: no picture size", self.file)));
         }
         untrusted::side(video.width, video.height, &self.file)?;
-        let codec = vp9_codec(video.width, video.height, self.fps);
+        let codec = vp9_codec(video.width, video.height, self.fps, video.color);
         Ok(Config { codec, width: video.width, height: video.height, ..Config::default() })
     }
 }
@@ -834,9 +836,10 @@ fn in_order(frames: impl Iterator<Item = Frame>) -> Vec<Frame> {
     held.collect()
 }
 
-/// `vp09.<profile>.<level>.<depth>` of the 8-bit 4:2:0 a transcode writes, with the lowest level that
-/// allows the size and the rate (the VP9 levels: luma samples a second, and in a picture).
-fn vp9_codec(width: u32, height: u32, fps: u32) -> String {
+/// `vp09.<profile>.<level>.<depth>.<chroma>.<primaries>.<transfer>.<matrix>.<range>` of the 8-bit 4:2:0 a transcode
+/// writes, with the lowest level that allows the size and the rate (the VP9 levels: luma samples a second, and in a
+/// picture). The colors are for a stream that doesn't say its own, which a browser would guess.
+fn vp9_codec(width: u32, height: u32, fps: u32, color: Color) -> String {
     const LEVELS: [(u32, u64, u64); 14] = [
         (10, 829_440, 36_864),
         (11, 2_764_800, 73_728),
@@ -856,7 +859,9 @@ fn vp9_codec(width: u32, height: u32, fps: u32) -> String {
     let size = u64::from(width) * u64::from(height);
     let rate = size.saturating_mul(u64::from(fps));
     let level = LEVELS.iter().find(|l| rate <= l.1 && size <= l.2).map_or(62, |l| l.0);
-    format!("vp09.00.{level}.08")
+    let [primaries, transfer, matrix] = color.codes();
+    let full = u8::from(color.range == sim_core::color::Range::Full);
+    format!("vp09.00.{level}.08.01.{primaries:02}.{transfer:02}.{matrix:02}.{full:02}")
 }
 
 /// The pieces of a file that are here, read as the file. Elsewhere a read says `WouldBlock`, and `missed`
@@ -919,11 +924,11 @@ mod tests {
 
     #[test]
     fn a_vp9_codec_names_the_lowest_level_that_holds_the_video() {
-        assert_eq!(vp9_codec(256, 144, 15), "vp09.00.10.08");
-        assert_eq!(vp9_codec(1280, 720, 30), "vp09.00.31.08");
-        assert_eq!(vp9_codec(1280, 720, 60), "vp09.00.40.08");
-        assert_eq!(vp9_codec(1920, 1080, 60), "vp09.00.41.08");
-        assert_eq!(vp9_codec(8192, 4352, 30), "vp09.00.60.08");
-        assert_eq!(vp9_codec(8192, 8192, u32::MAX), "vp09.00.62.08");
+        assert_eq!(vp9_codec(256, 144, 15, Color::SCREEN), "vp09.00.10.08.01.01.13.01.00");
+        assert_eq!(vp9_codec(1280, 720, 30, Color::SCREEN), "vp09.00.31.08.01.01.13.01.00");
+        assert_eq!(vp9_codec(1280, 720, 60, Color::SCREEN), "vp09.00.40.08.01.01.13.01.00");
+        assert_eq!(vp9_codec(1920, 1080, 60, Color::SCREEN), "vp09.00.41.08.01.01.13.01.00");
+        assert_eq!(vp9_codec(8192, 4352, 30, Color::SCREEN), "vp09.00.60.08.01.01.13.01.00");
+        assert_eq!(vp9_codec(8192, 8192, u32::MAX, Color::SCREEN), "vp09.00.62.08.01.01.13.01.00");
     }
 }

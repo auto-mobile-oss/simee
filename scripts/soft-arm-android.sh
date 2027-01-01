@@ -21,7 +21,12 @@ log=$dir/android.log
 # The guest's logcat, which says what system_server does between zygote and `boot completed`: the kernel's log has nothing of it.
 logcat=$dir/logcat.txt
 
-EMU_ARM_CPU=interpreter "$emu" -avd "$avd" -port 5580 -no-window -no-audio -no-snapshot -verbose -show-kernel \
+# SOFT_ARM_SHOW_KERNEL=0 leaves out `-show-kernel`: the console then carries only errors, as a user's boot does (the guest's
+# own log lines in android.log are then the kernel's alone, not init's).
+show_kernel=-show-kernel
+[ "${SOFT_ARM_SHOW_KERNEL:-1}" = 0 ] && show_kernel=
+# shellcheck disable=SC2086
+EMU_ARM_CPU=interpreter "$emu" -avd "$avd" -port 5580 -no-window -no-audio -no-snapshot -verbose $show_kernel \
   -logcat 'SystemServerTiming:D *:I' -logcat-output "$logcat" "$@" >"$log" 2>&1 &
 pid=$!
 echo "soft-arm-android: pid $pid, up to $limit s, log $log"
@@ -87,6 +92,29 @@ if [ "${SOFT_ARM_FRAMES:-0}" = 1 ] && grep -aq "$done_line" "$log"; then
   EMU_LOG=$log EMU_PID=$pid timeout "${SOFT_ARM_APPS_SECONDS:-7200}" scripts/soft-arm-frames.sh emulator-5580 "$dir" ||
     echo "soft-arm-android: the frames run failed or timed out: status $?"
   kill -0 "$pid" 2>/dev/null || echo "soft-arm-android: emu exited during the frames run"
+fi
+# SOFT_ARM_PS=1 (with adb): what each process of the guest has used of the CPU since boot, and the guest's split of CPU time
+# (/proc/stat), right after `boot completed`, in $dir/ps.txt: where the guest's work of this boot was done.
+if [ "${SOFT_ARM_PS:-0}" = 1 ] && grep -aq "$done_line" "$log"; then
+  adb=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}/platform-tools/adb
+  if [ -x "$adb" ]; then
+    timeout 900 "$adb" -s emulator-5580 wait-for-device shell 'head -1 /proc/stat; ps -A -o TIME,PID,PPID,NAME' </dev/null >"$dir/ps.txt" 2>&1 ||
+      echo "soft-arm-android: no process list"
+  fi
+fi
+# SOFT_ARM_SETTLE=<s> lets the guest go on that long after `boot completed` (its background work); SOFT_ARM_POWEROFF=1 then
+# has the guest shut itself down (`adb shell reboot -p`: it syncs and unmounts /data), so the next boot of these disks, or a
+# clone of them, starts from a clean shutdown as a golden's does (docs/farm-android.md); emu stops when the guest powers off.
+if [ "${SOFT_ARM_POWEROFF:-0}" = 1 ] && grep -aq "$done_line" "$log"; then
+  sleep "${SOFT_ARM_SETTLE:-0}"
+  adb=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}/platform-tools/adb
+  off=$SECONDS
+  if [ -x "$adb" ] && timeout 1200 "$adb" -s emulator-5580 shell reboot -p </dev/null; then
+    while kill -0 "$pid" 2>/dev/null && [ $((SECONDS - off)) -lt 1200 ]; do sleep 2; done
+    echo "soft-arm-android: powered off after $((SECONDS - off)) s"
+  else
+    echo "soft-arm-android: no clean power off (no adb, or it failed)"
+  fi
 fi
 kill -INT "$pid" 2>/dev/null || echo "soft-arm-android: emu had already exited"
 wait "$pid" 2>/dev/null || true
