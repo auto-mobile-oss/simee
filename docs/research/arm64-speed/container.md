@@ -165,11 +165,11 @@ under their account with a user namespace; use a virtual machine where a stronge
 
 | # | Item | Expected gain | Why it is not done |
 | --- | --- | --- | --- |
-| 1 | Make SurfaceFlinger's start-up shader priming cheaper or skip it: a SurfaceFlinger configuration that primes fewer shaders (no property of this image does), or a persistent pipeline cache for SwiftShader's JIT | 5 to 7 s of the 8 to 12 s boot (it is 7.0 s on V3 and 9.7 s on N2 of it), so roughly a boot of 3 to 5 s | Needs a change below the properties: in the image's render engine or SwiftShader, and simee ships neither. Whether the first frames of an app then cost more (shaders compiled when first drawn) is to be measured with it |
-| 2 | Overlap the download with the unpack (stream the layer into the helper as `skopeo` writes it) | About 4 s of the 20 s first boot on a fresh host | A once-per-host cost; `skopeo` writes the blob before it can be read |
+| 1 ([#6542](https://github.com/auto-mobile-oss/simee/issues/6542)) | Make SurfaceFlinger's start-up shader priming cheaper or skip it: a SurfaceFlinger configuration that primes fewer shaders (no property of this image does), or a persistent pipeline cache for SwiftShader's JIT | 5 to 7 s of the 8 to 12 s boot (it is 7.0 s on V3 and 9.7 s on N2 of it), so roughly a boot of 3 to 5 s | Needs a change below the properties: in the image's render engine or SwiftShader, and simee ships neither. Whether the first frames of an app then cost more (shaders compiled when first drawn) is to be measured with it |
+| 2 ([#6544](https://github.com/auto-mobile-oss/simee/issues/6544)) | Overlap the download with the unpack (stream the layer into the helper as `skopeo` writes it) | About 4 s of the 20 s first boot on a fresh host | A once-per-host cost; `skopeo` writes the blob before it can be read |
 | 3 | A host GPU for the container (`-gpu host`) on hosts that have a render node (the image has Mesa's Vulkan drivers for it) | Frames and the 10 s of shader JIT, where a GPU exists; not on hosted runners | No runner of this campaign has a GPU |
 | 4 | More of the emulator's hardware in the container (camera: the image's camera app exits at start; fingerprint, battery) | Correct results, not speed | Out of this lane |
-| 5 | A second host kind: a real Graviton, Ampere or Raspberry Pi 5 (4 KiB kernel) measured the same way | Says whether the N2 and V3 numbers hold where users run it | No such host in CI here |
+| 5 ([#6543](https://github.com/auto-mobile-oss/simee/issues/6543)) | A second host kind: a real Graviton, Ampere or Raspberry Pi 5 (4 KiB kernel) measured the same way | Says whether the N2 and V3 numbers hold where users run it | No such host in CI here |
 
 What would not help, measured: lavapipe, Bluetooth removal and every property tried in section 2b.
 
