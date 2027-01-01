@@ -24,6 +24,12 @@ on:
         description: >-
           "1": after each boot, run apps and checked work in the guest (scripts/soft-arm-apps.sh), and skip the other jobs
         default: "0"
+      frames:
+        description: >-
+          "1": after each boot, scroll Settings under variants and say where a frame's time goes (scripts/soft-arm-frames.sh), and skip
+          the other jobs. An order entry may end in "@" and comma-separated knobs for that boot alone: NAME=value is set in emu's
+          environment (CORES=n is the vCPU count; a + in a value is a comma), anything else is an argument of emu
+        default: "0"
       base:
         description: >-
           A commit to build too, for before and after on one runner: an order value "base-1" (or "base-0") boots with its
@@ -63,7 +69,7 @@ env:
 
 jobs:
   boot:
-    if: ${{ inputs.apps != '1' }}
+    if: ${{ inputs.apps != '1' && inputs.frames != '1' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
@@ -105,7 +111,7 @@ jobs:
           if-no-files-found: ignore
 
   native:
-    if: ${{ inputs.apps != '1' }}
+    if: ${{ inputs.apps != '1' && inputs.frames != '1' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
@@ -161,8 +167,8 @@ jobs:
         run: cargo build --locked --profile dist -p simee-emu
         env:
           CARGO_PROFILE_DIST_STRIP: "false"
-      - name: Build simee, which reads the guest's symbols after a sampled boot
-        if: inputs.sample
+      - name: Build simee, which reads the guest's symbols after a sampled boot and takes the frames run's screenshots
+        if: inputs.sample || inputs.frames == '1'
         run: cargo build --locked --release -p simee
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: inputs.base != ''
@@ -188,15 +194,19 @@ jobs:
           target/dist/emu -provision 36 -tag default -abi arm64-v8a
       # What the apps run checks the guest's results against: the same binary, run on this host too.
       - name: The guest's work
-        if: ${{ inputs.apps == '1' }}
+        if: ${{ inputs.apps == '1' || inputs.frames == '1' }}
         run: |
           gcc -O2 -static -pthread -Wall -o "$RUNNER_TEMP/app-work" docs/research/arm64-translator/app-work.c -lm
           for w in int fp simd mem atomics smc faults syscalls; do "$RUNNER_TEMP/app-work" "$w"; done
-          echo "SOFT_ARM_APPS=$RUNNER_TEMP/app-work" >>"$GITHUB_ENV"
+          if [ "$APPS" = 1 ]; then echo "SOFT_ARM_APPS=$RUNNER_TEMP/app-work" >>"$GITHUB_ENV"; fi
+          if [ "$FRAMES" = 1 ]; then echo "SOFT_ARM_FRAMES=1" >>"$GITHUB_ENV"; fi
           # Google ships no adb for arm64 Linux, and simee's build isn't published yet: the distribution's.
           sudo apt-get install -yq --no-install-recommends adb
           echo "ADB=$(command -v adb)" >>"$GITHUB_ENV"
           adb start-server
+        env:
+          APPS: ${{ inputs.apps }}
+          FRAMES: ${{ inputs.frames }}
       # Each boot is the first one of its own AVD, so that the boots of a job compare.
       - name: Boot Android
         run: |
@@ -214,24 +224,34 @@ jobs:
           fi
           for entry in $ORDER; do
             n=$((n + 1))
+            knobs=
+            if [[ $entry == *@* ]]; then knobs=${entry#*@} entry=${entry%%@*}; fi
+            cores=$CORES benv='' bargs=''
+            for knob in ${knobs//,/ }; do
+              case $knob in CORES=*) cores=${knob#CORES=} ;; *=*) benv="$benv ${knob//+/,}" ;; *) bargs="$bargs $knob" ;; esac
+            done
+            tag=$entry${knobs:+-${knobs//[^A-Za-z0-9]/_}}
             emu=target/dist/emu native=$EMU_ARM_NATIVE translate=$entry
             if [[ $translate == *+native-* ]]; then native=${translate##*+native-} translate=${translate%+native-*}; fi
             if [[ $translate == base-* ]]; then emu=target/base/dist/emu translate=${translate#base-}; fi
             target/dist/emu -provision 36 -tag default -abi arm64-v8a -create-avd "soft$n" -no-golden
-            boot=$PWD/target/soft-arm-boot/$n-translate-$entry-native-$native
+            boot=$PWD/target/soft-arm-boot/$n-translate-$tag-native-$native
             if [ "$SAMPLE" = true ] && [ "$translate" = 0 ]; then
               export EMU_ARM_SAMPLE=$boot/samples SIMEE_BIN=target/release/simee
             else
               unset EMU_ARM_SAMPLE
             fi
             ok=booted
-            EMU_ARM_NATIVE=$native EMU_ARM_TRANSLATE=$translate SOFT_ARM_DIR=$boot SOFT_ARM_PERF=1 \
-              scripts/soft-arm-android.sh "$emu" "soft$n" "$SECONDS_A_BOOT" -cores "$CORES" | tee out.txt || { ok=FAILED status=1; }
+            if [ "$FRAMES" = 1 ]; then export SIMEE_BIN=$PWD/target/release/simee; fi
+            # shellcheck disable=SC2086
+            env $benv FRAMES_AVD=soft$n EMU_ARM_NATIVE=$native EMU_ARM_TRANSLATE=$translate SOFT_ARM_DIR=$boot SOFT_ARM_PERF=1 \
+              scripts/soft-arm-android.sh "$emu" "soft$n" "$SECONDS_A_BOOT" -cores "$cores" $bargs | tee out.txt || { ok=FAILED status=1; }
             ran=$(sed -n 's/^soft-arm-android: ran \([0-9]*\) s$/\1/p' out.txt)
-            echo "boot $n: translate=${entry%+*} native=$native cores=$CORES: $ok after $ran s" | tee -a results.txt
+            echo "boot $n: translate=${entry%+*} native=$native cores=$cores knobs=${knobs:-none}: $ok after $ran s" | tee -a results.txt
             # Each vCPU's last counts: instructions translated and interpreted.
             grep -aE 'software CPU: vcpu[0-9]+: ([0-9]|Stats)|(translator|native user code|native invalidations): vcpu[0-9]+:' out.txt >>results.txt || true
             [ ! -f "$boot/apps.txt" ] || grep -aE '^(MS|CHECK|FAIL|SEEN-COUNT|START|GFX) ' "$boot/apps.txt" >>results.txt || true
+            [ ! -f "$boot/frames.txt" ] || cat "$boot/frames.txt" >>results.txt
           done
           { echo '```'; cat results.txt; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
           cat results.txt
@@ -247,6 +267,7 @@ jobs:
           EMU_ARM_TRIMS: ${{ matrix.trims }}
           SECONDS_A_BOOT: ${{ inputs.seconds }}
           SAMPLE: ${{ inputs.sample }}
+          FRAMES: ${{ inputs.frames }}
           EMU_ARM_SAMPLE_EVERY: "32768"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -270,6 +291,13 @@ jobs:
             target/soft-arm-boot/*/dropbox*.txt
             target/soft-arm-boot/*/tombstones.txt
             target/soft-arm-boot/*/gfxinfo.txt
+            target/soft-arm-boot/*/frames*.txt
+            target/soft-arm-boot/*/perf-frames.txt
+            target/soft-arm-boot/*/simpleperf-*.txt
+            target/soft-arm-boot/*/screencap-*.txt
+            target/soft-arm-boot/*/framestats-*.txt
+            target/soft-arm-boot/*/guest-*.txt
+            target/soft-arm-boot/*/host-*.txt
             target/soft-arm-boot/*/proc.txt
             target/soft-arm-boot/*/screen.png
             target/soft-arm-boot/*/samples*
