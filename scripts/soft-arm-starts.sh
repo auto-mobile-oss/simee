@@ -56,6 +56,8 @@ cold() {
     say "FAIL start $label: $(echo "$text" | tr '\n' ' ' | cut -c1-200)"
   fi
   sleep 5
+  # Which compiled files the process maps, to confirm what runs.
+  sh_ 60 "grep -hoE '[^ ]*\\.(odex|oat|vdex|art)\$' /proc/\$(pidof $p | cut -d' ' -f1)/maps | sort -u | tr '\\n' ' '" | sed "s/^/GUEST maps-$label /" | tee -a "$result"
 }
 
 # Waits for the framework to be up again after `stop; start`: a package manager that answers, then its broadcasts.
@@ -69,7 +71,12 @@ framework_up() {
   sh_ 900 "am wait-for-broadcast-idle" >/dev/null 2>&1 || say "FAIL broadcast-idle"
   sh_ 60 "input keyevent 82; wm dismiss-keyguard" >/dev/null
   say "MS framework-up $(((SECONDS - from) * 1000))"
-  sleep 60
+  for _ in $(seq 1 40); do
+    load=$(sh_ 60 "cat /proc/loadavg" | cut -d' ' -f1)
+    [ -n "$load" ] && [ "${load%%.*}" -lt 2 ] && break
+    sleep 30
+  done
+  sleep 30
 }
 
 phase wait
@@ -81,8 +88,22 @@ timeout 120 "$adb" -s "$serial" root </dev/null >>"$result" 2>&1
 sleep 5
 timeout 600 "$adb" -s "$serial" wait-for-device
 sh_ 60 "logcat -G 16M; settings put system screen_off_timeout 2147483647; svc power stayon true; wm dismiss-keyguard; input keyevent 82"
+# Right after adb answers, with the boot's own work still running: Messaging's and Settings' first starts, labelled `early`.
+phase early
+sh_ 60 "cat /proc/loadavg" | sed 's/^/GUEST loadavg-early /' | tee -a "$result"
+for pkg in com.android.messaging $settings; do
+  component=$(sh_ 120 "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER $pkg" | tail -1)
+  case $component in */*) cold "early-${pkg##*.}" "$component" ;; *) ;; esac
+done
 sh_ 900 "am wait-for-broadcast-idle" >/dev/null 2>&1 || say "FAIL broadcast-idle"
-sleep 60
+# Settled: the one-minute load average under 2, at most 30 minutes.
+for _ in $(seq 1 60); do
+  load=$(sh_ 60 "cat /proc/loadavg" | cut -d' ' -f1)
+  [ -n "$load" ] && [ "${load%%.*}" -lt 2 ] && break
+  sleep 30
+done
+sleep 30
+sh_ 60 "cat /proc/loadavg" | sed 's/^/GUEST loadavg-settled /' | tee -a "$result"
 phase settled
 
 if has census; then
@@ -202,6 +223,7 @@ if has knobs; then
     for kv in $props; do sh_ 60 "setprop ${kv%%=*} ${kv#*=}" >/dev/null; done
     sh_ 60 "stop; start" >/dev/null 2>&1
     framework_up
+    say "GUEST knob-$n-$name load $(sh_ 60 "cat /proc/loadavg") usap-processes $(sh_ 60 "ps -A | grep -c usap")"
     for round in 1 2 3; do cold "knob-$n-$name-$round" "$settings_main"; done
     for kv in $props; do sh_ 60 "setprop ${kv%%=*} ''" >/dev/null; done
   done
