@@ -18,10 +18,14 @@ pub const SEED_VAR: &str = "EMU_ARM_NATIVE_SEED";
 /// each vCPU's supervisor spins while it waits for the other, so with as many vCPUs as CPUs the spinning takes what the
 /// vCPUs need: 200 was faster than 0, 2,000 and 20,000 over an app run with 4 vCPUs on 4 CPUs, and 20,000 faster than 0
 /// with 2 (docs/research/arm64-speed/native-stub.md).
+#[cfg(any(all(target_os = "linux", target_arch = "aarch64"), test))]
 const SPIN: u64 = 20_000;
+#[cfg(any(all(target_os = "linux", target_arch = "aarch64"), test))]
 const SPIN_CROWDED: u64 = 200;
 
-/// The loads to spin before sleeping when nothing says, for `vcpus` guest vCPUs on a host of `cpus`.
+/// The loads to spin before sleeping when nothing says, for `vcpus` guest vCPUs on a host of `cpus`. Only the arm64 Linux
+/// host's `native_el0` calls it; the tests run everywhere.
+#[cfg(any(all(target_os = "linux", target_arch = "aarch64"), test))]
 pub(super) fn default_spin(vcpus: usize, cpus: usize) -> u64 {
     if vcpus >= cpus { SPIN_CROWDED } else { SPIN }
 }
