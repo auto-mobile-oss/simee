@@ -21,7 +21,7 @@ launcher=com.android.launcher3 settings=com.android.settings
 home() { # until the launcher is in front
   local f
   for _ in $(seq 120); do
-    f=$(ash dumpsys window | grep -m1 mCurrentFocus || true)
+    f=$(ash dumpsys window | grep mCurrentFocus | tail -1 || true)
     [[ $f == *launcher* ]] && return
     sleep 0.5
   done
@@ -60,7 +60,7 @@ scene() { # NAME PACKAGE ARM ROUND
   swipes 6
   a1=$(ticks "$app") s1=$(ticks "$sf")
   stats=$(ash dumpsys gfxinfo "$2")
-  frames=$(sed -n 's/^Total frames rendered: //p' <<<"$stats" | head -1)
+  frames=$(awk '/^Total frames rendered: / { print $4; exit }' <<<"$stats")
   [ "${frames:-0}" -gt 30 ] || die "$1 drew ${frames:-no} frames"
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$4" "$3" "$1" "$frames" "$(((a1 - a0) * 10))" "$(((s1 - s0) * 10))" \
     "$(sed -n 's/^\(50\|90\)th percentile: \([0-9]*\)ms.*/\2/p' <<<"$stats" | head -2 | paste -sd/ -)" | tee -a "$out/scenes.tsv"
@@ -103,7 +103,8 @@ done
 grep -q 'boot completed' "$out/emu.txt" || { tail -20 "$out/emu.txt" && die "no boot"; }
 sleep 15
 ash settings put system screen_off_timeout 1800000
-ash dumpsys SurfaceFlinger | grep -m1 '^GLES:' | tee "$out/gles.txt"
+ash dumpsys SurfaceFlinger >"$out/sf.txt"
+grep '^GLES:' "$out/sf.txt" | tee "$out/gles.txt"
 grep -q llvmpipe "$out/gles.txt" || die "Android doesn't draw with lavapipe"
 printf 'round\tarm\tscene\tframes\tapp ms\tsurfaceflinger ms\tp50/p90\n' | tee "$out/scenes.tsv"
 for round in $(seq "${ROUNDS:-3}"); do
