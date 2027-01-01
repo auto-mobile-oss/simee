@@ -1690,7 +1690,8 @@ A value crosses when it changes; the HAL repeats a continuous sensor's at the ra
 **Calls and messages.** The image's radio has no modem, so the container adds a radio HAL of simee's
 (`crates/emu-container/native/SimeeRadio.java`, version 3 of the AIDL interfaces), which speaks AT commands over a Unix socket with
 the modem emu gives a virtual machine. Android registers for voice, and calls and text messages go both ways. It has no mobile
-data: the network is the container's Ethernet, which `gsm data off` cuts all the same.
+data: the network is the container's Ethernet, which `gsm data off` cuts all the same. The same program keeps Android's `apexd` running:
+a second one couldn't tell which modules are mounted, as a container has no loop devices, and the framework couldn't start again after a crash.
 
 **Fingerprints.** The image has no reader, so the container adds a fingerprint HAL of simee's
 (`crates/emu-container/native/SimeeFingerprint.java`, version 3 of the AIDL interface), which hears from emu, over a Unix socket, of
