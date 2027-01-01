@@ -2048,8 +2048,29 @@ impl BootPlan {
                 self.bootconfig.set(k, v);
             }
         }
+        let lines: String = trims.iter().flat_map(|t| t.ramdisk_props()).map(|(k, v)| format!("{k}={v}\n")).collect();
+        if !lines.is_empty() {
+            self.add_ramdisk_lines(&lines)?;
+        }
         self.trims = trims;
         Ok(())
+    }
+
+    /// Puts `lines` (`name=value` and a newline each) in the ramdisk's properties, next to the timeouts' number: their archive is
+    /// made again with them. An error when there is none, as with `EMU_TIMEOUT_MULTIPLIER=1`: a trim that was asked for by name
+    /// doesn't quietly do nothing.
+    fn add_ramdisk_lines(&mut self, lines: &str) -> std::result::Result<(), String> {
+        let others = if self.watch_adb.is_some() { emu_avd::watch_adb::LINES } else { "" };
+        let ramdisk = std::fs::read(&self.ramdisk).map_err(|e| format!("{}: {e}", self.ramdisk.display()))?;
+        match &mut self.timeouts {
+            Some(Timeouts { times, archive: archive @ Ok(_), .. }) => {
+                let again = emu_avd::slow_guest::archive(&ramdisk, *times, &format!("{others}{lines}"))?;
+                *archive = Ok(again.unwrap_or_default());
+                Ok(())
+            }
+            Some(Timeouts { archive: Err(why), .. }) => Err(format!("the ramdisk's properties can't be made: {why}")),
+            None => Err(format!("the ramdisk's properties hold the timeouts' number, and {} is 1", emu_avd::slow_guest::MULTIPLIER_ENV)),
+        }
     }
 
     /// For a guest on simee's own x86-64 CPU: starts Android's Java heap larger (#4837, `emu_avd::java_heap`), `var` being
@@ -4812,6 +4833,32 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         shipped.unmodified = Some("test".into());
         shipped.trim_boot(None).expect("accepted");
         assert_eq!((bc(&shipped, key), shipped.trims.len()), (None, 0));
+    }
+
+    /// #6233: the `shader-priming` trim puts its property in the ramdisk's `build.prop`, next to the timeouts' number, and only when named.
+    #[test]
+    fn the_shader_priming_trim_sets_its_property_in_the_ramdisks_build_prop() {
+        let s = sdk("soft-trim-shaders");
+        std::fs::write(s.root.join("sdk/system-images/android-36/google_apis/arm64-v8a/ramdisk.img"), emu_avd::testing::ramdisk("", ""))
+            .expect("ramdisk");
+        let props = |p: &BootPlan| {
+            let Some(Timeouts { archive: Ok(bytes), .. }) = &p.timeouts else { return None };
+            let unpacked = emu_avd::debug_boot::unlz4_legacy(bytes).expect("archive");
+            let es = sim_core::initramfs::entries(&unpacked).expect("entries");
+            Some(String::from_utf8(sim_core::initramfs::file(&es, emu_avd::ramdisk_props::PATH).expect("props").to_vec()).expect("utf8"))
+        };
+        let mut plain = plan(&s, "phone");
+        plain.stretch_timeouts(50, "");
+        plain.trim_boot(None).expect("default");
+        assert!(!props(&plain).expect("archive").contains("prime_shader_cache"), "not a default");
+        let mut p = plan(&s, "phone");
+        p.stretch_timeouts(50, "");
+        p.trim_boot(Some("default,shader-priming")).expect("named");
+        let text = props(&p).expect("archive");
+        assert!(text.contains("service.sf.prime_shader_cache=0\n") && text.contains("ro.hw_timeout_multiplier=50\n"), "{text}");
+        let mut alone = plan(&s, "phone");
+        alone.stretch_timeouts(1, "");
+        assert!(alone.trim_boot(Some("shader-priming")).expect_err("no archive to hold it").contains("EMU_TIMEOUT_MULTIPLIER"));
     }
 
     /// A guest reset builds a new machine config; what the boot before it logged (a panic's

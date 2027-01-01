@@ -17,10 +17,14 @@ pub const ENV: &str = "EMU_ARM_TRIMS";
 pub enum Trim {
     /// SurfaceFlinger doesn't start `bootanim`: its frames cost the guest's graphics stack the whole time the system server starts.
     BootAnimation,
+    /// SurfaceFlinger doesn't prime its render engine's shader cache at its start (`service.sf.prime_shader_cache=0`): 120 shaders
+    /// that SwiftShader compiles on one thread while System UI waits for it. Shaders compile when first drawn instead. Not in
+    /// [`DEFAULT`]: a way to measure it (#6233) before anyone decides.
+    ShaderPriming,
 }
 
 /// Every trim, in the order a boot says them.
-pub const ALL: [Trim; 1] = [Trim::BootAnimation];
+pub const ALL: [Trim; 2] = [Trim::BootAnimation, Trim::ShaderPriming];
 
 /// The trims a boot has when `EMU_ARM_TRIMS` says nothing.
 pub const DEFAULT: [Trim; 1] = [Trim::BootAnimation];
@@ -30,6 +34,7 @@ impl Trim {
     pub const fn name(self) -> &'static str {
         match self {
             Trim::BootAnimation => "boot-animation",
+            Trim::ShaderPriming => "shader-priming",
         }
     }
 
@@ -37,6 +42,16 @@ impl Trim {
     pub const fn bootconfig(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Trim::BootAnimation => &[("androidboot.debug.sf.nobootanimation", "1")],
+            Trim::ShaderPriming => &[],
+        }
+    }
+
+    /// The properties it adds to the ramdisk's own `build.prop` (init reads it before anything starts, and takes any name from it:
+    /// stock's `qemu-props` can set only `vendor.` ones, and a bootconfig entry only `ro.boot.` ones).
+    pub const fn ramdisk_props(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Trim::BootAnimation => &[],
+            Trim::ShaderPriming => &[("service.sf.prime_shader_cache", "0")],
         }
     }
 
@@ -44,6 +59,9 @@ impl Trim {
     pub const fn loses(self) -> &'static str {
         match self {
             Trim::BootAnimation => "the boot animation, which no window shows in a `-no-window` boot anyway (the same as `-no-boot-anim`)",
+            Trim::ShaderPriming => {
+                "SurfaceFlinger's shader priming: the shaders compile when first drawn, so an app's first frames may cost more"
+            }
         }
     }
 }
@@ -118,5 +136,14 @@ mod tests {
             assert!(t.bootconfig().iter().all(|(k, _)| k.starts_with("androidboot.")), "{t}");
         }
         assert!(DEFAULT.iter().all(|t| ALL.contains(t)));
+    }
+
+    #[test]
+    fn shader_priming_is_asked_for_by_name_and_is_not_a_default() {
+        assert!(!DEFAULT.contains(&Trim::ShaderPriming));
+        assert_eq!(parse(Some("default,shader-priming")), Ok(vec![Trim::BootAnimation, Trim::ShaderPriming]));
+        assert_eq!(parse(Some("shader-priming")), Ok(vec![Trim::ShaderPriming]));
+        assert_eq!(Trim::ShaderPriming.ramdisk_props(), [("service.sf.prime_shader_cache", "0")]);
+        assert!(Trim::ShaderPriming.bootconfig().is_empty() && Trim::BootAnimation.ramdisk_props().is_empty());
     }
 }
