@@ -34,6 +34,14 @@ for given in "$@"; do
     trims=${trims//+/,}
     [ "${given#*@}" = - ] && trims=default
   fi
+  # `console-quiet` in the trims: no -show-kernel for this boot.
+  show_kernel=${SOFT_ARM_SHOW_KERNEL:-1}
+  if [[ $trims == *console-quiet* ]]; then
+    show_kernel=0
+    trims=${trims//console-quiet/}
+    trims=${trims//,,/,}
+    trims=${trims%,}
+  fi
   settle=30
   [[ $step == fresh* ]] && settle=${SETTLE:-300}
   case $step in
@@ -67,7 +75,7 @@ for given in "$@"; do
   esac
   boot=$PWD/target/soft-arm-boot/$n-$translate-${given//[^A-Za-z0-9-]/_}
   ok=booted
-  EMU_ARM_TRIMS=$trims EMU_ARM_TRANSLATE=$translate SOFT_ARM_DIR=$boot SOFT_ARM_POWEROFF=1 SOFT_ARM_SETTLE=$settle \
+  SOFT_ARM_SHOW_KERNEL=$show_kernel SOFT_ARM_PS=1 EMU_ARM_TRIMS=$trims EMU_ARM_TRANSLATE=$translate SOFT_ARM_DIR=$boot SOFT_ARM_POWEROFF=1 SOFT_ARM_SETTLE=$settle \
     scripts/soft-arm-android.sh "$emu" "$avd" "$limit" -cores "$cores" | tee "$boot.out" || { ok=FAILED status=1; }
   ran=$(sed -n 's/^soft-arm-android: ran \([0-9]*\) s$/\1/p' "$boot.out")
   off=$(sed -n 's/^soft-arm-android: powered off after \([0-9]*\) s$/\1/p' "$boot.out")

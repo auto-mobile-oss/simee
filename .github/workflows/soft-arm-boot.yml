@@ -237,6 +237,7 @@ jobs:
           path: |
             results.txt
             target/soft-arm-boot/*/android.log
+            target/soft-arm-boot/*/ps.txt
             target/soft-arm-boot/*.out
             target/soft-arm-boot/*/logcat.txt*
             target/soft-arm-boot/*/perf.txt
