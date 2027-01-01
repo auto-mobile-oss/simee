@@ -25,6 +25,8 @@ def console(*words):
     answer = adb("emu", *words)
     if answer.splitlines()[-1:] != ["OK"]:
         sys.exit(f"::error::emu {' '.join(words)}: {answer}")
+    # The network looks at what the console changed every 50 ms (CONDITIONS_POLL in emu-vmm's net/engine.rs).
+    time.sleep(0.1)
     return answer
 
 

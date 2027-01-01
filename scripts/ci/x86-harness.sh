@@ -72,7 +72,7 @@ echo "::endgroup::"
 
 # CI is set, which would boot the lite profile. gRPC is for the audio tools.
 args=(-grpc 8554 -accel on -profile full -logcat-output "$out/logcat")
-[ "$board" != container ] || args=(-backend container -container-pull)
+[ "$board" != container ] || args=(-grpc 8554 -backend container -container-pull)
 "$emu" -avd "$ff" -port "$port" "${args[@]}" -verbose >"$out/emu.log" 2>&1 &
 pid=$!
 boot_s=
