@@ -36,6 +36,28 @@ A system call's hand-over is mostly the guest's own kernel, interpreted; the stu
 process creation (`service check` 50 times, `settings`, `cmd package`, `adb shell true`) native user code was 1.8 to 2
 times as slow as translating in that run, and a stub cost 40 ms on a busy runner against 0.4 ms on a quiet one.
 
+## What helped
+
+**A seed for new stubs.** A stub's `fork` and `exec` of the whole emulator blocked the vCPU for milliseconds, tens on a
+busy runner. The first stub of a vCPU is now a seed that has no mappings and never runs guest code, and each address space
+gets a `Stub::fork` of it: the fork of a small process, which `emu-arm64stub` already had for a guest's own `fork`.
+`EMU_ARM_NATIVE_SEED=0` is the old way. Making stubs: 3.0 s to 0.25 s a vCPU over a boot (run 53109380114, against
+53108048805 above). Run 53109308795 ran `5bc1ebcad` (serving under a running thread on in both arms; the seed was the only
+difference), an app run, both orders on two runners; slow runner: seed off then on; fast runner: on then off:
+
+| | slow: off | slow: on | fast: on | fast: off |
+|---|---|---|---|---|
+| `service check` 50 times, s | 23.6 | 18.2 | 8.7 | 11.8 |
+| `settings put` and `get` 10 times, s | 20.9 | 14.1 | 6.9 | 10.2 |
+| `cmd package list packages`, s | 1.05 | 0.71 | 0.36 | 0.48 |
+| 20 swipes, s | 41.8 | 31.4 | 19.7 | 24.2 |
+| `screencap`, s | 11.1 | 9.3 | 4.4 | 5.3 |
+| `adb shell true`, ms | 677 | 488 | 219 | 239 |
+| cold start of an app, median, s | 6.40 | 5.94 | 2.99 | 3.16 |
+
+It is faster on both runners in either order, 7 to 34 % on what creates processes and 2 to 7 % on a cold start. One run
+of each arm on each runner.
+
 ## What did not help
 
 **Running a thread that traps at once in the translator for a while** (a hybrid, per address space, moved at a trap by
