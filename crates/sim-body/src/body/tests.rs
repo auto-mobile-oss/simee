@@ -1666,6 +1666,19 @@ fn the_model_answers_where_no_report_can_be_read() {
     assert!(safe_area_model(&unknown, (100, 200), Rotation::Deg0, None).is_none_or(|m| m.source == SafeSource::Model));
 }
 
+/// A recording gives one density for both screens, so a flip phone's small cover comes out smaller than it is.
+#[test]
+fn a_flip_phones_small_cover_has_a_body() {
+    let k = Kind::new(Platform::Android, FormFactor::Foldable).expect("supported");
+    for (w, h) in [(112, 300), (300, 112)] {
+        let mut p = k.profile().with_screen(1080, 2636, Density::Dpi(420));
+        let f = p.fold.as_mut().expect("a fold");
+        (f.folded_width, f.folded_height) = (w, h);
+        let b = for_profile(&p).expect("a body");
+        assert!(!mesh::mesh_at(&b, Detail::Low).positions.is_empty(), "{w}x{h}");
+    }
+}
+
 /// Whatever screen a recording or an AVD claims, a body either isn't made or has a mesh of finite points: a panic
 /// here ends the web player's module for every scene on the page.
 #[test]
