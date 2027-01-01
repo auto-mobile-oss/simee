@@ -27,6 +27,12 @@ on:
       seed:
         description: The first seed; empty for 100 times the run's number
         default: ""
+      filter:
+        description: Only the tests whose name has this (for example machines_ or branching_)
+        default: ""
+      seeds:
+        description: How many seeds, each of its own cases
+        default: "4"
       plants:
         description: Also plant a fault in each group and check the comparison finds it (scripts/a64-plant.sh)
         type: boolean
@@ -71,7 +77,8 @@ jobs:
           ROUNDS: ${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && '500' || inputs.rounds || '10000' }}
           FIRST: ${{ inputs.seed }}
           NIGHT: ${{ github.run_number }}
-          SEEDS: ${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && '1' || '4' }}
+          SEEDS: ${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && '1' || inputs.seeds || '4' }}
+          FILTER: ${{ inputs.filter }}
         run: |
           first=${FIRST:-$((NIGHT * 100))}
           [[ $GITHUB_EVENT_NAME != push && $GITHUB_EVENT_NAME != pull_request ]] || first=25136
@@ -79,7 +86,7 @@ jobs:
           for ((seed = first; seed < first + SEEDS; seed++)); do
             echo "A64DIFF_SEED=$seed A64DIFF_ROUNDS=$ROUNDS" | tee -a "$GITHUB_STEP_SUMMARY"
             A64DIFF_SEED=$seed A64DIFF_ROUNDS=$ROUNDS \
-              cargo test --locked --release --no-fail-fast -p simee-emu-a64diff -- --nocapture --test-threads=1 || rc=$?
+              cargo test --locked --release --no-fail-fast -p simee-emu-a64diff -- --nocapture --test-threads=1 ${FILTER:+"$FILTER"} || rc=$?
           done
           exit "$rc"
 
