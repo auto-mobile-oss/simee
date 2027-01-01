@@ -155,7 +155,7 @@ jobs:
             case $rest in *:*) extra=${rest#*:} ;; esac
             emu=target/release/emu args=$NEW_ARGS
             if [ "$which" = base ]; then emu=target/base/release/emu args=$BASE_ARGS; fi
-            name=$i-$(echo "$v" | tr -c 'A-Za-z0-9\n_-' _)
+            name=$i-$which
             # shellcheck disable=SC2086 # the variables and arguments are words
             env ${vars//,/ } TAG=$v EMU_ARGS="$args ${extra//,/ }" scripts/container-bench.sh "$emu" "$PWD/results/$name" ${work:+"$work"} || status=1
           done
@@ -165,7 +165,7 @@ jobs:
             i=0
             for v in $ORDER; do
               i=$((i + 1))
-              name=$i-$(echo "$v" | tr -c 'A-Za-z0-9\n_-' _)
+              name=$i-$which
               echo "== $v"
               grep -E '^(HOST|BOOT|MEM|CPU|FAIL|MS |START|CHECK|GFX|SEEN-COUNT|SKIP)' "results/$name/bench.txt" "results/$name/apps/apps.txt" 2>/dev/null | sed 's/^[^:]*://'
             done
