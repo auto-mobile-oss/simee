@@ -1,0 +1,24 @@
+# The external display fixture: an app that shows one scene on the device and another on an external display (#6423).
+
+load("@rules_apple//apple:ios.bzl", "ios_application")
+load("@rules_swift//swift:swift_library.bzl", "swift_library")
+
+swift_library(
+    name = "ExternalDisplayFixtureLib",
+    srcs = ["ExternalDisplayFixture.swift"],
+    module_name = "ExternalDisplayFixture",
+    target_compatible_with = ["@platforms//os:ios"],
+)
+
+ios_application(
+    name = "ExternalDisplayFixture",
+    bundle_id = "dev.simee.externaldisplayfixture",
+    families = [
+        "iphone",
+        "ipad",
+    ],
+    infoplists = ["Info.plist"],
+    minimum_os_version = "17.0",
+    visibility = ["//visibility:public"],
+    deps = [":ExternalDisplayFixtureLib"],
+)

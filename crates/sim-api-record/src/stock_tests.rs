@@ -136,6 +136,7 @@ impl Rig {
                 avd_dir: avd_dir.clone(),
                 screen: Some((1080, 2400)),
                 set: None,
+                external: false,
             })
         };
         let rec = Recorders::new(

@@ -87,6 +87,11 @@ mod ios {
                 "contrast_check" => p["appearance"] = json!("both"),
                 "watch_gesture" => p["gesture"] = json!("double-tap"),
                 "privacy" => p["action"] = json!("grant"),
+                // In pixels; the shared `size` is `content_size`'s.
+                "external_display" => {
+                    p["action"] = json!("on");
+                    p["size"] = json!("1920x1080");
+                }
                 "vision" => p["action"] = json!("recenter"),
                 // A link joins two devices; `links`' state is a link state's name.
                 "link" => p["devices"] = json!(["409409A0-0000-4000-8000-000000000409", "409409A0-0000-4000-8000-000000000410"]),

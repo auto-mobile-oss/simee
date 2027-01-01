@@ -2706,6 +2706,20 @@ enum Cmd {
     },
     /// Attach (`on`) or detach (`off`) an iPhone's CarPlay display (any iOS runtime; iOS 27 through a CarPlayApp shim).
     Carplay { device: String, state: String },
+    /// An iPhone's or iPad's external display: `on` (at `--size`, e.g. 1920x1080), `off`, or its state. Then
+    /// `screenshot --display external`.
+    ExternalDisplay {
+        device: String,
+        /// on, off or status.
+        #[arg(default_value = "status")]
+        action: String,
+        /// Pixels, e.g. `1280x720`, or `3840x2160@2` at 2 pixels a point.
+        #[arg(long)]
+        size: Option<String>,
+        /// auto, native or stock (`simctl io screenConfig`).
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Android Automotive's vehicle HAL: list every property, read one, or set one, e.g.
     /// `vehicle car gear drive`, `vehicle car speed 12.5`, `vehicle car IGNITION_STATE`.
     #[command(allow_negative_numbers = true)]
@@ -6567,6 +6581,15 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(out, "CarPlay display {}x{}", number(&r["width"]), number(&r["height"]))?;
             }
         }
+        Cmd::ExternalDisplay { device, action, size, backend } => {
+            let r = call("external_display", json!({"device": device, "action": action, "size": size, "backend": backend}))?;
+            let state = match (r["on"].as_bool(), r["carplay"].as_bool()) {
+                (Some(true), _) => format!("on, {}x{} at {}x", number(&r["width"]), number(&r["height"]), number(&r["scale"])),
+                (_, Some(true)) => "off (CarPlay has the screen)".to_owned(),
+                _ => "off".to_owned(),
+            };
+            writeln!(out, "external display {state}; sizes: {}", items(&r["sizes"]).iter().map(text).collect::<Vec<_>>().join(", "))?;
+        }
         Cmd::Vehicle { device, property, value, area, json } => {
             let r = call("vehicle", json!({"device": device, "property": property, "value": value, "area_id": area}))?;
             if json {
@@ -9623,6 +9646,7 @@ mod tests {
             "watch_gesture",
             "remote_swipe",
             "carplay",
+            "external_display",
             "xr",
             "vision",
             "vehicle",

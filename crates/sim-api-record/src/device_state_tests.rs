@@ -32,7 +32,16 @@ const DUO: &str = r#"{"t":0,"angle":0.0,"display":"outer","posture":"closed","ro
 
 fn pixel(_: &Value, _: bool) -> Result<Target, String> {
     let (udid, name) = ("pixel".to_owned(), "pixel".to_owned());
-    Ok(Target { platform: Platform::Android, udid, name, state: DeviceState::Booted, avd_dir: None, screen: Some((96, 160)), set: None })
+    Ok(Target {
+        platform: Platform::Android,
+        udid,
+        name,
+        state: DeviceState::Booted,
+        avd_dir: None,
+        screen: Some((96, 160)),
+        set: None,
+        external: false,
+    })
 }
 
 struct Rig {

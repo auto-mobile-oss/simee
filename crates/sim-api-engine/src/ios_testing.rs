@@ -19,6 +19,7 @@ pub fn fake_service() -> (Opener, Arc<std::sync::Mutex<Vec<Option<String>>>>) {
 /// LaunchDaemons and LaunchAngels), by method.
 pub const NEEDED_BY_METHODS: &[(&str, &[&str])] = &[
     ("carplay", &["com.apple.carkitd", "com.apple.CarPlayApp", "com.apple.SpringBoard"]),
+    ("external_display", &["com.apple.SpringBoard"]),
     ("location", &["com.apple.locationd"]),
     ("privacy", &["com.apple.tccd", "com.apple.SpringBoard"]),
     ("push", &["com.apple.apsd", "com.apple.usernotificationsd", "com.apple.SpringBoard"]),

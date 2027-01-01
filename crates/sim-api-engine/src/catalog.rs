@@ -302,6 +302,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         | "device_finish"
         | "highlight"
         | "carplay"
+        | "external_display"
         | "profile"
         | "privacy"
         | "car_stop" => Set,
@@ -666,6 +667,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "clock" && !given("time_s") && !given("offset_s") && params.get("host") != Some(&serde_json::Value::Bool(true)) {
         return Some(Effect::Read);
     }
+    // `external_display` without an action reads the screen (#6423).
+    if method == "external_display" && matches!(params.get("action").and_then(serde_json::Value::as_str), None | Some("status")) {
+        return Some(Effect::Read);
+    }
     // `widgets` list and read only read (#3050).
     if method == "widgets" && matches!(params.get("action").and_then(serde_json::Value::as_str), None | Some("list" | "read")) {
         return Some(Effect::Read);
@@ -911,6 +916,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "memory_warning"
         | "notify"
         | "carplay"
+        | "external_display"
         | "vehicle"
         | "car_start"
         | "car_stop"

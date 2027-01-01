@@ -2447,6 +2447,19 @@ type ExportResultCaptures struct {
 	Ram   bool `json:"ram"`
 }
 
+// ExternalDisplayResult is part of a result.
+type ExternalDisplayResult struct {
+	BackendUsed    *string  `json:"backend_used,omitzero"`
+	Carplay        bool     `json:"carplay"`
+	Display        string   `json:"display"`
+	FallbackReason *string  `json:"fallback_reason,omitzero"`
+	Height         *int64   `json:"height,omitzero"`
+	On             bool     `json:"on"`
+	Scale          *float64 `json:"scale,omitzero"`
+	Sizes          []string `json:"sizes"`
+	Width          *int64   `json:"width,omitzero"`
+}
+
 // FailuresWatchResult is part of a result.
 type FailuresWatchResult struct {
 	Cursor         string                            `json:"cursor"`
@@ -6664,6 +6677,7 @@ type RecordStartResult struct {
 	BitrateNote   *string  `json:"bitrate_note,omitzero"`
 	Device        string   `json:"device"`
 	Dir           string   `json:"dir"`
+	Display       *string  `json:"display,omitzero"`
 	FPS           float64  `json:"fps"`
 	Hold          *Hold    `json:"hold,omitzero"`
 	ID            string   `json:"id"`
@@ -8547,6 +8561,7 @@ type StreamStartResult struct {
 	Bitrate      int64    `json:"bitrate"`
 	BitrateNote  *string  `json:"bitrate_note,omitzero"`
 	Device       string   `json:"device"`
+	Display      *string  `json:"display,omitzero"`
 	FPS          float64  `json:"fps"`
 	Input        *bool    `json:"input,omitzero"`
 	InputNote    *string  `json:"input_note,omitzero"`

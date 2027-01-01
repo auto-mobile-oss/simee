@@ -806,7 +806,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "stream_start",
-        "{stream_id: string, whip_resource: string, whep_url?: string, lease_ttl_s: integer, device: string, shared: boolean, reason?: string,
+        "{stream_id: string, whip_resource: string, whep_url?: string, lease_ttl_s: integer, device: string, display?: string, shared: boolean, reason?: string,
             fps: number, max_size: number|null, bitrate: integer, bitrate_note?: string, screen_note?: string, input?: boolean, input_note?: string}",
     ),
     ("stream_status", "{...@stream}"),
@@ -814,7 +814,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("streams", "[{...@stream}]"),
     (
         "record_start",
-        "{id: string, lease_token: string, state: string, shared_encoder: boolean, device: string, lease_s: integer|null, max_duration_s: integer|null, fps: number, max_size: number|null, bitrate?: integer, bitrate_note?: string, dir: string, reason?: string, screen_note?: string, hold?: @hold}",
+        "{id: string, lease_token: string, state: string, shared_encoder: boolean, device: string, lease_s: integer|null, max_duration_s: integer|null, fps: number, max_size: number|null, bitrate?: integer, bitrate_note?: string, dir: string, display?: string, reason?: string, screen_note?: string, hold?: @hold}",
     ),
     ("record_stop", "object"),
     ("record_status", "{...@take} | {ring: string|object, takes: [{...@take}]}"),
@@ -1994,6 +1994,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("pointer", "null"),
     ("vision", "{yaw: number, pitch: number, position: [number], pinching: boolean}"),
     ("carplay", "null|{display: string, width: number, height: number}"),
+    ("external_display", "{display: string, on: boolean, carplay: boolean, sizes: [string], width?: integer, height?: integer, scale?: number, backend_used?: string, fallback_reason?: string}"),
     ("car_start", "{pid: integer, serial: string, forward_port: integer, forward: string, redir_fallback?: string, resolution: string, dpi: integer, input: string, headless: boolean, handshake: string, server_restarted: boolean, steps: [string]}"),
     ("car_prepare", "{package: string, version: string, files: [string], missing: [{kind: string, wanted: string}], steps: [{step: string, status: string, detail: string}], backend_used?: string, fallback_reason?: string}"),
     ("car_stop", "{pid: integer, was_running: boolean, forward_removed: boolean}"),

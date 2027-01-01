@@ -381,6 +381,7 @@ impl Options {
 }
 
 pub fn options(p: &Value) -> Result<Options, String> {
+    crate::stream::check_display(p)?;
     let narrow = |key: &str, n: u64| u32::try_from(n).map_err(|_| format!("`{key}` {n} is too large"));
     let video = match p.get("video") {
         None | Some(Value::Null) => json!({}),
@@ -1049,6 +1050,7 @@ impl Recorders {
             sub_platform: None,
             runtime: None,
             screen: None,
+            external: target.external,
             ..Default::default()
         };
         let io = |what: &str| {
@@ -1074,7 +1076,7 @@ impl Recorders {
             .map_err(|e| discard(format!("events.jsonl: {e}")))?;
         let subscriber = SubscriberConfig { keyframe_interval: Duration::from_secs(1), bitrate_floor: BITRATE_FLOOR, queue: TAKE_QUEUE };
         let open = hub_opener(self.media.clone(), target.clone(), encoder_config(options));
-        let sub = match self.hubs.subscribe(&target.udid, &options.want, subscriber, open) {
+        let sub = match self.hubs.subscribe(&target.encoder_key(), &options.want, subscriber, open) {
             Ok(Ok(sub)) => sub,
             Ok(Err(unshared)) => {
                 return Err(discard(format!(
@@ -1173,6 +1175,9 @@ impl Recorders {
             "bitrate": config.bitrate_bps,
             "dir": take.dir,
         });
+        if target.external {
+            started["display"] = json!("external");
+        }
         if let Some(asked) = options.bitrate_asked.filter(|&b| shared && b != config.bitrate_bps) {
             started["bitrate_note"] = json!(format!(
                 "the bitrate asked for, {asked}, wasn't used: the running encoder this recording joined was opened at {} bit/s",

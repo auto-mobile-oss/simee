@@ -102,15 +102,15 @@ var methodHashes = [...]uint64{
 	0x1bf7242a0892870f, // safe_area
 	0x38fbf928828a330d, // screenshot
 	0x66804a74b2faba51, // thumbnail
-	0x94c487dd8402d3ae, // wait_idle
+	0xea6082d9ba134c06, // wait_idle
 	0x21109f32e04e3948, // frames
 	0x70f9e968bf03db58, // frame_stats
 	0x191df1ab7f6dc5ed, // signposts
-	0x233664da7435813f, // stream_start
+	0xdf34c2056ce17854, // stream_start
 	0x2906635dd46655c4, // stream_status
 	0x7b39bc76b3c93c38, // stream_stop
 	0x5cd8550fe4f2b46c, // streams
-	0xbaeab0ce6d6be808, // record_start
+	0x8f5e96e2a54daf83, // record_start
 	0x0714c82a88eef8aa, // record_stop
 	0xf7165baf60643bd7, // record_status
 	0xc2f05cc7e75205af, // record_mark
@@ -129,7 +129,7 @@ var methodHashes = [...]uint64{
 	0x875213d4977c8f12, // recording_hold
 	0x9000e84835f279bf, // recording_release
 	0xa13f6f7295d8a48c, // recording_delete
-	0xcb3a7629bb105430, // contrast_check
+	0xa32b6cc74c894bed, // contrast_check
 	0x1a98cfe97339f6e4, // screenshot_compare
 	0x3490c19137b3076c, // screen_compare
 	0x3984f2a0f936cf69, // gym_check
@@ -393,4 +393,5 @@ var methodHashes = [...]uint64{
 	0x4d32cd4c60e9db6c, // pointer
 	0xa402464240a6bc28, // vision
 	0x0f7f5c6cc4ed2a7c, // carplay
+	0x24778bc789f7f925, // external_display
 }

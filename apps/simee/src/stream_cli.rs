@@ -56,6 +56,9 @@ pub enum StreamCmd {
         /// Let viewers drive the device through the stream's data channel.
         #[arg(long)]
         input: bool,
+        /// Stream the iOS device's external display (`simee external-display`) instead of its own screen.
+        #[arg(long, value_parser = ["main", "external"])]
+        display: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -88,7 +91,7 @@ pub enum StreamCmd {
 pub fn run(command: StreamCmd, api: &mut dyn Api, wait: &mut dyn FnMut(Duration) -> bool, out: &mut dyn Write) -> Result<()> {
     let print_json = |out: &mut dyn Write, v: &Value| -> Result<()> { Ok(writeln!(out, "{}", serde_json::to_string_pretty(v)?)?) };
     match command {
-        StreamCmd::Start { device, whip, token_file, token, allow_plaintext, fps, max_size, bitrate, input, json } => {
+        StreamCmd::Start { device, whip, token_file, token, allow_plaintext, fps, max_size, bitrate, input, display, json } => {
             let token = match token_file {
                 Some(path) => Some(read_token(&path)?),
                 None => token.filter(|t| !t.is_empty()),
@@ -96,6 +99,9 @@ pub fn run(command: StreamCmd, api: &mut dyn Api, wait: &mut dyn FnMut(Duration)
             let mut params = start_params(&device, &whip, token.as_deref(), fps, max_size, bitrate, input);
             if allow_plaintext {
                 params["allow_plaintext"] = json!(true);
+            }
+            if let Some(display) = display {
+                params["display"] = json!(display);
             }
             let r = api.call("stream_start", params)?;
             if json {
@@ -377,6 +383,11 @@ mod tests {
         let lan = parse(&["start", "d", "--whip", "http://h/w", "--allow-plaintext"]).expect("parses");
         run_with(lan, &mut api, &mut vec![]).0.expect("start");
         assert_eq!(api.calls[0].1, json!({"device": "d", "whip_url": "http://h/w", "allow_plaintext": true}));
+        let mut api = Fake::default();
+        let external = parse(&["start", "d", "--whip", "http://h/w", "--display", "external"]).expect("parses");
+        run_with(external, &mut api, &mut vec![]).0.expect("start");
+        assert_eq!(api.calls[0].1["display"], "external");
+        assert!(parse(&["start", "d", "--whip", "u", "--display", "inner"]).is_err(), "main or external");
         let c =
             parse(&["start", "d", "--whip", "http://h/w", "--token-file", file.to_str().expect("utf8"), "--fps", "10"]).expect("parses");
         let mut api = Fake::default();

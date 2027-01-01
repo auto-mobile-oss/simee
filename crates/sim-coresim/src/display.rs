@@ -177,7 +177,9 @@ impl Display {
     /// Finds an external display (an iPhone's TVOut screen, the CarPlay display once attached):
     /// a framebuffer that isn't class 0 and has rendered a surface.
     pub(crate) fn external(device: &AnyObject) -> Result<Self> {
-        Ports::of(device)?.external().ok_or_else(|| Error::NoDisplay("no external display has rendered yet; attach CarPlay first".into()))
+        Ports::of(device)?.external().ok_or_else(|| {
+            Error::NoDisplay("no external display has rendered: turn it on first (`external_display`, or `carplay` for the car's)".into())
+        })
     }
 
     /// The current framebuffer surface (an `IOSurface`), if the device has rendered one.

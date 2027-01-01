@@ -501,6 +501,7 @@ pub(crate) const IOS_UNSUPPORTED: &[(&str, &str)] = &[
     ("dynamic_island", NEEDS_SIM_DISPLAY),
     ("backlight", NEEDS_SIM_DISPLAY),
     ("carplay", NEEDS_SIM_DISPLAY),
+    ("external_display", NEEDS_SIM_DISPLAY),
     ("vision", NEEDS_SIM_DISPLAY),
     ("repair_input", NEEDS_SIM_DISPLAY),
     ("rotate", NEEDS_SIM_DISPLAY),

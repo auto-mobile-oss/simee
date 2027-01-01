@@ -180,6 +180,7 @@ pub mod error_detail;
 pub mod exe;
 #[cfg(not(target_family = "wasm"))]
 pub mod explore;
+pub mod external_display;
 pub mod fault;
 pub mod ffmpeg;
 pub mod fingerprint_enroll;

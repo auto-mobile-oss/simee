@@ -15,7 +15,7 @@
 //! worse than offering one it doesn't.
 
 use crate::form_factor::FormFactor;
-use crate::form_factor::FormFactor::{Auto, Foldable, Phone, Tv, Vision, Watch};
+use crate::form_factor::FormFactor::{Auto, Foldable, Phone, Tablet, Tv, Vision, Watch};
 use crate::platform::Platform;
 
 /// A device's kind, which decides what the inspector offers it.
@@ -64,6 +64,9 @@ pub fn method(kind: Kind, method: &str) -> Option<&'static str> {
             android("For Android Auto").or(kind.only(&[Phone, Foldable], "Projects Android Auto from a phone"))
         }
         "carplay" => ios("CarPlay attaches to an iPhone").or(kind.only(&[Phone], "CarPlay attaches to an iPhone")),
+        "external_display" => {
+            ios("Connects to an iPhone or iPad").or(kind.only(&[Phone, Foldable, Tablet], "Connects to an iPhone or iPad"))
+        }
         "dynamic_island" => ios("For iPhones").or(kind.only(&[Phone], "For iPhones with a Dynamic Island")),
         "biometric" => kind.never(&[Watch, Tv], NO_BIOMETRICS),
         "status_bar" | "clear_status_bar" => kind.never(&[Tv], NO_STATUS_BAR),
@@ -100,7 +103,6 @@ pub fn pane(kind: Kind, id: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::form_factor::FormFactor::Tablet;
 
     fn ios(ff: FormFactor) -> Kind {
         Kind::new(Platform::Ios, Some(ff))
@@ -126,6 +128,7 @@ mod tests {
         "vehicle",
         "car_start",
         "carplay",
+        "external_display",
         "dynamic_island",
         "biometric",
         "status_bar",
@@ -134,8 +137,11 @@ mod tests {
 
     #[test]
     fn each_kind_gets_its_own_controls() {
-        assert_eq!(fitting(ios(Phone), SPECIFIC), ["carplay", "dynamic_island", "biometric", "status_bar", "camera_link"]);
-        assert_eq!(fitting(ios(Tablet), SPECIFIC), ["biometric", "status_bar", "camera_link"]);
+        assert_eq!(
+            fitting(ios(Phone), SPECIFIC),
+            ["carplay", "external_display", "dynamic_island", "biometric", "status_bar", "camera_link"]
+        );
+        assert_eq!(fitting(ios(Tablet), SPECIFIC), ["external_display", "biometric", "status_bar", "camera_link"]);
         assert_eq!(fitting(ios(Watch), SPECIFIC), ["rotary", "watch_gesture", "status_bar"]);
         assert_eq!(fitting(ios(Tv), SPECIFIC), ["remote_swipe"]);
         assert_eq!(fitting(ios(Vision), SPECIFIC), ["vision", "biometric", "status_bar", "camera_link"]);
@@ -161,7 +167,7 @@ mod tests {
         assert_eq!(other_platform(Kind::new(Platform::Ios, None)), ["xr", "touchpad", "vehicle", "car_start"]);
         assert_eq!(
             other_platform(Kind::new(Platform::Android, None)),
-            ["watch_gesture", "remote_swipe", "vision", "carplay", "dynamic_island"]
+            ["watch_gesture", "remote_swipe", "vision", "carplay", "external_display", "dynamic_island"]
         );
         for platform in Platform::ALL {
             let kind = Kind::new(platform, None);

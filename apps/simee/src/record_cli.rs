@@ -87,6 +87,9 @@ pub struct StartArgs {
     /// Also record the device's audio (video only by default).
     #[arg(long)]
     audio: bool,
+    /// Record the iOS device's external display (`simee external-display`) instead of its own screen.
+    #[arg(long, value_parser = ["main", "external"])]
+    display: Option<String>,
     #[arg(long)]
     json: bool,
 }
@@ -414,9 +417,13 @@ pub fn run(command: RecordCmd, api: &mut dyn Api, wait: &mut dyn FnMut(Duration)
             no_keep,
             hold,
             audio,
+            display,
             json,
         }) => {
             let mut params = json!({"device": device});
+            if let Some(display) = display {
+                params["display"] = json!(display);
+            }
             let mut video: serde_json::Map<String, Value> = [("fps", fps), ("max_size", max_size), ("bitrate", bitrate)]
                 .into_iter()
                 .filter_map(|(k, v)| Some((k.to_owned(), json!(v?))))
@@ -1131,6 +1138,7 @@ mod tests {
             lease,
             no_keep,
             hold: None,
+            display: None,
             audio: false,
             json: false,
         })

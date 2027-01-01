@@ -361,6 +361,7 @@ real download yet.
 | hardware keyboard on/off (`hardware_keyboard`)⁵ | not run | not run | pass⁵ | not run | not run | pass⁵ | not run |
 | hardware keyboard layout (`keyboard_layout`, named)⁴ | not run | not run | pass⁴ | not run | not run | pass⁴ | not run |
 | CarPlay attach/detach | pass² | pass² | pass² | not run³ | not run³ | pass³ | not run³ |
+| external display (`external_display`)¹² | not run | not run | pass¹² | not run | not run | pass¹² | pass¹² |
 | AutoMobile harness (getApple, observe, pressButton) | pass | — | — | — | — | pass | pass (folded and unfolded) |
 | `slim` profile (86 jobs): boot, settle, AutoMobile harness⁸ | not run | pass⁸ | pass⁸ | not run | not run | pass⁸ | not run |
 | `fold`, the inner screen (`display=inner`) | — | — | — | — | not run | — (one screen) | pass |
@@ -461,6 +462,10 @@ real download yet.
     trace, so each runtime needs its own check. iOS 27.2 (iPhone 17, 2026-12-25): the counts match
     the sample app's own count of its bodies, `skips` the inputs it leaves alone, and `file` and
     `line` its source. The counts, file and line were also right on tvOS 26.5, watchOS 27.2 and visionOS 27.2.
+12. `external_display` (#6423), 2026-12-31, with `ExternalDisplayFixture`, whose scene fills the screen and writes its size:
+    `on`, `screen`, `screenshot` and a recording with display=external, and `off`, by both backends. iOS 26.5 takes
+    720x480 only; iOS 27.2 takes 640x480 to 3840x2160 at 1x and 2x. CarPlay and the external display are refused while the
+    other is on. An iPhone Duo (27.2): `on` at 3840x2160, `screenshot` and `off`, by both backends.
 
 ## Safe areas and the sensor housing (#1511)
 

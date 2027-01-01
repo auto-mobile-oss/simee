@@ -50,6 +50,7 @@ mod app_state;
 mod clone_isolation;
 pub mod ctrlproxy;
 mod diagnose;
+mod external_display;
 pub mod golden;
 mod hardware_kb;
 pub mod helpers;
@@ -1644,7 +1645,7 @@ impl Screens {
             d.screen_id().map(|id| (d, Some(id))).ok_or_else(|| "the simulator service doesn't say the screen's ID".into())
         }
         let screen = match (which, &self.inner) {
-            (duo::Display::CarPlay, _) => return Err("the CarPlay screen isn't a built-in one".into()),
+            (duo::Display::CarPlay | duo::Display::External, _) => return Err("the external screen isn't a built-in one".into()),
             (_, None) if which == duo::Display::Builtin(duo::Screen::Inner) => {
                 return Err("display=inner is an iPhone Duo's inner screen; this device has one built-in screen".into());
             }
@@ -2245,7 +2246,7 @@ fn as_typed(error: String, p: &Value) -> String {
 fn screen_size(s: &mut Session, p: &Value) -> Result<(u32, u32), String> {
     let panel = opt_panel(p)?;
     match display(p)? {
-        duo::Display::CarPlay => s.device(p)?.external_display().and_then(|d| d.size()).map_err(err),
+        which if which.on_tvout() => external_display::shown(&s.device(p)?, which)?.size().map_err(err),
         which if panel => on_display(s, p, which, |screens, d, _| screens.size(d)),
         which => on_upright(s, p, which, |_, _, raw, turn| Ok(turn.turned(raw))),
     }
@@ -2286,7 +2287,7 @@ fn safe_area(s: &mut Session, p: &Value) -> Result<Value, String> {
 /// turns). The turn is made here, off the device's worker.
 fn capture(s: &mut Session, p: &Value) -> Result<sim_core::frame::Frame, String> {
     match display(p)? {
-        duo::Display::CarPlay => s.device(p)?.external_display().and_then(|d| d.capture()).map_err(err),
+        which if which.on_tvout() => external_display::shown(&s.device(p)?, which)?.capture().map_err(err),
         which => {
             let (frame, turn) = on_upright(s, p, which, |_, d, _, turn| Ok((d.capture().map_err(err)?, turn)))?;
             Ok(sim_core::overlay::upright(frame, turn))
@@ -2568,7 +2569,7 @@ fn remember_interface(udid: &str, o: Orientation) {
 fn screenshot(s: &mut Session, p: &Value) -> Result<Value, String> {
     let (which, shape) = (display(p)?, shot_shape(p)?);
     // Whether the screen changed: hashed where it is, with no copy, conversion or encode.
-    if which != duo::Display::CarPlay && shape == (Shape { format: Format::Hash, ..Shape::default() }) && !crate::params::frame_wanted(p) {
+    if !which.on_tvout() && shape == (Shape { format: Format::Hash, ..Shape::default() }) && !crate::params::frame_wanted(p) {
         let (stamp, hash, turn) = on_upright(s, p, which, |_, d, _, turn| {
             let (stamp, hash) = d.content_hash().map_err(err)?;
             Ok((stamp, hash, turn))
@@ -2578,7 +2579,7 @@ fn screenshot(s: &mut Session, p: &Value) -> Result<Value, String> {
         let text = sim_core::screenshot::hash_text(hash.wrapping_add(turn as u64));
         return image_result(width, height, (width, height), shape.format, text.into_bytes(), p);
     }
-    if which == duo::Display::CarPlay || matches!(shape.format, Format::Raw | Format::Hash) || crate::params::frame_wanted(p) {
+    if which.on_tvout() || matches!(shape.format, Format::Raw | Format::Hash) || crate::params::frame_wanted(p) {
         let frame = capture(s, p)?;
         return crate::params::captured_at(sim_hostclock::mono_ns(), screenshot_result(&frame, p));
     }
@@ -2868,8 +2869,8 @@ fn wait_idle(s: &mut Session, p: &Value) -> Result<Value, String> {
     let still = sim_coresim::autoreleasepool(|| {
         let (screens, external);
         let display = match which {
-            duo::Display::CarPlay => {
-                external = device.external_display().map_err(err)?;
+            which if which.on_tvout() => {
+                external = external_display::shown(&device, which)?;
                 &external
             }
             which => {
@@ -3787,7 +3788,7 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
 }
 
 /// A `display` the device lacks is refused, as Android refuses one: `outer` and `inner` are an
-/// iPhone Duo's, and CarPlay's screen is an iPhone's (#4191).
+/// iPhone Duo's, CarPlay's screen is an iPhone's (#4191) and an external one an iPhone's or iPad's.
 fn refuse_absent_display(s: &mut Session, p: &Value) -> Result<(), String> {
     let which = display(p)?;
     if which == duo::Display::Active {
@@ -3797,6 +3798,9 @@ fn refuse_absent_display(s: &mut Session, p: &Value) -> Result<(), String> {
     duo::check_builtin(which, &info.device_type_id)?;
     if which == duo::Display::CarPlay {
         sim_core::carplay::device_plan(&info).map_err(|e| format!("display=carplay: {e}"))?;
+    }
+    if which == duo::Display::External {
+        external_display::has_screen(&info).map_err(|e| format!("display=external: {e}"))?;
     }
     Ok(())
 }
@@ -6963,6 +6967,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             }
             folded
         }
+        "external_display" => external_display::run(s, p),
         "carplay" => {
             let on = need_bool(p, "on")?;
             let device = s.device(p)?;
@@ -6970,6 +6975,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if !on {
                 return carplay_off(&device, shim).map(|_| Value::Null);
             }
+            external_display::refuse_carplay(&device)?;
             // iOS 27: CarPlayApp crashes without the shim (an Apple bug, #831). It goes in before
             // the display attaches, since the attach launches CarPlayApp: attaching first crashed
             // that launch. A shim that can't go in leaves CarPlay off rather than attached and black.
@@ -7914,21 +7920,23 @@ impl LogSource for DeviceLog<'_> {
     }
 }
 
-/// A phone's `displays` for `devices` ([`sim_core::framebuffer::phone_displays`]): its main screen
-/// when booted and the CarPlay screen, on once attached (the external port has a surface). `None`
-/// for a device CarPlay can't attach to.
+/// A phone's or iPad's `displays` for `devices` ([`sim_core::framebuffer::phone_displays`]): its main
+/// screen when booted, an iPhone's CarPlay screen and the external display, each on once the external
+/// port has a surface of its kind. `None` for any other device.
 pub fn displays_of(s: &mut Session, info: &sim_core::device::DeviceInfo) -> Option<Value> {
-    let plan = sim_core::carplay::device_plan(info).ok()?;
-    let plan_size = (plan.width, plan.height);
-    let (mut main, mut car) = (None, None);
+    external_display::has_screen(info).ok()?;
+    let plan_size = sim_core::carplay::device_plan(info).ok().map(|plan| (plan.width, plan.height));
+    let (mut main, mut car, mut plain) = (None, None, None);
     if info.state == DeviceState::Booted
         && let Ok(device) = s.ctx().and_then(|c| c.device(&info.udid).map_err(err))
         && let Ok((screen, external)) = device.main_and_external_displays()
     {
         main = screen.size().ok().map(|size| (size, device.device_type().ok().map(|t| t.screen_scale)));
-        car = external.and_then(|d| d.size().ok());
+        // Only a device with a picture on that screen is asked whose it is.
+        plain = external.as_ref().and_then(|_| external_display::size_of(&device));
+        car = external.filter(|_| plain.is_none()).and_then(|d| d.size().ok());
     }
-    serde_json::to_value(sim_core::framebuffer::phone_displays(main, car, Some(plan_size))).ok()
+    serde_json::to_value(sim_core::framebuffer::phone_displays(main, car, plan_size, plain)).ok()
 }
 
 /// `reset`'s iOS side (#2464): the user's apps, uninstalled through the service; an app's

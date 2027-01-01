@@ -626,7 +626,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Screen size in pixels: the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned). Read-only.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car|<key>); iOS: set?, panel?. Toolsets: core, observe.",
+      "description": "Screen size in the pixels touches take, upright (iOS panel: unturned). Read-only.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|external|car|<key>); iOS: set?, panel?. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -634,7 +634,7 @@
             "type": "string"
           },
           "display": {
-            "description": "main|outer|inner|carplay|car|<key>",
+            "description": "main|outer|inner|carplay|external|car|<key>",
             "type": "string"
           },
           "panel": {
@@ -679,7 +679,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "The screen as a PNG. To read it: max_size 1024 and format jpeg. width and height are the full size; resizing adds image_width, image_height (image coordinates times width / image_width). tap and swipe take `screen`'s units (a folded foldable: the guest's layout). Read-only.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car|<key>), crop?, padding?(0), scale?, max_size?, format?(png|jpeg|raw|hash), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?. Toolsets: core, observe.",
+      "description": "The screen as a PNG. To read it: max_size 1024 and format jpeg. width and height are the full size; resizing adds image_width, image_height (image coordinates times width / image_width). tap and swipe take `screen`'s units (a folded foldable: the guest's layout). Read-only.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|external|car|<key>), crop?, padding?(0), scale?, max_size?, format?(png|jpeg|raw|hash), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -698,7 +698,7 @@
             "type": "string"
           },
           "display": {
-            "description": "main|outer|inner|carplay|car|<key>",
+            "description": "main|outer|inner|carplay|external|car|<key>",
             "type": "string"
           },
           "format": {

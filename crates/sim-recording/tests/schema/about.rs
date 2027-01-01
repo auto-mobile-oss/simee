@@ -29,6 +29,7 @@ pub const MANIFEST: &[(&str, &str)] = &[
     ("device.displays[].name", "`inner` or `outer`"),
     ("device.displays[].width", "The panel's pixels, held naturally"),
     ("device.displays[].height", "The panel's pixels, held naturally"),
+    ("device.external", "The video is of the device's external display; absent when it is of its own screen"),
     ("origin", "What made the recording"),
     ("origin.kind", "`manual`: someone started it. `ring_save`: saved from the running ring. `trigger` is reserved"),
     ("origin.reason", "Why, in the words of whoever saved it"),

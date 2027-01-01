@@ -216,6 +216,8 @@ recordings/<device>/<id>/
     The recording then warns `gap:device_state`. Where only the screen or the rotation couldn't be read, rows keep
     the last known one and the recording warns `stale:device_state`.
   - The same source says the device's two screens (`device.displays`), whose shapes name the video's pictures.
+- **`device.external`** is true for a recording of an iOS simulator's external display (`record_start {display: external}`, #6423). Its
+  events are still the device's: their points are on its own screen, not on the one in the video.
   - A stock take has the screens and no track. `screenrecord`'s first frame is put at 0, however long after the
     recording's start it was drawn, and the time between two of its files is left out, so the video isn't on
     the recording clock and nothing measures by how much. It also fits both screens into one size.

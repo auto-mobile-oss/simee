@@ -119,6 +119,34 @@ pub struct Target {
     pub screen: Option<(u32, u32)>,
     /// An iOS device's device set (#409): `None` is the default set.
     pub set: Option<String>,
+    /// The device's external display instead of its own screen (`display: external`, #6423).
+    pub external: bool,
+}
+
+impl Target {
+    /// What its shared encoder is kept under: a device's external display has one of its own.
+    pub fn encoder_key(&self) -> String {
+        if self.external { format!("{}#external", self.udid) } else { self.udid.clone() }
+    }
+}
+
+/// The `display` of `stream_start` and `record_start`, whose encoder follows the screen in use or the external one.
+pub fn check_display(p: &Value) -> Result<(), String> {
+    match sim_core::duo::Display::parse(str_param(p, "display")) {
+        Ok(sim_core::duo::Display::Active | sim_core::duo::Display::External) => Ok(()),
+        _ => Err("`display` is main or external here".into()),
+    }
+}
+
+/// Whether `p` asks for the external display.
+fn wants_external(p: &Value, device: &DeviceInfo) -> Result<bool, String> {
+    match sim_core::duo::Display::parse(str_param(p, "display")) {
+        Ok(sim_core::duo::Display::External) if device.platform == Platform::Ios => Ok(true),
+        Ok(sim_core::duo::Display::External) => {
+            Err(format!("display=external is an iPhone's or iPad's; {} is an Android device", device.name))
+        }
+        _ => Ok(false),
+    }
 }
 
 /// The encode loop on a device's frames.
@@ -277,7 +305,8 @@ impl Media for HostMedia {
                 // The context, the display and the source stay on this thread.
                 let context = sim_coresim::Context::open(target.set.as_deref()).map_err(|e| e.to_string())?;
                 let device = context.device(&target.udid).map_err(|e| e.to_string())?;
-                let mut source = sim_encode::IosSource::new(device).map_err(text)?;
+                let open = if target.external { sim_encode::IosSource::external } else { sim_encode::IosSource::new };
+                let mut source = open(device).map_err(text)?;
                 sim_encode::stream::run(&mut source, &mut encoder, pacing, controls, sink).map(drop).map_err(text)
             }
             Platform::Android => {
@@ -376,7 +405,8 @@ pub fn lookup<C: Ctx + ?Sized>(s: &mut C, p: &Value, screen: bool) -> Result<Tar
         }
         false => None,
     };
-    Ok(Target { platform: device.platform, udid: device.udid, name: device.name, state: device.state, avd_dir, screen, set })
+    let external = wants_external(p, &device)?;
+    Ok(Target { platform: device.platform, udid: device.udid, name: device.name, state: device.state, avd_dir, screen, set, external })
 }
 
 static GLOBAL: OnceLock<Arc<Streams>> = OnceLock::new();
@@ -491,6 +521,10 @@ fn want(p: &Value) -> Result<Want, String> {
 /// speaks, plaintext elsewhere than loopback only when allowed and with no token), before anything starts.
 pub fn options(p: &Value) -> Result<Options, String> {
     let settings = settings(p)?;
+    check_display(p)?;
+    if settings.input && str_param(p, "display") == Some("external") {
+        return Err("an external display takes no touches: leave `input` out".into());
+    }
     let whip_url = need_str(p, "whip_url")?.to_owned();
     let token = str_param(p, "token").filter(|t| !t.is_empty()).map(str::to_owned);
     let allow_plaintext = opt_bool(p, "allow_plaintext")?.unwrap_or(false);
@@ -752,7 +786,7 @@ impl Streams {
         shared.stage("requested");
         let id = {
             let mut entries = self.entries();
-            let same = |e: &Entry| e.target.udid == target.udid && e.whip_url == options.whip_url;
+            let same = |e: &Entry| e.target.encoder_key() == target.encoder_key() && e.whip_url == options.whip_url;
             if let Some(e) = entries.values().find(|e| same(e) && !e.shared.lock().ended) {
                 return Err(format!(
                     "{} is already streaming to {} as {}: stop it (stream_stop) or stream to another URL",
@@ -836,6 +870,9 @@ impl Streams {
                     "lease_ttl_s": self.ttl.as_secs(),
                     "device": target.udid,
                 });
+                if target.external {
+                    started["display"] = json!("external");
+                }
                 if let Some(whep) = sim_core::whep::whep_url(&options.whip_url) {
                     started["whep_url"] = json!(whep);
                 }
@@ -889,7 +926,7 @@ impl Streams {
         }
         let open = hub_opener(self.media.clone(), target.clone(), own.clone());
         let subscriber = SubscriberConfig { keyframe_interval: own.keyframe_interval, bitrate_floor: 0, queue: STREAM_QUEUE };
-        match self.hubs.subscribe(&target.udid, &options.want, subscriber, open).map_err(|e| e.to_string())? {
+        match self.hubs.subscribe(&target.encoder_key(), &options.want, subscriber, open).map_err(|e| e.to_string())? {
             Ok(sub) => {
                 *shared.link.lock().unwrap_or_else(|p| p.into_inner()) = Some(sub.controls());
                 let reason = (!sub.shared()).then(|| "no other consumer is using this device's encoder yet".to_owned());
@@ -2069,7 +2106,36 @@ mod tests {
     }
 
     fn device(udid: &str, platform: Platform, state: DeviceState) -> Target {
-        Target { platform, udid: udid.into(), name: udid.into(), state, avd_dir: None, screen: Some((1179, 2556)), set: None }
+        Target {
+            platform,
+            udid: udid.into(),
+            name: udid.into(),
+            state,
+            avd_dir: None,
+            screen: Some((1179, 2556)),
+            set: None,
+            external: false,
+        }
+    }
+
+    /// A device's external display has an encoder of its own, so a stream of it and one of the device's screen can run at once (#6423).
+    #[test]
+    fn an_external_display_is_encoded_apart_from_the_devices_own_screen() {
+        let main = device("iphone", Platform::Ios, DeviceState::Booted);
+        let external = Target { external: true, ..main.clone() };
+        assert_ne!(main.encoder_key(), external.encoder_key());
+        let info = |platform: &str| -> DeviceInfo {
+            let device = json!({"udid": "u", "name": "n", "platform": platform, "state": DeviceState::Booted, "runtime_id": "", "device_type_id": "", "available": true});
+            serde_json::from_value(device).expect("a device")
+        };
+        assert_eq!(wants_external(&json!({"display": "external"}), &info("ios")), Ok(true));
+        assert_eq!(wants_external(&json!({}), &info("ios")), Ok(false));
+        assert!(wants_external(&json!({"display": "external"}), &info("android")).expect_err("iOS only").contains("is an Android device"));
+        let url = "http://127.0.0.1:8889/a/whip";
+        let of = |p: Value| options(&p).map(drop);
+        assert_eq!(of(json!({"whip_url": url, "display": "external"})), Ok(()));
+        assert!(of(json!({"whip_url": url, "display": "external", "input": true})).expect_err("no input").contains("takes no touches"));
+        assert!(of(json!({"whip_url": url, "display": "inner"})).expect_err("unknown").contains("main or external"));
     }
 
     /// `iphone` (the default) and `pixel` are booted, `off` isn't.
@@ -3216,6 +3282,7 @@ mod linux_media {
                 avd_dir: Some(self.dir.path().to_path_buf()),
                 screen: None,
                 set: None,
+                external: false,
             }
         }
     }
@@ -3343,6 +3410,7 @@ mod linux_without_the_encoder {
             avd_dir: None,
             screen: None,
             set: None,
+            external: false,
         };
         let run = HostMedia.run(&target, &EncoderConfig::default(), Pacing::new(30, None), &Controls::default(), &mut |_| Ok(Flow::Stop));
         assert_eq!(run, Err(err), "run refuses with the same reason");

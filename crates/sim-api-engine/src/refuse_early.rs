@@ -75,6 +75,7 @@ pub fn covered(platform: Platform, method: &str) -> bool {
 /// The iOS methods that refuse a call for its parameters before they reach the device.
 pub const IOS: &[(&str, Early)] = &[
     ("fold_stress", |p| crate::fold_stress::Request::parse(p).map(drop)),
+    ("external_display", |p| sim_core::external_display::asked(p).map(drop)),
     ("trace_start", |p| crate::trace::options("trace_start", Platform::Ios, p).map(drop)),
     ("trace", |p| crate::trace::options("trace", Platform::Ios, p).map(drop)),
     ("focus_navigate", |p| crate::focus_navigate::early(Platform::Ios, p)),
@@ -178,7 +179,11 @@ pub fn opt_panel(p: &Value) -> Result<bool, String> {
 
 /// The screen an input call names and whether its points are the panel's.
 fn screen(p: &Value) -> Result<(Display, bool), String> {
-    Ok((display(p)?, opt_panel(p)?))
+    let which = display(p)?;
+    if which == Display::External {
+        return Err("an external display takes no touches: iOS shows it without any input of its own".into());
+    }
+    Ok((which, opt_panel(p)?))
 }
 
 /// CarPlay's screen has no edge to come in from.

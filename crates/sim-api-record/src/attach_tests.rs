@@ -375,6 +375,7 @@ fn unix_target(p: &Value, _: bool) -> Result<crate::stream::Target, String> {
         avd_dir: None,
         screen: Some((96, 160)),
         set: None,
+        external: false,
     })
 }
 

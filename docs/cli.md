@@ -55,6 +55,7 @@ simee boot <device>                          # waits until the device finishes b
 simee boot Watch --companions                # also boots its linked phone first (and a phone's watches and headsets after it)
 simee rotate Phone --orientation landscape-left   # or 90° clockwise without --orientation
 simee carplay Phone on                       # CarPlay display on a booted iPhone
+simee external-display Phone on --size 1920x1080   # a second screen on a booted iPhone or iPad; off, status
 simee tap Phone 400 240 --display carplay    # ...then touch and screenshot it
 simee rotary Watch 20                        # the Digital Crown, forward: down a list (--delta for raw crown units, 10 a tick; a snapping list needs 8 ticks at once)
 simee watch-gesture Watch double-tap         # or wrist-flick
@@ -387,7 +388,7 @@ A system trace, kept in the performance store: Android's Perfetto, an iOS simula
 ## Streams
 
 ```bash
-simee stream start booted --whip-url http://127.0.0.1:8889/phone/whip --token-file ~/.mtx-token [--allow-plaintext] [--fps 30] [--max-size 1280] [--bitrate 2500000] [--input]
+simee stream start booted --whip-url http://127.0.0.1:8889/phone/whip --token-file ~/.mtx-token [--allow-plaintext] [--fps 30] [--max-size 1280] [--bitrate 2500000] [--input] [--display external]
 simee stream status <stream_id>     # state, stage timeline, stats; renews the lease
 simee stream list [device]          # the server's streams, without renewing anything
 simee stream watch <stream_id>      # renews the lease every third of it; Enter stops the stream
@@ -405,7 +406,7 @@ command takes `--json`, except `watch`. Details in [streaming.md](streaming.md).
 ## Recordings
 
 ```bash
-simee record start booted [--fps 30] [--max-size 1280] [--bitrate 2500000] [--quality low|medium|high] [--max-duration S] [--audio] [--no-keep] [--hold S]   # records here until Ctrl-C (or S seconds), then stops and prints the id
+simee record start booted [--fps 30] [--max-size 1280] [--bitrate 2500000] [--quality low|medium|high] [--max-duration S] [--audio] [--display external] [--no-keep] [--hold S]   # records here until Ctrl-C (or S seconds), then stops and prints the id
 simee record start booted --detach [--lease 120]                                         # a running `simee serve` holds it; prints the id and lease token
 simee record status <id> [--lease-token T]     # state, time, segments written; with the token it renews the lease
 simee record status --device booted            # every recording running on the device (in the process asked)

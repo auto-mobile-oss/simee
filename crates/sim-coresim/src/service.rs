@@ -1815,6 +1815,21 @@ impl Device {
         Display::external(&self.obj)
     }
 
+    /// The external screen's state and sizes (#6423).
+    pub fn external_screen(&self) -> Result<crate::ExternalScreen> {
+        crate::external::read(&self.obj, &self.info().runtime_id)
+    }
+
+    /// Turns the external screen on as a plain display, at a size or the default one (`Some(None)`), or off (`None`).
+    pub fn set_external(&self, want: Option<Option<sim_core::external_display::Mode>>) -> Result<crate::ExternalScreen> {
+        crate::external::set(&self.obj, &self.info().runtime_id, want)
+    }
+
+    /// Whether CoreSimulator has the calls [`Device::set_external`] needs.
+    pub fn offers_external(&self) -> Result<()> {
+        crate::external::available(&self.obj)
+    }
+
     /// A HID input session. The device must be booted. Buttons and form-factor inputs follow the
     /// device's form factor (the Siri Remote on Apple TV, the crown on Apple Watch).
     pub fn hid(&self) -> Result<Hid> {

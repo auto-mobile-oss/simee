@@ -169,6 +169,7 @@ mod tests {
             avd_dir: None,
             screen: None,
             set: None,
+            external: false,
         }
     }
 

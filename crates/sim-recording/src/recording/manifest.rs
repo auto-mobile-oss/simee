@@ -117,6 +117,9 @@ pub struct Device {
     /// Its screens, only on a device with two. `screen` stays the one in use at the start.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub displays: Vec<DeviceDisplay>,
+    /// The video is of the device's external display (#6423), not the screen its touches are on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub external: bool,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -717,6 +720,7 @@ mod tests {
             runtime: Some("android-36".into()),
             screen: Some(Screen { width: 1080, height: 2400, scale: 2.625, extra: Extra::new() }),
             displays: Vec::new(),
+            external: false,
             extra: Extra::new(),
         };
         Manifest::new(

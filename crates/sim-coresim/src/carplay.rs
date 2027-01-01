@@ -36,6 +36,9 @@ const SCREEN_TYPE_TVOUT: u64 = 1;
 const ENABLE_SETTLE: Duration = Duration::from_secs(3);
 /// How long a completion handler gets to answer.
 const WAIT: Duration = Duration::from_secs(20);
+/// How long the list of screens gets to come, each time it is looked up. Just after a recording of the external screen
+/// ends, an adapter now and then never answers, asked again or not, while the one a new lookup finds does (#6423).
+const ENUMERATE_TRIES: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(13)];
 /// How long the screen stays off before CarPlay reconnects (less and iOS 26.5 may keep the old
 /// display and never render CarPlay).
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
@@ -66,13 +69,14 @@ fn wait(rx: &mpsc::Receiver<Option<String>>, op: &'static str) -> Result<()> {
 }
 
 /// The TVOut screen: its `SimScreen` proxy, and whether it is on and already a CarPlay screen.
-struct Screen {
-    obj: Obj,
-    powered: bool,
-    carplay: bool,
+pub(crate) struct Screen {
+    pub(crate) obj: Obj,
+    pub(crate) powered: bool,
+    pub(crate) carplay: bool,
 }
 
-fn screens_of(adapter: &AnyObject) -> Result<Vec<Obj>> {
+/// The screens of `adapter`; `None` when it doesn't answer within `patience`.
+fn screens_of(adapter: &AnyObject, patience: Duration) -> Result<Option<Vec<Obj>>> {
     let enumerate = sel!(enumerateScreensWithCompletionQueue:completionHandler:);
     let (tx, rx) = mpsc::channel::<std::result::Result<Vec<usize>, String>>();
     let block = RcBlock::with_encoding::<_, _, _, rt::ObjErrorBlock>(move |screens: *mut AnyObject, error: *mut NSError| {
@@ -93,16 +97,26 @@ fn screens_of(adapter: &AnyObject) -> Result<Vec<Obj>> {
     // SAFETY: `adapter` responds to the selector (callers check); the block outlives the call and
     // the service copies it.
     unsafe { send(adapter, enumerate, rt::global_queue(), &*block) };
-    let raw = match rx.recv_timeout(WAIT) {
+    let raw = match rx.recv_timeout(patience) {
         Ok(Ok(raw)) => raw,
         Ok(Err(message)) => return Err(Error::Service { op: "enumerate screens", message }),
-        Err(_) => return Err(Error::Service { op: "enumerate screens", message: "no answer".into() }),
+        Err(_) => return Ok(None),
     };
     // SAFETY: each address is a +1 reference created by `Retained::into_raw` above.
-    Ok(raw.into_iter().filter_map(|p| unsafe { Retained::from_raw(p as *mut AnyObject) }).collect())
+    Ok(Some(raw.into_iter().filter_map(|p| unsafe { Retained::from_raw(p as *mut AnyObject) }).collect()))
 }
 
-fn tvout(device: &AnyObject) -> Result<Screen> {
+pub(crate) fn tvout(device: &AnyObject) -> Result<Screen> {
+    for patience in ENUMERATE_TRIES {
+        if let Some(screen) = tvout_within(device, patience)? {
+            return Ok(screen);
+        }
+    }
+    Err(Error::Service { op: "enumerate screens", message: "no answer".into() })
+}
+
+/// [`tvout`] by a lookup of its own; `None` when an adapter doesn't answer within `patience`.
+fn tvout_within(device: &AnyObject, patience: Duration) -> Result<Option<Screen>> {
     let io = rt::object_prop(device, sel!(io))?;
     if rt::responds(&io, sel!(updateIOPorts)) {
         // SAFETY: `updateIOPorts` takes no arguments and returns void (checked to exist).
@@ -119,7 +133,8 @@ fn tvout(device: &AnyObject) -> Result<Screen> {
         return Err(Error::Unavailable("screen adapter (enumerateScreensWithCompletionQueue:completionHandler:)".into()));
     }
     for adapter in adapters {
-        for screen in screens_of(&adapter)? {
+        let Some(screens) = screens_of(&adapter, patience)? else { return Ok(None) };
+        for screen in screens {
             let Ok(props) = rt::object_prop(&screen, sel!(screenProperties)) else { continue };
             // SAFETY: `screenType` returns an unsigned 64-bit integer.
             let ty: Option<u64> = unsafe { rt::send_scalar(&props, sel!(screenType)) };
@@ -129,13 +144,13 @@ fn tvout(device: &AnyObject) -> Result<Screen> {
             // SAFETY: `powerState` returns a 32-bit integer (1 = on).
             let power: Option<i32> = unsafe { rt::send_scalar(&props, sel!(powerState)) };
             let carplay = rt::optional_prop(&props, sel!(carPlayProperties)).is_some();
-            return Ok(Screen { obj: screen, powered: power == Some(1), carplay });
+            return Ok(Some(Screen { obj: screen, powered: power == Some(1), carplay }));
         }
     }
-    Err(Error::NoDisplay("the device has no external (TVOut) screen; CarPlay needs an iPhone".into()))
+    Err(Error::NoDisplay("the device has no external (TVOut) screen: an iPhone or iPad has one, and CarPlay needs an iPhone".into()))
 }
 
-fn set_power(screen: &AnyObject, on: bool) -> Result<()> {
+pub(crate) fn set_power(screen: &AnyObject, on: bool) -> Result<()> {
     let sel = sel!(setPowerState:completionQueue:completionHandler:);
     rt::require(screen, sel)?;
     let (tx, rx) = mpsc::channel();
@@ -154,8 +169,6 @@ fn property_key(name: &CStr) -> Result<Obj> {
 }
 
 fn set_carplay_mode(screen: &AnyObject, plan: carplay::Plan) -> Result<()> {
-    let sel = sel!(setCurrentMode:pixelSize:carPlayProperties:completionQueue:completionHandler:);
-    rt::require(screen, sel)?;
     let props = rt::object_prop(screen, sel!(screenProperties))?;
     let mode = match rt::optional_prop(&props, sel!(currentMode)) {
         Some(mode) => mode,
@@ -169,6 +182,13 @@ fn set_carplay_mode(screen: &AnyObject, plan: carplay::Plan) -> Result<()> {
         // SAFETY: `setObject:forKey:` takes a non-nil object and a copyable key (NSString).
         let _: () = unsafe { objc2::msg_send![&*properties, setObject: &*rt::nsbool(true), forKey: &*key] };
     }
+    set_mode(screen, &mode, (plan.width, plan.height), Some(&properties))
+}
+
+/// Sets the screen's mode at `size`: the car's with CarPlay properties, a plain display's with none.
+pub(crate) fn set_mode(screen: &AnyObject, mode: &AnyObject, size: (u32, u32), properties: Option<&AnyObject>) -> Result<()> {
+    let sel = sel!(setCurrentMode:pixelSize:carPlayProperties:completionQueue:completionHandler:);
+    rt::require(screen, sel)?;
     let (tx, rx) = mpsc::channel();
     let block = error_block(tx);
     type ModeFn =
@@ -176,11 +196,12 @@ fn set_carplay_mode(screen: &AnyObject, plan: carplay::Plan) -> Result<()> {
     // SAFETY: the method's signature is (SimScreenMode, CGSize, NSDictionary, dispatch_queue_t,
     // void (^)(NSError *)).
     let send: ModeFn = unsafe { std::mem::transmute(objc2::ffi::objc_msgSend as unsafe extern "C-unwind" fn()) };
-    let size = CGSize { width: f64::from(plan.width), height: f64::from(plan.height) };
+    let size = CGSize { width: f64::from(size.0), height: f64::from(size.1) };
+    let properties = properties.map_or(std::ptr::null(), std::ptr::from_ref);
     // SAFETY: `screen` responds (checked); every object argument is live for the call and the
     // block is copied by the service.
-    unsafe { send(screen, sel, &*mode, size, &*properties, rt::global_queue(), &*block) };
-    wait(&rx, "set the CarPlay mode")
+    unsafe { send(screen, sel, mode, size, properties, rt::global_queue(), &*block) };
+    wait(&rx, "set the external screen's mode")
 }
 
 fn write_config(data_path: &str, plan: Option<carplay::Plan>) -> Result<()> {

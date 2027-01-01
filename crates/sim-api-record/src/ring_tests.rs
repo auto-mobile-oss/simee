@@ -43,6 +43,7 @@ fn devices(p: &Value, _: bool) -> Result<Target, String> {
         avd_dir: None,
         screen: Some((96, 160)),
         set: None,
+        external: false,
     })
 }
 

@@ -256,8 +256,16 @@ esac
 
         fn start(&self, path: Path) -> Option<(Readings, Source)> {
             let (udid, name) = ("pixel".to_owned(), "pixel".to_owned());
-            let target =
-                Target { platform: Platform::Android, udid, name, state: DeviceState::Booted, avd_dir: None, screen: None, set: None };
+            let target = Target {
+                platform: Platform::Android,
+                udid,
+                name,
+                state: DeviceState::Booted,
+                avd_dir: None,
+                screen: None,
+                set: None,
+                external: false,
+            };
             let into = Readings::new(sim_hostclock::mono_ns());
             source_on(self.android.clone(), &target, into.clone(), path).unwrap().map(|s| (into, s))
         }
@@ -324,7 +332,7 @@ esac
         let screens = |rig: &Rig| -> Vec<_> {
             let (udid, name) = ("pixel".to_owned(), "pixel".to_owned());
             let state = DeviceState::Booted;
-            let target = Target { platform: Platform::Android, udid, name, state, avd_dir: None, screen: None, set: None };
+            let target = Target { platform: Platform::Android, udid, name, state, avd_dir: None, screen: None, set: None, external: false };
             displays_on(&rig.android, &target).into_iter().map(|d| (d.name, d.width, d.height)).collect()
         };
         let rig = Rig::new(FormFactor::Foldable);
@@ -583,7 +591,7 @@ fn live() {
     let seconds = std::env::var("SIMEE_E2E_SECONDS").map_or(30, |s| s.parse().unwrap());
     let (udid, platform) = (avd.clone(), sim_core::platform::Platform::Android);
     let state = sim_core::device::DeviceState::Booted;
-    let target = Target { platform, udid, name: avd, state, avd_dir: None, screen: None, set: None };
+    let target = Target { platform, udid, name: avd, state, avd_dir: None, screen: None, set: None, external: false };
     let origin = sim_hostclock::mono_ns();
     let started = [Path::Auto, Path::Stock].map(|path| {
         let into = Readings::new(origin);

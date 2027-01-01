@@ -288,7 +288,7 @@ impl Rig {
 }
 
 fn target(udid: &str, platform: Platform, state: DeviceState) -> Target {
-    Target { platform, udid: udid.into(), name: udid.into(), state, avd_dir: None, screen: Some((96, 160)), set: None }
+    Target { platform, udid: udid.into(), name: udid.into(), state, avd_dir: None, screen: Some((96, 160)), set: None, external: false }
 }
 
 /// `pixel` (the default) is a booted Android device, `iphone` a booted iOS one, `off` isn't booted.
@@ -787,6 +787,8 @@ fn quality_sets_what_the_caller_leaves_out() {
     assert_eq!(of(json!({"quality": "high", "fps": 30})), Ok((30, None, 8_000_000)));
     assert!(of(json!({"quality": "best"})).unwrap_err().contains("low, medium or high"));
     assert!(super::options(&json!({"max_duration_s": 0})).unwrap_err().contains("max_duration_s"));
+    assert!(super::options(&json!({"display": "external"})).is_ok() && super::options(&json!({"display": "main"})).is_ok());
+    assert_eq!(super::options(&json!({"display": "carplay"})).unwrap_err(), "`display` is main or external here");
     let both = super::options(&json!({"max_duration_s": 5, "lease_s": 9})).unwrap();
     assert_eq!((both.max_duration, both.lease), (Some(Duration::from_secs(5)), Some(Duration::from_secs(9))));
 }

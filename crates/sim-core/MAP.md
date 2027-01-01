@@ -141,6 +141,7 @@
 - `error_detail.rs` (typed errors, #4279: the published table of error codes with class, retry and same-device hints, `coded`, with which a source names its code, and `classify`, which reads that code or a backend's phrase off the error text; `error_detail` rides beside `error` on the socket and in MCP's `structuredContent`)
 - `exe.rs` (finding programs by each host's rules: `.exe` and PATHEXT, `;` in `PATH` on Windows; the Windows rules are data, tested everywhere)
 - `explore.rs` (which element an exploring run presses next, #4035: the elements of a frame that may lead on, AutoMobile's scores and strategies, and what was tried on each screen);
+- `external_display.rs` (the sizes an iOS simulator's external screen takes on its runtime, and the one `external_display` asks for, #6423)
 - `failure_feed.rs` (`failures_watch`'s cursor, #2469: DropBox crashes after a time-and-count cursor with the guest's boot id, a reboot and a clock set back said, oldest first, no state on the host)
 - `failure_group.rs` (failure groups, #3344: signatures for DropBox crashes, ANRs, tombstones and iOS `.ips` reports, normalized so one bug on many devices is one group; an unparsable report groups by its first line)
 - `fault.rs` (Android fault injection, #165: the conditions `fault` puts a device in and takes it out of as adb shell commands, and `fault_state`'s reading of what is active; no I/O)
