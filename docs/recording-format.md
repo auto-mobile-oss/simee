@@ -150,8 +150,9 @@ replaces one: not at the stop, not after a crash, and there is no way to ask for
 `sealed` when it is closed, about every 2 s. The segment being written isn't listed.
 
 - **The order and the times** are in `video/index.jsonl`, which is `growing` until the stop: a line for each closed
-  segment, with its `t_ns`, its `end_ns` and the init segment it needs. An answer may have a line a moment before its
-  segment: go on with the files you have.
+  segment, with its `t_ns` and its `end_ns`. A line has `init` only where another init segment starts, and that one holds
+  for the lines after it too: `init.mp4` until the first. An answer may have a line a moment before its segment: go on with
+  the files you have.
 - **The screen** is in the manifest's `video.pictures`, by time. It is kept current while such a recording runs, and a
   segment is sealed after the manifest has its picture.
 - A take of the stock path (`backend: "stock"`) has no segments before it stops: all of them are sealed after it.
