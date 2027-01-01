@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 // Sends `word` and a line's end to the server on this phone, and writes what comes back into `to`.
@@ -118,4 +119,70 @@ JNIEXPORT jstring JNICALL Java_simee_fixture_broadcasts_Shaping_asked(JNIEnv *en
     ask(udp, sizeof udp, SOCK_DGRAM, port, "lib");
     snprintf(all, sizeof all, "tcp %s; udp %s; name %d", tcp, udp, looked_up("api.simee.invalid"));
     return (*env)->NewStringUTF(env, all);
+}
+
+static long long now_ms(void) {
+    struct timespec at;
+    clock_gettime(CLOCK_MONOTONIC, &at);
+    return (long long)at.tv_sec * 1000 + at.tv_nsec / 1000000;
+}
+
+static jstring number(JNIEnv *env, long long n) {
+    char said[32];
+    snprintf(said, sizeof said, "%lld", n);
+    return (*env)->NewStringUTF(env, said);
+}
+
+static struct sockaddr_in server(int port) {
+    struct sockaddr_in at = {.sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    return at;
+}
+
+JNIEXPORT jstring JNICALL Java_simee_fixture_broadcasts_Shaping_timed(JNIEnv *env, jobject self) {
+    char byte = 0;
+    (void)self;
+    long long at = now_ms();
+    if (send(held, "t\n", 2, 0) != 2 || recv(held, &byte, 1, 0) != 1) return number(env, -1);
+    long long took = now_ms() - at;
+    while (byte != '\n' && recv(held, &byte, 1, 0) == 1) {}
+    return number(env, took);
+}
+
+JNIEXPORT jstring JNICALL Java_simee_fixture_broadcasts_Shaping_loaded(JNIEnv *env, jobject self, jint port) {
+    static char room[65536];
+    struct sockaddr_in to = server(port);
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    (void)self;
+    long got = 0;
+    long long took = -1;
+    if (s >= 0 && connect(s, (struct sockaddr *)&to, sizeof to) == 0) {
+        long long at = now_ms();
+        if (send(s, "load\n", 5, 0) == 5) {
+            for (ssize_t n; got < 1000000 && (n = read(s, room, sizeof room)) > 0;) got += n;
+            if (got == 1000000) took = now_ms() - at;
+        }
+    }
+    if (s >= 0) close(s);
+    return number(env, took);
+}
+
+JNIEXPORT jstring JNICALL Java_simee_fixture_broadcasts_Shaping_dropped(JNIEnv *env, jobject self, jint port) {
+    struct sockaddr_in to = server(port);
+    struct timeval wait = {.tv_usec = 100000};
+    char byte[64];
+    int s = socket(AF_INET, SOCK_DGRAM, 0), got = 0;
+    (void)self;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
+    for (int i = 0; i < 20; i++) sendto(s, "u\n", 2, 0, (struct sockaddr *)&to, sizeof to);
+    while (got < 20 && recv(s, byte, sizeof byte, 0) > 0) got++;
+    close(s);
+    return number(env, got);
+}
+
+JNIEXPORT jstring JNICALL Java_simee_fixture_broadcasts_Shaping_looked(JNIEnv *env, jobject self) {
+    char said[64];
+    (void)self;
+    int first = looked_up("api.simee.invalid"), second = looked_up("api.simee.invalid");
+    snprintf(said, sizeof said, "%d %d %d", first != 0, second != 0, looked_up("api.simee.invalid") != 0);
+    return (*env)->NewStringUTF(env, said);
 }

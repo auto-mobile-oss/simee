@@ -149,6 +149,18 @@ impl Cursor {
         self.duration_ns
     }
 
+    /// The recording is `duration_ns` long now, as one that is still being made is again and again. The playhead, its
+    /// anchor and the range stay, as far as they are still in it.
+    pub fn set_duration(&mut self, duration_ns: u64) {
+        self.duration_ns = duration_ns;
+        if self.t_ns > duration_ns {
+            self.seek(duration_ns);
+        }
+        if let Some((a, b)) = self.range {
+            self.select_range(a, b);
+        }
+    }
+
     /// Move to `t` from the timeline or playback: the anchor is cleared. Clamped to the recording.
     pub fn seek(&mut self, t: u64) {
         self.t_ns = t.min(self.duration_ns);
@@ -325,6 +337,24 @@ mod tests {
 
     fn line_of(c: &Cursor) -> usize {
         c.anchor.map_or(usize::MAX, |a| a.line)
+    }
+
+    #[test]
+    fn a_new_length_keeps_the_anchor_and_the_range_that_are_in_it() {
+        let mut c = Cursor::new(100);
+        c.step_row(Track::Input, &ROWS, Dir::Forward);
+        c.step_row(Track::Input, &ROWS, Dir::Forward);
+        c.step_row(Track::Input, &ROWS, Dir::Forward);
+        c.select_range(5, 60);
+        (c.loop_range, c.playing) = (true, true);
+        let was = c.clone();
+        c.set_duration(200);
+        assert_eq!((c.duration_ns(), c.t_ns, line_of(&c)), (200, 20, 2));
+        assert_eq!((c.range, c.loop_range, c.playing), (was.range, true, true));
+        c.set_duration(15);
+        assert_eq!((c.t_ns, c.anchor, c.range, c.loop_range), (15, None, Some((5, 15)), true));
+        c.set_duration(3);
+        assert_eq!((c.t_ns, c.range, c.loop_range), (3, None, false));
     }
 
     #[test]

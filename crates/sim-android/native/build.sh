@@ -63,7 +63,7 @@ fi
 sums() { (cd "$1" && sha256sum "$2.java" "$2.dex"); }
 
 stale=0
-for source in "$here/SimeeUi" "$here/SimeeSettings" "$here/../../emu-container/native/SimeeScreen" "$here/../../emu-container/native/SimeeSensors"; do
+for source in "$here/SimeeUi" "$here/SimeeSettings" "$here/../../emu-container/native/SimeeScreen" "$here/../../emu-container/native/SimeeSensors" "$here/../../emu-container/native/SimeeRadio"; do
   class=${source##*/} home=${source%/*}
   out=$work/$class
   mkdir -p "$out/classes" "$out/stubs"

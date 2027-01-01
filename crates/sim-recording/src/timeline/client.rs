@@ -13,14 +13,13 @@
 //! What a row says is untrusted text that may hold a secret the client didn't mark, so the label and every
 //! line go through the rules of `recording_events` ([`redact`]) before they are kept.
 
-use std::cmp::Reverse;
 use std::collections::HashMap;
 
-use serde_json::{Map, Value};
-use sim_core::redact::{self, Home};
+use sim_core::redact;
 
 use super::Track;
 use super::lanes::{self, Cover, Glyph, Hit, Item, Items, SLOP, Target, Tone, View, clock, ns, runs, span_label, worst};
+use crate::order::sort_by_key;
 use crate::recording::client::{self, ClientRow, MAX_LABEL};
 use crate::recording::manifest::ClientTrack;
 
@@ -88,66 +87,59 @@ fn line(text: &str, max: usize) -> String {
 }
 
 fn scrub(text: &str) -> String {
-    redact::mask_home(&redact::scrub_string(text), Home::host())
+    redact::redact_client_text("label", text)
 }
 
-/// The texts of a row that the lane shows, as `recording_events` gives them.
-struct Said(Map<String, Value>);
+/// The text of a row's field `name` as `recording_events` gives it; `None` for one that says nothing.
+fn said(name: &str, text: Option<&String>) -> Option<String> {
+    let text = redact::redact_client_text(name, text?);
+    Some(text.trim().to_owned()).filter(|t| !t.is_empty())
+}
 
-impl Said {
-    fn of(row: &ClientRow) -> Said {
-        let given = [
-            ("kind", Some(&row.kind)),
-            ("id", row.id.as_ref()),
-            ("title", row.title.as_ref()),
-            ("role", row.role.as_ref()),
-            ("level", row.level.as_ref()),
-            ("source", row.source.as_ref()),
-            ("body", row.body.as_ref()),
-            ("error", row.error.as_ref()),
-        ];
-        let texts = given.into_iter().filter_map(|(name, text)| Some((name.to_owned(), Value::from(text?.as_str()))));
-        match redact::redact_client_row(&Value::Object(texts.collect())) {
-            Value::Object(map) => Said(map),
-            _ => Said(Map::new()),
+/// What a row is called: its title, or what it says and who said it.
+fn title(row: &ClientRow) -> String {
+    let text = said("title", row.title.as_ref()).or_else(|| {
+        let body = said("body", row.body.as_ref())?;
+        let mut text = String::new();
+        for (name, who) in [("role", &row.role), ("level", &row.level), ("source", &row.source)] {
+            if let Some(who) = said(name, who.as_ref()) {
+                text.push_str(if text.is_empty() { "" } else { " " });
+                text.push_str(&who);
+            }
         }
-    }
+        text.push_str(if text.is_empty() { "" } else { ": " });
+        Some(text + &body)
+    });
+    line(&text.or_else(|| said("kind", Some(&row.kind))).unwrap_or_else(|| "row".to_owned()), MAX_TEXT)
+}
 
-    fn get(&self, name: &str) -> Option<&str> {
-        self.0.get(name).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
-    }
-
-    /// What the row is called: its title, or what it says and who said it.
-    fn title(&self) -> String {
-        let who = [self.get("role"), self.get("level"), self.get("source")].into_iter().flatten().collect::<Vec<_>>().join(" ");
-        let text = match (self.get("title"), self.get("body")) {
-            (Some(title), _) => title.to_owned(),
-            (None, Some(body)) if who.is_empty() => body.to_owned(),
-            (None, Some(body)) => format!("{who}: {body}"),
-            (None, None) => self.get("kind").unwrap_or("row").to_owned(),
-        };
-        line(&text, MAX_TEXT)
-    }
-
-    /// Why it failed, put after its title.
-    fn failure(&self) -> String {
-        self.get("error").map_or_else(|| " · failed".to_owned(), |why| format!(" · failed: {}", line(why, MAX_TEXT)))
-    }
+/// Why it failed, put after its title.
+fn failure(row: &ClientRow) -> String {
+    said("error", row.error.as_ref()).map_or_else(|| " · failed".to_owned(), |why| format!(" · failed: {}", line(&why, MAX_TEXT)))
 }
 
 fn failed(row: &ClientRow) -> bool {
     row.ok == Some(false) || row.error.is_some() || matches!(row.level.as_deref(), Some("error" | "fatal"))
 }
 
+/// What a track is called: its label, or its name, as its lane's header says it.
+pub fn label(track: &ClientTrack) -> String {
+    let label = track.label.as_deref().map(str::trim).filter(|l| !l.is_empty()).unwrap_or(&track.name);
+    line(&scrub(label), MAX_LABEL)
+}
+
+/// The track's color as `#rrggbb`, when it has one: a manifest from elsewhere may say anything there.
+pub fn color(track: &ClientTrack) -> Option<String> {
+    track.color.as_deref().and_then(|c| client::check_color(c).ok().flatten())
+}
+
 impl ClientLane {
     pub(super) fn new(track: &ClientTrack) -> ClientLane {
-        let label = track.label.as_deref().map(str::trim).filter(|l| !l.is_empty()).unwrap_or(&track.name);
-        let color = track.color.as_deref().and_then(|c| client::check_color(c).ok().flatten());
         let part = |c: &str, at: usize| c.get(at..at + 2).and_then(|hex| u8::from_str_radix(hex, 16).ok());
         ClientLane {
             name: track.name.clone(),
-            label: line(&scrub(label), MAX_LABEL),
-            color: color.and_then(|c| Some([part(&c, 1)?, part(&c, 3)?, part(&c, 5)?])),
+            label: label(track),
+            color: color(track).and_then(|c| Some([part(&c, 1)?, part(&c, 3)?, part(&c, 5)?])),
             listed: track.file.starts_with("client/"),
             count: track.count,
             ..ClientLane::default()
@@ -167,19 +159,18 @@ impl ClientLane {
             self.unclosed[i] = false;
             if tone == Tone::Failed && item.tone != Tone::Failed {
                 item.tone = tone;
-                item.text.push_str(&Said::of(row).failure());
+                item.text.push_str(&failure(row));
             }
             return true;
         }
         if let (true, Some(id)) = (row.open, &row.id) {
             self.open.insert(id.clone(), self.items.len());
         }
-        let said = Said::of(row);
-        let mut text = said.title();
+        let mut text = title(row);
         if tone == Tone::Failed && (row.error.is_some() || row.ok == Some(false)) {
-            text.push_str(&said.failure());
+            text.push_str(&failure(row));
         }
-        self.ids.push(said.get("id").map(str::to_owned));
+        self.ids.push(said("id", row.id.as_ref()));
         self.unclosed.push(row.open);
         self.items.push(Item { t, end: t.saturating_add(row.d_ns.map_or(0, ns)), tone, text });
         true
@@ -204,7 +195,7 @@ impl ClientLane {
             .zip(std::mem::take(&mut self.unclosed))
             .collect();
         // Stable, as the lanes' own sort: rows of one time stay in the file's order.
-        all.sort_by_key(|((item, _), _)| item.t);
+        sort_by_key(&mut all, |((item, _), _)| (item.t, 0));
         let mut items = Vec::with_capacity(all.len());
         for ((mut item, id), unclosed) in all {
             let last = end_ns.max(item.t);
@@ -231,7 +222,7 @@ impl ClientLane {
         let first = usize::from(self.has_marks);
         let mut order: Vec<usize> = (0..items.len()).filter(|&i| items[i].end > items[i].t).collect();
         // Of two that start together the longer is the outer one.
-        order.sort_by_key(|&i| (items[i].t, Reverse(items[i].end)));
+        sort_by_key(&mut order, |&i| (items[i].t, !items[i].end));
         let mut ends = [0u64; MAX_DEPTH];
         let mut found: Vec<Option<usize>> = vec![Some(0); items.len()];
         self.depth = 0;
@@ -256,6 +247,11 @@ impl ClientLane {
     /// The program's own `id` of row `row`, when it gave one.
     pub fn id(&self, row: usize) -> Option<&str> {
         self.ids.get(row)?.as_deref()
+    }
+
+    /// Which of the lane's rows row `row` is drawn in, from the top.
+    pub fn row(&self, row: usize) -> u8 {
+        self.rows.get(row).copied().unwrap_or(0)
     }
 
     /// How many rows the lane is made of, at least one.

@@ -20,6 +20,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::events::Line;
+use crate::order::{signed, sort_by_key};
 
 /// The track's file in a recording.
 pub const FILE: &str = "device_state.jsonl";
@@ -317,7 +318,7 @@ pub struct DeviceStates {
 impl DeviceStates {
     /// `rows` in time order; those of one time keep the order they came in.
     pub fn new(mut rows: Vec<Row>) -> DeviceStates {
-        rows.sort_by_key(|r| r.t);
+        sort_by_key(&mut rows, |r| (signed(r.t), 0));
         DeviceStates { rows }
     }
 

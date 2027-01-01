@@ -4,18 +4,18 @@
 use sim_body::environment::{Quality, Resolved, Settings};
 
 /// The shared block's tag under a canopy (environment_forest.wgsl's `FOREST_KIND`).
-pub const KIND: u32 = 2;
+pub(crate) const KIND: u32 = 2;
 /// How many of the shared block's vec4s it takes.
-pub const VEC4: usize = 1;
+pub(crate) const VEC4: usize = 1;
 
 /// Tags the shared block and writes the canopy into it (`fr.env_extra[0]`); nothing without one.
-pub fn pack(r: &Resolved, u: &mut [f32]) {
+pub(crate) fn pack(r: &Resolved, u: &mut [f32]) {
     let Some(c) = r.canopy else { return };
     super::block(u, KIND, VEC4)(0, [c.cover, 1.0 / c.fleck_m(), c.wind, c.walk]);
 }
 
 /// Under a canopy the screen reads two ways at once: in the leaves' shade and in a sunfleck.
-pub fn readout(r: &Resolved, seconds: f32) -> Option<String> {
+pub(crate) fn readout(r: &Resolved, seconds: f32) -> Option<String> {
     let (shade, fleck) = r.dapple_contrast(r.motion.pose(seconds))?;
     if r.sun_lux <= 0.0 {
         return Some(format!("contrast {shade:.1}:1 · no sun through the leaves"));

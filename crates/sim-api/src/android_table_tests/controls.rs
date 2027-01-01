@@ -46,7 +46,7 @@ fn console(f: &Fixture) -> Vec<String> {
 
 #[test]
 fn help_lists_the_controls_for_android_only() {
-    let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+    let help = call(&mut Session::default(), "help", &json!({"full": true})).expect("help");
     for method in METHODS {
         let row = help.as_array().and_then(|a| a.iter().find(|x| x["method"] == *method)).expect(method);
         // iOS shakes too, through UIKit's notification (#2486).

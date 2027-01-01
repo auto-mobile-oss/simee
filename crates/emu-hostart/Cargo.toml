@@ -22,6 +22,7 @@ emu-ext4.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 sim-core.workspace = true
+sim-netshape.workspace = true
 thiserror.workspace = true
 zip.workspace = true
 

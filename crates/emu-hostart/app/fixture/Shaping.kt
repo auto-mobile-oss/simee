@@ -1,6 +1,7 @@
 // A screen that says what comes of its network as it goes and comes back (`network offline` and `online`, simee#6177): the
 // callbacks, what the phone says, connections held open by java.net, java.nio and the app's own library (network.c), and
-// new ones by each.
+// new ones by each. And, on a shaped network, how long an answer and a download take, what of UDP arrives, which lookups
+// fail, and which hosts are reached.
 package simee.fixture.broadcasts
 
 import android.app.Activity
@@ -38,6 +39,18 @@ class Shaping : Activity() {
   /** A new connection, datagram and lookup of the library's. */
   private external fun asked(port: Int): String
 
+  /** The milliseconds to the first byte of an answer on the library's held socket. */
+  private external fun timed(): String
+
+  /** The milliseconds a download of the server's 1,000,000 bytes takes the library. */
+  private external fun loaded(port: Int): String
+
+  /** How many of 20 datagrams of the library's are answered. */
+  private external fun dropped(port: Int): String
+
+  /** What three lookups of the library's say. */
+  private external fun looked(): String
+
   private val net by lazy { getSystemService(ConnectivityManager::class.java) }
   private val port by lazy { assets.open("port").bufferedReader().readText().trim().toInt() }
   private val here by lazy { InetAddress.getByName("127.0.0.1") }
@@ -51,6 +64,70 @@ class Shaping : Activity() {
 
   /** Off the main thread, which waits for it. */
   private fun aside(work: () -> Unit) = Thread(work).run { start(); join() }
+
+  private fun since(at: Long) = (System.nanoTime() - at) / 1_000_000
+
+  private fun answered(s: Socket): Long {
+    val at = System.nanoTime()
+    s.getOutputStream().write("t\n".toByteArray())
+    check(s.getInputStream().read() >= 0)
+    val ms = since(at)
+    while (s.getInputStream().read() != '\n'.code) {}
+    return ms
+  }
+
+  /** On the held connection, then on a new one, from before it is made. */
+  private fun time() = aside {
+    say("time java " + of { answered(socket!!) })
+    say("time fresh " + of {
+      val at = System.nanoTime()
+      Socket().use { it.connect(InetSocketAddress(here, port), 10000); it.getOutputStream().write("t\n".toByteArray()); it.getInputStream().read() }
+      since(at)
+    })
+    say("time lib " + of { timed() })
+  }
+
+  private fun load() = aside {
+    say("load java " + of {
+      Socket().use { s ->
+        s.connect(InetSocketAddress(here, port), 3000)
+        val at = System.nanoTime()
+        s.getOutputStream().write("load\n".toByteArray())
+        val room = ByteArray(65536)
+        var got = 0
+        while (got < 1_000_000) got += s.getInputStream().read(room).also { check(it > 0) }
+        since(at)
+      }
+    })
+    say("load lib " + of { loaded(port) })
+  }
+
+  private fun drop() = aside {
+    say("drop java " + of {
+      DatagramSocket().use { s ->
+        s.soTimeout = 100
+        repeat(20) { s.send(DatagramPacket("u\n".toByteArray(), 2, here, port)) }
+        var got = 0
+        runCatching { while (got < 20) { s.receive(DatagramPacket(ByteArray(64), 64)); got++ } }
+        got
+      }
+    })
+    say("drop lib " + of { dropped(port) })
+  }
+
+  /** Three lookups, past the time a failed one is remembered. */
+  private fun look() = aside {
+    say("look java " + List(3) { if (it > 0) Thread.sleep(2500); of { InetAddress.getByName("api.simee.invalid").hostAddress } }.joinToString(" "))
+  }
+
+  private fun lookLibrary() = aside { say("look lib " + of { looked() }) }
+
+  /** Hosts by name, one of each address family, and one by its address. */
+  private fun hosts() = aside {
+    for (host in listOf("a.simee.invalid", "b.simee.invalid", "127.0.0.1")) {
+      say("host $host " + of { Socket().use { it.connect(InetSocketAddress(InetAddress.getByName(host), port), 3000); it.getOutputStream().write("h\n".toByteArray()); it.getInputStream().bufferedReader().readLine() } })
+    }
+  }
 
   private fun open() = aside {
     say("held java " + of { Socket().also { it.connect(InetSocketAddress(here, port), 3000); it.soTimeout = 3000; it.getOutputStream().write("java\n".toByteArray()); socket = it }.getInputStream().bufferedReader().readLine() })
@@ -111,6 +188,12 @@ class Shaping : Activity() {
       addView(button("Open") { open() })
       addView(button("Rest") { rests() })
       addView(button("Ask") { ask() })
+      addView(button("Time") { time() })
+      addView(button("Load") { load() })
+      addView(button("Drop") { drop() })
+      addView(button("Look") { look() })
+      addView(button("LookLib") { lookLibrary() })
+      addView(button("Hosts") { hosts() })
       addView(shown)
     })
     net.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {

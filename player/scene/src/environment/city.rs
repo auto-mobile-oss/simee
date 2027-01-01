@@ -6,9 +6,9 @@ use sim_body::environment::city::{City, NAME};
 use sim_body::environment::{Quality, Resolved, Settings};
 
 /// The shared block's tag in the city (environment_city.wgsl's `CITY_KIND`).
-pub const KIND: u32 = 1;
+pub(crate) const KIND: u32 = 1;
 /// How many of the shared block's vec4s it takes.
-pub const VEC4: usize = 7;
+pub(crate) const VEC4: usize = 7;
 
 /// The fields of lights the backdrop draws at low, medium and high (environment_city.wgsl's
 /// `CITY_BACKDROP_FIELDS_*`): the street's, and at high the farther blocks' behind them (#1480).
@@ -21,7 +21,7 @@ pub(crate) const ADAPTED_NITS: f32 = 2.0;
 
 /// Tags the shared block and writes the city's lights into it (nothing with no city, which the
 /// shader reads as none).
-pub fn pack(r: &Resolved, u: &mut [f32]) {
+pub(crate) fn pack(r: &Resolved, u: &mut [f32]) {
     let Some(c) = r.city.as_ref() else { return };
     let mut put = super::block(u, KIND, VEC4);
     let on = if c.lit > 0.0 { 1.0 } else { 0.0 };
@@ -38,14 +38,14 @@ pub fn pack(r: &Resolved, u: &mut [f32]) {
 
 /// The stage under the city's sky: its glow seen by a dark-adapted eye, a quarter of the way from
 /// the window's dark, `bg` (the daylight stage's rule, at the night's exposure).
-pub fn stage(r: &Resolved, _: &City, bg: [f32; 3]) -> [f32; 3] {
+pub(crate) fn stage(r: &Resolved, _: &City, bg: [f32; 3]) -> [f32; 3] {
     let expose = |nits: f32| 1.0 - (-nits / ADAPTED_NITS).exp();
     let sky = [0, 1, 2].map(|i| expose(0.5 * (r.horizon[i] + r.zenith[i])));
     [0, 1, 2].map(|i| bg[i] + 0.45 * (sky[i] - bg[i]))
 }
 
 /// The HUD's line: the screen against the street it is read in.
-pub fn readout(r: &Resolved, c: &City) -> String {
+pub(crate) fn readout(r: &Resolved, c: &City) -> String {
     sim_body::environment::city::readout(r, c)
 }
 

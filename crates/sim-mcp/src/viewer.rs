@@ -6,7 +6,7 @@
 //! the host's, not a loopback one. So `device_view` hands it a ticket instead: random, naming one
 //! device, made by a call that passed the client's policy and carrying that client's guarded
 //! backend, so every stream it opens is checked against the same policy as a `screenshot` of that
-//! device. A ticket nobody has used for [`TICKET_IDLE`] is forgotten, and at most [`MAX_TICKETS`]
+//! device. A ticket nobody has used for [`TICKET_IDLE`](crate::tickets::TICKET_IDLE) is forgotten, and at most [`MAX_TICKETS`](crate::tickets::MAX_TICKETS)
 //! are kept (the oldest go first). It only watches: input still goes through the tools.
 //!
 //! Backpressure: the encoder's queue for a viewer is short (`sim_api::video::VIEWER_QUEUE`); a
@@ -14,27 +14,21 @@
 //! that blocks past [`STALL`] (a viewer that stopped reading) ends its stream, and at most
 //! [`MAX_VIEWERS`] streams run at once.
 
-use std::collections::HashMap;
 use std::io::{self, Write};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use sim_api::video::Next;
 use sim_recording::avcc_stream::{self, Framed, Framer};
 
 use crate::backend::{Backend, Video};
+use crate::tickets::{Claimed, Tickets};
 
 /// The stream's path.
 pub const PATH: &str = "/stream.avcc";
-/// How long a ticket lasts unused.
-pub const TICKET_IDLE: Duration = Duration::from_secs(600);
-/// The longest a ticket lasts, used or not: a stream is never held open past it either.
-pub const TICKET_MAX: Duration = Duration::from_secs(3600);
 /// How often an open stream looks at whether its credential still holds.
 pub const RECHECK: Duration = Duration::from_secs(1);
-/// Tickets kept at once.
-pub const MAX_TICKETS: usize = 64;
 /// Streams served at once.
 pub const MAX_VIEWERS: usize = 8;
 /// The longest one write to a viewer may block before the viewer is dropped (the default of
@@ -43,44 +37,22 @@ pub const STALL: Duration = Duration::from_secs(2);
 /// How often a stream with nothing to send looks at whether to stop.
 const POLL: Duration = Duration::from_millis(250);
 
-struct Ticket {
-    device: String,
-    backend: Arc<dyn Backend>,
-    used: Instant,
-    born: Instant,
-    /// The `Authorization` header of the request that got the ticket, once the transport said it.
-    credential: Option<String>,
-}
-
-/// A live ticket's claim: what it opens, and until when.
-pub struct Claimed {
-    pub device: String,
-    pub backend: Arc<dyn Backend>,
-    /// The credential the ticket was minted under, to check again while the stream runs.
-    pub credential: Option<String>,
-    /// When the ticket's absolute lifetime ends.
-    pub expires: Instant,
-}
-
 /// The HTTP transport's streams: where they are served, and the tickets that open them.
 pub struct Viewer {
     origin: String,
-    tickets: Mutex<HashMap<String, Ticket>>,
+    tickets: Tickets<String>,
     active: AtomicUsize,
-    /// Whether the server authenticates: a ticket then opens only once bound to the credential it
-    /// was minted under, and only while that credential still checks out.
-    authenticated: bool,
 }
 
 impl Viewer {
     /// Streams served at `origin` (`http://127.0.0.1:8377`).
     pub fn new(origin: impl Into<String>) -> Viewer {
-        Viewer { origin: origin.into(), tickets: Mutex::default(), active: AtomicUsize::new(0), authenticated: false }
+        Viewer { origin: origin.into(), tickets: Tickets::new("/stream.avcc?t="), active: AtomicUsize::new(0) }
     }
 
     /// The same viewer for a server that authenticates its clients.
     pub fn authenticated(mut self) -> Viewer {
-        self.authenticated = true;
+        self.tickets = self.tickets.authenticated();
         self
     }
 
@@ -92,52 +64,17 @@ impl Viewer {
     /// A ticket to stream `device` through `backend` (the calling client's guarded backend), as
     /// the URL that opens it.
     pub fn issue(&self, device: &str, backend: Arc<dyn Backend>, now: Instant) -> io::Result<String> {
-        let ticket = sim_core::entropy::hex(32)?;
-        let mut tickets = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
-        tickets.retain(|_, t| live(t, now));
-        while tickets.len() >= MAX_TICKETS {
-            let Some(oldest) = tickets.iter().min_by_key(|(_, t)| t.used).map(|(k, _)| k.clone()) else { break };
-            tickets.remove(&oldest);
-        }
-        tickets.insert(ticket.clone(), Ticket { device: device.to_owned(), backend, used: now, born: now, credential: None });
-        Ok(format!("{}{PATH}?t={ticket}", self.origin))
+        Ok(format!("{}{PATH}?t={}", self.origin, self.tickets.issue(device.to_owned(), backend, now)?))
     }
 
-    /// Binds the tickets whose URLs `text` (a response to the client) carries to `credential`, the
-    /// `Authorization` header that request passed. A ticket already bound keeps its first.
+    /// [`Tickets::bind`].
     pub fn bind(&self, text: &str, credential: &str) {
-        let mut tickets = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
-        for (at, _) in text.match_indices("/stream.avcc?t=") {
-            let after = &text[at + "/stream.avcc?t=".len()..];
-            let id = &after[..after.bytes().take_while(u8::is_ascii_hexdigit).count()];
-            if let Some(t) = tickets.get_mut(id)
-                && t.credential.is_none()
-            {
-                t.credential = Some(credential.to_owned());
-            }
-        }
+        self.tickets.bind(text, credential);
     }
 
-    /// What `ticket` opens, if it is live and its credential still `valid`; using it keeps it
-    /// idle-live, never past [`TICKET_MAX`]. A ticket whose credential fails is forgotten.
-    pub fn claim(&self, ticket: &str, now: Instant, valid: &dyn Fn(&str) -> bool) -> Option<Claimed> {
-        let mut tickets = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
-        let t = tickets.get_mut(ticket)?;
-        let credential_ok = match &t.credential {
-            Some(c) => valid(c),
-            None => !self.authenticated,
-        };
-        if !live(t, now) || !credential_ok {
-            tickets.remove(ticket);
-            return None;
-        }
-        t.used = now;
-        Some(Claimed {
-            device: t.device.clone(),
-            backend: t.backend.clone(),
-            credential: t.credential.clone(),
-            expires: t.born + TICKET_MAX,
-        })
+    /// [`Tickets::claim`]: the device is what it opens.
+    pub fn claim(&self, ticket: &str, now: Instant, valid: &dyn Fn(&str) -> bool) -> Option<Claimed<String>> {
+        self.tickets.claim(ticket, now, valid)
     }
 
     /// A place among the running streams, if one is free; held until dropped.
@@ -159,10 +96,6 @@ impl Drop for Admitted {
     fn drop(&mut self) {
         self.0.active.fetch_sub(1, Ordering::SeqCst);
     }
-}
-
-fn live(t: &Ticket, now: Instant) -> bool {
-    now.saturating_duration_since(t.used) < TICKET_IDLE && now.saturating_duration_since(t.born) < TICKET_MAX
 }
 
 /// The ticket in a request's query (`t=`), or in a URL's.
@@ -240,6 +173,7 @@ mod tests {
     use sim_recording::avcc_stream::{Envelope, Reader};
 
     use super::*;
+    use crate::tickets::{MAX_TICKETS, TICKET_IDLE, TICKET_MAX};
 
     const SPS: &[u8] = &[0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x1f, 0xab];
     const PPS: &[u8] = &[0, 0, 0, 1, 0x68, 0xce, 0x3c, 0x80];
@@ -401,7 +335,7 @@ mod tests {
         assert!(url.starts_with("http://127.0.0.1:8377/stream.avcc?t="), "{url}");
         let ticket = ticket_of(&url).expect("ticket in the url");
         assert_eq!(ticket.len(), 64);
-        let Claimed { device, .. } = viewer.claim(ticket, t0 + TICKET_IDLE / 2, &|_| true).expect("live");
+        let Claimed { what: device, .. } = viewer.claim(ticket, t0 + TICKET_IDLE / 2, &|_| true).expect("live");
         assert_eq!(device, "phone");
         // Using it kept it live past its first deadline; idle past it, it's gone.
         assert!(viewer.claim(ticket, t0 + TICKET_IDLE, &|_| true).is_some());

@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 
 use super::Track;
 use super::client::{self, ClientLane};
+use crate::order::sort_by_key;
 use crate::recording::client::ClientRow;
 use crate::recording::device_state::{DeviceStates, Display, Posture, Screen};
 use crate::recording::events::{Event, Flow, Sample};
@@ -160,6 +161,14 @@ impl View {
     /// A new width, bounded as [`View::new`]'s is, keeps the span.
     pub fn set_width(&mut self, width: f32) {
         self.width = whole_points(width);
+    }
+
+    /// The recording is `duration_ns` long now, as one that is still being made is again and again. A view
+    /// of all of it stays one, and any other keeps its span.
+    pub fn set_duration(&mut self, duration_ns: u64) {
+        let whole = self.is_whole();
+        self.duration = duration_ns.max(1);
+        if whole { self.fit() } else { self.set(self.t0, self.span()) }
     }
 
     /// One column per whole point.
@@ -331,7 +340,7 @@ impl Items {
     }
 
     fn finish(&mut self) {
-        self.items.sort_by_key(|i| i.t);
+        sort_by_key(&mut self.items, |i| (i.t, 0));
     }
 
     /// Takes rows whose spans have changed, by start time.
@@ -551,9 +560,9 @@ impl Data {
         self.logs.sort_unstable();
         self.log_errors.sort_unstable();
         for s in self.perf.values_mut() {
-            s.sort_by_key(|&(t, _)| t);
+            sort_by_key(s, |&(t, _)| (t, 0));
         }
-        self.attachments.sort_by_key(|a| a.t);
+        sort_by_key(&mut self.attachments, |a| (a.t, 0));
         self.flow_rows = packed(&self.flows);
         self.signpost_rows = packed(&self.signposts);
         if self.growing {
@@ -565,7 +574,7 @@ impl Data {
     }
 
     /// The rows a lane's items are packed into, for the lanes that pack them.
-    fn rows(&self, track: Track) -> Option<&[u8]> {
+    pub(crate) fn rows(&self, track: Track) -> Option<&[u8]> {
         match track {
             Track::Network => Some(&self.flow_rows),
             Track::Signposts => Some(&self.signpost_rows),
@@ -870,10 +879,10 @@ pub fn attachments(view: &View, data: &Data) -> Vec<Bar> {
     let mut bars: Vec<Bar> = bars.into_iter().map(|((c0, c1), index)| Bar { c0, c1, index }).collect();
     let most = MAX_BARS * view.columns();
     if bars.len() > most {
-        bars.sort_by_key(|b| std::cmp::Reverse(b.c1 - b.c0));
+        sort_by_key(&mut bars, |b| (!((b.c1 - b.c0) as u64), 0));
         bars.truncate(most);
     }
-    bars.sort_unstable_by_key(|b| b.index);
+    sort_by_key(&mut bars, |b| (b.index as u64, 0));
     bars
 }
 

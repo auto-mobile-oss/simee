@@ -467,6 +467,12 @@ struct Aside {
     warning: String,
 }
 
+/// `entry` as a `T`. From a copy: reading it by reference is another copy of all of serde's code for each type, in the
+/// module that the web player's page loads.
+fn read<T: for<'de> Deserialize<'de>>(entry: &Value) -> Option<T> {
+    serde_json::from_value(entry.clone()).ok()
+}
+
 impl SetAside {
     /// Takes the entries this simee can't use out of `manifest`.
     fn take_from(manifest: &mut Value, max: usize) -> Result<SetAside, TooMany> {
@@ -475,7 +481,7 @@ impl SetAside {
         out.list::<Picture>(manifest, "/video", "pictures", max, |_| true)?;
         out.list::<ClientTrack>(manifest, "/tracks", "client", max, |t| valid_relative_path(&t.file))?;
         let track = manifest.pointer("/tracks/device_state").filter(|v| !v.is_null());
-        if track.is_some_and(|v| DeviceStateTrack::deserialize(v).map_or(true, |t| !valid_relative_path(&t.file))) {
+        if track.is_some_and(|v| read::<DeviceStateTrack>(v).is_none_or(|t| !valid_relative_path(&t.file))) {
             out.whole(manifest, "/tracks", "device_state");
         }
         Ok(out)
@@ -493,7 +499,7 @@ impl SetAside {
             None => {}
             Some(Value::Array(items)) => {
                 for (i, raw) in std::mem::take(items).into_iter().enumerate() {
-                    if T::deserialize(&raw).is_ok_and(|t| usable(&t)) {
+                    if read(&raw).is_some_and(|t| usable(&t)) {
                         items.push(raw);
                     } else if self.0.len() >= max {
                         return Err(TooMany);

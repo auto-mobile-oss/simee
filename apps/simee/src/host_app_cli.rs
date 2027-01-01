@@ -52,8 +52,7 @@ pub struct HostAppArgs {
     /// On a network: the run's own names, as JSON: `{"hosts": {"NAME": "ADDRESS"}, "servers": ["ADDRESS:PORT"]}`.
     #[arg(long)]
     pub dns: Option<String>,
-    /// Android, on a network: the network the run starts with, as `network_shape` takes it: `{"preset": "offline"}`.
-    /// Only a network that is there or gone is shaped yet.
+    /// Android, on a network: the network the run starts with, as `network_shape` takes it: `{"preset": "3g"}`.
     #[arg(long)]
     pub network_shape: Option<String>,
     /// How long the run may take (default 120).

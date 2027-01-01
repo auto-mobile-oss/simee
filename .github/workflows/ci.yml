@@ -1494,6 +1494,13 @@ jobs:
           cd desktop && cargo clippy --locked --target aarch64-apple-darwin
           --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]'
           --config 'env.CC_aarch64_apple_darwin="clang"' --config 'env.LIBSQLITE3_SYS_USE_PKG_CONFIG="1"' --all-targets --profile ci -- -D warnings
+      # The desktop's 3D renderer, in the player's workspace (player/scene): the clippy above denies no warning in it.
+      # Its player/target isn't in the cache entry.
+      - if: steps.scope.outputs.run == 'true' && (steps.scope.outputs.desktop == 'true')
+        run: >-
+          cd player && cargo clippy --locked --target aarch64-apple-darwin
+          --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]'
+          --config 'env.CC_aarch64_apple_darwin="clang"' --config 'env.LIBSQLITE3_SYS_USE_PKG_CONFIG="1"' -p simee-scene --features compose --all-targets --profile ci -- -D warnings
       # Trim `target` before the entry is saved (#4251): an entry saved after a partial restore keeps
       # the crates of the lockfile and features before. `ci-setup prune` deletes what the job's own
       # cargo commands, run again as `--message-format=json` (all fresh, so nothing builds), no
@@ -1776,6 +1783,23 @@ jobs:
         run: cd desktop && cargo nextest run --locked --profile ci --cargo-profile ci --hide-progress-bar
       - if: ${{ !cancelled() && matrix.part == 'apps' && needs.runner-scope.outputs.desktop_mac == 'true' }}
         run: scripts/ci/flaky-report.sh desktop/target/nextest/ci/junit.xml
+      # The 3D view's renderer is the desktop's too, in the player's workspace (player/scene): the same checks. Its
+      # offscreen tests draw on Metal, or say SKIP on a runner with no GPU adapter. Built in player/target, which the desktop's cache entry leaves out.
+      - if: ${{ !cancelled() && matrix.part == 'apps' && needs.runner-scope.outputs.desktop_mac == 'true' }}
+        shell: bash scripts/ci/mac-grant.sh {0}
+        run: cd player && cargo clippy --locked --profile ci -p simee-scene --all-targets --features compose -- -D warnings
+      - if: ${{ !cancelled() && matrix.part == 'apps' && needs.runner-scope.outputs.desktop_mac == 'true' }}
+        shell: bash scripts/ci/mac-grant.sh {0}
+        run: |
+          cd player
+          export RUSTDOCFLAGS='-D warnings'
+          cargo doc --locked --profile ci -p simee-scene --no-deps --features compose
+          cargo doc --locked --profile ci -p simee-scene --no-deps --features compose --document-private-items
+      - if: ${{ !cancelled() && matrix.part == 'apps' && needs.runner-scope.outputs.desktop_mac == 'true' }}
+        shell: bash scripts/ci/mac-grant.sh {0}
+        run: cd player && cargo nextest run --locked --profile ci --cargo-profile ci -p simee-scene --hide-progress-bar
+      - if: ${{ !cancelled() && matrix.part == 'apps' && needs.runner-scope.outputs.desktop_mac == 'true' }}
+        run: scripts/ci/flaky-report.sh player/target/nextest/ci/junit.xml
       # As in post-merge-desktop-linux.yml, before the entry is saved (#1977).
       - if: ${{ matrix.part == 'apps' && needs.runner-scope.outputs.desktop_mac == 'true' && runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.desktop-cache.outputs.cache-hit != 'true' }}
         name: Leave simee's crates out of the cache

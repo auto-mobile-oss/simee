@@ -27,6 +27,8 @@ pub(super) struct Board<'a> {
     /// There are stubs, which have to hear of the guest's invalidations: these, since the last
     /// instruction.
     pub(super) native: bool,
+    /// The vCPUs run translated code, which has to hear of each other's.
+    pub(super) translates: bool,
     pub(super) invalidations: Vec<(Tlbi, bool)>,
     pub(super) code: Vec<Option<u64>>,
     /// What this vCPU broadcast that the others have still to hear of, and whether a `DSB` asked
@@ -119,6 +121,13 @@ impl Env for Board<'_> {
     }
 
     fn invalidate_code(&mut self, address: Option<u64>) {
+        // This vCPU's translator has seen it; the others' have to.
+        if self.translates && self.shared.vcpus.len() > 1 {
+            match address {
+                Some(address) => self.outgoing.add_page(address),
+                None => self.outgoing.code = true,
+            }
+        }
         if self.native {
             self.code.push(address);
             // By address the host's own `IC IVAU` reaches every CPU; all of it has each vCPU's
