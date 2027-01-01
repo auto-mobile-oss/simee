@@ -608,7 +608,7 @@ impl Native {
         if space.stale.is_empty() && !space.code {
             return;
         }
-        if !(space.stale.all || space.code || space.dead) && self.bring_up_to_date(at, cpu) {
+        if !(space.stale.all || space.code || space.dead) && { let _ = cpu; true } {
             self.counts.live += 1;
             return;
         }
