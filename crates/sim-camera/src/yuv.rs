@@ -8,30 +8,9 @@
 
 use std::sync::{Arc, OnceLock};
 
+pub use sim_core::color::{Matrix, Range};
+
 use crate::error::{Error, Result};
-
-/// The YUV to RGB matrix of a picture.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Matrix {
-    Bt601,
-    Bt709,
-}
-
-impl Matrix {
-    /// The matrix a player assumes for a stream that doesn't say: BT.709 for HD, BT.601 below.
-    pub fn for_size(width: u32, height: u32) -> Matrix {
-        if width >= 1280 || height >= 720 { Matrix::Bt709 } else { Matrix::Bt601 }
-    }
-}
-
-/// The range of a picture's samples.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Range {
-    /// Y 16..=235, chroma 16..=240: what webcams, video and the Android camera HAL use.
-    Limited,
-    /// Every sample 0..=255 (JPEG's, and some cameras').
-    Full,
-}
 
 /// The conversion's coefficients in 8.8 fixed point: luma gain, then the V term of red, the U and V
 /// terms of green and the U term of blue; and the luma offset.

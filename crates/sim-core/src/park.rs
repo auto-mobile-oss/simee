@@ -464,6 +464,8 @@ const NEVER: &[&str] = &[
     // An APK's activity, on this host (#4487).
     "host_app",
     "host_app_setup",
+    // Its boot, install and launch wake the device themselves (#6468).
+    "host_app_push",
     // A Gradle module's or dex files' tests, on this host (#4486).
     "host_test",
     // Its installs, calls of their own, unpark each of its `devices` (#5475).

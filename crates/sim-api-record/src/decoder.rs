@@ -29,6 +29,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use sim_core::color::Color;
 use sim_core::ffmpeg;
 use sim_core::frame::Frame;
 use sim_core::ivf::{self, Fourcc};
@@ -40,12 +41,15 @@ use sim_recording::webm::{self, VideoBlock};
 use super::frame::{check_frame_size, ffmpeg_path, passthrough, webm_clock};
 use super::read::inside;
 
-/// What a codec decodes: the codec and the picture's size.
+/// What a codec decodes: the codec, the picture's size and its colors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VideoStream {
     pub fourcc: Fourcc,
     pub width: u32,
     pub height: u32,
+    /// How the samples are read, whatever the stream itself says ([`sim_core::color::Color::SCREEN`] for a
+    /// recording that doesn't).
+    pub color: Color,
 }
 
 /// A decoder that keeps its state between units, fed in decode order.
@@ -136,11 +140,11 @@ impl Codec for OpenH264 {
     }
 
     fn send(&mut self, unit: &[u8], show: bool) -> Result<(), String> {
-        let (_, d) = self.decoder.as_mut().ok_or("the decoder isn't started")?;
+        let (stream, d) = self.decoder.as_mut().ok_or("the decoder isn't started")?;
         let p = d.decode_planes(unit).map_err(|e| e.to_string())?;
         if show {
             check_frame_size(p.width, p.height)?;
-            let frame = sim_core::frame::from_i420_bt709(p.width, p.height, &p.y, &p.u, &p.v)
+            let frame = sim_core::frame::from_i420(stream.color.matrix, p.width, p.height, &p.y, &p.u, &p.v)
                 .ok_or("the decoder's planes are shorter than its picture")?;
             self.shown.push_back(frame);
         }
@@ -207,17 +211,19 @@ impl Drop for Running {
 /// ffmpeg's arguments: read IVF from stdin without buffering frames to probe it (`-probesize`,
 /// `-analyzeduration`, `-fpsprobesize`), decode with no frame delay (`-flags low_delay`, one
 /// decoder thread), keep the units' own times (`-copyts`) and drop the pictures whose time is
-/// even before they are converted (`select`), and write each picture as RGBA as it comes (no
+/// even before they are converted (`select`), and write each picture as RGBA, read by the `color` the
+/// recording says and not by a guess, as it comes (no
 /// frame repeated or dropped to fill a rate). The output's `-threads 1` matters too: the rawvideo
 /// encoder is frame-threaded in newer ffmpeg (7.0 measured), which holds each picture back until
 /// the next one arrives.
-pub(super) fn pipe_args(version: &str) -> Vec<&'static str> {
+pub(super) fn pipe_args(version: &str, color: Color) -> Vec<String> {
+    let filter = format!("select='mod(pts,2)',{}", color.ffmpeg_to_rgba());
     let mut args = vec!["-hide_banner", "-nostats", "-loglevel", "error"];
     args.extend(["-probesize", "32", "-analyzeduration", "0", "-fpsprobesize", "0", "-flags", "low_delay", "-threads", "1"]);
-    args.extend(["-copyts", "-f", "ivf", "-i", "pipe:0", "-an", "-vf", "select='mod(pts,2)'"]);
+    args.extend(["-copyts", "-f", "ivf", "-i", "pipe:0", "-an", "-vf", &filter]);
     args.extend(passthrough(version));
     args.extend(["-threads", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]);
-    args
+    args.into_iter().map(String::from).collect()
 }
 
 impl FfmpegPipe {
@@ -233,7 +239,7 @@ impl FfmpegPipe {
         let (path, version) =
             ffmpeg_path(&status).map_err(|e| e.replace("this build has no H.264 decoder and ", "playback needs ffmpeg and "))?;
         let mut child = Command::new(path)
-            .args(pipe_args(version))
+            .args(pipe_args(version, stream.color))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -573,7 +579,7 @@ impl Media {
         Ok(Media::Webm {
             file: open()?,
             blocks,
-            stream: VideoStream { fourcc, width: track.width, height: track.height },
+            stream: VideoStream { fourcc, width: track.width, height: track.height, color: track.color },
             frames,
             offset_ns: video.offset_ns,
         })
@@ -652,6 +658,6 @@ impl Media {
         let Some((_, media, parsed)) = segment.as_ref() else { return Err("no segment".into()) };
         let s = parsed.samples.get(sample).ok_or_else(|| format!("segment {seq} has no sample {sample}"))?;
         let unit = fmp4_read::access_unit(init, media, s).map_err(|e| e.to_string())?;
-        Ok((VideoStream { fourcc: Fourcc::H264, width: init.width, height: init.height }, unit))
+        Ok((VideoStream { fourcc: Fourcc::H264, width: init.width, height: init.height, color: init.color }, unit))
     }
 }
