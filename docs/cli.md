@@ -189,6 +189,7 @@ what only got a default answer in place of a system, and exits non-zero unless e
 ```bash
 simee host-app app-debug.apk --step 'tap Settings' --step 'screenshot settings.png' --step back
 simee host-app setup                                  # what it needs on this computer, and getting it
+simee host-app --from "Pixel 9"                        # the app in front of a running device, here (`--app ID` names another)
 simee host-app push app-debug.apk --to "Pixel 9"       # the same app on a device, booted if it is off
 ```
 
