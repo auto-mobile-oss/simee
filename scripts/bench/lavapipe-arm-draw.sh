@@ -60,6 +60,15 @@ configs=(
   "no-shade|LP_PERF=no_shade|0"
   "no-linear|LP_PERF=no_rast_linear,no_solid|0"
 )
+# CONFIGS (comma separated names) keeps only those configs, and always `default`, whose picture the
+# others are compared with.
+if [[ -n ${CONFIGS:-} ]]; then
+  kept=()
+  for c in "${configs[@]}"; do
+    [[ $c == default\|* || ",$CONFIGS," == *",${c%%|*},"* ]] && kept+=("$c")
+  done
+  configs=("${kept[@]}")
+fi
 : >"$out/results.jsonl"
 
 run_one() { # config-index round workload-entry width height
