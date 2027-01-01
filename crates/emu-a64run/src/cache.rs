@@ -191,7 +191,9 @@ struct Region {
     /// What was put in the index while it was filling.
     keys: Vec<Packed>,
     /// The branches in other regions that lead to blocks here.
-    incoming: Vec<u32>,
+    incoming: Vec<(u32, u32)>,
+    /// Counts the times the region was written again.
+    generation: u32,
     /// How long `keys` was when it was last cleaned.
     clean: usize,
 }
@@ -205,7 +207,7 @@ struct Books {
     regions: Vec<Region>,
     filling: usize,
     /// The branches that lead into another region: where, and the word they had.
-    linked: HashMap<u32, u32, Quickly>,
+    linked: HashMap<u32, (u32, u32), Quickly>,
     cpus: Vec<Arc<Cpu>>,
 }
 
@@ -354,6 +356,7 @@ impl Cache {
                 end: (r + 1) * region_words,
                 keys: Vec::new(),
                 incoming: Vec::new(),
+                generation: 0,
                 clean: 0,
             })
             .collect();
@@ -574,6 +577,7 @@ impl Cache {
         let region = &mut b.regions[r];
         region.state = State::Fresh;
         region.next = region.start;
+        region.generation += 1;
     }
 
     /// Takes region `r`'s blocks out and the links into it, and starts waiting for the vCPUs that
@@ -603,17 +607,18 @@ impl Cache {
                 b.spare.push(id);
             }
         }
-        // The branches in this region go with it; those into it are put back as they were made.
-        b.linked.retain(|&site, _| self.region_of(site as usize) != r);
+        // Those into it are put back as they were made, unless the region they are in has been written again
+        // since (their record says which of its times it was): the branches in a region go with it, and
+        // nothing looks at what is left of them.
         let sites = std::mem::take(&mut b.regions[r].incoming);
         let mut restore = Vec::new();
-        for site in sites {
-            if let Some(word) = b.linked.remove(&site) {
+        for (site, generation) in sites {
+            if b.linked.get(&site).is_some_and(|&(_, g)| g == generation)
+                && b.regions[self.region_of(site as usize)].generation == generation
+                && let Some((word, _)) = b.linked.remove(&site)
+            {
                 restore.push((site as usize, word));
             }
-        }
-        for region in &mut b.regions {
-            region.incoming.retain(|&site| self.region_of(site as usize) != r);
         }
         // SAFETY: each site is a `B` that `link` replaced with a `B`, and is put back.
         unsafe { self.code.patch(&restore) };
@@ -765,7 +770,9 @@ impl Cache {
         let mut b = self.write();
         let alive = self.table.peek(key.packed()).is_some_and(|e| Entry::of(e).found() == Some(target));
         let (from, to) = (self.region_of(site), self.region_of(target.at));
-        if !alive || matches!(b.regions[from].state, State::Draining(_)) || b.linked.contains_key(&(site as u32)) {
+        let source = b.regions[from].generation;
+        let linked = b.linked.get(&(site as u32)).is_some_and(|&(_, g)| g == source);
+        if !alive || matches!(b.regions[from].state, State::Draining(_)) || linked {
             return Linked::Not;
         }
         if !b.cpus.iter().all(|c| c.running.load(SeqCst) >= target.seq) {
@@ -783,8 +790,8 @@ impl Cache {
             self.linked_older.fetch_add(1, SeqCst);
         }
         if from != to {
-            b.linked.insert(site as u32, self.code.word(site));
-            b.regions[to].incoming.push(site as u32);
+            b.linked.insert(site as u32, (self.code.word(site), source));
+            b.regions[to].incoming.push((site as u32, source));
         }
         // SAFETY: the site is the `B` that a block leaves by, made for a link.
         unsafe { self.code.patch(&[(site, emu_a64gen::asm::b(target.at as i32 - site as i32))]) };
