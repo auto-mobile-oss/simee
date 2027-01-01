@@ -4,6 +4,7 @@
 
 - `a64-ips-asm.py` (assembles `crates/emu-a64interp/tests/ips/*.S`, the arm64 interpreter's kernel-like benchmark programs, into `programs.rs` with each instruction beside its word; `--check` for staleness; needs clang with its AArch64 target)
 - `a64-ips-compare.sh` (the arm64 interpreter's guest instructions a second before and after a change on this host: the base ref in a worktree with the benchmark copied in, both built, run alternately, medians and ratios per program; `.github/workflows/a64-ips.yml` runs it on a hosted arm64 runner)
+- `a64-plant.sh` (plants one fault in the arm64 translator from `crates/emu-a64diff/plants/` and checks that the whole-machine comparison finds and shrinks it, for each of its five groups; an arm64 host; `.github/workflows/a64-diff-nightly.yml`'s `plants` job, #6235)
 - `adb-build.sh` (adb and fastboot for arm64 Linux from AOSP's platform-tools sources, static, packed as the `platform-tools` package; `crates/emu-sdk/adb-pin.txt` is its one pin; `.github/workflows/adb-arm64.yml` runs it, #2238)
 - `am-checkout.sh` (sourced: `am_checkout` prints the AutoMobile checkout's path (the argument, `$AUTO_MOBILE_DIR`, then `../auto-mobile`) and `am_require_xcode` stops with the fix when `xcode-select` points at an Xcode that is gone)
 - `android-bench-summary.sh` (summarizes `android-bench.sh` results and flags CPU-starved runs by comparing each run's `vcpu0_runs` with the median of its kind, boot type and group)

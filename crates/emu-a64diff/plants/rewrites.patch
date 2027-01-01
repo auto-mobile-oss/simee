@@ -1,0 +1,14 @@
+diff --git a/crates/emu-a64run/src/lib.rs b/crates/emu-a64run/src/lib.rs
+index 31202580e..963fa9236 100644
+--- a/crates/emu-a64run/src/lib.rs
++++ b/crates/emu-a64run/src/lib.rs
+@@ -226,6 +226,9 @@ impl Translator {
+             self.counts.code_all += 1;
+             return self.flush_code();
+         };
++        if address != u64::MAX {
++            return;
++        }
+         // A block is linked only to blocks of its own page, so a page's go together and leave
+         // no way into them but the jump caches. Their code stays until the cache is full.
+         let Some(keys) = self.pages.remove(&(address & !0xfff)) else { return };
