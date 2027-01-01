@@ -55,6 +55,30 @@ fn sps(unit: &AccessUnit) -> ProfileLevelId {
     ProfileLevelId::from_sps(sps).expect("profile-level-id")
 }
 
+/// A simulator's framebuffer says it is Display P3, and holds sRGB values as they are (#6476). The stream has those
+/// values: VideoToolbox converts nothing.
+#[test]
+fn a_picture_tagged_display_p3_keeps_its_values() {
+    use sim_core::color::{Color, Primaries};
+    let colors = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0], [128, 128, 128]];
+    let pool = PixelBufferPool::new(160, 160, PixelFormat::Rgba).expect("pool");
+    let mut encoder = VtEncoder::new(EncoderConfig::default()).expect("config");
+    let mut decoder = Decoder::new();
+    for (i, [r, g, b]) in (0u32..).zip(colors) {
+        let picture = pool.fill(&[r, g, b, 255].repeat(160 * 160), 160 * 4).expect("fill");
+        picture.tag(Color { primaries: Primaries::DisplayP3, ..Color::SCREEN });
+        let units = match encoder.encode(&picture, Duration::from_millis(100) * i, true) {
+            Err(Error::Unsupported(m)) => return eprintln!("SKIP: {m}"),
+            units => units.expect("encodes"),
+        };
+        let sps = annexb::annex_b_units(&units[0].data).into_iter().find(|n| annexb::nal_type(n) == NAL_SPS).expect("an SPS").to_vec();
+        assert_eq!(sim_core::sps::sps_color(&sps), Some(Color::SCREEN));
+        let got = decoder.decode_picture(&units[0].data, true).expect("decodes").expect("a picture").rgba().expect("pixels");
+        let at = (80 * 160 + 80) * 4;
+        assert!((0..3).all(|c| got[at + c].abs_diff([r, g, b][c]) <= 4), "{:?} came out as {:?}", [r, g, b], &got[at..at + 3]);
+    }
+}
+
 #[test]
 fn constrained_baseline_with_forced_keyframes_decodes() {
     let config = EncoderConfig { keyframe_interval: Duration::from_secs(10), ..EncoderConfig::default() };

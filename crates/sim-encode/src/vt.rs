@@ -5,6 +5,7 @@
 
 use std::time::{Duration, Instant};
 
+use sim_core::color::Color;
 use sim_coresim::videotoolbox::{self as vt, CompressionSession, DecompressionSession, H264Config, H264Profile, PixelBuffer};
 
 use crate::annexb::{self, NAL_PPS, NAL_SPS, ParameterSets};
@@ -90,6 +91,7 @@ impl VtEncoder {
             average_bitrate: self.bitrate,
             data_rate_limits: max_bytes.map(|b| vec![(b, 1.0)]).unwrap_or_default(),
             expected_fps: f64::from(self.config.fps),
+            color: Color::SCREEN,
         }
     }
 
@@ -222,7 +224,7 @@ enum Stream {
     /// Annex B access units; each IDR's SPS and PPS (re)make the session.
     H264(Option<(DecompressionSession, Vec<u8>, Vec<u8>)>),
     /// VP9 frames of one size; the session opens on the first frame (its profile).
-    Vp9 { width: u32, height: u32, session: Option<DecompressionSession> },
+    Vp9 { width: u32, height: u32, color: Color, session: Option<DecompressionSession> },
 }
 
 /// Decodes with VideoToolbox on one persistent session, units in decode order: H.264 Annex B
@@ -245,13 +247,13 @@ impl Decoder {
         Decoder { stream: Stream::H264(None) }
     }
 
-    /// A VP9 decoder for frames of `width` x `height`; [`Error::Unsupported`] when VideoToolbox
+    /// A VP9 decoder for frames of `width` x `height` and these colors; [`Error::Unsupported`] when VideoToolbox
     /// has no VP9 decoder here ([`vp9_available`]).
-    pub fn vp9(width: u32, height: u32) -> Result<Decoder> {
+    pub fn vp9(width: u32, height: u32, color: Color) -> Result<Decoder> {
         if !vp9_available() {
             return Err(Error::Unsupported("VideoToolbox has no VP9 decoder on this host".into()));
         }
-        Ok(Decoder { stream: Stream::Vp9 { width, height, session: None } })
+        Ok(Decoder { stream: Stream::Vp9 { width, height, color, session: None } })
     }
 
     /// The decoded picture's size.
@@ -277,9 +279,9 @@ impl Decoder {
                 let (session, _, _) = state.as_mut().ok_or_else(|| Error::InvalidInput("no SPS and PPS before this access unit".into()))?;
                 session.decode(&annexb::annex_b_to_length_prefixed(unit), show).map_err(coresim)
             }
-            Stream::Vp9 { width, height, session } => {
+            Stream::Vp9 { width, height, color, session } => {
                 if session.is_none() {
-                    *session = Some(DecompressionSession::vp9(*width, *height, &vpcc(unit)).map_err(coresim)?);
+                    *session = Some(DecompressionSession::vp9(*width, *height, &vpcc(unit), *color).map_err(coresim)?);
                 }
                 let session = session.as_mut().ok_or_else(|| Error::Encoder("no session".into()))?;
                 session.decode(unit, show).map_err(coresim)

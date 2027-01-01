@@ -90,6 +90,7 @@ pub mod clock;
 pub mod clone_relocate;
 pub mod clone_slots;
 pub mod codesign;
+pub mod color;
 pub mod colorvision;
 pub mod compat;
 pub mod compose_inspector;
@@ -370,6 +371,7 @@ pub use sim_trace::swift_symbols;
 #[cfg(not(target_family = "wasm"))]
 pub mod private_file;
 pub mod speech;
+pub mod sps;
 pub mod tasks;
 pub mod tcc_photos;
 pub mod textedit;
