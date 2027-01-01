@@ -6914,6 +6914,69 @@ type RecordingHoldResult struct {
 	UntilUnixMs *int64  `json:"until_unix_ms"`
 }
 
+// RecordingMotionResult is part of a result.
+type RecordingMotionResult struct {
+	DivergedStep *int64                           `json:"diverged_step,omitzero"`
+	Frames       *RecordingMotionResultFrames     `json:"frames,omitzero"`
+	Rows         int64                            `json:"rows"`
+	Same         bool                             `json:"same"`
+	Steps        []RecordingMotionResultStepsItem `json:"steps"`
+	Tolerance    RecordingMotionResultTolerance   `json:"tolerance"`
+}
+
+// RecordingMotionResultFrames is part of a result.
+type RecordingMotionResultFrames struct {
+	AfterTNs  int64 `json:"after_t_ns"`
+	BeforeTNs int64 `json:"before_t_ns"`
+}
+
+// RecordingMotionResultStepsItem is part of a result.
+type RecordingMotionResultStepsItem struct {
+	After         *RecordingMotionResultStepsItemAfter      `json:"after,omitzero"`
+	AfterBeganMs  *int64                                    `json:"after_began_ms,omitzero"`
+	Before        *RecordingMotionResultStepsItemBefore     `json:"before,omitzero"`
+	BeforeBeganMs *int64                                    `json:"before_began_ms,omitzero"`
+	Divergence    *RecordingMotionResultStepsItemDivergence `json:"divergence,omitzero"`
+	Step          int64                                     `json:"step"`
+	What          RecordingMotionResultStepsItemWhat        `json:"what"`
+}
+
+// RecordingMotionResultStepsItemAfter is part of a result.
+type RecordingMotionResultStepsItemAfter struct {
+	AtLiftPt     float64 `json:"at_lift_pt"`
+	FirstMovedMs *int64  `json:"first_moved_ms"`
+	MovedPt      float64 `json:"moved_pt"`
+	OffFingerPt  float64 `json:"off_finger_pt"`
+	SettledMs    int64   `json:"settled_ms"`
+}
+
+// RecordingMotionResultStepsItemBefore is part of a result.
+type RecordingMotionResultStepsItemBefore struct {
+	AtLiftPt     float64 `json:"at_lift_pt"`
+	FirstMovedMs *int64  `json:"first_moved_ms"`
+	MovedPt      float64 `json:"moved_pt"`
+	OffFingerPt  float64 `json:"off_finger_pt"`
+	SettledMs    int64   `json:"settled_ms"`
+}
+
+// RecordingMotionResultStepsItemDivergence is part of a result.
+type RecordingMotionResultStepsItemDivergence struct {
+	After    [][]float64 `json:"after"`
+	AfterPt  float64     `json:"after_pt"`
+	Before   [][]float64 `json:"before"`
+	BeforePt float64     `json:"before_pt"`
+	BottomPt float64     `json:"bottom_pt"`
+	FromMs   int64       `json:"from_ms"`
+	TopPt    float64     `json:"top_pt"`
+	WorstMs  int64       `json:"worst_ms"`
+}
+
+// RecordingMotionResultTolerance is part of a result.
+type RecordingMotionResultTolerance struct {
+	Ms     int64   `json:"ms"`
+	Points float64 `json:"points"`
+}
+
 // RecordingReleaseResult is part of a result.
 type RecordingReleaseResult struct {
 	ExpiredUnixMs *int64 `json:"expired_unix_ms,omitzero"`

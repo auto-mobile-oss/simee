@@ -7014,6 +7014,68 @@ class RecordingHoldResult(TypedDict):
     until_unix_ms: Optional[int]
 
 
+class _RecordingMotionResult(TypedDict):
+    rows: int
+    same: bool
+    steps: List[RecordingMotionResultStepsItem]
+    tolerance: RecordingMotionResultTolerance
+
+
+class RecordingMotionResult(_RecordingMotionResult, total=False):
+    diverged_step: int
+    frames: RecordingMotionResultFrames
+
+
+class RecordingMotionResultFrames(TypedDict):
+    after_t_ns: int
+    before_t_ns: int
+
+
+class _RecordingMotionResultStepsItem(TypedDict):
+    step: int
+    what: Literal["tap", "long_press", "swipe"]
+
+
+class RecordingMotionResultStepsItem(_RecordingMotionResultStepsItem, total=False):
+    after: RecordingMotionResultStepsItemAfter
+    after_began_ms: int
+    before: RecordingMotionResultStepsItemBefore
+    before_began_ms: int
+    divergence: RecordingMotionResultStepsItemDivergence
+
+
+class RecordingMotionResultStepsItemAfter(TypedDict):
+    at_lift_pt: float
+    first_moved_ms: Optional[int]
+    moved_pt: float
+    off_finger_pt: float
+    settled_ms: int
+
+
+class RecordingMotionResultStepsItemBefore(TypedDict):
+    at_lift_pt: float
+    first_moved_ms: Optional[int]
+    moved_pt: float
+    off_finger_pt: float
+    settled_ms: int
+
+
+class RecordingMotionResultStepsItemDivergence(TypedDict):
+    after: List[List[float]]
+    after_pt: float
+    before: List[List[float]]
+    before_pt: float
+    bottom_pt: float
+    from_ms: int
+    top_pt: float
+    worst_ms: int
+
+
+class RecordingMotionResultTolerance(TypedDict):
+    ms: int
+    points: float
+
+
 class _RecordingReleaseResult(TypedDict):
     hold: str
     id: str

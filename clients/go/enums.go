@@ -3702,6 +3702,24 @@ func (v RecordingFrameResultSource) IsKnown() bool {
 	return false
 }
 
+// RecordingMotionResultStepsItemWhat is part of a result.
+type RecordingMotionResultStepsItemWhat string
+
+const (
+	RecordingMotionResultStepsItemWhatTap       RecordingMotionResultStepsItemWhat = "tap"
+	RecordingMotionResultStepsItemWhatLongPress RecordingMotionResultStepsItemWhat = "long_press"
+	RecordingMotionResultStepsItemWhatSwipe     RecordingMotionResultStepsItemWhat = "swipe"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v RecordingMotionResultStepsItemWhat) IsKnown() bool {
+	switch v {
+	case RecordingMotionResultStepsItemWhatTap, RecordingMotionResultStepsItemWhatLongPress, RecordingMotionResultStepsItemWhatSwipe:
+		return true
+	}
+	return false
+}
+
 // RelocateResultCopied is part of a result.
 type RelocateResultCopied string
 

@@ -120,6 +120,7 @@ fn through(method: &str, whose: &str) -> Vec<Value> {
         "plan_status" | "plan_cancel" => vec![json!({"run": whose})],
         "perf_record_compare" => vec![json!({"id": "mine", "other": whose})],
         "recording_attach" => vec![json!({"id": whose}), json!({"id": "mine", "record_id": whose})],
+        "recording_motion" => vec![json!({"before": whose, "after": "mine"}), json!({"before": "mine", "after": whose})],
         "trace_stop" => vec![json!({"trace_id": whose})],
         "stream_status" | "stream_stop" => vec![json!({"stream_id": whose})],
         "audio_capture_stop" => vec![json!({"capture_id": whose})],
