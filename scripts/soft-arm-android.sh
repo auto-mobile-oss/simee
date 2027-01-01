@@ -21,7 +21,12 @@ log=$dir/android.log
 # The guest's logcat, which says what system_server does between zygote and `boot completed`: the kernel's log has nothing of it.
 logcat=$dir/logcat.txt
 
-EMU_ARM_CPU=interpreter "$emu" -avd "$avd" -port 5580 -no-window -no-audio -no-snapshot -verbose -show-kernel \
+# SOFT_ARM_SHOW_KERNEL=0 leaves out `-show-kernel`: the console then carries only errors, as a user's boot does (the guest's
+# own log lines in android.log are then the kernel's alone, not init's).
+show_kernel=-show-kernel
+[ "${SOFT_ARM_SHOW_KERNEL:-1}" = 0 ] && show_kernel=
+# shellcheck disable=SC2086
+EMU_ARM_CPU=interpreter "$emu" -avd "$avd" -port 5580 -no-window -no-audio -no-snapshot -verbose $show_kernel \
   -logcat 'SystemServerTiming:D *:I' -logcat-output "$logcat" "$@" >"$log" 2>&1 &
 pid=$!
 echo "soft-arm-android: pid $pid, up to $limit s, log $log"

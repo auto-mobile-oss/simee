@@ -11,8 +11,9 @@
 #   fresh-lite  the same, made with `-profile software-lite` (540x960, 30 Hz)
 #   again       the AVD of the step before, booted again: a second boot
 #   clone       a new AVD cloned from the AVD of the step before (`-clone-avd`), which is what a golden gives a later AVD
-# After a boot the guest settles for $SETTLE s (default 300) and powers itself off, so what comes next starts from a
-# clean shutdown. A line for each boot goes to stdout and to results.txt; the exit status is that of the last failed boot.
+# `STEP@trim+trim` boots with EMU_ARM_TRIMS=default,trim,trim (`STEP@-` with the default ones alone), to compare trims on the
+# same disks on one runner. After a first boot (fresh*) the guest settles for $SETTLE s (default 300), after another for 30 s, and
+# powers itself off (`adb` needed), so what comes next starts from a clean shutdown. A line for each boot goes to stdout and to results.txt; the exit status is that of the last failed boot.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -22,11 +23,19 @@ cores=${3:?cores}
 limit=${4:?seconds}
 shift 4
 : "${ANDROID_HOME:?ANDROID_HOME names the SDK}"
-settle=${SETTLE:-300}
 n=0 status=0 prev='' avds=0
 mkdir -p target/soft-arm-boot
-for step in "$@"; do
+for given in "$@"; do
   n=$((n + 1))
+  step=${given%%@*}
+  trims=${EMU_ARM_TRIMS:-default}
+  if [[ $given == *@* ]]; then
+    trims=default,${given#*@}
+    trims=${trims//+/,}
+    [ "${given#*@}" = - ] && trims=default
+  fi
+  settle=30
+  [[ $step == fresh* ]] && settle=${SETTLE:-300}
   case $step in
     fresh | fresh-lite)
       avds=$((avds + 1))
@@ -56,14 +65,14 @@ for step in "$@"; do
       exit 2
       ;;
   esac
-  boot=$PWD/target/soft-arm-boot/$n-$translate-$step
+  boot=$PWD/target/soft-arm-boot/$n-$translate-${given//[^A-Za-z0-9-]/_}
   ok=booted
-  EMU_ARM_TRANSLATE=$translate SOFT_ARM_DIR=$boot SOFT_ARM_POWEROFF=1 SOFT_ARM_SETTLE=$settle \
+  EMU_ARM_TRIMS=$trims EMU_ARM_TRANSLATE=$translate SOFT_ARM_DIR=$boot SOFT_ARM_POWEROFF=1 SOFT_ARM_SETTLE=$settle \
     scripts/soft-arm-android.sh "$emu" "$avd" "$limit" -cores "$cores" | tee "$boot.out" || { ok=FAILED status=1; }
   ran=$(sed -n 's/^soft-arm-android: ran \([0-9]*\) s$/\1/p' "$boot.out")
   off=$(sed -n 's/^soft-arm-android: powered off after \([0-9]*\) s$/\1/p' "$boot.out")
   {
-    echo "boot $n: $step on $avd, translate=$translate cores=$cores: $ok after $ran s, powered off ${off:-never} s after the settle of $settle s"
+    echo "boot $n: $given on $avd, trims $trims, translate=$translate cores=$cores: $ok after $ran s, powered off ${off:-never} s after the settle of $settle s"
     sed -n '/^ *[0-9]* s  /p' "$boot.out"
   } | tee -a results.txt
   prev=$avd

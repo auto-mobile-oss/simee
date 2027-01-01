@@ -2047,6 +2047,12 @@ impl BootPlan {
             for &(k, v) in trim.bootconfig() {
                 self.bootconfig.set(k, v);
             }
+            for word in trim.cmdline() {
+                if !self.cmdline.split(' ').any(|have| have == *word) {
+                    self.cmdline.push(' ');
+                    self.cmdline.push_str(word);
+                }
+            }
         }
         self.trims = trims;
         Ok(())
@@ -4806,6 +4812,15 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert_eq!((bc(&none, key), none.trims.len()), (None, 0));
 
         assert!(plan(&s, "phone").trim_boot(Some("everything")).expect_err("no such trim").contains("EMU_ARM_TRIMS"));
+
+        // A trim that names kernel arguments adds each once, and the default alone adds none.
+        assert!(!p.cmdline.contains("kpti=0"), "{}", p.cmdline);
+        let mut kernel = plan(&s, "phone");
+        kernel.trim_boot(Some("kpti-off,mitigations-off,audit-off")).expect("kernel trims");
+        let words: Vec<&str> = kernel.cmdline.split(' ').collect();
+        assert_eq!(words.iter().filter(|w| **w == "kpti=0").count(), 1, "{}", kernel.cmdline);
+        assert!(words.contains(&"mitigations=off") && words.contains(&"audit=0"), "{}", kernel.cmdline);
+        assert_eq!(bc(&kernel, key), None, "no boot animation trim unless named");
 
         // An image that boots as shipped keeps its own.
         let mut shipped = plan(&s, "phone");
