@@ -77,6 +77,7 @@ emu-ticks = { package = "simee-emu-ticks", path = "crates/emu-ticks", version = 
 emu-a64cpu = { package = "simee-emu-a64cpu", path = "crates/emu-a64cpu", version = "=0.7.1" }
 emu-a64interp = { package = "simee-emu-a64interp", path = "crates/emu-a64interp", version = "=0.7.1" }
 emu-arm64stub = { package = "simee-emu-arm64stub", path = "crates/emu-arm64stub", version = "=0.7.1" }
+emu-a64math = { package = "simee-emu-a64math", path = "crates/emu-a64math", version = "=0.7.1" }
 emu-a64walk = { package = "simee-emu-a64walk", path = "crates/emu-a64walk", version = "=0.7.1" }
 emu-a64gen = { package = "simee-emu-a64gen", path = "crates/emu-a64gen", version = "=0.7.1" }
 emu-a64run = { package = "simee-emu-a64run", path = "crates/emu-a64run", version = "=0.7.1" }
@@ -421,6 +422,8 @@ opt-level = 2
 [profile.dev.package.simee-emu-x86walk]
 opt-level = 2
 [profile.dev.package.simee-emu-a64walk]
+opt-level = 2
+[profile.dev.package.simee-emu-a64math]
 opt-level = 2
 [profile.dev.package.simee-emu-a64cpu]
 opt-level = 2

@@ -1,0 +1,19 @@
+[package]
+name = "simee-emu-a64math"
+description = "The arithmetic under simee's arm64 translator: branch fields and the software TLB's check and slots, proved in Lean with Aeneas."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["arm64", "translator", "emulator", "verification"]
+categories = ["emulators", "no-std"]
+include = ["/Cargo.toml", "/LICENSE", "/src"]
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true

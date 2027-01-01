@@ -9,5 +9,6 @@ simee_library(
     deps = [
         "//crates/emu-a64cpu:simee-emu-a64cpu",
         "//crates/emu-a64dec:simee-emu-a64dec",
+        "//crates/emu-a64math:simee-emu-a64math",
     ],
 )

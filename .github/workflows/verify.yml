@@ -31,6 +31,7 @@ on:
       - crates/emu-a64walk/**
       - crates/emu-vsockcredit/**
       - crates/emu-x86math/**
+      - crates/emu-a64math/**
       - verify/**
       - scripts/verify.sh
       - rust-toolchain.toml
@@ -61,6 +62,7 @@ on:
       - crates/emu-a64walk/**
       - crates/emu-vsockcredit/**
       - crates/emu-x86math/**
+      - crates/emu-a64math/**
       - verify/**
       - scripts/verify.sh
       - .github/workflows/verify.yml

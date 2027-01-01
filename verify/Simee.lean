@@ -21,4 +21,5 @@ import Simee.Virtq.Proofs
 import Simee.Stubproto.Proofs
 import Simee.Vsockcredit.Proofs
 import Simee.X86math.Proofs
+import Simee.A64math.Proofs
 import Simee.Erofsmath.Proofs

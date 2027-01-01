@@ -62,13 +62,13 @@ pub const FPSR_WRITABLE: u64 = 0x0800_009f;
 pub const VIEWS: u32 = 3;
 
 /// Entries of a view's jump cache: guest address, then the block's address in the host.
-pub const JUMPS: u32 = 512;
+pub const JUMPS: u32 = emu_a64math::JUMPS;
 /// The first view's jump cache.
 pub const JUMP_CACHE: u32 = 0x1000;
 
 /// Entries of a TLB table: the guest page's address, then what added to a guest address in it
 /// gives the host's.
-pub const PAGES: u32 = 256;
+pub const PAGES: u32 = emu_a64math::PAGES;
 /// The first view's table for reads; each view has one for reads and then one for writes.
 pub const TLB: u32 = JUMP_CACHE + VIEWS * JUMPS * 16;
 
@@ -80,38 +80,11 @@ pub const fn jump_cache(view: u32) -> u32 {
     JUMP_CACHE + view * JUMPS * 16
 }
 
-/// The entry of a jump cache for the guest address `pc`.
-pub const fn jump_index(pc: u64) -> u32 {
-    ((pc >> 2) as u32) % JUMPS
-}
-
-/// What an empty entry of a jump cache holds: an address that belongs to another entry, so no
-/// branch matches it.
-pub const fn empty_jump(entry: u32) -> u64 {
-    (((entry + 1) % JUMPS) as u64) << 2
-}
+pub use emu_a64math::{empty_jump, jump_index};
 
 /// Where view `view`'s table for reads or writes begins.
 pub const fn tlb(view: u32, write: bool) -> u32 {
     TLB + (view * 2 + write as u32) * PAGES * 16
 }
 
-/// The slot of a table for `address`.
-pub const fn page_index(address: u64) -> u32 {
-    ((address >> 12) as u32) % PAGES
-}
-
-/// What an empty slot holds: a page that no access passes with ([`passes`]). Its bits 19:12 are
-/// neither the slot's number, which the address has, nor the number's complement, with which the
-/// comparison's sum could wrap round to a small one.
-pub const fn empty_page(slot: u32) -> u64 {
-    let next = (slot + 1) % PAGES;
-    let other = if next == PAGES - 1 - slot % PAGES { (slot + 2) % PAGES } else { next };
-    (other as u64) << 12
-}
-
-/// The comparison generated code makes of the page `tag` in `address`'s slot with an access of
-/// `size` bytes.
-pub const fn passes(tag: u64, address: u64, size: u32) -> bool {
-    (tag ^ address).wrapping_add(size as u64 - 1) >> 12 == 0
-}
+pub use emu_a64math::{empty_page, page_index, passes};

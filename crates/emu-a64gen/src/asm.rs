@@ -116,24 +116,25 @@ pub const fn movk(rd: u32, imm: u16, shift: u32) -> u32 {
     0xf280_0000 | ((shift / 16) << 21) | ((imm as u32) << 5) | rd
 }
 
-/// `b`, `words` from here: 128 MiB either way.
-pub const fn b(words: i32) -> u32 {
-    0x1400_0000 | (words as u32 & 0x03ff_ffff)
+/// `b`, `words` from here: 128 MiB either way. An offset that doesn't fit (a block is refused
+/// before it could have one, and the code cache is smaller than that) gives a branch to here.
+pub fn b(words: i32) -> u32 {
+    0x1400_0000 | emu_a64math::branch26(words).unwrap_or(0)
 }
 
 /// `b.cond`.
-pub const fn b_cond(cond: u8, words: i32) -> u32 {
-    0x5400_0000 | ((words as u32 & 0x7ffff) << 5) | (cond as u32 & 15)
+pub fn b_cond(cond: u8, words: i32) -> u32 {
+    0x5400_0000 | (emu_a64math::branch19(words).unwrap_or(0) << 5) | (cond as u32 & 15)
 }
 
 /// `cbz` or, with `nonzero`, `cbnz`; `sf` for all 64 bits of the register.
-pub const fn compare_branch(sf: bool, nonzero: bool, rt: u32, words: i32) -> u32 {
-    0x3400_0000 | ((sf as u32) << 31) | ((nonzero as u32) << 24) | ((words as u32 & 0x7ffff) << 5) | rt
+pub fn compare_branch(sf: bool, nonzero: bool, rt: u32, words: i32) -> u32 {
+    0x3400_0000 | ((sf as u32) << 31) | ((nonzero as u32) << 24) | (emu_a64math::branch19(words).unwrap_or(0) << 5) | rt
 }
 
 /// `tbz` or, with `set`, `tbnz`; `bit` below 64.
-pub const fn test_branch(set: bool, rt: u32, bit: u32, words: i32) -> u32 {
-    0x3600_0000 | ((bit >> 5) << 31) | ((set as u32) << 24) | ((bit & 31) << 19) | ((words as u32 & 0x3fff) << 5) | rt
+pub fn test_branch(set: bool, rt: u32, bit: u32, words: i32) -> u32 {
+    0x3600_0000 | ((bit >> 5) << 31) | ((set as u32) << 24) | ((bit & 31) << 19) | (emu_a64math::branch14(words).unwrap_or(0) << 5) | rt
 }
 
 pub const fn br(rn: u32) -> u32 {
@@ -197,8 +198,8 @@ pub const fn msr_fpsr(rt: u32) -> u32 {
 }
 
 /// `adr xd, .`, `words` from here: below 256 KiB either way.
-pub const fn adr(rd: u32, words: i32) -> u32 {
-    0x1000_0000 | (((words as u32) & 0x7ffff) << 5) | rd
+pub fn adr(rd: u32, words: i32) -> u32 {
+    0x1000_0000 | (emu_a64math::branch19(words).unwrap_or(0) << 5) | rd
 }
 
 /// `ldp qt, qt2, [xn, #offset]`; `offset` a multiple of 16 from -1024 to 1008.
