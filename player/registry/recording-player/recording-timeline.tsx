@@ -107,6 +107,7 @@ function LaneMenu({ lanes, hidden, show }: { lanes: LaneInfo[]; hidden: string[]
       <DropdownMenuContent align="end" className="w-56">
         {lanes.map((l) => (
           <MenuCheckboxItem stay key={l.name} checked={!hidden.includes(l.name)} onCheckedChange={(on) => show(l.name, on)}>
+            {l.color && <LaneColor color={l.color} />}
             {l.label}
             <span className="ms-auto text-xs text-muted-foreground tabular-nums">{l.count.toLocaleString("en-US")}</span>
           </MenuCheckboxItem>
@@ -147,9 +148,19 @@ function LaneName({ lane, place, player }: { lane: LaneInfo; place: { top: numbe
         open && "bg-accent font-medium text-accent-foreground"
       )}
     >
-      {lines ? <Metrics metrics={metrics} /> : <span className="truncate">{lane.label}</span>}
+      {lines ? <Metrics metrics={metrics} /> : (
+        <>
+          {lane.color && <LaneColor color={lane.color} className="me-1.5" />}
+          <span className="truncate">{lane.label}</span>
+        </>
+      )}
     </button>
   )
+}
+
+/** The color that a client gave its lane, as its rows have it. On a mark, not on the text, which it needn't be readable as. */
+function LaneColor({ color, className }: { color: string; className?: string }) {
+  return <span aria-hidden data-slot="recording-lane-color" className={cn("size-2 shrink-0 rounded-full", className)} style={{ backgroundColor: color }} />
 }
 
 /** What the canvas writes on the video's lane, for who can't see it. Not every recording says which screen a part is of. */

@@ -1,11 +1,12 @@
 "use client"
 
 import * as React from "react"
-import type { Player, SelectedRow } from "@simee/player"
+import { visible, type Player, type SelectedRow } from "@simee/player"
 import { useTick } from "@simee/player/react"
-import { ChevronLeftIcon, ChevronRightIcon, XIcon } from "lucide-react"
+import { ChevronLeftIcon, ChevronRightIcon, LockIcon, XIcon } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
 import { describeRow } from "./describe-row"
@@ -24,6 +25,10 @@ const TRACKS = new Map([
   ["attachments", "Attachment"],
 ])
 
+/** The clients' rows that were open in a player, by track and `id`: the player finds a row by its number only. */
+const opened = new WeakMap<Player, Map<string, { row: number; title: string }>>()
+const nameOf = (track: string, id: string) => JSON.stringify([track, id])
+
 /** How the device is held at the playhead, and the row that is selected. */
 export function RecordingDetails({ player, className }: { player: Player | null; className?: string }) {
   const selected = usePlayerValue(player, (s) => s.selected)
@@ -34,6 +39,30 @@ export function RecordingDetails({ player, className }: { player: Player | null;
   React.useEffect(() => {
     if (scroll.current) scroll.current.scrollTop = 0
   }, [which])
+  /** The row that was asked for by its `id`, and the one to go back to. */
+  const asked = React.useRef<{ id: string; from: number } | null>(null)
+  React.useEffect(() => {
+    if (!player || !selected) return
+    const rows = opened.get(player) ?? new Map<string, { row: number; title: string }>()
+    opened.set(player, rows)
+    const { id, from } = asked.current ?? {}
+    asked.current = null
+    if (id !== undefined && from !== undefined && selected.client?.id !== id) {
+      // Rows that came since have moved it.
+      rows.delete(nameOf(selected.track, id))
+      player.select({ track: selected.track, row: from })
+    } else if (selected.client?.id) {
+      rows.set(nameOf(selected.track, selected.client.id), { row: selected.row, title: selected.summary })
+    }
+  }, [player, selected])
+  const open = (id: string) => {
+    const known = player && selected && opened.get(player)?.get(nameOf(selected.track, id))
+    if (!known) return
+    asked.current = { id, from: selected.row }
+    // The button goes away under the focus.
+    scroll.current?.focus({ preventScroll: true })
+    player.select({ track: selected.track, row: known.row })
+  }
   const go = (by: number) => selected && player?.select({ track: selected.track, row: selected.row + by })
   return (
     <aside aria-label="Details" data-slot="recording-details" className={cn("flex min-h-0 flex-col overflow-hidden rounded-lg border", className)}>
@@ -72,7 +101,7 @@ export function RecordingDetails({ player, className }: { player: Player | null;
             className="min-h-0 flex-1 overflow-y-auto outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset"
           >
             <RowGuard key={which}>
-              <Row selected={selected} />
+              <Row selected={selected} parentTitle={(id) => player && opened.get(player)?.get(nameOf(selected.track, id))?.title} onParent={open} />
             </RowGuard>
           </div>
         </>
@@ -86,32 +115,92 @@ export function RecordingDetails({ player, className }: { player: Player | null;
   )
 }
 
-function Row({ selected }: { selected: SelectedRow }) {
-  const { title, badge, bad, body, fields } = describeRow(selected)
+interface RowProps {
+  selected: SelectedRow
+  /** What the row with this `id` is called, when it is known where it is. */
+  parentTitle: (id: string) => string | null | undefined
+  onParent: (id: string) => void
+}
+
+const BOX = "rounded-md bg-muted px-3 py-2 font-mono text-xs [overflow-wrap:anywhere] whitespace-pre-wrap"
+
+function Row({ selected, parentTitle, onParent }: RowProps) {
+  const { title, badge, bad, body, fields, blocks = [], parent, note } = React.useMemo(() => describeRow(selected), [selected])
+  const above = parent === undefined ? undefined : parentTitle(parent)
   return (
     <div className="flex flex-col gap-3 p-4 text-sm">
       <div className="flex items-start justify-between gap-2">
         <h3 dir="auto" className="min-w-0 font-medium break-words">
-          {title}
+          <Long text={title} most={200} />
         </h3>
         {badge && <Badge variant={bad ? "destructive" : "secondary"}>{badge}</Badge>}
       </div>
       {body && (
-        <p dir="auto" className="rounded-md bg-muted px-3 py-2 font-mono text-xs [overflow-wrap:anywhere] whitespace-pre-wrap">
-          {body}
-        </p>
+        <div dir="auto" className={BOX}>
+          <Long text={body} />
+        </div>
       )}
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5">
         {[["At", clock(selected.tNs)], ...fields].map(([name, value], i) => (
           <React.Fragment key={i}>
             <dt className="max-w-40 truncate text-muted-foreground">{name}</dt>
             <dd dir="auto" className="text-end [overflow-wrap:anywhere] tabular-nums">
-              {value}
+              <Long text={value} />
             </dd>
           </React.Fragment>
         ))}
+        {parent !== undefined && (
+          <>
+            <dt className="text-muted-foreground">Part of</dt>
+            <dd dir="auto" className="min-w-0 text-end [overflow-wrap:anywhere]">
+              {above ? (
+                <button
+                  type="button"
+                  onClick={() => onParent(parent)}
+                  className="max-w-full truncate rounded-sm underline underline-offset-4 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                >
+                  {above}
+                </button>
+              ) : (
+                <Long text={visible(parent)} />
+              )}
+            </dd>
+          </>
+        )}
       </dl>
+      {blocks.map(([name, value]) => (
+        <section key={name} aria-label={name} className="flex flex-col gap-1">
+          <h4 className="text-xs text-muted-foreground">{name}</h4>
+          <div dir="auto" className={cn(BOX, name === "Error" && "text-destructive")}>
+            <Long text={value} />
+          </div>
+        </section>
+      ))}
+      {note && (
+        <p className="flex gap-2 text-xs text-muted-foreground">
+          <LockIcon className="mt-px size-3.5 shrink-0" />
+          <span className="min-w-0 [overflow-wrap:anywhere]">{note}</span>
+        </p>
+      )}
     </div>
+  )
+}
+
+const LINES = 12
+
+/** The start of a text that would fill the panel, and a button for the rest of it. */
+function Long({ text, most = 600 }: { text: string; most?: number }) {
+  const [all, setAll] = React.useState(false)
+  // Never half of a character that takes two places.
+  const start = text.slice(0, most).split("\n").slice(0, LINES).join("\n").replace(/[\ud800-\udbff]$/, "")
+  if (start.length === text.length) return text
+  return (
+    <>
+      {all ? text : `${start}…`}
+      <Button variant="ghost" size="sm" aria-expanded={all} onClick={() => setAll(!all)} className="mt-1 -ml-2 flex h-7 px-2 font-sans text-xs">
+        {all ? "Show less" : `Show all ${text.length.toLocaleString("en-US")} characters`}
+      </Button>
+    </>
   )
 }
 
@@ -135,7 +224,7 @@ const SAID = 80
 function said(selected: SelectedRow): string {
   try {
     const { title, badge, body } = describeRow(selected)
-    return [title, badge, body && body.length > SAID ? `${body.slice(0, SAID)}…` : body].filter(Boolean).join(", ")
+    return [title, badge, body].flatMap((s) => (s ? [s.length > SAID ? `${s.slice(0, SAID)}…` : s] : [])).join(", ")
   } catch {
     return "This row can’t be shown"
   }
@@ -150,9 +239,7 @@ function DeviceNow({ player }: { player: Player | null }) {
   React.useEffect(() => {
     if (box.current) box.current.hidden = true
   }, [player])
-  // From when its rows are read: the player's first tick after that comes only with a move of the playhead.
-  const ready = usePlayerValue(player, (s) => s.status) === "ready"
-  useTick(ready ? player : null, ({ device }) => {
+  useTick(player, ({ device }) => {
     const el = box.current
     if (!el) return
     el.hidden = !device

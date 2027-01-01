@@ -643,6 +643,127 @@ test("rows with hostile or odd values are shown as text", async () => {
   });
 });
 
+/** Opens the first row of a client's lane for which `which` is true, and gives what the panel says of it. */
+async function openRow(page, track, which) {
+  const row = await page.read(`(async () => {
+    for (let row = 0; row < recording.getState().lanes.find((l) => l.name === "${track}").count; row++) {
+      recording.select({ track: "${track}", row });
+      while (recording.getState().selected?.track !== "${track}" || recording.getState().selected.row !== row) await new Promise((done) => setTimeout(done, 5));
+      if ((${which})(recording.getState().selected.client)) return String(row);
+    }
+  })()`);
+  await page.until(`document.querySelector("${DETAILS}").textContent.includes("${(Number(row) + 1)} of ")`);
+  return panel(page);
+}
+const panel = (page) => page.read(`(() => {
+  const el = document.querySelector("${DETAILS} [role=group]");
+  const names = [...el.querySelectorAll("dt")].map((d) => [d.textContent, d.nextElementSibling.textContent]);
+  return {
+    title: el.querySelector("h3").textContent,
+    badge: el.querySelector("h3").nextElementSibling?.textContent ?? null,
+    fields: Object.fromEntries(names),
+    blocks: Object.fromEntries([...el.querySelectorAll("section")].map((b) => [b.ariaLabel, b.querySelector("h4").nextElementSibling.textContent])),
+    all: el.textContent,
+  };
+})()`);
+
+test("a program's own lanes have their colors, and their rows say what was done, what came of it and what was masked", async () => {
+  await inPage("?run=webm", async (page) => {
+    const marks = (within) => page.read(`[...document.querySelectorAll("${within} [data-slot=recording-lane-color]")].map((m) => [m.parentElement.textContent.replace(/\\d+$/, ""), getComputedStyle(m).backgroundColor])`);
+    const both = [["Agent", "rgb(51, 102, 255)"], ["Test steps", "rgb(34, 170, 102)"]];
+    assert.deepEqual(await marks("[data-slot=recording-timeline]"), both);
+    await page.click(label("Lanes"));
+    await page.until("document.querySelector('[role=menu]')");
+    assert.deepEqual(await marks("[role=menu]"), both);
+    await page.press("Escape");
+    await page.until("!document.querySelector('[role=menu]')");
+
+    const typed = await openRow(page, "client:agent", "(r) => r.id === 'c2'");
+    assert.deepEqual([typed.title, typed.badge, typed.fields.Kind, typed.fields.Took], ["type", "OK", "Call", "40 ms"]);
+    assert.deepEqual(JSON.parse(typed.blocks.Arguments), { field: "password", text: "[redacted]" });
+    assert.match(typed.all, /Marked as secret and never recorded: args › text$/);
+
+    const got = await openRow(page, "client:agent", "(r) => r.id === 'c3'");
+    assert.deepEqual([got.title, got.badge, got.blocks.Error], ["get", "Failed", "404"]);
+    assert.doesNotMatch(got.all, /not-marked/);
+
+    const tapped = await openRow(page, "client:agent", "(r) => r.id === 'c1'");
+    assert.deepEqual([tapped.badge, JSON.parse(tapped.blocks.Result)], ["OK", { changed: true }]);
+
+    const said = await openRow(page, "client:agent", "(r) => r.kind === 'text'");
+    assert.deepEqual([said.title, said.badge, said.fields.Kind], ["User", null, "Message"]);
+    assert.match(said.all, /Check that the settings are saved\./);
+
+    const logged = await openRow(page, "client:agent", "(r) => r.kind === 'log'");
+    assert.deepEqual([logged.title, logged.badge, logged.fields.From, logged.fields.At, logged.fields.Written], ["Log line", "Warn", "harness", "0:00.98", "0:01.00"]);
+
+    const waiting = await openRow(page, "client:agent", "(r) => r.id === 'wait'");
+    assert.deepEqual([waiting.badge, "Took" in waiting.fields], ["Still open", false]);
+
+    const failed = await openRow(page, "client:steps", "(r) => r.title === 'failed'");
+    assert.deepEqual(JSON.parse(failed.blocks.Data), { expected: 200, got: 404 });
+  });
+});
+
+test("the row that a program's row is part of is a click away once it was open", async () => {
+  await inPage("?run=webm", async (page) => {
+    const PARENT = `${DETAILS} dd button`;
+    const which = "(r) => r.id === 'c1'";
+    await page.read("(recording.select({ track: 'client:agent', row: 2 }), true)");
+    await page.until("recording.getState().selected?.client?.id === 'c1'");
+    await page.until(`document.querySelector("${DETAILS}").textContent.includes("Part of")`);
+    assert.equal((await panel(page)).fields["Part of"], "run");
+    assert.equal(await page.read(`document.querySelector("${PARENT}") === null`), true);
+    // On the way to it all rows before it are opened, its parent too.
+    await openRow(page, "client:agent", which);
+    await page.until(`document.querySelector("${PARENT}")`);
+    assert.match(await page.text(PARENT), /Save the settings/);
+    await page.focus(PARENT);
+    await page.press("Enter");
+    await page.until("recording.getState().selected.client.id === 'run'");
+    await page.until(`document.activeElement === document.querySelector("${DETAILS} [role=group]")`);
+    await page.until(`document.querySelector("${DETAILS} h3").textContent === "Save the settings"`);
+  });
+});
+
+test("a long text is cut with a button for the rest, and no text can turn the words around it", async () => {
+  const long = Array.from({ length: 400 }, (_, i) => `line ${i}`).join("\n");
+  const rows = [
+    { t: 1e8, kind: "text", role: "assistant", body: long },
+    { t: 2e8, kind: "call", title: "a\u202eb", ok: true, args: { "k\u202e": "v\u202e" }, later: "\u202ex", redacted: ["/args/a~1b/0"] },
+    { t: 3e8, kind: "novel", title: "x".repeat(5000), level: "error", result: false },
+  ];
+  special = {
+    "/v1/webm/client/agent.jsonl": () => ({ body: Buffer.from(rows.map((r) => JSON.stringify(r) + "\n").join("")) }),
+    "/v1/webm/client/agent.idx": () => ({ status: 404, body: "" }),
+  };
+  await inPage("?run=webm", async (page) => {
+    const MORE = `${DETAILS} [role=group] button[aria-expanded]`;
+    const first = await openRow(page, "client:agent", "(r) => r.kind === 'text'");
+    assert.match(first.all, /line 11…Show all [\d,]+ characters/);
+    await page.focus(MORE);
+    await page.press(" ");
+    await page.until(`document.querySelector("${MORE}").ariaExpanded === "true"`);
+    assert.match((await panel(page)).all, /line 399Show less/);
+    assert.equal((await page.state()).playing, false);
+    await page.press(" ");
+    await page.until(`document.querySelector("${MORE}").ariaExpanded === "false"`);
+
+    const call = await openRow(page, "client:agent", "(r) => r.kind === 'call'");
+    assert.doesNotMatch(call.all, /\u202e/);
+    assert.equal(call.title, "a\\u{202e}b");
+    assert.equal(call.fields.later, "\\u{202e}x");
+    assert.match(call.all, /never recorded: args › a\/b › 0$/);
+
+    const novel = await openRow(page, "client:agent", "(r) => r.kind === 'novel'");
+    assert.deepEqual([novel.badge, novel.fields.Kind, novel.blocks.Result], ["Error", "Novel", "false"]);
+    assert.match(novel.title, /^x{200}…Show all 5,000 characters$/);
+    assert.ok((await page.read(`document.querySelector("${DETAILS} > [role=status]").textContent.length`)) < 200);
+    const wide = await page.read(`(({ scrollWidth, clientWidth }) => scrollWidth - clientWidth)(document.querySelector("${DETAILS} [role=group]"))`);
+    assert.equal(wide, 0);
+  });
+});
+
 test("a row that can't be put in words says so, and the player around it stays", async () => {
   await inPage("?run=fold-duo", async (page) => {
     // How long a request took is written with it.
