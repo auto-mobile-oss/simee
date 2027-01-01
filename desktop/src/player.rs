@@ -1993,6 +1993,8 @@ mod tests {
                     "-i",
                     "pipe:0",
                 ])
+                // BT.709, as simee's recordings are (ffmpeg's own choice from RGB is BT.601).
+                .args(["-vf", "scale=out_color_matrix=bt709:out_range=tv"])
                 .args(args)
                 .arg(out)
                 .stdin(Stdio::piped())
