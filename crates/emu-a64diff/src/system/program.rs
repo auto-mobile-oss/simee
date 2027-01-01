@@ -62,9 +62,9 @@ fn crossing(random: &mut Random) -> u32 {
 /// The words that put `word` in the program's slot `target` and make it run: write, clean the data
 /// cache, invalidate the instruction cache (by address, or all of it through the kernel), and
 /// synchronize. `at` is the slot the sequence starts at.
-fn rewrite(random: &mut Random, at: usize, len: usize, shape: &Shape, through_alias: bool) -> Vec<u32> {
-    let target = random.below((len - TAIL) as u64) as usize;
-    let new = match word(random, target, len).as_slice() {
+fn rewrite(random: &mut Random, at: usize, len: usize, shape: &Shape, through_alias: bool, units: &Units) -> Vec<u32> {
+    let target = units.target(random, len);
+    let new = match word(random, target, len, &|s| units.interior(s)).as_slice() {
         [one] => *one,
         _ => NOP,
     };
@@ -91,31 +91,75 @@ fn rewrite(random: &mut Random, at: usize, len: usize, shape: &Shape, through_al
         // By the code's own name.
         words.extend([asm::adr(12, to(6)), asm::ic_ivau(12), asm::DSB_ISH, asm::ISB]);
     }
+    // A sequence is ten words whatever it is made of, so that where it is doesn't depend on which.
+    words.resize(UNIT, NOP);
     words
 }
 
+/// How long a sequence that rewrites a word is: it starts at the first slot of a group of 16, and no
+/// branch goes to its other words, or it could skip the cache maintenance the architecture asks
+/// for, and a stale instruction would be allowed.
+pub const UNIT: usize = 10;
+
+/// Which groups of 16 slots of a program are a sequence that rewrites a word.
+#[derive(Clone, Debug, Default)]
+pub struct Units(pub Vec<bool>);
+
+impl Units {
+    /// Whether `slot` is inside a sequence but not its first word.
+    pub fn interior(&self, slot: usize) -> bool {
+        self.0.get(slot / 16).is_some_and(|&group| group) && (1..UNIT).contains(&(slot % 16))
+    }
+
+    /// The first slots and lengths of the sequences.
+    pub fn all(&self) -> Vec<(usize, usize)> {
+        self.0.iter().enumerate().filter(|(_, group)| **group).map(|(g, _)| (16 * g, UNIT)).collect()
+    }
+
+    /// A slot of a program of `len` words that isn't inside a sequence.
+    pub fn target(&self, random: &mut Random, len: usize) -> usize {
+        loop {
+            let slot = random.below((len - TAIL) as u64) as usize;
+            if !self.interior(slot) {
+                return slot;
+            }
+        }
+    }
+}
+
 /// One slot of a program with `shape`.
-fn slot(random: &mut Random, at: usize, len: usize, shape: &Shape) -> Vec<u32> {
+fn slot(random: &mut Random, at: usize, len: usize, shape: &Shape, units: &Units) -> Vec<u32> {
     let roll = random.below(100);
+    let avoid = |s: usize| units.interior(s);
     match roll {
         0..=2 if shape.services > 0 => vec![asm::svc(random.below(u64::from(shape.services)) as u32)],
         3 if shape.masks => {
             vec![[asm::msr_daifclr(random.below(16) as u32), asm::msr_daifset(random.below(16) as u32)][random.below(2) as usize]]
         }
         4..=10 if shape.crossing => vec![crossing(random)],
-        11..=13 if shape.rewrites.is_some() => rewrite(random, at, len, shape, shape.rewrites.unwrap_or(false)),
-        _ => word(random, at, len),
+        _ => word(random, at, len, &avoid),
     }
 }
 
-/// A program of `len` words: what [`crate::flow::program`] is, with the words `shape` allows.
-pub fn program(random: &mut Random, len: usize, shape: &Shape) -> Vec<u32> {
+/// A program of `len` words: what [`crate::flow::program`] is, with the words `shape` allows, and
+/// where its sequences that rewrite a word are.
+pub fn program(random: &mut Random, len: usize, shape: &Shape) -> (Vec<u32>, Units) {
     assert!(len >= TAIL + 16);
+    let groups = (len - TAIL) / 16;
+    let units = Units((0..groups).map(|_| shape.rewrites.is_some() && random.below(8) == 0).collect());
     let mut words = Vec::with_capacity(len);
     while words.len() < len - TAIL {
         let at = words.len();
-        let room = len - TAIL - at;
-        let emitted = slot(random, at, len, shape);
+        let mut room = len - TAIL - at;
+        // What is made here may not run into the next sequence.
+        if let Some(next) = (at / 16 + 1..groups).find(|&g| units.0[g]) {
+            room = room.min(16 * next - at);
+        }
+        let emitted = if at % 16 == 0 && units.0.get(at / 16).copied().unwrap_or(false) {
+            rewrite(random, at, len, shape, shape.rewrites.unwrap_or(false), &units)
+        } else {
+            slot(random, at, len, shape, &units)
+        };
         if emitted.len() > room {
             words.push(NOP);
         } else {
@@ -125,5 +169,5 @@ pub fn program(random: &mut Random, len: usize, shape: &Shape) -> Vec<u32> {
     for at in len - TAIL..len {
         words.push(asm::b(-(at as i64)));
     }
-    words
+    (words, units)
 }

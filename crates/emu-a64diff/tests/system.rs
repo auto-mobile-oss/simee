@@ -83,3 +83,41 @@ fn a_planted_fault_is_found_and_shrunk_in_its_group() {
         assert!(small.budget <= s.budget);
     }
 }
+
+/// No branch, `ADR` target or rewrite goes to the inside of a sequence that rewrites a word: one
+/// that skipped the cache maintenance would be allowed to run the old word.
+#[test]
+fn no_branch_lands_inside_a_sequence_that_rewrites_a_word() {
+    let mut random = Random::of(3, "units");
+    let mut units_seen = 0;
+    for _ in 0..200 {
+        let s = generate(&mut random, Group::Rewrites);
+        let p = &s.programs[0];
+        let word = |i: usize| u32::from_le_bytes(s.ram[p.frames[i / 1024] as usize + 4 * (i % 1024)..][..4].try_into().unwrap());
+        let units = p.units.all();
+        units_seen += units.len();
+        let inside = |slot: i64| units.iter().any(|&(start, len)| slot > start as i64 && slot < (start + len) as i64);
+        for i in 0..p.words {
+            if units.iter().any(|&(start, len)| i >= start && i < start + len) {
+                continue;
+            }
+            let w = word(i);
+            let signed = |bits: u32, shift: u32| (((w >> shift) << (32 - bits)) as i32 >> (32 - bits)) as i64;
+            let target = match w {
+                _ if w & 0x7c00_0000 == 0x1400_0000 => Some(i as i64 + signed(26, 0)),
+                _ if w & 0x7e00_0000 == 0x3400_0000 || w & 0xff00_0010 == 0x5400_0000 => Some(i as i64 + signed(19, 5)),
+                _ if w & 0x7e00_0000 == 0x3600_0000 => Some(i as i64 + signed(14, 5)),
+                _ if w & 0x9f00_001f == 0x1000_0005 => {
+                    let bytes = (((w >> 5) & 0x7ffff) << 2 | ((w >> 29) & 3)) as i64;
+                    let bytes = if bytes & 0x10_0000 != 0 { bytes - 0x20_0000 } else { bytes };
+                    Some(i as i64 + bytes / 4)
+                }
+                _ => None,
+            };
+            if let Some(t) = target {
+                assert!(!inside(t), "word {i} ({w:08x}) goes to slot {t}, inside a sequence of {units:?}");
+            }
+        }
+    }
+    assert!(units_seen > 100, "{units_seen} sequences in 200 scenarios");
+}
