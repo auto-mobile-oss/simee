@@ -130,7 +130,7 @@ fn run_as(native: Option<Options>, device_line: bool, storm: bool) -> String {
             while !stop.load(Ordering::SeqCst) {
                 vcpu.shot.store(true, Ordering::SeqCst);
                 vcpu.nudge.post();
-                std::thread::yield_now();
+                std::hint::spin_loop();
             }
         })
     });
@@ -253,9 +253,10 @@ fn no_write_lands_after_the_barrier_that_follows_an_unmap() {
     }
 }
 
-/// A stream of invalidations' wakes must not keep a timer from interrupting the running user program.
+/// A stream of invalidations' wakes must not keep a timer from interrupting the running user program. With no spinning
+/// each wait looks at its wake after a system call or two, by when the stream has posted again: every wait ends as woken.
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 #[test]
 fn a_stream_of_wakes_does_not_keep_the_timer_from_firing() {
-    assert_eq!(run_as(Some(Options::default()), false, true), SAYS);
+    assert_eq!(run_as(Some(Options { spin: 0, ..Options::default() }), false, true), SAYS);
 }
