@@ -1,0 +1,20 @@
+{
+  "extends": "../js/tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "declaration": false,
+    "rootDir": "..",
+    "noUncheckedSideEffectImports": false,
+    // The parts' own import of ./recording-ui, whose file is another for each of shadcn's flavors.
+    "rootDirs": ["../registry/recording-player", "../registry/recording-ui/base"],
+    "paths": {
+      "@simee/player": ["../js/dist/index.d.ts"],
+      "@simee/player/react": ["../js/dist/react.d.ts"],
+      "@/components/recording-player/*": ["../registry/recording-player/*"],
+      "@/components/ui/*": ["./ui/base/*"],
+      "@/*": ["./app/*"],
+      "*": ["../js/node_modules/@types/*", "../js/node_modules/*"]
+    }
+  },
+  "include": ["app", "ui/base", "../registry/recording-player", "../registry/recording-ui/base"]
+}
