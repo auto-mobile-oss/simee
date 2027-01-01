@@ -6,15 +6,16 @@
 use sim_core::shell::quote;
 use sim_core::tooling_policy::Decision;
 
-/// Headroom left on the volume after a stage, beyond the estimate.
+/// Headroom left on the volume after a stage, beyond the estimate. A small archive takes less ([`space_needed`]).
 pub const MARGIN: u64 = 512 << 20;
 
 /// Bytes a stage needs free on the SDK's volume for an archive of `archive` bytes. An estimate, on
 /// the safe side: the archive itself, the unpacked package (system images unpack to several times
 /// their size, though most of it is holes that take nothing, so twice is generous), and
-/// [`MARGIN`].
+/// [`MARGIN`], or 8 times the archive where that is less: an install of a few MB isn't refused on a volume with
+/// hundreds of MB free (#6560).
 pub fn space_needed(archive: u64) -> u64 {
-    archive.saturating_mul(3).saturating_add(MARGIN)
+    archive.saturating_mul(3).saturating_add(MARGIN.min(archive.saturating_mul(8)))
 }
 
 /// What a simulator runtime disk image is assumed to take when nothing better is known: the
@@ -103,9 +104,8 @@ impl GoldenPlan {
 pub fn check_space(free: Option<u64>, need: u64, what: &str) -> Result<(), String> {
     match free {
         Some(free) if free < need => Err(format!(
-            "not enough disk space to stage {what}: it needs about {} free (the archive, the unpacked package and {} of margin) and {} is free",
+            "not enough disk space to stage {what}: it needs about {} free (the archive, the unpacked package and a margin) and {} is free",
             size(need),
-            size(MARGIN),
             size(free)
         )),
         _ => Ok(()),
@@ -207,7 +207,9 @@ mod tests {
 
     #[test]
     fn space_counts_the_archive_its_unpacked_copy_and_a_margin() {
-        assert_eq!(space_needed(0), MARGIN);
+        assert_eq!(space_needed(0), 0);
+        assert_eq!(space_needed(1_000), 11_000, "a small archive takes a small margin");
+        assert_eq!(space_needed(MARGIN / 8), MARGIN / 8 * 3 + MARGIN, "the whole margin from 64 MB on");
         assert_eq!(space_needed(1_000_000_000), 3_000_000_000 + MARGIN);
         assert_eq!(space_needed(u64::MAX), u64::MAX);
     }
