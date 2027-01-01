@@ -64,7 +64,7 @@ struct Request {
 impl Request {
     fn parse(p: &Value) -> Result<Request, String> {
         let apk = optional_path(p, "apk")?
-            .ok_or("`host_app` needs `apk`, the app's APK or bundle (.apkm, .xapk, .apks, or a directory of splits) on this host, or `app`, an iOS app's .app built for the simulator")?;
+            .ok_or("`host_app` needs `apk`, the app's APK or bundle (.apkm, .xapk, .apks, or a directory of splits) on this host, `app`, an iOS app's .app built for the simulator, or `from_device`, a device to take the app from")?;
         let activity = str_param(p, "activity").map(str::to_owned);
         if activity.as_deref().is_some_and(|a| !a.contains('.') || a.contains(['/', ' '])) {
             return Err("`activity` is a class name with its package, such as com.example.MainActivity".into());
@@ -236,7 +236,15 @@ pub(crate) fn options(p: &Value) -> Result<u64, String> {
     Request::parse(p).map(|r| r.timeout.as_secs())
 }
 
+/// What a call is refused for by its parameters alone: `from_device` asks before it reads the device.
+pub(crate) fn check_params(p: &Value) -> Result<(), String> {
+    Request::parse(p).map(drop)
+}
+
 pub(crate) fn call(p: &Value) -> Result<Value, String> {
+    if p["bundle_id"].is_string() || p["dry_run"] == true {
+        return Err("`bundle_id` and `dry_run` go with `from_device`, which takes the app from a device".into());
+    }
     if !p["app"].is_null() {
         return crate::host_app_ios::call(p);
     }
@@ -544,6 +552,7 @@ mod boot_image {
     }
 }
 
+pub(crate) mod push;
 pub(crate) mod setup;
 #[cfg(unix)]
 mod template_code;
