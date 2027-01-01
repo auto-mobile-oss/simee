@@ -139,6 +139,8 @@ pub struct Translator {
     /// comes back. What the area holds is not tagged, and is emptied at each switch.
     regime: u32,
     regimes: HashMap<[u64; 5], u32, Quickly>,
+    /// The regime each view's jump cache in the area was filled under.
+    jump_regime: [u32; area::VIEWS as usize],
     ram: Vec<Ram>,
     /// The registers the TLB's entries came from.
     registers: [u64; 5],
@@ -176,6 +178,7 @@ impl Translator {
             generation: 1,
             regime: 0,
             regimes: HashMap::default(),
+            jump_regime: [0; area::VIEWS as usize],
             ram: Vec::new(),
             registers: [0; 5],
             host,
@@ -243,9 +246,25 @@ impl Translator {
 
     fn empty_area_jumps(&mut self) {
         for view in 0..area::VIEWS {
-            for entry in 0..area::JUMPS {
-                self.area.set(area::jump_cache(view) + 16 * entry, area::empty_jump(entry));
-            }
+            self.empty_view_jumps(view);
+            // Empty is right under any registers.
+            self.jump_regime[view as usize] = self.regime;
+        }
+    }
+
+    fn empty_view_jumps(&mut self, view: u32) {
+        for entry in 0..area::JUMPS {
+            self.area.set(area::jump_cache(view) + 16 * entry, area::empty_jump(entry));
+        }
+    }
+
+    /// Before code of `view` runs: its jump cache is the one filled under the registers the CPU
+    /// has now, or empty. A write of a translation register doesn't empty them: a guest that writes
+    /// `TTBR1_EL1` at every kernel entry finds each view's cache as it left it when it comes back.
+    fn jumps_for(&mut self, view: u32) {
+        if self.jump_regime[view as usize] != self.regime {
+            self.empty_view_jumps(view);
+            self.jump_regime[view as usize] = self.regime;
         }
     }
 
@@ -256,6 +275,10 @@ impl Translator {
 
     fn empty_area_tlb(&mut self) {
         self.empty_area_jumps();
+        self.empty_area_tables();
+    }
+
+    fn empty_area_tables(&mut self) {
         for view in 0..area::VIEWS {
             for write in [false, true] {
                 for slot in 0..area::PAGES {
@@ -308,6 +331,7 @@ impl Translator {
             let theirs = self.leaves_at_el0 && cpu.pstate.el == 0;
             let outcome = match view(cpu).filter(|_| !theirs) {
                 Some(view) => {
+                    self.jumps_for(view);
                     self.pin();
                     let outcome = match self.find(cpu, view) {
                         Some(entry) => self.execute(cpu, entry, pending.is_some() && !ran.interrupted, left, &mut ran.instructions),
@@ -374,8 +398,9 @@ impl Translator {
         if registers != self.registers {
             self.registers = registers;
             self.counts.flushed_registers += 1;
-            // The area's entries name pages by the registers they came from, and aren't tagged.
-            self.empty_area_tlb();
+            // The TLB's entries name pages by the registers they came from, and aren't tagged; each view's jump
+            // cache is, and is looked at when code of the view runs (`jumps_for`).
+            self.empty_area_tables();
             self.regime = self.regime_of(registers);
         }
     }
@@ -389,6 +414,8 @@ impl Translator {
             // Forgetting them all leaves what was learned under the numbers no number.
             self.regimes.clear();
             self.forget_lookups();
+            // And the jump caches filled under them: no regime has these numbers.
+            self.jump_regime = [u32::MAX; area::VIEWS as usize];
         }
         let number = self.regimes.len() as u32 + 1;
         self.regimes.insert(registers, number);
