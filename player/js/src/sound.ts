@@ -53,6 +53,8 @@ const FADE_S = 0.008;
 const IDLE_MS = 3000;
 /** A browser that lets the page play does so sooner than this. */
 const BLOCKED_MS = 400;
+/** Without an animation frame for this long no more is given: the browser may have stopped them, and the playhead with them. */
+const AWAY_S = 1.5;
 /** An audio device that was let go may take longer to come back. */
 const AGAIN_MS = 2000;
 /** A sound that had to begin anew twice within this is left out for as long. */
@@ -111,6 +113,8 @@ export class Sound {
   #idle: ReturnType<typeof setTimeout> | undefined;
   /** It was to be heard in the last frame. */
   #wanted = false;
+  /** The audio clock at the last frame. */
+  #followed = 0;
   #began = 0;
   #notBefore = 0;
   readonly #stop = new AbortController();
@@ -185,10 +189,7 @@ export class Sound {
     this.#wanted = wanted;
     const { status } = this.#state;
     if (!wanted || status === "unsupported" || status === "failed") {
-      this.#end();
-      // Also when it was paused before any of it was heard.
-      if (page.busy.has(this)) this.#rest();
-      return;
+      return this.silence(wanted);
     }
     if (this.#context?.state !== "running") {
       this.#end();
@@ -197,6 +198,7 @@ export class Sound {
     clearTimeout(this.#idle);
     this.#idle = undefined;
     page.busy.add(this);
+    this.#followed = this.#context.currentTime;
     const apart = this.#apart(tNs);
     if (apart !== null && Math.abs(apart) <= APART_NS) return this.#notify();
     this.#end();
@@ -206,6 +208,14 @@ export class Sound {
     if (now < this.#notBefore) return;
     this.#began = now;
     this.#start(tNs);
+  }
+
+  /** Ends it at once, whether or not an animation frame comes. The next one that wants it begins anew. */
+  silence(wanted = false) {
+    this.#wanted = wanted;
+    this.#end();
+    // Also when it was paused before any of it was heard.
+    if (page.busy.has(this)) this.#rest();
   }
 
   dispose() {
@@ -433,7 +443,7 @@ export class Sound {
 
   /** Waits until a frame's time is near, and what was given before doesn't take up too much, whatever times a file says. */
   async #room(run: Run, tNs: Ns): Promise<void> {
-    while (!run.over.signal.aborted && (tNs - run.delayNs - AHEAD_NS > this.#reached(run) || run.held > MOST_HELD
+    while (!run.over.signal.aborted && (this.#context!.currentTime - this.#followed > AWAY_S || tNs - run.delayNs - AHEAD_NS > this.#reached(run) || run.held > MOST_HELD
       || (run.decoder?.decodeQueueSize ?? 0) > MOST_QUEUED)) await this.#change();
   }
 
@@ -495,7 +505,7 @@ export class Sound {
       run.held -= bytes;
       run.sources.delete(source);
       source.disconnect();
-      // More is given also while no animation frame comes.
+      // More is given also while animation frames come seldom.
       this.#notify();
     };
     run.sources.add(source);

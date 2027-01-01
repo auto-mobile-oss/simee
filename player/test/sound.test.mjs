@@ -240,18 +240,28 @@ test("a list that hangs is asked for once at a time while a recording grows, and
   assert.equal(under, 0);
 });
 
-test("sound goes on while no animation frame comes", async (t) => {
+test("sound goes on while animation frames come seldom, and not for long without any", async (t) => {
   const all = open(t);
   await all.play(1);
   const from = all.speakers.now;
-  while (all.speakers.now < from + 3) {
-    all.speakers.now += 0.05;
-    // The clock's own events are all that happens.
-    void all.speakers.contexts[0].currentTime;
-    await settle(3);
-  }
-  const heard = all.speakers.heard();
+  const pass = async (until) => {
+    while (all.speakers.now < until) {
+      all.speakers.now += 0.05;
+      // The clock's own events are all that happens.
+      void all.speakers.contexts[0].currentTime;
+      await settle(3);
+    }
+  };
+  await pass(from + 1.4);
+  let heard = all.speakers.heard();
   assert.ok(heard.length === 1 && heard[0][1] > all.speakers.now + 1, JSON.stringify(heard));
+  await pass(from + 6);
+  heard = all.speakers.heard();
+  assert.ok(heard.length === 1 && heard[0][1] < from + 3.3, JSON.stringify(heard));
+  // The frames are back, where the playhead stood.
+  await new Promise((done) => setTimeout(done, 550));
+  await all.play(0.3);
+  assert.equal(all.speakers.heard().length, 2);
 });
 
 test("the playhead goes with a clock that is faster or slower than the wall's, without a break in the sound", async (t) => {
