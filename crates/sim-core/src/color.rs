@@ -178,6 +178,12 @@ impl Color {
         ["-color_range", self.range.ffmpeg(), "-color_primaries", primaries, "-color_trc", transfer, "-colorspace", self.matrix.ffmpeg()]
     }
 
+    /// The ffmpeg filter that converts RGBA frames to these colors, their opacity kept.
+    pub fn ffmpeg_from_rgba(self) -> String {
+        let (matrix, range) = (self.matrix.ffmpeg(), self.range.ffmpeg());
+        format!("scale=out_color_matrix={matrix}:out_range={range}:flags=bicubic+accurate_rnd+full_chroma_int,format=yuva420p")
+    }
+
     /// The ffmpeg filter that converts frames of these colors to RGBA, whatever their stream says. `accurate_rnd`
     /// and `full_chroma_int` keep a flat color within a step of what was sent.
     pub fn ffmpeg_to_rgba(self) -> String {

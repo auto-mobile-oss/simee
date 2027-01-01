@@ -302,7 +302,7 @@ const N: u32 = 30;
 
 /// The host's ffmpeg, and whether it has `encoder`. Without them the test prints SKIP and passes,
 /// unless `SIMEE_REQUIRE_FFMPEG` is set (CI's `linux` job installs ffmpeg and sets it).
-fn ffmpeg_with(encoder: &str) -> Option<std::path::PathBuf> {
+pub(super) fn ffmpeg_with(encoder: &str) -> Option<std::path::PathBuf> {
     let found = sim_core::ffmpeg::status().require().map(|r| r.path.clone()).and_then(|path| {
         let list = Command::new(&path).args(["-hide_banner", "-encoders"]).output().map_err(|e| e.to_string())?;
         let has = String::from_utf8_lossy(&list.stdout).split_whitespace().any(|w| w == encoder);

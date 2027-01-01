@@ -285,3 +285,25 @@ fn drawing_on_a_scaled_device_frame_matches_drawing_the_scaled_shape() {
         .expect("draws");
     assert_eq!(b, render(&[on_device]));
 }
+
+#[test]
+fn a_stroked_line_covers_its_width_once_and_ends_round() {
+    let red = Color([255, 0, 0, 255]);
+    let mut px = blank();
+    let mut line = |points: &[[f32; 2]], width| {
+        stroke_line(&mut Canvas { width: W, height: H, pixels: &mut px, order: Order::Rgba }, points, width, red).expect("draws");
+    };
+    line(&[[f32::NAN, 1.0], [5.0, 5.0]], 4.0);
+    line(&[[20.0, 40.0], [60.0, 40.0], [60.0, 70.0]], 6.0);
+    assert_eq!([pixel(&px, 40, 40), pixel(&px, 60, 55), pixel(&px, 18, 40)], [[255, 0, 0, 255]; 3], "both legs and the cap");
+    assert_eq!([pixel(&px, 40, 45), pixel(&px, 15, 40), pixel(&px, 2, 2)], [BACKGROUND; 3], "outside it");
+    // Half a color over a joint is half, not more.
+    let mut px = blank();
+    let half = Color([255, 255, 255, 128]);
+    let points = [[20.0, 40.0], [60.0, 40.0], [60.0, 70.0]];
+    stroke_line(&mut Canvas { width: W, height: H, pixels: &mut px, order: Order::Rgba }, &points, 6.0, half).expect("draws");
+    assert_eq!(pixel(&px, 60, 40), pixel(&px, 40, 40));
+    let mut short = vec![0; 8];
+    let canvas = &mut Canvas { width: W, height: H, pixels: &mut short, order: Order::Rgba };
+    assert!(stroke_line(canvas, &points, 6.0, red).expect_err("short").contains("bytes"));
+}

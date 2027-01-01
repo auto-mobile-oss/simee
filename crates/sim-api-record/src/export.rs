@@ -23,6 +23,7 @@ use sim_recording::recording::har;
 use sim_recording::recording::manifest::Attachment;
 use sim_recording::recording::perfetto_export::{self, Input, Range, Segment, Signpost};
 use sim_recording::recording::plan_export;
+use sim_recording::recording::touch::Style;
 use sim_recording::recording::track::TrackReader;
 
 use super::attach::{MAX_BYTES, SIGNPOSTS, SOURCE};
@@ -45,6 +46,8 @@ pub(super) struct Job<'a> {
     pub(super) reveal: bool,
     /// Whether a file already at `out` may be replaced; false refuses it.
     pub(super) replace: bool,
+    /// How to draw the touches into the video, when asked to (#6420).
+    pub(super) touches: Option<Style>,
 }
 
 /// What a writer reports beyond the common `{path, bytes, redacted, warnings}`.
@@ -104,6 +107,16 @@ fn range(p: &Value) -> Result<Option<(i64, i64)>, String> {
     Ok(Some((from, to)))
 }
 
+/// `touches`: how to draw them, `None` when they aren't asked for.
+fn touches(p: &Value, format: &str) -> Result<Option<Style>, String> {
+    let Some(asked) = p.get("touches").filter(|t| !t.is_null()) else { return Ok(None) };
+    let style = Style::parse(asked)?;
+    if style.is_some() && !matches!(format, "mp4" | "webm") {
+        return Err(format!("`touches` are drawn into a video: `mp4` or `webm`, not `{format}`"));
+    }
+    Ok(style)
+}
+
 impl Recorders {
     /// `recording_export`.
     pub(super) fn export(&self, p: &Value) -> Result<Value, String> {
@@ -122,12 +135,13 @@ impl Recorders {
         let replace = opt_bool(p, "replace")?.unwrap_or(true);
         sim_api_core::owner_files::refuse_existing(Path::new(path), replace)?;
         let range = range(p)?;
+        let touches = touches(p, format)?;
         let (device, manifest) = self.read(id)?;
         if manifest.state.is_live() {
             return Err(format!("recording {id} is still being recorded ({:?}): stop it before exporting it", manifest.state));
         }
         let dir = self.store.dir(&device, id).map_err(|e| e.to_string())?;
-        let job = Job { manifest: &manifest, dir: &dir, out: Path::new(path), range, reveal, replace };
+        let job = Job { manifest: &manifest, dir: &dir, out: Path::new(path), range, reveal, replace, touches };
         let report = write(&job)?;
         let mut out = json!({
             "id": id,
@@ -238,7 +252,7 @@ pub(super) fn read_rows(file: &Path, max: usize, keep: impl Fn(&Value) -> bool) 
 
 /// Every row of the track at `path` that `keep` accepts and that parses as `T` once `redact` has
 /// been applied, and whether more than the cap were kept. A track the recording never wrote is empty.
-fn typed_rows<T: DeserializeOwned>(
+pub(super) fn typed_rows<T: DeserializeOwned>(
     path: &Path,
     keep: impl Fn(&Value) -> bool,
     redact: impl Fn(&Value) -> Value,

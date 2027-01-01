@@ -3375,6 +3375,13 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   size, the first picture's: a later picture of another shape is shown whole inside it, on black, there and in the WebM. A `range` starts at the
   keyframe at or before `from_ns` (`start_ns` says where) and is refused only for a recording whose picture changed size. `audio` says whether the
   file has sound. As with `webm`, the video is never redacted.
+  `touches` (#6420, `record/export_touches.rs`) draws the taps, long presses, swipes and drags into an `mp4` or a `webm` as
+  the desktop's player shows them: `true`, or `{size, color, fade_ms}` (a ring's diameter as a fraction of the picture's
+  width, 0.01 to 0.5, default 0.08; `#rrggbb`, default white; 1 to 10000, default 450). The host's ffmpeg encodes the video
+  again (`copied: false`), and without one the call answers `unsupported`. Typed text and keys have no place on the screen
+  and are never drawn. The file is what it would be without `touches` when the range has none (`warnings`: `touches_none`) and
+  when a scaled recording doesn't say how large its screen is (`touches_unplaced`: made before simee noted `device.screen`).
+  CLI: `--touches`, `--touch-size`, `--touch-color`, `--touch-fade-ms`.
   `perfetto` (#1068) is the whole timeline as a Perfetto trace, written by
   `sim_recording::recording::perfetto_export` with no protobuf crate, that ui.perfetto.dev and
   `trace_processor` open. Under one process track named for the device there is a track per lane:

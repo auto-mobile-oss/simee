@@ -11,7 +11,7 @@
 //! `video_unredacted`.
 
 use std::fs::File;
-use std::io::{BufReader, Read as _, Seek as _, SeekFrom, Write as _};
+use std::io::{BufReader, Read as _, Seek as _, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -24,6 +24,7 @@ use sim_recording::recording::VideoState;
 use sim_recording::webm;
 
 use super::export::{Job, Report};
+use super::export_touches::{self, Over, Touches};
 use super::read::inside;
 
 /// The warning every `webm` and `mp4` export carries.
@@ -79,10 +80,35 @@ fn copy_timeout(size: u64) -> Duration {
 /// Runs `argv` (ffmpeg and its priority wrappers) in its own process group, which is killed when
 /// `limit` passes or simee is shutting down, the way the transcode stops its ffmpeg.
 pub(super) fn run_copy(argv: &[String], limit: Duration, ffmpeg: &Path) -> Result<(), String> {
+    run_fed(argv, limit, ffmpeg, None)
+}
+
+/// What a run of ffmpeg reads on its standard input.
+pub(super) type Feed<'a> = &'a (dyn Fn(&mut dyn Write) -> std::io::Result<()> + Sync);
+
+/// [`run_copy`], with `feed` writing ffmpeg's standard input on a thread of its own.
+pub(super) fn run_fed(argv: &[String], limit: Duration, ffmpeg: &Path, feed: Option<Feed<'_>>) -> Result<(), String> {
     let (program, rest) = argv.split_first().ok_or("empty command")?;
+    let stdin = if feed.is_some() { Stdio::piped() } else { Stdio::null() };
     let (mut child, group) =
-        crate::procgroup::spawn(Command::new(program).args(rest).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()))
+        crate::procgroup::spawn(Command::new(program).args(rest).stdin(stdin).stdout(Stdio::null()).stderr(Stdio::piped()))
             .map_err(|e| format!("can't run {}: {e}", ffmpeg.display()))?;
+    let stdin = child.stdin.take();
+    std::thread::scope(|s| {
+        // It ends with the child: a pipe nobody reads any more refuses the next write. ffmpeg stops reading
+        // once it has all it was asked for, so only the child's own status says how the run went.
+        let fed = feed.zip(stdin).map(|(feed, mut stdin)| s.spawn(move || feed(&mut stdin)));
+        let done = wait_copy(child, &group, limit);
+        match (done, fed.map(|f| f.join())) {
+            (Ok(()), Some(Ok(Err(e)))) if e.kind() != std::io::ErrorKind::BrokenPipe => Err(format!("writing to ffmpeg: {e}")),
+            (Ok(()), Some(Err(_))) => Err("writing to ffmpeg failed".into()),
+            (done, _) => done,
+        }
+    })
+}
+
+/// Waits for ffmpeg, and stops it when `limit` passes or simee is shutting down.
+fn wait_copy(mut child: std::process::Child, group: &crate::procgroup::Group, limit: Duration) -> Result<(), String> {
     // Drained on its own thread, so a chatty child can't fill the pipe and stall.
     let mut stderr = child.stderr.take().ok_or("can't read ffmpeg's output")?;
     let log = std::thread::spawn(move || {
@@ -95,7 +121,10 @@ pub(super) fn run_copy(argv: &[String], limit: Duration, ffmpeg: &Path) -> Resul
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {}
-            Err(e) => return Err(format!("ffmpeg: {e}")),
+            Err(e) => {
+                let _ = group.kill();
+                return Err(format!("ffmpeg: {e}"));
+            }
         }
         let stopped = if Instant::now() >= deadline {
             Some(format!("ffmpeg ran longer than {} s and was stopped", limit.as_secs()))
@@ -148,8 +177,21 @@ pub(super) fn write_webm(job: &Job<'_>) -> Result<Report, String> {
         }
     };
     let source = inside(job.dir, file)?;
+    let touches = Touches::of(job)?;
+    let mut warnings = vec![UNREDACTED.to_owned()];
+    let marked = match &touches {
+        Some(touches) => {
+            let cut = cut(job, &source, video.offset_ns)?;
+            let over = cut.over(job, video.offset_ns);
+            touches.drawn_in(&over, &mut warnings).then_some((touches, cut, over))
+        }
+        None => None,
+    };
     let (tmp, mut sink) = private_tmp(job.out)?;
-    let done = trim(job, &source, &tmp, &mut sink, video.offset_ns);
+    let done = match &marked {
+        Some((touches, cut, over)) => draw(&source, &tmp, cut, touches, over),
+        None => trim(job, &source, &tmp, &mut sink, video.offset_ns),
+    };
     drop(sink);
     let report = done.and_then(|extra| {
         label_matrix(&tmp).map_err(|e| format!("writing {}: {e}", job.out.display()))?;
@@ -160,7 +202,7 @@ pub(super) fn write_webm(job: &Job<'_>) -> Result<Report, String> {
             }
             _ => format!("writing {}: {e}", job.out.display()),
         })?;
-        Ok(Report { bytes, warnings: vec![UNREDACTED.to_owned()], extra })
+        Ok(Report { bytes, warnings, extra })
     });
     if report.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -201,6 +243,24 @@ pub(super) struct Cut {
     pub audio: bool,
     /// The video's colors.
     pub color: Color,
+    /// The frames' size.
+    size: (u32, u32),
+    /// The last frame is in it, which stands for no time of its own.
+    whole: bool,
+}
+
+impl Cut {
+    /// What marks are drawn over.
+    pub(super) fn over(&self, job: &Job<'_>, offset_ns: u64) -> Over {
+        Over {
+            size: self.size,
+            pictures: job.manifest.video.as_ref().map_or_else(Vec::new, |v| v.pictures.clone()),
+            start_ns: webm::recording_time(self.start_pts, offset_ns),
+            // Past the last frame, so it is in the file.
+            duration_ns: self.end_pts.saturating_sub(self.start_pts) + if self.whole { 1_000_000 } else { 0 },
+            color: self.color,
+        }
+    }
 }
 
 /// Where `job`'s range falls in `source`, from the keyframe at or before its start.
@@ -231,8 +291,48 @@ pub(super) fn cut(job: &Job<'_>, source: &Path, offset_ns: u64) -> Result<Cut, S
         to_pts,
         end_pts: to_pts.map_or(last, |to| to.min(last)),
         audio: info.audio.is_some(),
-        color: info.video.map_or(Color::SCREEN, |v| v.color),
+        color: info.video.as_ref().map_or(Color::SCREEN, |v| v.color),
+        size: info.video.as_ref().map_or((0, 0), |v| (v.width, v.height)),
+        whole: to_pts.is_none_or(|to| to > last),
     })
+}
+
+/// The WebM with the touches over its video, encoded again as the transcode does; the sound is copied.
+fn draw(source: &Path, tmp: &Path, cut: &Cut, touches: &Touches, over: &Over) -> Result<serde_json::Value, String> {
+    let found = match ffmpeg_status() {
+        ffmpeg::Status::Found(found) if found.video => found,
+        ffmpeg::Status::Found(_) => {
+            return Err(format!("unsupported: drawing the touches needs an ffmpeg with {}", ffmpeg::VIDEO_ENCODER));
+        }
+        ffmpeg::Status::Missing { why } | ffmpeg::Status::Unanswered { why } => {
+            return Err(format!(
+                "unsupported: drawing the touches needs ffmpeg and {why}; {}",
+                ffmpeg::install_hint_for(std::env::consts::OS)
+            ));
+        }
+    };
+    let mut argv = vec![found.path.display().to_string()];
+    argv.extend(["-y", "-hide_banner", "-nostdin", "-loglevel", "error", "-ss"].map(String::from));
+    argv.push(secs(cut.start_pts));
+    if let Some(to) = cut.to_pts {
+        argv.extend(["-to".to_owned(), secs(to)]);
+    }
+    argv.extend(["-i".to_owned(), source.display().to_string()]);
+    argv.extend(export_touches::INPUT.map(String::from));
+    argv.extend(["-filter_complex".to_owned(), export_touches::filter(1, over.color)]);
+    argv.extend(["-map", "[v]", "-map", "0:a:0?", "-c:a", "copy"].map(String::from));
+    argv.extend(crate::transcode::vp9("38", "5", found.sync.unwrap_or(ffmpeg::SYNC_OPTIONS[0])));
+    argv.extend(over.color.ffmpeg_output().map(String::from));
+    argv.extend(export_touches::end(over.duration_ns));
+    argv.extend(["-t".to_owned(), secs(over.duration_ns), "-f".to_owned(), "webm".to_owned(), tmp.display().to_string()]);
+    let limit = Duration::from_secs(120 + 10 * (over.duration_ns / 1_000_000_000));
+    run_fed(&argv, limit, &found.path, Some(&|out| touches.write(over, out)))?;
+    Ok(json!({
+        "start_ns": over.start_ns,
+        "duration_ns": over.duration_ns,
+        "copied": false,
+        "redacted": false,
+    }))
 }
 
 /// Fills `tmp` (open as `sink`) and answers the extra fields of the report.

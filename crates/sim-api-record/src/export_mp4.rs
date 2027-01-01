@@ -7,6 +7,8 @@
 //! warning says so). Once the transcode has replaced the segments by a WebM, and when the picture's
 //! size changed mid-recording, the video is encoded again by the host's ffmpeg.
 //!
+//! With `touches` ([`super::export_touches`]) the video is always encoded again, the marks over it.
+//!
 //! A range starts at the keyframe at or before it, as the `webm` export's does.
 
 use std::fs::File;
@@ -17,12 +19,13 @@ use std::time::Duration;
 use serde_json::json;
 use sim_core::ffmpeg;
 use sim_recording::fmp4_read::{self, Init};
-use sim_recording::playback::{segment_lines, segments_base};
+use sim_recording::playback::{segment_lines, segment_pictures, segments_base};
 use sim_recording::recording::audio as pcm;
-use sim_recording::{fmp4, mp4, webm};
+use sim_recording::{fmp4, mp4};
 
 use super::export::{Job, Report};
-use super::export_webm::{UNREDACTED, cut, ffmpeg_status, private_tmp, run_copy, secs};
+use super::export_touches::{self, Over, Touches};
+use super::export_webm::{Feed, UNREDACTED, cut, ffmpeg_status, private_tmp, run_fed, secs};
 use super::read::inside;
 
 /// The H.264 encoders an ffmpeg may have, best first, with what keeps text on a screen sharp.
@@ -45,10 +48,11 @@ struct Done {
 /// `recording_export`'s `mp4` writer.
 pub(super) fn write_mp4(job: &Job<'_>) -> Result<Report, String> {
     let video = job.manifest.video.as_ref().ok_or("the recording has no video")?;
+    let touches = Touches::of(job)?;
     let (tmp, sink) = private_tmp(job.out)?;
     let work = tmp.with_extension("work");
     let done = make_private_dir(&work).and_then(|()| {
-        let source = Source { job, work: &work, out: &tmp, offset_ns: video.offset_ns, base_ns: video.tfdt_base_ns };
+        let source = Source { job, work: &work, out: &tmp, offset_ns: video.offset_ns, base_ns: video.tfdt_base_ns, touches };
         if source.has_segments() {
             match source.copy_segments(sink) {
                 // The transcode finished meanwhile and took the segments away.
@@ -66,7 +70,8 @@ pub(super) fn write_mp4(job: &Job<'_>) -> Result<Report, String> {
     let _ = std::fs::remove_dir_all(&work);
     let report = done.and_then(|done| {
         let written = |e: std::io::Error| format!("writing {}: {e}", job.out.display());
-        File::open(&tmp).and_then(|f| f.sync_all()).map_err(written)?;
+        // Opened to write: Windows refuses to flush a file that was opened to be read.
+        File::options().write(true).open(&tmp).and_then(|f| f.sync_all()).map_err(written)?;
         let bytes = std::fs::metadata(&tmp).map_err(written)?.len();
         sim_api_core::owner_files::publish(&tmp, job.out, job.replace).map_err(|e| match e.kind() {
             std::io::ErrorKind::AlreadyExists if !job.replace => {
@@ -123,6 +128,14 @@ struct Source<'a> {
     offset_ns: u64,
     /// Taken off the segments' times to get the recording clock (a ring save's).
     base_ns: u64,
+    touches: Option<Touches>,
+}
+
+/// What goes with the video into an encode: its own inputs, and the stream to take.
+#[derive(Default)]
+struct With {
+    inputs: Vec<String>,
+    map: Option<&'static str>,
 }
 
 impl Source<'_> {
@@ -142,10 +155,29 @@ impl Source<'_> {
         let runs = crate::transcode::index_runs(&video)?;
         let [(init, segments)] = runs.as_slice() else { return self.encode_runs(&video) };
         let picked = self.pick(&video, init, segments)?;
+        let over = Over {
+            size: (picked.init.width, picked.init.height),
+            pictures: segment_pictures(self.job.dir, self.job.manifest).unwrap_or_default(),
+            start_ns: picked.start_ns,
+            duration_ns: picked.end_ns - picked.start_ns,
+            color: picked.init.color,
+        };
+        let mut said = Vec::new();
+        if let Some(touches) = self.drawn(&over, &mut said) {
+            let ffmpeg = self.need_ffmpeg("the touches are drawn into its video")?;
+            drop(sink);
+            let silent = self.work.join("video.mp4");
+            write_frames(&picked, File::create(&silent).map_err(|e| format!("{}: {e}", silent.display()))?)?;
+            let (sound, warnings) = self.pcm_input(over.start_ns, picked.end_ns)?;
+            return self.encode_marked(&ffmpeg, &file_input(&silent), sound, touches, &over, [said, warnings].concat());
+        }
         // With no sound to add, what is written here is the file; else it is ffmpeg's input.
         let sound = self.sound(picked.start_ns, picked.end_ns)?;
         let (start_ns, duration_ns) = (picked.start_ns, picked.end_ns - picked.start_ns);
-        let done = |audio, warnings| Done { start_ns, duration_ns, copied: true, audio, warnings };
+        let done = |audio, warnings: Vec<String>| {
+            let warnings = [said.clone(), warnings].concat();
+            Done { start_ns, duration_ns, copied: true, audio, warnings }
+        };
         let (pcm, rate, mut warnings) = match sound {
             Sound::None => {
                 write_frames(&picked, sink)?;
@@ -171,7 +203,7 @@ impl Source<'_> {
         args.extend(["-f", "s16le", "-ar", &rate.to_string(), "-ac", &pcm::CHANNELS.to_string(), "-i"].map(String::from));
         args.push(pcm.display().to_string());
         args.extend(["-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy"].map(String::from));
-        self.run(&ffmpeg, args, duration_ns)?;
+        self.run(&ffmpeg, args, duration_ns, self.out, None)?;
         Ok(Done { duration_ns: self.written_ns()?, ..done(true, warnings) })
     }
 
@@ -265,25 +297,70 @@ impl Source<'_> {
         let (start_ns, end_ns) = (self.offset_ns, self.job.manifest.span.t1_ns.max(self.offset_ns + 1));
         let mut args = ["-f", "concat", "-safe", "0", "-i"].map(String::from).to_vec();
         args.push(list.display().to_string());
-        let (sound, warnings) = match self.sound(start_ns, end_ns)? {
-            Sound::None => (false, Vec::new()),
-            Sound::Pcm { file, rate, warnings } => {
-                args.extend(["-f", "s16le", "-ar", &rate.to_string(), "-ac", &pcm::CHANNELS.to_string(), "-i"].map(String::from));
-                args.push(file.display().to_string());
-                (true, warnings)
-            }
-        };
-        args.extend(["-map", "0:v:0"].map(String::from));
-        if sound {
-            args.extend(["-map", "1:a:0"].map(String::from));
-        }
+        let layout = crate::transcode::Layout::of(self.job.dir, self.job.manifest);
         let color = crate::transcode::color_of(video);
-        let fit = crate::transcode::Layout::of(self.job.dir, self.job.manifest).fit.map(crate::transcode::fit_filter);
-        let filters: Vec<String> = std::iter::once(color.ffmpeg_label()).chain(fit).collect();
-        args.extend(["-vf".to_owned(), filters.join(",")]);
-        args.extend(color.ffmpeg_output().map(String::from));
-        self.encode(&ffmpeg, &args, end_ns - start_ns)?;
-        Ok(Done { start_ns, duration_ns: self.written_ns()?, copied: false, audio: sound, warnings })
+        let filters: Vec<String> = std::iter::once(color.ffmpeg_label()).chain(layout.fit.map(crate::transcode::fit_filter)).collect();
+        let fit = ["-vf".to_owned(), filters.join(",")].into_iter().chain(color.ffmpeg_output().map(String::from));
+        let (sound, warnings) = self.pcm_input(start_ns, end_ns)?;
+        let over =
+            Over { size: layout.fit.unwrap_or_default(), pictures: layout.placed(), start_ns, duration_ns: end_ns - start_ns, color };
+        let mut said = warnings;
+        if let Some(touches) = self.drawn(&over, &mut said) {
+            // First into one size: ffmpeg starts a filter with two inputs over when a picture's size changes,
+            // and the marks it has read would be gone.
+            args.extend(["-map", "0:v:0"].map(String::from));
+            args.extend(fit);
+            let one_size = self.work.join("one-size.mp4");
+            self.encode(&ffmpeg, &args, over.duration_ns, &one_size, None)?;
+            return self.encode_marked(&ffmpeg, &file_input(&one_size), sound, touches, &over, said);
+        }
+        let audio = sound.map.is_some();
+        args.extend(sound.inputs);
+        args.extend(["-map", "0:v:0"].map(String::from));
+        args.extend(sound.map.into_iter().flat_map(|m| ["-map".to_owned(), m.to_owned()]));
+        args.extend(fit);
+        self.encode(&ffmpeg, &args, over.duration_ns, self.out, None)?;
+        Ok(Done { start_ns, duration_ns: self.written_ns()?, copied: false, audio, warnings: said })
+    }
+
+    /// The touches, when there are any to draw in `over`; `warnings` gets what there is to say of them.
+    fn drawn(&self, over: &Over, warnings: &mut Vec<String>) -> Option<&Touches> {
+        self.touches.as_ref().filter(|t| t.drawn_in(over, warnings))
+    }
+
+    /// The recording's sound over `[start, end)` as an encode's second input.
+    fn pcm_input(&self, start_ns: u64, end_ns: u64) -> Result<(With, Vec<String>), String> {
+        Ok(match self.sound(start_ns, end_ns)? {
+            Sound::None => (With::default(), Vec::new()),
+            Sound::Pcm { file, rate, warnings } => {
+                let mut inputs =
+                    ["-f", "s16le", "-ar", &rate.to_string(), "-ac", &pcm::CHANNELS.to_string(), "-i"].map(String::from).to_vec();
+                inputs.push(file.display().to_string());
+                (With { inputs, map: Some("1:a:0") }, warnings)
+            }
+        })
+    }
+
+    /// Encodes the video of `input` with the marks over it, and its sound.
+    fn encode_marked(
+        &self,
+        ffmpeg: &ffmpeg::Report,
+        input: &[String],
+        sound: With,
+        touches: &Touches,
+        over: &Over,
+        warnings: Vec<String>,
+    ) -> Result<Done, String> {
+        let marks = if sound.inputs.is_empty() { 1 } else { 2 };
+        let mut args = [input, &sound.inputs].concat();
+        args.extend(export_touches::INPUT.map(String::from));
+        args.extend(["-filter_complex".to_owned(), export_touches::filter(marks, over.color), "-map".to_owned(), "[v]".to_owned()]);
+        args.extend(sound.map.into_iter().flat_map(|m| ["-map".to_owned(), m.to_owned()]));
+        args.extend(over.color.ffmpeg_output().map(String::from));
+        args.extend(export_touches::end(over.duration_ns));
+        self.encode(ffmpeg, &args, over.duration_ns, self.out, Some(&|out| touches.write(over, out)))?;
+        let (start_ns, audio) = (over.start_ns, sound.map.is_some());
+        Ok(Done { start_ns, duration_ns: self.written_ns()?, copied: false, audio, warnings })
     }
 
     fn encode_webm(&self, file: &str) -> Result<Done, String> {
@@ -294,19 +371,18 @@ impl Source<'_> {
         if let Some(to) = cut.to_pts {
             args.extend(["-to".to_owned(), secs(to)]);
         }
-        args.extend(["-i".to_owned(), source.display().to_string()]);
+        args.extend(file_input(&source));
+        let over = cut.over(self.job, self.offset_ns);
+        let mut warnings = Vec::new();
+        if let Some(touches) = self.drawn(&over, &mut warnings) {
+            let sound = With { inputs: Vec::new(), map: cut.audio.then_some("0:a:0") };
+            return self.encode_marked(&ffmpeg, &args, sound, touches, &over, warnings);
+        }
         args.extend(["-map", "0:v:0", "-map", "0:a:0?", "-vf"].map(String::from));
         args.push(cut.color.ffmpeg_label());
         args.extend(cut.color.ffmpeg_output().map(String::from));
-        let duration_ns = cut.end_pts.saturating_sub(cut.start_pts);
-        self.encode(&ffmpeg, &args, duration_ns)?;
-        Ok(Done {
-            start_ns: webm::recording_time(cut.start_pts, self.offset_ns),
-            duration_ns: self.written_ns()?,
-            copied: false,
-            audio: cut.audio,
-            warnings: Vec::new(),
-        })
+        self.encode(&ffmpeg, &args, cut.end_pts.saturating_sub(cut.start_pts), self.out, None)?;
+        Ok(Done { start_ns: over.start_ns, duration_ns: self.written_ns()?, copied: false, audio: cut.audio, warnings })
     }
 
     fn need_ffmpeg(&self, because: &str) -> Result<ffmpeg::Report, String> {
@@ -320,7 +396,14 @@ impl Source<'_> {
     }
 
     /// Encodes the video again with the first H.264 encoder this ffmpeg has.
-    fn encode(&self, ffmpeg: &ffmpeg::Report, input: &[String], duration_ns: u64) -> Result<(), String> {
+    fn encode(
+        &self,
+        ffmpeg: &ffmpeg::Report,
+        input: &[String],
+        duration_ns: u64,
+        out: &Path,
+        feed: Option<Feed<'_>>,
+    ) -> Result<(), String> {
         let sync = ffmpeg.sync.unwrap_or(ffmpeg::SYNC_OPTIONS[0]);
         let mut missing = String::new();
         for encoder in ENCODERS {
@@ -331,7 +414,7 @@ impl Source<'_> {
             args.extend(["-pix_fmt", "yuv420p", sync, "vfr", "-enc_time_base:v", "1/1000"].map(String::from));
             // No B-frames: with them ffmpeg ends the file early when the last frame stands for long.
             args.extend(["-bf".to_owned(), "0".to_owned(), "-t".to_owned(), secs(duration_ns)]);
-            match self.run(&ffmpeg.path, args, duration_ns) {
+            match self.run(&ffmpeg.path, args, duration_ns, out, feed) {
                 Err(e) if e.contains("Unknown encoder") || e.contains("Encoder not found") => missing = e,
                 done => return done,
             }
@@ -341,13 +424,13 @@ impl Source<'_> {
 
     /// Runs ffmpeg on `args` (its inputs, maps and video codec) into the MP4. Not at the transcode's
     /// low priority: someone is waiting for this file.
-    fn run(&self, ffmpeg: &Path, args: Vec<String>, duration_ns: u64) -> Result<(), String> {
+    fn run(&self, ffmpeg: &Path, args: Vec<String>, duration_ns: u64, out: &Path, feed: Option<Feed<'_>>) -> Result<(), String> {
         let mut argv = vec![ffmpeg.display().to_string()];
         argv.extend(["-y", "-hide_banner", "-nostdin", "-loglevel", "error"].map(String::from));
         argv.extend(args);
         argv.extend(["-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "-f", "mp4"].map(String::from));
-        argv.push(self.out.display().to_string());
-        run_copy(&argv, Duration::from_secs(120 + 5 * (duration_ns / 1_000_000_000)), ffmpeg)
+        argv.push(out.display().to_string());
+        run_fed(&argv, Duration::from_secs(120 + 5 * (duration_ns / 1_000_000_000)), ffmpeg, feed)
     }
 
     /// How long the file ffmpeg wrote runs: a frame at the end of a cut can stand past it.
@@ -357,6 +440,10 @@ impl Source<'_> {
         read.map_err(|e| format!("{}: {e}", self.out.display()))?;
         fmp4_read::movie_duration_ns(&head).map_err(|e| format!("the MP4 ffmpeg wrote can't be read: {e}"))
     }
+}
+
+fn file_input(file: &Path) -> [String; 2] {
+    ["-i".to_owned(), file.display().to_string()]
 }
 
 enum Sound {

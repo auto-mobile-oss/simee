@@ -3365,6 +3365,11 @@ pub fn text_size(s: &mut Session, p: &Value) -> Option<i64> {
     s.device(p).ok()?.content_size().ok()?
 }
 
+/// The built-in screen's pixels per point: its device type's.
+pub(crate) fn screen_scale(s: &mut Session, p: &Value) -> Option<f64> {
+    s.device(p).ok()?.device_type().ok().map(|t| t.screen_scale).filter(|s| *s > 0.0)
+}
+
 /// What kind of device the simulator `device` names is, when its device type says.
 pub fn form_factor(s: &mut Session, p: &Value) -> Result<Option<FormFactor>, String> {
     s.device(p).map(|d| d.info().form_factor)

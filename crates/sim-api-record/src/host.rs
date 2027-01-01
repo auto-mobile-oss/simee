@@ -7,6 +7,7 @@ use std::path::Path;
 use serde_json::Value;
 use sim_core::backend::Declared;
 use sim_core::platform::Platform;
+use sim_recording::recording::Screen;
 use sim_trace::frames::SeriesSink;
 
 use crate::stream::Target;
@@ -22,6 +23,10 @@ pub trait Host: Send + Sync {
     /// Finds the device `p` names, in the iOS device set it names, with its screen when `screen` asks, for a
     /// request with no caller's session.
     fn lookup(&self, p: &Value, screen: bool) -> Result<Target, String>;
+
+    /// The screen of `target` now, in the pixels `tap` takes; `None` where it or its scale can't be read. In
+    /// a session of its own, on whatever thread asks.
+    fn screen(&self, target: &Target) -> Option<Screen>;
 
     /// A sampler with a session of its own, made on the thread that calls it and kept there.
     fn frame_sampler(&self) -> Box<FrameSampler>;

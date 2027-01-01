@@ -16,12 +16,15 @@
 //! - **Left out:** events that failed, on another display, and kinds with no position (`key`,
 //!   `type`, edge swipes).
 //!
-//! Coordinates are the recorded ones, in the screen's pixels; the caller divides by the frame's
-//! size. Sizes are fractions of the frame's width, so a mark has the same look on any screen.
+//! Coordinates are the recorded ones, in the screen's pixels: the video is usually smaller than the screen,
+//! so [`Screens::place`] says where a picture of the screen lies in a frame and how large a screen's pixel is
+//! there, and [`Place::strokes`] the lines to draw. Sizes are fractions of the picture's width, so a mark has
+//! the same look on any screen. The player and an export draw the same strokes.
 
 use serde_json::Value;
 
 use super::events::Event;
+use super::manifest::{Manifest, Picture};
 use crate::order::{signed, sort_by_key};
 
 /// A `tap` held this long (milliseconds) is a long press, as in the plan export.
@@ -128,6 +131,123 @@ pub struct Mark {
     pub alpha: f32,
     /// A swipe's trail from where it began to the ring, oldest first; empty for a tap.
     pub trail: Vec<[f64; 2]>,
+}
+
+/// A trail's opacity next to its ring's.
+const TRAIL_ALPHA: f32 = 0.6;
+
+/// Straight pieces a ring is drawn as.
+const RING_POINTS: usize = 40;
+
+/// The sizes of a recorded device's screens: what its touches' coordinates are in.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Screens {
+    /// A foldable's, by name.
+    displays: Vec<(String, (u32, u32))>,
+    /// The one screen's, as it was held when the recording began.
+    screen: Option<(u32, u32)>,
+    /// The video was scaled, so without a screen's size its pixels say nothing of a touch's.
+    scaled: bool,
+}
+
+/// Where a picture of the screen lies in a frame, in the frame's pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub left: f32,
+    pub top: f32,
+    pub width: f32,
+    /// How many of the frame's pixels one of the screen's is.
+    pub scale: f32,
+}
+
+/// The lines of one [`Mark`] in a frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Strokes {
+    /// Closed: its last point is its first.
+    pub ring: Vec<[f32; 2]>,
+    pub ring_width: f32,
+    pub ring_alpha: f32,
+    /// Empty for a tap.
+    pub trail: Vec<[f32; 2]>,
+    pub trail_width: f32,
+    pub trail_alpha: f32,
+}
+
+impl Screens {
+    pub fn of(m: &Manifest) -> Screens {
+        Screens {
+            displays: m.device.displays.iter().map(|d| (d.name.clone(), (d.width, d.height))).collect(),
+            screen: m.device.screen.as_ref().map(|s| (s.width, s.height)),
+            // 0: no limit was asked for, so a picture has the screen's own pixels.
+            scaled: m.video.as_ref().is_some_and(|v| v.max_size_requested > 0),
+        }
+    }
+
+    /// Where `picture` lies in a frame of `frame` pixels; `None` for the picture is a recording that says
+    /// nothing of its pictures, whose frame is the picture. Also for a frame that was already cut to its
+    /// picture. `None` when the screen's size isn't known and the video may be smaller than it.
+    pub fn place(&self, picture: Option<&Picture>, frame: (u32, u32)) -> Option<Place> {
+        let size = picture.map_or(frame, |p| (p.width, p.height));
+        let (left, top, width) = match picture.and_then(|p| p.rect.as_ref()) {
+            Some(r) if (r.width, r.height) != frame => (r.x, r.y, r.width),
+            Some(r) => (0, 0, r.width),
+            None => (0, 0, frame.0),
+        };
+        let screen = match self.screen(size, picture.and_then(|p| p.display.as_deref())) {
+            Some(screen) => screen,
+            None if self.scaled => return None,
+            None => size,
+        };
+        if screen.0 == 0 || width == 0 {
+            return None;
+        }
+        Some(Place { left: left as f32, top: top as f32, width: width as f32, scale: width as f32 / screen.0 as f32 })
+    }
+
+    /// The size of the screen `picture` shows, held as it is there.
+    fn screen(&self, picture: (u32, u32), display: Option<&str>) -> Option<(u32, u32)> {
+        // How far a screen's shape is from the picture's, whichever way it is held.
+        let unlike = |(w, h): (u32, u32)| {
+            let sides = |(a, b): (u32, u32)| (u64::from(a.max(b)), u64::from(a.min(b)));
+            let ((long, short), (of_long, of_short)) = (sides(picture), sides((w, h)));
+            (short * of_long).abs_diff(of_short * long) as f64 / (long * of_long).max(1) as f64
+        };
+        let named = self.displays.iter().find(|(name, _)| Some(name.as_str()) == display);
+        let (width, height) = named
+            .or_else(|| self.displays.iter().min_by(|a, b| unlike(a.1).total_cmp(&unlike(b.1))))
+            .map(|(_, size)| *size)
+            .or(self.screen)?;
+        let turned = (picture.0 > picture.1) != (width > height) && picture.0 != picture.1;
+        Some(if turned { (height, width) } else { (width, height) })
+    }
+}
+
+impl Place {
+    /// A recorded point in the frame.
+    pub fn at(&self, [x, y]: [f64; 2]) -> [f32; 2] {
+        [self.left + x as f32 * self.scale, self.top + y as f32 * self.scale]
+    }
+
+    /// The lines of `mark` in a frame `frame_width` wide.
+    pub fn strokes(&self, mark: &Mark, frame_width: u32) -> Strokes {
+        let width = (frame_width as f32 * 0.004).max(2.0);
+        let radius = self.width * mark.size / 2.0;
+        let [x, y] = self.at(mark.at);
+        let ring = (0..=RING_POINTS).map(|i| {
+            let a = i as f32 / RING_POINTS as f32 * std::f32::consts::TAU;
+            [x + radius * a.cos(), y + radius * a.sin()]
+        });
+        let trail = if mark.trail.len() > 1 { mark.trail.iter().map(|p| self.at(*p)).collect() } else { Vec::new() };
+        let alpha = mark.alpha.clamp(0.0, 1.0);
+        Strokes {
+            ring: ring.collect(),
+            ring_width: width,
+            ring_alpha: alpha,
+            trail,
+            trail_width: width * 2.0,
+            trail_alpha: alpha * TRAIL_ALPHA,
+        }
+    }
 }
 
 /// The gestures of an input track, in time order, with what [`Gestures::marks`] needs to find the
@@ -402,6 +522,79 @@ mod tests {
         let hold = |i: i64| input(i, "tap", json!({"x": i, "y": 1, "hold_ms": 1e15}), None);
         let marks = gestures(&(0..1_000).map(hold).collect::<Vec<_>>()).marks(&Style::default(), 2_000_000_000);
         assert_eq!((marks.len(), marks[0].at[0], marks[MAX_MARKS - 1].at[0]), (MAX_MARKS, 936.0, 999.0));
+    }
+
+    fn manifest(device: Value, max_size_requested: u32) -> Manifest {
+        let mut device = device;
+        device["id"] = json!("d");
+        device["name"] = json!("d");
+        device["platform"] = json!("ios");
+        let clock =
+            json!({"base": "host-monotonic", "source": "CLOCK_UPTIME_RAW", "origin_mono_ns": 1, "origin_unix_ns": 1, "snapshots": []});
+        let m = json!({"schema_version": 1, "id": "rec-1", "state": "complete", "keep": true, "device": device, "clock": clock,
+            "origin": {"kind": "manual", "reason": null}, "redaction": {"state": "raw", "rules": 0}, "span": {"t0_ns": 0, "t1_ns": 1}, "markers": 0,
+            "simee_version": "0", "tracks": {}, "attachments": [],
+            "video": {"state": "webm", "codec": "vp9", "max_size_requested": max_size_requested}});
+        serde_json::from_value(m).expect("a manifest")
+    }
+
+    fn picture(width: u32, height: u32, display: Option<&str>, rect: Option<[u32; 4]>) -> Picture {
+        let rect = rect.map(|[x, y, width, height]| crate::recording::manifest::Rect { x, y, width, height, ..Default::default() });
+        Picture { width, height, display: display.map(str::to_owned), rect, ..Default::default() }
+    }
+
+    #[test]
+    fn a_touch_lies_where_it_was_on_a_scaled_video() {
+        // An iPad's 2064x2752 recorded at 960x1280: a touch keeps the screen's pixels.
+        let screens = Screens::of(&manifest(json!({"screen": {"width": 1500, "height": 2000, "scale": 2.0}}), 1280));
+        let place = screens.place(None, (960, 1280)).expect("a place");
+        assert_eq!((place.left, place.top, place.width, place.scale), (0.0, 0.0, 960.0, 0.64));
+        assert_eq!(place.at([750.0, 1000.0]), [480.0, 640.0], "the middle is the middle");
+        // Turned: the screen's wide side is now the picture's.
+        let turned = screens.place(None, (1280, 960)).expect("a place");
+        assert_eq!(turned.at([2000.0, 1500.0]), [1280.0, 960.0]);
+        // In a WebM whose frame has bars beside the picture.
+        let p = picture(1280, 960, None, Some([0, 280, 960, 720]));
+        assert_eq!(screens.place(Some(&p), (960, 1280)).expect("a place").at([2000.0, 1500.0]), [960.0, 1000.0]);
+        assert_eq!(screens.place(Some(&p), (960, 720)).expect("cut to the picture").at([2000.0, 1500.0]), [960.0, 720.0]);
+    }
+
+    #[test]
+    fn a_foldables_touch_goes_by_the_screen_that_shows() {
+        let displays = json!([{"name": "outer", "width": 1000, "height": 2000}, {"name": "inner", "width": 2400, "height": 2000}]);
+        let screens = Screens::of(&manifest(json!({"displays": displays}), 1200));
+        let outer = picture(600, 1200, Some("outer"), None);
+        assert_eq!(screens.place(Some(&outer), (600, 1200)).expect("outer").scale, 0.6);
+        let inner = picture(1200, 1000, Some("inner"), None);
+        assert_eq!(screens.place(Some(&inner), (1200, 1000)).expect("inner").scale, 0.5);
+        // No picture says which: the one of its shape.
+        assert_eq!(screens.place(None, (1200, 1000)).expect("by shape").scale, 0.5);
+        assert_eq!(screens.place(None, (600, 1200)).expect("by shape").scale, 0.6);
+    }
+
+    #[test]
+    fn a_scaled_video_of_an_unknown_screen_has_no_place() {
+        let of = |max| Screens::of(&manifest(json!({}), max)).place(None, (500, 1000));
+        assert_eq!(of(1000), None, "its pixels may not be the screen's");
+        assert_eq!(of(0).expect("recorded at full size").scale, 1.0);
+        assert_eq!(Screens::default().place(None, (0, 0)), None);
+    }
+
+    #[test]
+    fn strokes_are_a_closed_ring_and_a_trail_for_a_swipe() {
+        let place = Place { left: 10.0, top: 0.0, width: 1000.0, scale: 0.5 };
+        let tap = Mark { at: [200.0, 100.0], size: 0.08, alpha: 0.5, trail: Vec::new() };
+        let s = place.strokes(&tap, 1020);
+        assert!((s.ring_width - 4.08).abs() < 0.001);
+        assert_eq!((s.ring_alpha, s.trail.len()), (0.5, 0));
+        for [x, y] in &s.ring {
+            assert!((((x - 110.0).powi(2) + (y - 50.0).powi(2)).sqrt() - 40.0).abs() < 0.01, "a radius of half of 8% of the picture");
+        }
+        let (first, last) = (s.ring[0], s.ring[s.ring.len() - 1]);
+        assert!((first[0] - last[0]).abs() < 0.01 && (first[1] - last[1]).abs() < 0.01);
+        let swipe = place.strokes(&Mark { trail: vec![[0.0, 0.0], [200.0, 100.0]], ..tap }, 1020);
+        assert_eq!((swipe.trail.as_slice(), swipe.trail_alpha), (&[[10.0, 0.0], [110.0, 50.0]][..], 0.3));
+        assert_eq!(swipe.trail_width, swipe.ring_width * 2.0);
     }
 
     #[test]

@@ -342,6 +342,22 @@ pub fn draw_on_device(canvas: &mut Canvas, shapes: &[Shape], opacity: f32, devic
     draw(canvas, &scaled, opacity)
 }
 
+/// Strokes the line through `points`, `width` pixels wide with round caps and joins, blended once. An
+/// error, with nothing drawn, when the canvas's buffer doesn't hold its size ([`draw`]'s rule).
+pub fn stroke_line(canvas: &mut Canvas, points: &[[f32; 2]], width: f32, color: Color) -> Result<(), String> {
+    let need = canvas_len(canvas.width, canvas.height)?;
+    if canvas.pixels.len() < need {
+        return Err(format!("a {}x{} canvas needs {need} bytes, not {}", canvas.width, canvas.height, canvas.pixels.len()));
+    }
+    if points.iter().flatten().any(|v| !v.is_finite()) || !width.is_finite() {
+        return Ok(());
+    }
+    let segs: Vec<Capsule> =
+        points.windows(2).map(|w| Capsule { a: (w[0][0], w[0][1]), b: (w[1][0], w[1][1]), r: width.max(0.0) / 2.0 }).collect();
+    stroke_capsules(canvas, &segs, color);
+    Ok(())
+}
+
 /// A line segment from `a` to `b` with round caps of radius `r`.
 #[derive(Clone, Copy, Debug)]
 struct Capsule {

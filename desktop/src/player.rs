@@ -28,7 +28,7 @@ use sim_core::form_factor::{Kind, Shape};
 use sim_core::frame::Frame;
 use sim_recording::playback::{self, Command, FrameIndex, GopCache, Plan, Rows};
 use sim_recording::recording::events::Event as Recorded;
-use sim_recording::recording::touch::{self, Gestures, Style};
+use sim_recording::recording::touch::{self, Gestures, Place, Screens, Style};
 use sim_recording::recording::{Manifest, Picture};
 use sim_recording::timeline::{Cursor, Dir};
 
@@ -59,6 +59,8 @@ pub struct Opened {
     pub markers: Vec<u64>,
     /// The input track's taps, long presses and swipes, for the touch indicators (#3006).
     pub touches: Gestures,
+    /// The screens the touches' coordinates are of.
+    pub screens: Screens,
     /// Where the device's picture lies in the video's frame over time (#6295); none when it is all of it.
     pub pictures: Vec<Picture>,
 }
@@ -125,6 +127,7 @@ impl Source for ApiSource {
             events,
             markers,
             touches: touch::gestures(&recorded),
+            screens: Screens::of(&manifest),
             pictures: pictures(&dir, &manifest),
         })
     }
@@ -340,7 +343,7 @@ impl sim_api::Codec for VtCodec {
 
 /// What the decoder thread tells the window.
 enum Event {
-    Opened(Result<Opened, String>),
+    Opened(Result<Box<Opened>, String>),
     Frame { index: usize, frame: Arc<Frame> },
     Failed { index: usize, error: String },
 }
@@ -420,7 +423,7 @@ impl Drop for Decoder {
 fn run(source: &mut dyn Source, shared: &Shared, wake: &dyn Fn()) {
     let opened = source.open();
     let index = opened.as_ref().ok().map(|o| o.index.clone());
-    shared.post(Event::Opened(opened), wake);
+    shared.post(Event::Opened(opened.map(Box::new)), wake);
     let Some(index) = index else { return };
     let mut cache: GopCache<Arc<Frame>> = GopCache::new(playback::MAX_HELD_FRAMES);
     loop {
@@ -564,7 +567,7 @@ impl PlaybackSession {
                     let playing = self.cursor.playing;
                     self.cursor = Cursor::new(o.duration_ns);
                     self.cursor.playing = playing;
-                    self.opened = Some(o);
+                    self.opened = Some(*o);
                 }
                 Event::Opened(Err(e)) => self.error = Some(format!("Can't open the recording: {e}")),
                 Event::Frame { index, frame } => {
@@ -857,47 +860,26 @@ fn touch_layer(p: &PlaybackSession) -> Option<El> {
     if marks.is_empty() || w == 0 || h == 0 {
         return None;
     }
-    let (left, top, scale) = picture_place(opened, p.shown, (w, h));
-    let on = |at: [f64; 2]| [left + at[0] as f32 * scale, top + at[1] as f32 * scale];
+    let place = touch_place(opened, p.shown, (w, h))?;
     let [r, g, b] = style.color;
     let base = rune::color::hex(&format!("#{r:02x}{g:02x}{b:02x}")).unwrap_or(rune::Color::WHITE);
     let mut shape = rune::Shape::new().view_box(w as f32, h as f32);
     for m in &marks {
-        let color = base.alpha(m.alpha.clamp(0.0, 1.0));
-        let width = (w as f32 * 0.004).max(2.0);
-        if m.trail.len() > 1 {
-            shape = shape.stroke(m.trail.iter().map(|q| on(*q)).collect::<Vec<_>>(), width * 2.0, base.alpha(m.alpha * 0.6));
+        let s = place.strokes(m, w);
+        if !s.trail.is_empty() {
+            shape = shape.stroke(s.trail, s.trail_width, base.alpha(s.trail_alpha));
         }
-        let radius = (w as f32 - 2.0 * left) * m.size / 2.0;
-        let [x, y] = on(m.at);
-        let ring = (0..=RING_POINTS)
-            .map(|i| {
-                let a = i as f32 / RING_POINTS as f32 * std::f32::consts::TAU;
-                [x + radius * a.cos(), y + radius * a.sin()]
-            })
-            .collect::<Vec<_>>();
-        shape = shape.stroke(ring, width, color);
+        shape = shape.stroke(s.ring, s.ring_width, base.alpha(s.ring_alpha));
     }
     Some(rune::canvas(shape).key("playback-touches").role("none").absolute(0.0, 0.0).w_full().h_full().inert())
 }
 
-/// Where the device's picture lies in frame `shown`, `size` pixels large: its left and top there, and its
-/// scale. The whole frame for a recording that says nothing, and for a frame already cut to its picture.
-fn picture_place(opened: &Opened, shown: Option<usize>, size: (u32, u32)) -> (f32, f32, f32) {
+/// Where the device's screen lies in frame `shown`, `size` pixels large; `None` when the recording doesn't say
+/// how large the screen is that its video was scaled from, so a mark would be in the wrong place.
+fn touch_place(opened: &Opened, shown: Option<usize>, size: (u32, u32)) -> Option<Place> {
     let t_ns = shown.and_then(|n| opened.index.times().get(n).copied());
-    let picture = t_ns.and_then(|t| playback::picture_at(&opened.pictures, t));
-    match picture.and_then(|p| Some((p.width.max(1), p.rect.as_ref()?))) {
-        Some((width, r)) => {
-            let cut = (r.width, r.height) == size;
-            let (x, y) = if cut { (0, 0) } else { (r.x, r.y) };
-            (x as f32, y as f32, r.width as f32 / width as f32)
-        }
-        None => (0.0, 0.0, 1.0),
-    }
+    opened.screens.place(t_ns.and_then(|t| playback::picture_at(&opened.pictures, t)), size)
 }
-
-/// Straight pieces a touch ring is drawn as.
-const RING_POINTS: usize = 40;
 
 /// Play and pause, frame steps, speed, loop, the scrubber and the time.
 fn transport(p: &PlaybackSession, t: Theme) -> El {
@@ -1017,6 +999,7 @@ fn scene_opened(kind: Option<Kind>) -> Opened {
         events: vec![1_200_000_000, 3_400_000_000, 3_400_000_000, 7_800_000_000],
         markers: vec![4_000_000_000, 9_500_000_000],
         touches: Gestures::default(),
+        screens: Screens::default(),
         pictures: Vec::new(),
     }
 }
@@ -1062,6 +1045,7 @@ impl Source for LateSource {
             events: Vec::new(),
             markers: Vec::new(),
             touches: Gestures::default(),
+            screens: Screens::default(),
             pictures: Vec::new(),
         })
     }
@@ -1145,6 +1129,7 @@ mod tests {
             events: vec![250_000_000, 650_000_000],
             markers: vec![900_000_000],
             touches: Gestures::default(),
+            screens: Screens::default(),
             pictures: Vec::new(),
         }
     }
@@ -1359,6 +1344,12 @@ mod tests {
         session.cursor.seek(450_000_000);
         session.touches = None;
         assert!(touch_layer(&session).is_none(), "off from the script");
+    }
+
+    /// The left, top and scale of [`touch_place`].
+    fn picture_place(o: &Opened, shown: Option<usize>, size: (u32, u32)) -> (f32, f32, f32) {
+        let p = touch_place(o, shown, size).expect("a place");
+        (p.left, p.top, p.scale)
     }
 
     #[test]
@@ -1674,6 +1665,7 @@ mod tests {
                 events: vec![],
                 markers: vec![],
                 touches: Gestures::default(),
+                screens: Screens::default(),
                 pictures: Vec::new(),
             })
         }
