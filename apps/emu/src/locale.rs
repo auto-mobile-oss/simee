@@ -53,8 +53,10 @@ impl AtBoot {
         }
         let this = self.clone();
         let spawned = std::thread::Builder::new().name(format!("guest-{}", self.what.replace(' ', "-"))).spawn(move || {
-            if let Err(e) = this.run() {
-                eprintln!("emu: warning: the guest's {} wasn't changed: {e}", this.what);
+            match this.run() {
+                Ok(said) if !said.trim().is_empty() => eprintln!("emu: the guest's {}: {}", this.what, said.trim()),
+                Ok(_) => {}
+                Err(e) => eprintln!("emu: warning: the guest's {} wasn't changed: {e}", this.what),
             }
         });
         if let Err(e) = spawned {
@@ -62,14 +64,14 @@ impl AtBoot {
         }
     }
 
-    fn run(&self) -> Result<(), String> {
+    fn run(&self) -> Result<String, String> {
         let mut last = String::new();
         for i in 0..TRIES {
             if i > 0 {
                 std::thread::sleep(BETWEEN);
             }
             match crate::authorize::run(&self.adb, &["-s", &self.serial, "shell", &self.command], LIMIT) {
-                Ok(_) => return Ok(()),
+                Ok(said) => return Ok(said),
                 Err(e) => last = e,
             }
         }

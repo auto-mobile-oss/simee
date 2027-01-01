@@ -45,13 +45,14 @@ impl Trim {
         }
     }
 
-    /// A shell line for the guest once it has booted (the settings have no property), if the trim needs one. A scale somebody chose stays.
+    /// A shell line for the guest once it has booted (the settings have no property), if the trim needs one. A scale somebody chose (not unset, not the default 1.0) stays, and the line says the scales as they are.
     pub const fn guest_command(self) -> Option<&'static str> {
         match self {
             Trim::BootAnimation => None,
             Trim::Animations => Some(
                 "for s in window_animation_scale transition_animation_scale animator_duration_scale; do \
-                 if [ \"$(settings get global $s)\" = null ]; then settings put global $s 0; fi; done",
+                 v=$(settings get global $s); if [ \"$v\" = null ] || [ \"$v\" = 1.0 ]; then settings put global $s 0; fi; \
+                 echo \"$s $(settings get global $s)\"; done",
             ),
         }
     }
@@ -142,7 +143,7 @@ mod tests {
         assert!(!DEFAULT.contains(&Trim::Animations));
         assert_eq!(parse(Some("default,animations")), Ok(vec![Trim::BootAnimation, Trim::Animations]));
         let command = Trim::Animations.guest_command().expect("a command");
-        assert!(command.contains("= null") && command.contains("animator_duration_scale") && command.contains("put global"), "{command}");
+        assert!(command.contains("null") && command.contains("1.0") && command.contains("animator_duration_scale") && command.contains("put global"), "{command}");
         assert!(Trim::BootAnimation.guest_command().is_none());
     }
 }
