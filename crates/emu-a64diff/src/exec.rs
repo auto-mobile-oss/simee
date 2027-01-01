@@ -92,6 +92,9 @@ pub struct Run {
     pub outcome: Outcome,
     /// Where the registers were when it ended: after the last word that ran.
     pub state: State,
+    /// The PC and X30 it ended on, for an executor that knows them (a CPU that runs a program
+    /// follows its branches; the host's runs words one at a time).
+    pub end: Option<(u64, u64)>,
 }
 
 /// Something that runs A64 words.
@@ -102,6 +105,12 @@ pub trait Executor {
     /// first that isn't [`Outcome::Done`]. The words may read and write the memory and nothing
     /// else outside the registers in [`State`].
     fn run(&mut self, words: &[u32], state: &State, image: &mut Image) -> Run;
+}
+
+/// An executor that follows the program where its branches lead: `steps` instructions from
+/// [`CODE`], however many words there are. `run` is the case of a straight line, `steps` words.
+pub trait Flow: Executor {
+    fn run_flow(&mut self, words: &[u32], steps: usize, state: &State, image: &mut Image) -> Run;
 }
 
 /// The interpreter as an [`Executor`]: EL0, 4 KiB pages, translation on, a fresh TLB for each run
@@ -150,6 +159,12 @@ impl Executor for Interpreter {
     }
 
     fn run(&mut self, words: &[u32], state: &State, image: &mut Image) -> Run {
+        self.run_flow(words, words.len(), state, image)
+    }
+}
+
+impl Flow for Interpreter {
+    fn run_flow(&mut self, words: &[u32], steps: usize, state: &State, image: &mut Image) -> Run {
         // The `Mmu` flushes only when a translation register changes, and the images differ in
         // permissions alone.
         if !self.warm || self.last_access != image.access {
@@ -179,7 +194,7 @@ impl Executor for Interpreter {
         cpu.sys.sctlr |= 1 | (1 << 14) | (1 << 26) | self.sctlr;
         cpu.sys.cpacr = self.cpacr;
         let mut outcome = Outcome::Done;
-        for _ in words {
+        for _ in 0..steps {
             match step(&mut cpu, &mut self.mmu, &mut guest) {
                 Step::Next => {}
                 Step::Exception(e) => {
@@ -206,7 +221,7 @@ impl Executor for Interpreter {
         after.fpcr = cpu.fp.fpcr;
         after.fpsr = cpu.fp.fpsr;
         after.nzcv = u64::from(cpu.pstate.nzcv) << 28;
-        Run { outcome, state: after }
+        Run { outcome, state: after, end: Some((cpu.pc, cpu.x[30])) }
     }
 }
 
@@ -251,6 +266,14 @@ pub fn differences(first: (&str, &Run, &Image), second: (&str, &Run, &Image), al
     // After an abort both leave the registers as they were; what matters is that they agree.
     let (s, t) = (&a.state, &b.state);
     let partial = allowed.partial_loads && matches!((a.outcome, b.outcome), (Outcome::Fault { .. }, Outcome::Fault { .. }));
+    if let (Some((pc, lr)), Some((pc2, lr2))) = (a.end, b.end) {
+        if pc != pc2 {
+            let _ = writeln!(out, "  pc: {} {pc:x}, {} {pc2:x}", first.0, second.0);
+        }
+        if lr != lr2 {
+            let _ = writeln!(out, "  x30: {} {lr:x}, {} {lr2:x}", first.0, second.0);
+        }
+    }
     for n in 0..8 {
         if s.x[n] != t.x[n] && !(partial && n != 1) {
             let _ = writeln!(out, "  x{n}: {} {:x}, {} {:x}", first.0, s.x[n], second.0, t.x[n]);

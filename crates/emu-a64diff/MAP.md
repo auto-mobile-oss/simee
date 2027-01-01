@@ -14,9 +14,16 @@ form the host lacks is left out and named.
   misaligned ordered accesses and an SP base), `stack.rs` (SP as an operand), and in `mod.rs` `compare_all`, which runs every group on two executors.
 - `exec.rs`: `Executor`, the `State` and `Image` a case runs on, `Outcome` (done, a fault with its address, direction
   and kind, undefined, another exception), `Interpreter` as an executor, `compare` and what two runs may differ on.
+- `flow.rs`: random programs of branches of every kind among arithmetic, loads and stores (`Flow` executors run them for a number of steps), compared on two executors, and a failing program shrunk to what still differs.
 - `guest.rs`: the interpreter's memory and the translation table it walks, with a page-by-page form for faults.
 - `lib.rs` (what is public)
 - `rng.rs`: `A64DIFF_SEED`, `A64DIFF_ROUNDS` and the random numbers.
+- `system/`: whole machines, not instructions (#6235): `layout.rs` (the memory map, two address spaces and their page table
+  entries), `asm.rs` (the kernel's words, encoded by hand), `kernel.rs` (EL1: vectors, a handler that records each exception
+  and returns past it, the services `SVC` calls, the second vCPU's steps), `program.rs` (the EL0 programs: branching programs
+  with loads and stores across pages, `SVC`, interrupt masks and code that rewrites code), `scenario.rs` (the five groups drawn
+  from a seed, and their shrinking) and `run.rs` (a `Machine` runs one or two vCPUs over a memory in an order that doesn't depend
+  on who runs it; the interpreter is one; two are compared; planted faults).
 - `tests/common/executor.rs`: the host's CPU as an `Executor`: a page of code, a mapping with the image's page
   permissions, the signals a refused instruction or access sends turned into an `Outcome` (the kernel's syndrome
   where it passes one on).
@@ -33,6 +40,8 @@ form the host lacks is left out and named.
   `FPSR`, flags and memory.
 - `tests/host_general.rs`: random words of every general data processing, load, store (each address form), ordered,
   `CASP` and atomic group the decoder knows.
+- `tests/system.rs`: the whole-machine harness on any host: scenarios run and reach what they are for, and a machine that is
+  wrong in one way is found and shrunk by its group.
 - `tests/translator.rs`: the translator (`emu-a64run`) as an `Executor`, on all the corpora, against the interpreter and
   against the host's CPU (arm64 Linux and macOS).
 

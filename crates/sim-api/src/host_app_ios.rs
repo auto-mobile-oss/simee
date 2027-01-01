@@ -94,6 +94,11 @@ pub(crate) fn options(p: &Value) -> Result<(u64, bool, bool), String> {
     Request::parse(p).map(|r| (r.timeout.as_secs(), r.force, r.network))
 }
 
+/// What a call is refused for by its parameters alone.
+pub(crate) fn check_params(p: &Value) -> Result<(), String> {
+    Request::parse(p).map(drop)
+}
+
 pub(crate) fn call(p: &Value) -> Result<Value, String> {
     run_with(&Host { support: &support, runtimes: &runtime::installed }, p)
 }

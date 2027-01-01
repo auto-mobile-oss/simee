@@ -4,6 +4,7 @@
 
 - `a64-ips-asm.py` (assembles `crates/emu-a64interp/tests/ips/*.S`, the arm64 interpreter's kernel-like benchmark programs, into `programs.rs` with each instruction beside its word; `--check` for staleness; needs clang with its AArch64 target)
 - `a64-ips-compare.sh` (the arm64 interpreter's guest instructions a second before and after a change on this host: the base ref in a worktree with the benchmark copied in, both built, run alternately, medians and ratios per program; `.github/workflows/a64-ips.yml` runs it on a hosted arm64 runner)
+- `a64-plant.sh` (plants one fault in the arm64 translator from `crates/emu-a64diff/plants/` and checks that the whole-machine comparison finds and shrinks it, for each of its five groups; an arm64 host; `.github/workflows/a64-diff-nightly.yml`'s `plants` job, #6235)
 - `adb-build.sh` (adb and fastboot for arm64 Linux from AOSP's platform-tools sources, static, packed as the `platform-tools` package; `crates/emu-sdk/adb-pin.txt` is its one pin; `.github/workflows/adb-arm64.yml` runs it, #2238)
 - `am-checkout.sh` (sourced: `am_checkout` prints the AutoMobile checkout's path (the argument, `$AUTO_MOBILE_DIR`, then `../auto-mobile`) and `am_require_xcode` stops with the fix when `xcode-select` points at an Xcode that is gone)
 - `android-bench-summary.sh` (summarizes `android-bench.sh` results and flags CPU-starved runs by comparing each run's `vcpu0_runs` with the median of its kind, boot type and group)
@@ -108,6 +109,7 @@
 - `soft-arm-android.sh` (boots an arm64 AVD to `boot completed` on simee's own arm64 CPU; `soft-arm-boot.yml`) (#6233)
 - `soft-arm-apps.sh` (what apps do on a booted guest of simee's own arm64 CPU: cold starts, checked CPU, binder and file work, UI scrolls, dex2oat, crashes and ANRs; `soft-arm-boot.yml` with `apps`) (#6235)
 - `soft-arm-phases.py` (when each phase of an Android boot on simee's own arm64 CPU came, from the guest's logcat: system_server, package scan, first-boot dexopt, System UI, launcher; `soft-arm-android.sh`) (#6233)
+- `soft-arm-boot-seq.sh` (one AVD's disks through a sequence of boots on simee's own arm64 CPU: first, second, clone, golden, kernel trims, the guest powering off between them; `soft-arm-boot.yml` `seq`, docs/research/arm64-speed/boot-work.md) (#6233)
 - `soft-arm-bench.py` (the guest runs of `soft-arm-bench.sh`: pinned to CPUs, several at once, and each phase's host CPU time from `/proc`) (#6234)
 - `soft-arm-bench.sh` (what guest user code costs on simee's own arm64 CPU, interpreted and native, with a static guest program as the image kernel's `/init`; `soft-arm-boot.yml`) (#6234)
 - `soft-arm-build-bench.sh` (builds of `boot_kernel` on the arm64 interpreter, alternated round by round on one host: the user-code phase of `guest-bench.c` and the kernel's boot; `arm-interpreter-build.yml`, docs/research/arm64-translator.md)

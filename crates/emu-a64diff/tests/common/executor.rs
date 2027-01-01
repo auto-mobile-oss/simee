@@ -265,6 +265,6 @@ impl Executor for Host {
         self.protect(from, to, libc::PROT_READ | libc::PROT_WRITE);
         // SAFETY: as above.
         unsafe { std::ptr::copy_nonoverlapping(self.memory.add(from), image.bytes.as_mut_ptr().add(from), to - from) };
-        Run { outcome: self.outcome(signal, words), state: r }
+        Run { outcome: self.outcome(signal, words), state: r, end: None }
     }
 }

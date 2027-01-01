@@ -12,6 +12,11 @@ on:
     paths:
       - crates/emu-a64*/**
       - .github/workflows/a64-diff-nightly.yml
+  # A pull request that touches them: the short run of a push, a few minutes, beside its other checks.
+  pull_request:
+    paths:
+      - crates/emu-a64*/**
+      - .github/workflows/a64-diff-nightly.yml
   schedule:
     - cron: "41 6 * * *"
   workflow_dispatch:
@@ -22,13 +27,17 @@ on:
       seed:
         description: The first seed; empty for 100 times the run's number
         default: ""
+      plants:
+        description: Also plant a fault in each group and check the comparison finds it (scripts/a64-plant.sh)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
   group: a64-diff-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: ${{ github.event_name == 'push' }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' && github.event_name != 'workflow_dispatch' }}
 
 env:
   CARGO_TERM_COLOR: never
@@ -38,6 +47,9 @@ env:
 jobs:
   compare:
     name: ${{ matrix.os }}
+    # A branch that matches the push filter and has a pull request would run twice: the push's
+    # run is the one, and the pull request's covers the other branches.
+    if: github.event_name != 'pull_request' || !startsWith(github.head_ref, 'work/a64-') && !startsWith(github.head_ref, 'work/6231-')
     strategy:
       fail-fast: false
       matrix:
@@ -56,13 +68,13 @@ jobs:
       - name: Compare
         env:
           # A push compares the same cases every time; the other runs have seeds no run before had.
-          ROUNDS: ${{ github.event_name == 'push' && '500' || inputs.rounds || '10000' }}
+          ROUNDS: ${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && '500' || inputs.rounds || '10000' }}
           FIRST: ${{ inputs.seed }}
           NIGHT: ${{ github.run_number }}
-          SEEDS: ${{ github.event_name == 'push' && '1' || '4' }}
+          SEEDS: ${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && '1' || '4' }}
         run: |
           first=${FIRST:-$((NIGHT * 100))}
-          [[ $GITHUB_EVENT_NAME != push ]] || first=25136
+          [[ $GITHUB_EVENT_NAME != push && $GITHUB_EVENT_NAME != pull_request ]] || first=25136
           rc=0
           for ((seed = first; seed < first + SEEDS; seed++)); do
             echo "A64DIFF_SEED=$seed A64DIFF_ROUNDS=$ROUNDS" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -70,3 +82,23 @@ jobs:
               cargo test --locked --release --no-fail-fast -p simee-emu-a64diff -- --nocapture --test-threads=1 || rc=$?
           done
           exit "$rc"
+
+  # A check that can't fail says nothing: one fault planted in the translator for each group of the
+  # whole-machine comparison, which must find it and shrink the scenario.
+  plants:
+    name: planted faults
+    if: github.event_name == 'workflow_dispatch' && inputs.plants
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - name: Plant and find
+        run: scripts/a64-plant.sh | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: planted-faults
+          path: target/a64-plants

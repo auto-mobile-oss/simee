@@ -42,6 +42,9 @@ use counts::{Class, Counts};
 /// full.
 const CACHE: usize = 64 << 20;
 
+/// `DAIF`'s I bit, in the register's own position (the layout of the area).
+const IRQ_MASKED: u64 = 1 << 7;
+
 /// How many lookups of a block, and of a fetch's page, are remembered.
 const RECENT: usize = 4096;
 const FETCHES: usize = 64;
@@ -490,6 +493,11 @@ impl Translator {
             }
             let target = self.area.get(area::PC);
             cpu.branch_to(target);
+            // A block that unmasked interrupts while one waits left after the instruction that did:
+            // the interpreter is the one to take it, before the next.
+            if pending && self.area.get(area::DAIF) & IRQ_MASKED == 0 {
+                break reason;
+            }
             let site = self.area.get(area::DETAIL) as usize;
             let flushes = self.stats.flushes;
             let Some(found) = self.find(cpu, view) else { break reason };
