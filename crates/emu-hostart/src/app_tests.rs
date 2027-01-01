@@ -12,6 +12,7 @@ const SOURCES: &[&str] = &[
     include_str!("../app/src/Codecs.kt"),
     include_str!("../app/src/Dump.kt"),
     include_str!("../app/src/Fake.kt"),
+    include_str!("../app/src/Fed.kt"),
     include_str!("../app/src/HostApp.kt"),
     include_str!("../app/src/Keys.kt"),
     include_str!("../app/src/Live.kt"),
@@ -256,6 +257,7 @@ echo '{"event":"done"}' >> "$R"
             dns: None,
             strict: Some("service a.B.c\n"),
             live: None,
+            fed: None,
             code: None,
             limits: Limits { timeout: Duration::from_secs(20), output: 1024, on_start: &|_| {} },
         })
@@ -346,6 +348,7 @@ exit $code
             dns: None,
             strict: None,
             live: None,
+            fed: None,
             code: None,
             limits: Limits { timeout: Duration::from_secs(20), output: 1024, on_start: &|_| {} },
         });
@@ -442,6 +445,7 @@ cat > /dev/null
             dns: None,
             strict: None,
             live: Some(Live { socket: &theirs, token: "t0" }),
+            fed: None,
             code: None,
             limits: Limits { timeout: Duration::from_secs(20), output: 1024, on_start: &|_| {} },
         })
@@ -450,6 +454,61 @@ cat > /dev/null
         assert_eq!(host.join().expect("host"), "got hi\n");
         let args = std::fs::read_to_string(work.join("args")).expect("args");
         assert!(args.ends_with("/x/missing.so\n\nt0\n"), "no list of stand-ins, and the token: {args}");
+    }
+
+    /// A run whose steps come later: the program is told to stay, and has the shaper from the start, as a later step may need it.
+    #[test]
+    fn an_app_that_is_fed_reads_its_steps_from_the_pipe_and_ends_with_it() {
+        let dir = Scratch::new("emu-hostart-fed");
+        fake_runtime(&dir);
+        sim_core::script::write_script(
+            &dir.join("bin/dalvikvm64"),
+            r#"while [ "$1" != --results ]; do shift; done
+R=$2
+[ -f fed ] && echo "shaped by $SIMEE_NETSHAPE" >> "$R"
+while read -r line; do echo "did $line" >> "$R"; done
+"#,
+        );
+        let runtime = Runtime::at(&*dir, &LINUX_X86_64).expect("runtime");
+        let (work, native) =
+            (dir.join("work"), Native { dir: dir.join("native"), library: dir.join("native/libhostapp.so"), shaper: dir.join("none") });
+        let resources = system(&dir);
+        let (theirs, ours) = crate::feed::pipe().expect("a pipe");
+        let line = step_line(&work, 3, &Step::Screenshot(None));
+        assert!(line.contains("step-3.png"), "{line}");
+        assert!(crate::feed::send(&ours, &line, &|| false).expect("sent"));
+        drop(ours);
+        let out = run(&Request {
+            host: Host {
+                runtime: &runtime,
+                framework: &framework(),
+                resources: &resources,
+                native: &native,
+                opengl: None,
+                codecs: None,
+                image: None,
+                sandbox: None,
+                canceled: &|| false,
+            },
+            stubs: Path::new("/x/missing.so"),
+            work: &work,
+            apk: &signed_app(&dir),
+            activity: None,
+            steps: &[],
+            grant: &[],
+            animations: true,
+            online: Some(&dir),
+            shape: None,
+            dns: None,
+            strict: None,
+            live: None,
+            fed: Some(&theirs),
+            code: None,
+            limits: Limits { timeout: Duration::from_secs(20), output: 1024, on_start: &|_| {} },
+        })
+        .expect("runs");
+        assert_eq!(out.ending, Ending::Completed, "{}", String::from_utf8_lossy(&out.output));
+        assert_eq!(out.results, format!("shaped by {}\ndid {line}\n", work.join(PROFILE).display()));
     }
 }
 

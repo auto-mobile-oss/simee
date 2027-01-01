@@ -45,6 +45,11 @@ fn an_app_is_checked_before_anything_starts() {
 
 /// A run over a launcher that is `script`, with $CONTROL and $RUN set.
 fn go(dir: &Path, script: &str, timeout: Duration) -> Result<Outcome> {
+    go_fed(dir, script, timeout, None)
+}
+
+/// [`go`], for an app that stays.
+fn go_fed(dir: &Path, script: &str, timeout: Duration, fed: Option<&std::fs::File>) -> Result<Outcome> {
     let bin = dir.join("launch");
     write_script(&bin, &format!("CONTROL=$1; RUN=${{1%control}}run\n{script}\n"));
     for f in ["app.dylib", "compiler.dylib"] {
@@ -72,6 +77,7 @@ fn go(dir: &Path, script: &str, timeout: Duration) -> Result<Outcome> {
         steps: &[Step::Observe, Step::Screenshot(None)],
         network: false,
         dns: None,
+        fed,
         sandbox: true,
         work: &work,
         shader_cache: Path::new("/shaders"),
@@ -98,6 +104,23 @@ echo png > "$RUN/step-1.png"; echo 'exit 0' > "$CONTROL/ended""#;
     assert!(said.contains(" 0 DYLD_ROOT_PATH=/rt") && said.contains("X.app/X"), "{said}");
     assert_eq!((out.end, out.report.started.map(|s| s.pid)), (Some(End::Exit(0)), Some(7)));
     assert_eq!(read_picture(&dir.join("work"), 1).expect("a picture"), b"png\n");
+}
+
+/// Without that the app has no standard input to read, and isn't told to stay.
+#[test]
+fn an_app_that_stays_is_told_so_and_gets_its_steps_from_the_pipe() {
+    let dir = Scratch::new("hostapp-run");
+    let script = r#"echo "$@" | grep -c SIMEE_KEPT=1; cat; echo 'exit 0' > "$CONTROL/ended""#;
+    let (theirs, ours) = emu_hostart::feed::pipe().expect("a pipe");
+    assert!(emu_hostart::feed::send(&ours, "a step", &|| false).expect("sent"));
+    drop(ours);
+    let out = go_fed(&dir, script, LONG, Some(&theirs)).expect("a run");
+    assert_eq!(String::from_utf8_lossy(&out.output), "1\na step\n");
+    let out = go(&dir, script, LONG).expect("a run");
+    assert_eq!(String::from_utf8_lossy(&out.output), "0\n");
+    let work = Path::new("/w");
+    assert_eq!(results(work), Path::new("/w/run/results.jsonl"));
+    assert!(step_line(work, 7, &Step::Screenshot(None)).contains("/w/run/step-7.png"));
 }
 
 #[test]

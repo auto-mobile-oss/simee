@@ -12,10 +12,11 @@ use sim_core::host_test::Ending;
 
 use crate::{Error, Result};
 
-const SOURCES: [(&str, &str); 11] = [
+const SOURCES: [(&str, &str); 12] = [
     ("app.h", include_str!("../native/app.h")),
     ("names.h", include_str!("../native/names.h")),
     ("info.plist", include_str!("../native/info.plist")),
+    ("kept.m", include_str!("../native/kept.m")),
     ("launch.c", include_str!("../native/launch.c")),
     ("compiler.c", include_str!("../native/compiler.c")),
     ("ports.c", include_str!("../native/ports.c")),
@@ -130,6 +131,7 @@ pub fn build(cache: &Path, xcode: &Toolchain<'_>, runtime_build: &str, canceled:
         "Metal",
         "ports.c",
         "dns.c",
+        "kept.m",
         "stand_ins.m",
         "steps.m",
         "unavailable.m",

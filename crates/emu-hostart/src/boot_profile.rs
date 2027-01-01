@@ -141,6 +141,7 @@ fn record(host: &Host<'_>, stubs: &Path, work: &Path) -> Result<(PathBuf, PathBu
         shape: None,
         dns: None,
         live: None,
+        fed: None,
         strict: None,
         code: None,
         limits: Limits { timeout: TIMEOUT, output: 16 << 10, on_start: &|_| {} },

@@ -22,7 +22,7 @@ pins=crates/emu-sdk/src/hostart.rs
 
 sdk=${ANDROID_HOME:?"the folder of an SDK"}
 # `linux`'s features and profile over the whole workspace, so its cache entry's builds are the ones this uses.
-test=(cargo test --locked --workspace --features "simee/openh264,simee/hevc,simee/vp8,simee/vp9,simee/av1,simee/aac,simee/opus" --profile ci --test e2e_host_app)
+test=(cargo test --locked --workspace --features "simee/openh264,simee/hevc,simee/vp8,simee/vp9,simee/av1,simee/aac,simee/opus" --profile ci --test e2e_host_app --test e2e_host_app_runs)
 # The sandbox's own tests. Alone, their package's dependencies get fewer features than above, so this is a compile of its own.
 sandbox=(cargo test --locked --profile ci -p simee-emu-hostart --lib)
 

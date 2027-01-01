@@ -1,4 +1,4 @@
-//! `simee host-app push` and `simee host-app setup` (#6470): the command line of `host_app_push` and `host_app_setup`.
+//! `simee host-app push` and `simee host-app setup` (#6470), beside the commands for an app that stays (`host_app_runs_cli.rs`): the command line of `host_app_push` and `host_app_setup`.
 //! Setup shows what is missing with its size and source, asks once before it downloads and once more for a license, and
 //! never answers either for the person.
 
@@ -18,6 +18,12 @@ pub enum HostAppCmd {
     Push(PushArgs),
     /// What this computer needs to run an app here: what is missing, and getting it.
     Setup(SetupArgs),
+    /// Do steps in an app that `--keep` left running.
+    Step(crate::host_app_runs_cli::StepArgs),
+    /// The apps that `--keep` left running.
+    Runs(crate::host_app_runs_cli::RunsArgs),
+    /// End an app that `--keep` left running.
+    Stop(crate::host_app_runs_cli::StopArgs),
 }
 
 #[derive(clap::Args)]
@@ -240,6 +246,11 @@ mod tests {
         assert!(matches!(to.command, Some(HostAppCmd::Push(p)) if p.to.as_deref() == Some("Pixel 9")));
         let setup = parse(&["setup", "--platform", "ios", "--dry-run"]).unwrap_or_else(|e| panic!("{e}"));
         assert!(matches!(setup.command, Some(HostAppCmd::Setup(s)) if s.platform == "ios" && s.dry_run));
+        let step = parse(&["step", "7-1", "tap Hi", "observe"]).unwrap_or_else(|e| panic!("{e}"));
+        assert!(matches!(step.command, Some(HostAppCmd::Step(s)) if s.run == "7-1" && s.steps == ["tap Hi", "observe"]));
+        assert!(matches!(parse(&["runs"]).map(|r| r.command), Ok(Some(HostAppCmd::Runs(_)))));
+        assert!(matches!(parse(&["stop", "7-1"]).map(|r| r.command), Ok(Some(HostAppCmd::Stop(s))) if s.run == "7-1"));
+        assert!(parse(&["app.apk", "--idle-s", "9"]).is_err(), "only with --keep");
         assert!(parse(&[]).is_err() && parse(&["setup", "--platform", "windows"]).is_err());
     }
 

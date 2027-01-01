@@ -162,7 +162,7 @@ INTEGRATION = {
 # Integration test files Bazel leaves to Cargo, by crate, each with why.
 INTEGRATION_SKIP = {
     # Every test in them is ignored or for a Mac: they need a device, the SDK or an installed runtime.
-    "simee": {"e2e_host_app", "e2e_host_app_ios", "e2e_host_test", "e2e_prototype_host_art"},
+    "simee": {"e2e_host_app", "e2e_host_app_ios", "e2e_host_app_runs", "e2e_host_test", "e2e_prototype_host_art"},
     "simee-emu-vmm": {"device_stacks"},  # Runs `cargo tree` on the workspace.
 }
 # The codecs CI's `linux` job turns on for its tests. Their crates are optional dependencies, which crate_universe leaves

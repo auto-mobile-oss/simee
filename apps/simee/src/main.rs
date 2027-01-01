@@ -19,6 +19,7 @@ mod fast_args;
 mod generic_cli;
 mod host_app_cli;
 mod host_app_move_cli;
+mod host_app_runs_cli;
 mod host_cli;
 mod host_test_cli;
 mod license_cli;
@@ -4446,6 +4447,24 @@ fn on_server(transport: &mut Transport, method: &str, params: Value, command: &s
     transport.call(method, params)
 }
 
+/// A call about an app that stays, on the server that keeps it.
+fn on_kept_apps_server(transport: &mut Transport, method: &str, params: Value) -> Result<Value> {
+    on_server(transport, method, params, "an app that stays", "it", "(without `--keep` the app runs here)")
+}
+
+/// `simee host-app step`, `runs` and `stop`.
+#[inline(never)]
+fn host_app_kept(transport: &mut Transport, command: host_app_move_cli::HostAppCmd, out: &mut dyn Write) -> Result<()> {
+    use host_app_move_cli::HostAppCmd;
+    let mut call = |method: &str, params: Value| on_kept_apps_server(transport, method, params);
+    match command {
+        HostAppCmd::Step(a) => host_app_runs_cli::step(a, &mut call, out),
+        HostAppCmd::Runs(a) => host_app_runs_cli::runs(a, &mut call, out),
+        HostAppCmd::Stop(a) => host_app_runs_cli::stop(a, &mut call, out),
+        HostAppCmd::Push(_) | HostAppCmd::Setup(_) => anyhow::bail!("not about an app that stays"),
+    }
+}
+
 /// `simee trace ...`, in a frame of its own as [`record`]'s is.
 #[inline(never)]
 fn trace(transport: &mut Transport, command: trace_cli::TraceCmd, out: &mut dyn Write) -> Result<()> {
@@ -6535,7 +6554,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::HostApp(host_app_cli::HostAppArgs { command: Some(command), .. }) => match command {
             host_app_move_cli::HostAppCmd::Push(a) => host_app_move_cli::push(a, &mut call, out)?,
             host_app_move_cli::HostAppCmd::Setup(a) => host_app_move_cli::setup(a, &mut call, out, err, &mut ask_a_person)?,
+            kept => host_app_kept(transport, kept, out)?,
         },
+        // The app lives on in the server.
+        Cmd::HostApp(a) if a.keep => host_app_cli::run(a, &mut |m, p| on_kept_apps_server(transport, m, p), out)?,
         Cmd::HostApp(a) => {
             // As for `host-test`: the app's process is in a group of its own.
             sim_api::shutdown::watch(|_| {}).context("watching SIGINT and SIGTERM")?;

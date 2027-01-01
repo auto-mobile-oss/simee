@@ -16,6 +16,7 @@
 //! - `app_code`: the compiled code of an app of simee's own, from a recording like that (unix only).
 //! - `boot_profile`: makes one, from a recording of a run of simee's own sample screen (unix only).
 //! - `image`: boot images made on this machine, whole and unchanged or not used (unix only).
+//! - [`feed`]: the steps of an app that stays, sent and answered while it runs.
 //! - [`inputs`]: the input files checked: dex, or a jar or APK holding dex.
 //! - [`mapped`]: jars whose dex ART maps instead of copying, and the vdex that says not to check each byte at each start.
 //! - [`prepare`]: a Gradle module's tests made into those files, by the `test-dex.py` this crate carries.
@@ -32,6 +33,7 @@ pub mod app_code;
 pub mod boot_profile;
 #[cfg(unix)]
 mod codecs;
+pub mod feed;
 pub mod framework;
 #[cfg(unix)]
 pub mod image;

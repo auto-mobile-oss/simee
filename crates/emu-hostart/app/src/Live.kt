@@ -6,8 +6,6 @@ package simee.host
 import android.app.ActivityThread
 import android.os.Handler
 import android.os.Looper
-import android.system.Os
-import android.system.OsConstants
 import java.io.ByteArrayOutputStream
 import java.io.FileDescriptor
 import java.io.FileInputStream
@@ -22,14 +20,11 @@ import org.json.JSONObject
 /** The most of one line that is kept while its end hasn't come: the host reads none that is longer. */
 private const val MAX_LINE = 16 shl 20
 
-/** How long the app has to end once the host is gone. */
-private const val LAST_WORDS_MS = 2000L
-
 /** How long a change gets to come to rest before what is on the screen is told: an animation may never end. */
 private const val AT_MOST_MS = 1500L
 
 class Live {
-  private val socket: FileDescriptor = Os.dup(FileDescriptor.`in`)
+  private val socket: FileDescriptor = takeInput()
   private val out = FileOutputStream(socket)
   private val main = Handler(Looper.getMainLooper())
   private val given = Given()
@@ -45,10 +40,6 @@ class Live {
   @Volatile private var answered = 0L
 
   init {
-    // The app finds nothing where the socket was.
-    val nothing = Os.open("/dev/null", OsConstants.O_RDONLY, 0)
-    Os.dup2(nothing, 0)
-    Os.close(nothing)
     thread("host-read") {
       val from = FileInputStream(socket)
       val some = ByteArray(1 shl 16)
@@ -71,11 +62,7 @@ class Live {
     over = true
     given.close()
     main.post {}
-    // The app's main thread may be the one that hangs.
-    thread("host-gone") {
-      Thread.sleep(LAST_WORDS_MS)
-      Runtime.getRuntime().halt(0)
-    }
+    endSoon()
   }
 
   /** Whole lines only: the app's and this program's come from different threads. */

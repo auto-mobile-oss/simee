@@ -254,6 +254,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         "demo_render" => Act,
         // Runs the code in the files it is given, on the host (host ART) or through Gradle (#4486).
         "host_app" | "host_test" | "android_test" => Danger,
+        // The apps it keeps: a list in memory, and the end of one's processes (#5838).
+        "host_app_runs" => Read,
+        "host_app_stop" => Destroy,
         // Runs the build code of the project it is given, on the host (#4784).
         "build_app" => Danger,
         "pool_run" => Act,
@@ -855,6 +858,8 @@ pub fn group(method: &str) -> Option<Group> {
         | "demo_list"
         | "demo_render"
         | "host_app"
+        | "host_app_runs"
+        | "host_app_stop"
         | "host_app_setup"
         | "host_app_push"
         | "host_test"

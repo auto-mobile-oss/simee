@@ -92,6 +92,12 @@ filter = 'package(simee) & binary(e2e_host_app_ios)'
 test-group = 'device'
 slow-timeout = { period = "60s", terminate-after = 40 }
 
+# Each starts the Playground on host ART and on an iOS runtime, whose first start builds simee's half with Xcode.
+[[profile.default.overrides]]
+filter = 'package(simee) & binary(e2e_host_app_runs)'
+test-group = 'device'
+slow-timeout = { period = "60s", terminate-after = 5 }
+
 # sim-core's tests compute (meshes, rasterizers, contrast sweeps), where most of the others wait on
 # a socket, a timer or a child process. CI's `linux` job runs two tests per CPU (`--test-threads`
 # in ci.yml): that nearly halves the time the waiting kind takes and stretches these, whose

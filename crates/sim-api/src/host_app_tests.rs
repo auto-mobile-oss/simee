@@ -165,12 +165,11 @@ fn answer(root: &Path, script: &str, p: Value) -> Value {
     // Read for who signed the system.
     let resources = root.join("framework-res.apk");
     std::fs::copy(&app, &resources).expect("copied");
-    launch(
+    start(
         &h,
         &req,
-        &LINUX_X86_64,
         vec![StoodIn::library("libmine.so")],
-        &Ready {
+        &std::sync::Arc::new(Ready {
             certificates: None,
             codecs: None,
             runtime,
@@ -183,7 +182,7 @@ fn answer(root: &Path, script: &str, p: Value) -> Value {
             image: None,
             code: None,
             apk: app.into(),
-        },
+        }),
     )
     .expect("answers")
 }
@@ -225,6 +224,32 @@ echo printed"#
     assert_eq!(std::fs::read_dir(root.join("work")).expect("work").count(), 0, "the run's folder is gone");
 }
 
+/// The whole way of an app that stays, but for the app: its first call, one more with a picture, and its end (`host_app/runs_tests.rs` has the rest).
+#[test]
+fn an_app_that_stays_answers_each_call_as_a_run_does() {
+    let root = dir("kept");
+    let script = r#"[ -f fed ] && echo '{"event":"started","package":"a.b","activity":"a.b.Main","ms":700,"stood_in":[]}' >> "$R"
+n=0
+while read -r step; do
+  printf PNG > step-$n.png
+  n=$((n+1))
+  echo "{\"event\":\"step\",\"ok\":true,\"ms\":1,\"activities\":[\"a.b.Main\"],\"texts\":[\"$n\"],\"stood_in\":[]}" >> "$R"
+done"#;
+    let v = answer(&root, script, json!({"apk": "/a.apk", "steps": ["tap Hi"], "keep": true, "idle_s": 60}));
+    assert_eq!((&v["ok"], &v["running"], &v["idle_s"], &v["start_ms"]), (&json!(true), &json!(true), &json!(60), &json!(700)), "{v}");
+    assert_eq!(v["stood_in"][0]["name"], "libmine.so");
+    let shot = root.join("kept.png");
+    let p = json!({"run": v["run"], "steps": ["observe", format!("screenshot {}", shot.display())]});
+    let then = runs::act(&p).expect("goes on");
+    assert_eq!((&then["steps"][0]["step"], &then["steps"][1]["texts"]), (&json!("observe"), &json!(["3"])), "{then}");
+    assert_eq!((&then["stood_in"], &then["exact"]), (&json!([]), &json!(false)), "the library was told of, and still counts");
+    assert_eq!(std::fs::read(&shot).expect("kept"), b"PNG");
+    let e = runs::act(&json!({"run": v["run"], "steps": ["network offline"]})).expect_err("no network to change");
+    assert!(e.contains("network"), "{e}");
+    runs::call("host_app_stop", &json!({"run": v["run"]})).expect("stops");
+    assert_eq!(std::fs::read_dir(root.join("work")).expect("work").count(), 0, "the run's folder is gone");
+}
+
 #[test]
 fn a_run_that_stops_says_where() {
     let root = dir("stops");
@@ -250,7 +275,7 @@ fn a_png_with_no_path_comes_inline() {
     let mut req = request();
     req.steps[1] = Step::Screenshot(None);
     let done = host_app::StepResult { ok: true, ..Default::default() };
-    let v = step_json(&root, 1, &req, &done).expect("json");
+    let v = step_json(&root, 0, 1, &req, &done).expect("json");
     assert!(v["screenshot"]["png"].is_string() && v["screenshot"]["width"] == json!(host_app::WIDTH), "{v}");
 }
 

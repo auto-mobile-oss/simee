@@ -3,8 +3,9 @@
 This page is about Android up to [iOS apps](#ios-apps), which are at the end.
 
 `host_app` (#4487) starts an APK's activity on **host ART**, Android's runtime as a process on this host, does a
-list of steps in it, says what each showed, and ends. No device, no emulator, no KVM, and nothing left running.
-[`prototype` with `device: host-art`](prototype.md#with-no-device-host-art) is the one caller that keeps its app running. A patch to
+list of steps in it, says what each showed, and ends. No device, no emulator, no KVM, and nothing left running unless the
+call asks for it ([Runs that stay](#runs-that-stay)).
+[`prototype` with `device: host-art`](prototype.md#with-no-device-host-art) keeps its app running in its own way. A patch to
 the spec's data, its state or a whole node changes that app; another window, theme, storage or asset takes a new one.
 
 It is experimental. No Android system runs behind the app: simee answers what the app asks of one, and where it
@@ -285,8 +286,39 @@ errors as on an Android 16 emulator in a test screen that tries each kind.
 Each step's answer waits until the app has drawn what it asked to and its other threads are done, for up to 10 seconds; an
 animation that never stops is given 1.5.
 
-A step that can't be done ends the run, and the ones after it are not in the answer. Every step says what the
+A step that can't be done ends the run (or only the call, in one [that stays](#runs-that-stay)), and the ones after it are not in the answer. Every step says what the
 window's texts are, which activity is on top and whether the app went `home`.
+
+## Runs that stay
+
+With `keep: true` the app stays running after the call, and later calls go on in it (#5838). Android and iOS work the same way:
+
+```bash
+simee serve &                                            # the app lives in the server, not in the command
+simee host-app app-debug.apk --step 'tap Settings' --keep   # prints the run's name, such as 4711-1
+simee host-app step 4711-1 'tap Network' 'screenshot net.png'
+simee host-app runs
+simee host-app stop 4711-1
+```
+
+Over the API these are `host_app {apk, keep: true}`, `host_app {run, steps}`, `host_app_runs {}` and `host_app_stop {run}`.
+
+- **The name** is the server's process id and a number, so a name from an earlier server never reaches another app. An
+  ended run's name answers with why it ended.
+- **Steps.** A call about a run takes `steps` (`observe` without any) and `timeout_s`, and its `steps` are numbered and
+  answered as in the first call. Everything else was settled at the start and is refused: the sandbox, the network, the
+  permissions and the dependencies can't be changed in a running app. One call at a time is in the app; another waits for its turn.
+- **A step that can't be done** ends that call, not the run. A crash ends the run, and so do a canceled call and one past its
+  `timeout_s`, because the app is then in the middle of a step: `running` is false and `output` has what its process printed.
+- **`exact` is about the whole run**, so one that became `false` stays so. `stood_in` lists only what is new.
+- **An unused run ends** after 300 s without a call, or `idle_s` (1 to 3600), and every run after 24 hours. Listing runs isn't a use.
+- **When the server stops, so does every app it kept**, before the server is gone. When it is killed, the app sees that its
+  steps' pipe has closed and ends itself. An app too stuck to see it is ended by the next start of a kept app, which finds its record.
+- **Four runs at most** stay at once. One more is refused, and the answer names those there are.
+- **The sandbox is the one of a single run**, with the same test before the app starts. The run's folder, where the app keeps
+  its data, is there as long as the run and is deleted with it.
+- A server is needed: without one a `simee` command says so, as the app would end with the command.
+- On iOS, don't rebuild the `.app` in place while it runs: the app reads its files from there. Build to another folder or stop the run.
 
 ## Later starts
 

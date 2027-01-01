@@ -1679,7 +1679,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "host_app",
-        "apk | app | from_device, bundle_id?, dry_run?, steps?, timeout_s?(120), backend?(auto|native|stock); Android: activity?, grant?, animations?(true), strict?, sandbox?(true), network?(true without the sandbox), dns?({hosts?, servers?}, on a network), network_shape?({preset?, offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?, fail?, rules?}, on a network), install?, system_image?; iOS: runtime?, force?, set?, sandbox?(true), network?(true without the sandbox), dns?({hosts?, servers?}, on a network)",
+        "apk | app | from_device | run, bundle_id?, dry_run?, steps?, timeout_s?(120), keep?, idle_s?(300, with keep), backend?(auto|native|stock); Android: activity?, grant?, animations?(true), strict?, sandbox?(true), network?(true without the sandbox), dns?({hosts?, servers?}, on a network), network_shape?({preset?, offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?, fail?, rules?}, on a network), install?, system_image?; iOS: runtime?, force?, set?, sandbox?(true), network?(true without the sandbox), dns?({hosts?, servers?}, on a network)",
         "Experimental: starts an APK's activity on host ART, Android's runtime as a process on this host (Linux x86_64 or an Apple silicon Mac), with no emulator and no KVM, does `steps` in that one process, answers and ends it (#4487, docs/host-app.md). `apk` may also be a bundle of an app's base and splits (.apkm, .xapk, .apks, or a directory), of which the parts that fit this screen are used. \
          `steps` are strings: `observe` (the window's `elements`), `screenshot [PATH]` (a PNG, inline without a path), `tap TEXT` or `tap X,Y`, `hold TEXT` or `hold X,Y`, `swipe X,Y X,Y [MS]`, `text TEXT` (into the focused field), `back`, `network offline|online|none|PRESET|FIELD=VALUE...` (Android, on a network); TEXT is an element's whole text or description, \
          and the default is one `observe`. A step that can't be done ends the run. `activity` is a class name (default: the launcher's). `grant` lists permissions of its manifest the app starts with, as if the user had given them before (android.permission.MANAGE_EXTERNAL_STORAGE); any other it gets when it asks. `animations: false` turns the phone's animations off, as its developer options do: each is at its end at once, so a step doesn't wait for it. Answers {status: done|step_failed|crashed|not_started|refused|timeout|exit|crash, ok, package, activity, start_ms, \
@@ -1690,8 +1690,23 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          iOS (`app`, a .app built for the simulator, on an Apple silicon Mac): runs your own app as one process on the installed iOS runtime's libraries with no simulator booted, for many small UI and screenshot tests beside the simulator (docs/host-app.md). The same `steps` and answer as above, but for `back`, which iOS hasn't got; X,Y are the screenshot's pixels. It runs in a sandbox: of your files it reads and writes only its run's folder, and has no network unless `network: true` (sockets and names, to this Mac's own servers too, and it may listen; HTTPS certificates are checked as on a simulator, by the runtime's own `trustd`). It can read the start commands and environment of your other programs, which macOS has no rule against: with `network: true` run only apps you trust. On a network `dns` means what it does for Android: an app's lookups of those names get those addresses, and `servers` are asked over UDP for any name but `localhost` and `.local`. `sandbox: false` runs it as you, with your files and your network (unless `network: false`): only for an app of your own. \
          The shader compiler and the GPU service it uses are confined too. Untested with System Integrity Protection on. `runtime` is the iOS version, one that host_app was walked on (docs/host-app.md lists them); `force: true` lifts that check and nothing else. \
          Web views, the on-screen keyboard, share sheets, pickers, notifications, biometrics and StoreKit answer \"not available here\" (`stood_in`). `exact` is always false. The answer has `bundle_id` in place of `package` and `activity`, and each step `settled`. Needs Xcode. \
+         To keep the app running (`keep: true`, on a server: `simee serve` or `simee mcp`; #5838): the call answers once its steps are done and the app stays as it is. The answer adds `run`, the run's name, `running` and `idle_s`, and has no `output`. \
+         `host_app {run, steps?, timeout_s?}` then does more steps in that app and answers as above (`start_ms`, `package` and the like are the start's; `stood_in` has the start's list in the first answer only, and `exact` is about the whole run). A step that can't be done ends the call and not the run; a crash, a canceled call and one past its `timeout_s` end the run (`running: false`). \
+         A run ends after `idle_s` (1 to 3600) with no call about it, with `host_app_stop`, and with the server, and at most 4 stay at once. `host_app_runs` lists them. The sandbox and everything else the app may do is as the first call said. \
          From a device (`from_device`: a running emulator, by serial or AVD name, or a simulator): the app is `bundle_id`, else the one in front, and is copied from the device (the APK set, or the .app) into a cache kept by its package, version and files, so a second start copies nothing (4 GiB, the longest unused copies go first). Nothing is installed or changed on the device. Before anything is copied it is checked: the launcher and system apps are refused with a list of the user's apps, and so are native libraries for another CPU than this host's, a minSdk newer than host ART's Android, and a simulator whose iOS version host_app wasn't walked on (`runtime`, `force`). The answer has `from: {device, bundle_id, version, copied, path}`, `path` being the kept copy, usable as `apk` or `app`. `dry_run: true` stops after the checks and answers {supported, reason?, from: {device, bundle_id, version?}}: a refusal about the app or this host is `supported: false`, an error is a read that failed, and a runtime not installed yet is not a refusal. The copy reports progress and can be canceled. \
          Native only: the stock path, the same steps on a booted device, doesn't exist yet. Names no device but `from_device`. Long-running",
+    ),
+    (
+        "host_app_runs",
+        "(none)",
+        "The apps that `host_app` with `keep: true` left running in this server (#5838): {runs: [{run, platform, app, package? or bundle_id?, pid, sandboxed, network, busy: whether a call is about it now, age_s, unused_s, \
+         idle_s: how long it stays unused}], most: how many may stay at once}. `host_app {run, steps}` does more steps in one. Listing them doesn't keep them. Names no device",
+    ),
+    (
+        "host_app_stop",
+        "run",
+        "End an app that `host_app` with `keep: true` left running (#5838), and answer when none of its processes is left and its folder is gone: {run, platform, stopped, output?: the last of what its process printed, output_truncated?}. \
+         A run that has ended already is an error that says why it did. Names no device",
     ),
     (
         "android_test",
@@ -4593,6 +4608,9 @@ const ALL_PLATFORMS: &[&str] = &[
     "host_app_push",
     // An app's screen with no device: an APK on host ART (`host_app.rs`, #4487), a simulator-built .app on the iOS runtime's libraries (`host_app_ios.rs`).
     "host_app",
+    // The apps it keeps running (#5838).
+    "host_app_runs",
+    "host_app_stop",
     // The host's tools: Android's SDK, AVD homes and goldens (#859), Apple's Xcodes, runtimes and
     // device sets (#865), and their updates (#860).
     "tooling_inventory",
@@ -7879,6 +7897,9 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::demo_render::is_method(m) => crate::demo_render::call(s, m, p),
         // Runs an APK's activity on host ART for one call; no device (#4487).
         // With `from_device` it finds that device itself (#6467).
+        // With `run` it is about an app that an earlier call kept (#5838).
+        m if crate::host_app::is_method(m) && !p["run"].is_null() => crate::host_app::runs::act(p),
+        m if crate::host_app::runs::METHODS.contains(&m) => crate::host_app::runs::call(m, p),
         m if crate::host_app::is_method(m) && !p["from_device"].is_null() => crate::host_app_from::call(s, p),
         m if crate::host_app::is_method(m) => crate::host_app::call(p),
         // An app onto a device, through boot, install and launch (#6468).
@@ -12719,6 +12740,7 @@ pub(crate) mod tests {
             "host_app",
             "names no `device` and runs the app it is given or takes from `from_device`; host_app_tests.rs, host_app_ios_tests.rs and host_app_from_tests.rs drive its parameters on fakes",
         ),
+        ("host_app_stop", "names no device and ends a run, which must exist: host_app/runs_tests.rs ends ones it started"),
         (
             "host_test",
             "names no device and runs the files it is given; host_test_tests.rs drives its parameters on a fake runtime, a fake bazel and a fake gradlew",

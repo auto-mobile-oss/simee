@@ -44,6 +44,7 @@ fn at_the_port(dir: &Path, rounds: &str) -> (String, Option<End>) {
 fn plain(dir: &Path, with: &Plain<'_>) -> (launch::Supervised, Option<End>) {
     let (mut command, control) = plain_command(dir, with);
     let limits = Limits { timeout: with.timeout, output_limit: 64 << 10, on_start: &|_| {}, canceled: &|| false };
+    command.stdin(std::process::Stdio::null());
     let seen = supervise(&mut command, &control, &limits).expect("a run");
     (seen, pure::end(&std::fs::read_to_string(control.join("ended")).unwrap_or_default()))
 }

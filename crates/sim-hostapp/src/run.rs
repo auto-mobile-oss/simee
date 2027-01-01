@@ -6,7 +6,7 @@
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use emu_hostart::launch::{self, Leftovers};
@@ -74,6 +74,9 @@ pub struct Request<'a> {
     pub network: bool,
     /// The run's own names, one `host NAME ADDRESS` or `server ADDRESS:PORT` a line (`sim_core::host_app::dns`).
     pub dns: Option<&'a str>,
+    /// Has the app stay after its steps, to do those that come through this pipe until its other end is closed
+    /// (`emu_hostart::feed`, `native/kept.m`).
+    pub fed: Option<&'a std::fs::File>,
     /// False runs the app's processes unconfined, as this user: only for an app of the caller's own.
     pub sandbox: bool,
     /// An empty directory for this run.
@@ -108,6 +111,21 @@ pub struct Outcome {
 const MAX_RESULTS: u64 = 256 << 20;
 /// The most of a picture read: its pixels, uncompressed, are under it.
 const MAX_PICTURE: u64 = 32 << 20;
+
+/// In a run's directory, what the app's process tells of each thing it did.
+pub fn results(work: &Path) -> PathBuf {
+    work.join("run/results.jsonl")
+}
+
+/// Step `i` of the run in `work`, as the app's process reads it. The path in it has no links: `work` is the real one.
+pub fn step_line(work: &Path, i: usize, step: &Step) -> String {
+    step.to_json(&picture(&work.join("run"), i).to_string_lossy()).to_string()
+}
+
+/// Removes step `i`'s picture, once it was read.
+pub fn forget_picture(work: &Path, i: usize) {
+    let _ = std::fs::remove_file(picture(&work.join("run"), i));
+}
 
 /// Where step `i`'s picture is, in the run's directory.
 fn picture(run: &Path, i: usize) -> PathBuf {
@@ -177,8 +195,7 @@ fn command(req: &Request<'_>) -> Result<Command> {
     if !req.sandbox {
         (profiles.app, profiles.compiler) = (pure::OFFLINE.into(), pure::OFFLINE.into());
     }
-    let steps: String =
-        req.steps.iter().enumerate().map(|(i, s)| s.to_json(&picture(&run, i).to_string_lossy()).to_string() + "\n").collect();
+    let steps: String = req.steps.iter().enumerate().map(|(i, s)| step_line(&work, i, s) + "\n").collect();
     for (path, text) in [
         (control.join("app.sb"), profiles.app),
         (control.join("compiler.sb"), profiles.compiler),
@@ -194,7 +211,12 @@ fn command(req: &Request<'_>) -> Result<Command> {
     c.arg(paths.trustd()).arg(paths.trust_library).arg(&trust_home).arg(pure::launch_mode(req.sandbox, req.network));
     c.args(pure::environment(&paths, &req.runtime.version, &req.runtime.build).into_iter().map(|(k, v)| format!("{k}={v}")));
     c.args(req.dns.map(|d| format!("SIMEE_DNS={d}")));
+    c.args(req.fed.map(|_| "SIMEE_KEPT=1"));
     c.arg("--").arg(&req.app.program);
+    c.stdin(match req.fed {
+        Some(steps) => Stdio::from(steps.try_clone().map_err(Error::io(req.work))?),
+        None => Stdio::null(),
+    });
     Ok(c)
 }
 
@@ -225,9 +247,9 @@ fn end_app(named: &str) {
     }
 }
 
-/// Runs the launcher's `command` to its end, its deadline or a cancel, and leaves none of the run's processes.
+/// Runs the launcher's `command`, whose standard input is set, to its end, its deadline or a cancel, and leaves none of the run's processes.
 fn supervise(command: &mut Command, control: &Path, req: &Limits<'_>) -> Result<launch::Supervised> {
-    let seen = launch::supervise(command, Leftovers::Kill, req.timeout, req.output_limit, req.on_start, req.canceled);
+    let seen = launch::supervise_reading(command, Leftovers::Kill, req.timeout, req.output_limit, req.on_start, req.canceled);
     end_app(&launch::read_text(&control.join("app"), 1 << 10)?);
     Ok(seen?)
 }
@@ -254,7 +276,7 @@ pub fn run(req: &Request<'_>) -> Result<Outcome> {
     let limits = Limits { timeout: req.timeout, output_limit: req.output_limit, on_start: req.on_start, canceled: req.canceled };
     let seen = supervise(&mut command(req)?, &control, &limits)?;
     let ended = launch::read_text(&control.join("ended"), 4 << 10)?;
-    let report = pure::parse(&launch::read_text(&req.work.join("run/results.jsonl"), MAX_RESULTS)?);
+    let report = pure::parse(&launch::read_text(&results(req.work), MAX_RESULTS)?);
     let end = pure::end(&ended);
     let on = || format!("{} on macOS {}", req.runtime.label(), macos());
     match &end {

@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::host_app_move_cli::HostAppCmd;
 
 /// `simee host-app`'s arguments: an app to run here, or one of its commands (`host_app_move_cli.rs`). An app in a file
-/// called `push` or `setup` is given as `./push`.
+/// called `push`, `setup`, `step`, `runs` or `stop` is given as `./push`.
 #[derive(clap::Args)]
 #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
 pub struct HostAppArgs {
@@ -75,6 +75,13 @@ pub struct HostAppArgs {
     /// auto or native; there is no stock path yet.
     #[arg(long)]
     pub backend: Option<String>,
+    /// Leave the app running in `simee serve` and print its run's name: `simee host-app step RUN ...` does more steps in it,
+    /// `runs` lists such apps and `stop RUN` ends one.
+    #[arg(long)]
+    pub keep: bool,
+    /// With `--keep`: how long the app stays unused, in seconds (default 300, 3600 at the most).
+    #[arg(long, requires = "keep")]
+    pub idle_s: Option<u64>,
     /// Print the method's JSON answer.
     #[arg(long)]
     pub json: bool,
@@ -83,6 +90,17 @@ pub struct HostAppArgs {
 /// Whether `path` names an iOS app: a directory called `X.app`.
 fn is_ios(path: &str) -> bool {
     Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("app"))
+}
+
+/// Steps whose pictures go where this shell's directory says.
+pub fn steps_from_here(mut steps: Vec<String>) -> Result<Vec<String>> {
+    let cwd = std::env::current_dir()?;
+    for step in &mut steps {
+        if let Some(path) = step.trim_start().strip_prefix("screenshot ").map(str::trim).filter(|p| !p.is_empty()) {
+            *step = format!("screenshot {}", cwd.join(path).display());
+        }
+    }
+    Ok(steps)
 }
 
 /// The method's parameters from the flags: paths are named from this shell's directory, since the server may run
@@ -96,11 +114,7 @@ pub fn params(a: &HostAppArgs) -> Result<Value> {
         steps.extend(text.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')).map(str::to_owned));
     }
     steps.extend(a.steps.iter().cloned());
-    for step in &mut steps {
-        if let Some(path) = step.trim_start().strip_prefix("screenshot ").map(str::trim).filter(|p| !p.is_empty()) {
-            *step = format!("screenshot {}", abs(path));
-        }
-    }
+    let steps = steps_from_here(steps)?;
     let app = a.app.as_deref().context("name the app to run")?;
     let kind = if is_ios(app) { "app" } else { "apk" };
     let mut p = json!({kind: abs(app)});
@@ -124,10 +138,12 @@ pub fn params(a: &HostAppArgs) -> Result<Value> {
     if let Some(shape) = &a.network_shape {
         p["network_shape"] = serde_json::from_str(shape).context("--network-shape is JSON")?;
     }
-    if let Some(s) = a.timeout_s {
-        p["timeout_s"] = json!(s);
+    for (k, v) in [("timeout_s", a.timeout_s), ("idle_s", a.idle_s)] {
+        if let Some(v) = v {
+            p[k] = json!(v);
+        }
     }
-    for (k, v) in [("strict", a.strict), ("install", a.install), ("force", a.force), ("network", a.network)] {
+    for (k, v) in [("keep", a.keep), ("strict", a.strict), ("install", a.install), ("force", a.force), ("network", a.network)] {
         if v {
             p[k] = json!(true);
         }
@@ -145,11 +161,21 @@ pub fn params(a: &HostAppArgs) -> Result<Value> {
 }
 
 pub fn run(a: HostAppArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write) -> Result<()> {
-    let r = call("host_app", params(&a)?)?;
-    if a.json {
-        writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+    finish(&call("host_app", params(&a)?)?, a.json, true, out)
+}
+
+/// Writes the answer, of the call that started the app or of a later one, and fails unless every step was done.
+pub fn finish(r: &Value, json: bool, starts: bool, out: &mut dyn Write) -> Result<()> {
+    if json {
+        writeln!(out, "{}", serde_json::to_string_pretty(r)?)?;
     } else {
-        write_report(&r, out)?;
+        if starts {
+            write_start(r, out)?;
+        }
+        write_report(r, out)?;
+        if let (true, Some(run), true) = (starts, r["run"].as_str(), r["running"] == true) {
+            writeln!(out, "it stays as run {run}, for {} s unused: simee host-app step {run} \"tap ...\"", r["idle_s"])?;
+        }
     }
     if r["ok"] == json!(true) { Ok(()) } else { anyhow::bail!("{}", r["error"].as_str().unwrap_or("the run didn't finish")) }
 }
@@ -163,14 +189,18 @@ fn write_stood_in(v: &Value, out: &mut dyn Write) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The app, a line per step with what the screen says, and whether anything unreviewed stood in.
-pub fn write_report(r: &Value, out: &mut dyn Write) -> std::io::Result<()> {
+/// The app and how it started.
+fn write_start(r: &Value, out: &mut dyn Write) -> std::io::Result<()> {
     if let (Some(package), Some(activity)) = (r["package"].as_str(), r["activity"].as_str()) {
         writeln!(out, "{package} {activity} started in {} ms", r["start_ms"])?;
     } else if let (Some(id), Some(ms)) = (r["bundle_id"].as_str(), r["start_ms"].as_u64()) {
         writeln!(out, "{id} started in {ms} ms on iOS {}, pid {}", r["runtime"]["release"].as_str().unwrap_or("?"), r["pid"])?;
     }
-    write_stood_in(r, out)?;
+    write_stood_in(r, out)
+}
+
+/// A line per step with what the screen says, and whether anything unreviewed stood in.
+fn write_report(r: &Value, out: &mut dyn Write) -> std::io::Result<()> {
     for s in r["steps"].as_array().into_iter().flatten() {
         let texts: Vec<&str> = s["texts"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         let texts = texts.join(" | ").replace('\n', " ");
@@ -217,6 +247,8 @@ mod tests {
             install: false,
             system_image: None,
             backend: None,
+            keep: false,
+            idle_s: None,
             json: false,
         }
     }
@@ -237,6 +269,8 @@ mod tests {
             no_sandbox: true,
             no_network: true,
             timeout_s: Some(9),
+            keep: true,
+            idle_s: Some(60),
             ..args()
         })
         .expect("params");
@@ -245,6 +279,7 @@ mod tests {
         assert_eq!(p["grant"], json!(["android.permission.CAMERA"]));
         assert_eq!((&p["animations"], &p["network"]), (&json!(false), &json!(false)));
         assert_eq!((p["strict"].as_bool(), p["sandbox"].as_bool(), p["timeout_s"].as_u64()), (Some(true), Some(false), Some(9)));
+        assert_eq!((&p["keep"], &p["idle_s"]), (&json!(true), &json!(60)));
         assert!(params(&HostAppArgs { steps_file: Some("/no/such/steps".into()), ..args() }).is_err());
     }
 
@@ -288,6 +323,11 @@ mod tests {
             text,
             "a.b a.b.Main started in 800 ms\n      stood in: library libz.so\nok    tap Hi [60 ms]  Hi | there\n      stood in: service IFoo.bar from a.b.Main.go(Main.kt:3)\nFAIL  tap Bye [1 ms] (home)  \nstep_failed in 2000 ms, not exact: see what stood in\n"
         );
+        let kept = json!({"ok": true, "status": "done", "steps": [], "exact": true, "duration_ms": 1, "run": "7-1", "running": true, "idle_s": 300});
+        let mut out = Vec::new();
+        run(HostAppArgs { keep: true, ..args() }, &mut |_, _| Ok(kept.clone()), &mut out).expect("done");
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(text.ends_with("it stays as run 7-1, for 300 s unused: simee host-app step 7-1 \"tap ...\"\n"), "{text}");
         let mut out = Vec::new();
         run(HostAppArgs { json: true, ..args() }, &mut |_, _| Ok(json!({"ok": true, "status": "done"})), &mut out).expect("done");
         assert_eq!(serde_json::from_slice::<Value>(&out).expect("json")["status"], "done");

@@ -470,6 +470,7 @@ static void act(NSDictionary *step, NSMutableDictionary *did, double since, void
 static BOOL accessible;
 static void run(NSArray<NSDictionary *> *steps, NSUInteger i, BOOL still) {
   if (i >= steps.count) {
+    if (stays()) return nextStep(^(NSDictionary *step) { run(@[ step ], 0, NO); });
     writeEvent(@{@"event" : @"done"});
     _exit(0);
   }

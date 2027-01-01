@@ -7,7 +7,8 @@
 // LIB is native/hostapp.c built for this host, RESOURCES the image's framework-res.apk, ACTIVITY a class name or empty
 // for the launcher's, STEPS a file of JSON lines (`sim_core::host_app::Step::to_json`), and REVIEWED, for a strict run,
 // a file of the stand-ins that may be used, else empty. With TOKEN the run stays after its steps and takes changes from
-// the host until that is gone (Live.kt). RESULTS gets a JSON line for each thing done (`sim_core::host_app::parse`).
+// the host until that is gone (Live.kt); with a file `fed` in WORK it stays and does the steps that come (Fed.kt).
+// RESULTS gets a JSON line for each thing done (`sim_core::host_app::parse`).
 package simee.host
 
 import android.app.ActivityThread
@@ -15,6 +16,7 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.Signature
 import android.graphics.Bitmap
+import android.os.Handler
 import android.os.Looper
 import android.os.ServiceManager
 import android.os.SystemClock
@@ -40,6 +42,9 @@ object HostApp {
 
   /** In a run that stays, the host's end of it. */
   private var live: Live? = null
+
+  /** The app threw in a step: no other can follow. */
+  private var gone = false
 
   @Synchronized private fun write(event: String, o: JSONObject) {
     results.write("${o.put("event", event)}\n".toByteArray())
@@ -98,6 +103,7 @@ object HostApp {
     Spans.of("framework") { prepareFramework(File(resources), File(work), File(args[6])) }
     val token = args.getOrNull(8)
     if (token != null) live = Live()
+    val fed = if (File(work, "fed").exists()) Fed() else null
     args.getOrNull(7)?.ifEmpty { null }?.let { reviewed ->
       StoodIn.strict(File(reviewed).readLines().toSet()) {
         // From whichever thread asked, before it gets its answer.
@@ -148,7 +154,10 @@ object HostApp {
     File(work, "shape.json").takeIf { WiFi.on && it.isFile }?.let { Shaper.apply(work, JSONObject(it.readText())) }
     val stack = Stack(app, config, permissions)
     fakes.answers = Spans.of("services") { services(app, config, stack, permissions) }
-    Thread.setDefaultUncaughtExceptionHandler { t, e -> crash = "on ${t.name}: ${trace(e)}" }
+    Thread.setDefaultUncaughtExceptionHandler { t, e ->
+      crash = "on ${t.name}: ${trace(e)}"
+      Handler(Looper.getMainLooper()).post {} // In a run that stays the main thread may wait for its next message.
+    }
     providers.get()
     val thread = Spans.of("bind_application") { bind(app, config, disabledChanges(File(resources).parentFile!!, app.info.targetSdkVersion)) { stack.thread = it } }
     // The host has them checked once only (`mapped::checked`).
@@ -167,6 +176,10 @@ object HostApp {
     val session = Session(screen, work)
     for (step in steps) if (!Spans.of("step") { perform(step, session, stack, screen) }) return
     live?.serve(screen) { crash?.let { error("the app crashed $it") } }
+    while (fed != null && !gone) {
+      val step = fed.next(screen) { crash?.let { error("the app crashed $it") } } ?: return
+      Spans.of("step") { perform(step, session, stack, screen) }
+    }
   }
 
   /**
@@ -184,6 +197,7 @@ object HostApp {
     var ok = true
     fun crashed(how: String) {
       ok = false
+      gone = true
       answer.put("crashed", true).put("error", "the app crashed $how")
     }
     try {

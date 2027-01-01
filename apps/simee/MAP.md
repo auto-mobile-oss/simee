@@ -17,6 +17,7 @@ CLI: argument parsing and output formatting over `sim-api`'s methods (`record_cl
 - `host_cli.rs` (`--config` of `serve` and `mcp` and `simee config check|apply`, #4280: the host config under the flags and environment (re-running simee with the variables it sets), its pools and ceilings applied at the start, at SIGHUP and while something is left, only what an earlier apply made ever removed)
 - `host_app_cli.rs` (`simee host-app`, #4487: the `host_app` method's flags and steps file, a line per step with what the screen says and what stood in, exit status by the steps)
 - `host_app_move_cli.rs` (`simee host-app push` and `simee host-app setup`, #6470: an app onto a device, and what `host_app` needs, with one question before a download and one for a license)
+- `host_app_runs_cli.rs` (`simee host-app step`, `runs` and `stop`, #5838: apps that `--keep` left running in the server)
 - `host_test_cli.rs` (`simee host-test`, #4486: the `host_test` method's flags, a line per test that didn't pass and `am instrument`'s summary, exit non-zero unless every test ran and passed)
 - `license_cli.rs` (the Android SDK license, #3029: a `needs_license` reply is shown, asked once on a terminal and repeated with `accept_android_sdk_license`, or refused naming `--accept-android-sdk-license`; `--yes` accepts no license)
 - `mcp_install.rs` (`simee mcp install <client>` and `simee mcp config <client>`: the stdio entry merged into (or printed for) each client's config file)

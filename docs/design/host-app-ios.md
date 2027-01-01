@@ -117,5 +117,5 @@ Unit tests need no runtime: the pure parts, and the crate over a fake launcher, 
 3. The method, the CLI, `help`, the MCP task and [host-app.md](../host-app.md).
 4. The end-to-end test.
 
-Then, if wanted, **an app that stays running between calls**. `prototype` keeps one on host ART, but no `host_app` call can. It
-would need a way to name a run, list and stop runs, and end those nobody uses, for both platforms.
+Then **an app that stays running between calls** (#5838), for both platforms: [host-app.md](../host-app.md#runs-that-stay). The app
+reads its steps from a pipe that simee holds (`native/kept.m`), in the sandbox of a single run.

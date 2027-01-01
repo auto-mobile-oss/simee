@@ -1,6 +1,7 @@
 //! `host_app` (#4487), experimental: an APK's activity started on host ART, a list of steps done in that one process,
 //! and what each showed. No device, no emulator, no KVM, and nothing left running: the process ends with the call, as
-//! `host_test`'s do. `prototype` on `host-art` alone keeps its app running ([`Staying`]).
+//! `host_test`'s do, unless the call says `keep` (#5838, [`runs`]). `prototype` on `host-art` keeps its apps itself
+//! ([`Staying`]).
 //!
 //! No system runs behind the app. `emu-hostart`'s program answers what it asks of one, and the answer of this method
 //! says where that answer was only a default (`stood_in`, `exact`: `sim_core::host_app`), so a caller can tell what a
@@ -12,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use emu_hostart::app;
+use emu_hostart::launch::Outcome;
 use emu_hostart::runtime::Runtime;
 use emu_hostart::sandbox::Sandbox;
 use serde_json::{Value, json};
@@ -21,7 +23,9 @@ use sim_core::platform::Platform;
 use sim_core::spans::span;
 use sim_netshape::Profile;
 
+use crate::host_app::runs::Asked;
 use crate::host_test::{Host, OUTPUT_KEPT, OUTPUT_SHOWN, WorkDir, optional_path, tail_text};
+use crate::left;
 use crate::params::{opt_bool, str_param};
 
 pub(crate) const METHODS: &[&str] = &["host_app"];
@@ -35,6 +39,7 @@ const MAX_TIMEOUT_S: u64 = 3600;
 const DEFAULT_TIMEOUT_S: u64 = 120;
 
 /// What the call asked for, checked.
+#[derive(Clone)]
 struct Request {
     apk: PathBuf,
     activity: Option<String>,
@@ -54,11 +59,15 @@ struct Request {
     dns: Option<String>,
     /// `network_shape`, when the call gave one: the network the run starts with.
     shape: Option<Shape>,
+    /// That network, for what changes it.
+    start: Option<Profile>,
     /// The network in force after each step, when the run shapes one by then.
     networks: Vec<Option<Profile>>,
     timeout: Duration,
     install: bool,
     system_image: Option<PathBuf>,
+    /// How long the app stays unused after the call, for one that stays.
+    keep: Option<Duration>,
 }
 
 impl Request {
@@ -95,23 +104,7 @@ impl Request {
             return Err("`network_shape` needs a network: with `sandbox: false`, and without `network: false`".into());
         }
         let (lines, mut steps) = steps_of(p)?;
-        let mut networks = Vec::new();
-        for (line, step) in lines.iter().zip(&mut steps) {
-            if let Step::Network { asked, shape } = step {
-                if !network {
-                    return Err(format!("step `{line}`: it needs a network, with `sandbox: false` and without `network: false`"));
-                }
-                match next_network(asked, now.as_ref().unwrap_or(&Profile::default())) {
-                    Ok((profile, set_fail)) => {
-                        *shape = Some(shape_of(&profile, set_fail));
-                        now = Some(profile);
-                    }
-                    // A step that can't be done: the run ends at it, with this.
-                    Err(why) => *shape = Some(Shape { error: Some(why), ..Shape::default() }),
-                }
-            }
-            networks.push(now.clone());
-        }
+        let networks = networks(&lines, &mut steps, network, now.clone())?;
         let grant: Vec<String> = match p.get("grant") {
             None | Some(Value::Null) => Vec::new(),
             Some(Value::Array(a)) => a.iter().map(permission).collect::<Result<_, _>>()?,
@@ -129,12 +122,41 @@ impl Request {
             network,
             dns,
             shape,
+            start: now,
             networks,
             timeout: timeout_of(p)?,
             install: opt_bool(p, "install")?.unwrap_or(false),
             system_image: optional_path(p, "system_image")?,
+            keep: runs::keep_of(p)?,
         })
     }
+
+    fn asked(&self) -> Asked {
+        Asked { lines: self.lines.clone(), steps: self.steps.clone(), networks: self.networks.clone(), timeout: self.timeout }
+    }
+}
+
+/// The network in force after each step, when the run shapes one by then, which it does from `now` on if there is one. Each
+/// network step gets its own here.
+fn networks(lines: &[String], steps: &mut [Step], network: bool, mut now: Option<Profile>) -> Result<Vec<Option<Profile>>, String> {
+    let mut all = Vec::new();
+    for (line, step) in lines.iter().zip(steps) {
+        if let Step::Network { asked, shape } = step {
+            if !network {
+                return Err(format!("step `{line}`: it needs a network, with `sandbox: false` and without `network: false`"));
+            }
+            match next_network(asked, now.as_ref().unwrap_or(&Profile::default())) {
+                Ok((profile, set_fail)) => {
+                    *shape = Some(shape_of(&profile, set_fail));
+                    now = Some(profile);
+                }
+                // A step that can't be done: the run ends at it, with this.
+                Err(why) => *shape = Some(Shape { error: Some(why), ..Shape::default() }),
+            }
+        }
+        all.push(now.clone());
+    }
+    Ok(all)
 }
 
 /// The network after `asked`, `network_shape`'s parameters as that method checks them, over `now`; and whether its
@@ -248,6 +270,7 @@ pub(crate) fn call(p: &Value) -> Result<Value, String> {
     if !p["app"].is_null() {
         return crate::host_app_ios::call(p);
     }
+    runs::check(p)?;
     run_with(&Host::real(), &app::find_compiler, &Sandbox::of_host, p)
 }
 
@@ -316,7 +339,6 @@ fn cache(host: &Host) -> PathBuf {
 
 fn act(host: &Host, compiler: Compiler<'_>, req: &Request, mut found: Found) -> Result<Value, String> {
     let libraries = std::mem::take(&mut found.libraries);
-    let build = found.build;
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut ready = ready(host, compiler, found)?;
     #[cfg(unix)]
@@ -329,18 +351,26 @@ fn act(host: &Host, compiler: Compiler<'_>, req: &Request, mut found: Found) -> 
     {
         crate::progress::call_progress(&format!("the prototype template isn't compiled: {why}"));
     }
-    let mut answer = launch(host, req, build, libraries, &ready);
+    let ready = std::sync::Arc::new(ready);
+    let mut answer = start(host, req, libraries, &ready);
     if let (Ok(v), Some(why)) = (&mut answer, without) {
         v["no_boot_image"] = json!(why);
     }
     // After the call, so that no run shares the processor with it.
     #[cfg(unix)]
     {
-        let ready = std::sync::Arc::new(ready);
         boot_image::later(ready.clone(), host);
         template_code::later(ready, host);
     }
     answer
+}
+
+/// Starts the app for this call alone, or to stay.
+fn start(host: &Host, req: &Request, libraries: Vec<StoodIn>, with: &std::sync::Arc<Ready>) -> Result<Value, String> {
+    match req.keep {
+        None => launch(host, req, libraries, with),
+        Some(idle) => keep(host, req, idle, libraries, with),
+    }
 }
 
 /// The OpenGL an app's own renderer gets: what the emulator's renderer comes with. None is fetched for this.
@@ -447,6 +477,7 @@ impl Staying {
             dns: None,
             strict: None,
             live: Some(live),
+            fed: None,
             code: self.ready.code.as_deref(),
             limits: app::Limits { timeout: longest, output: OUTPUT_KEPT, on_start },
         })
@@ -553,6 +584,7 @@ mod boot_image {
 }
 
 pub(crate) mod push;
+pub(crate) mod runs;
 pub(crate) mod setup;
 #[cfg(unix)]
 mod template_code;
@@ -598,18 +630,36 @@ impl Ready {
     }
 }
 
-fn launch(host: &Host, req: &Request, build: &'static Build, libraries: Vec<StoodIn>, with: &Ready) -> Result<Value, String> {
+/// Runs the app for the call alone.
+fn launch(host: &Host, req: &Request, libraries: Vec<StoodIn>, with: &Ready) -> Result<Value, String> {
     let work = WorkDir::new(&host.work_root)?;
     // The runtime wants one path for the files it is given, with no links in it.
     let dir = std::fs::canonicalize(&work.0).map_err(|e| format!("{}: {e}", work.0.display()))?;
     crate::progress::call_progress("running the app on host ART");
-    let out = app::run(&app::Request {
-        host: with.host(),
+    let limits = app::Limits { timeout: req.timeout, output: OUTPUT_KEPT, on_start: &|_| {} };
+    let out = run_app(req, with, &dir, None, limits, &crate::progress::call_canceled)?;
+    if out.canceled {
+        return Err("canceled: host_app was canceled and its process was killed".into());
+    }
+    answer(req, libraries, with, &dir, 0, &out)
+}
+
+/// Runs the app's process in `dir`: with the request's steps to its end, or, with `fed`, with those that come there.
+fn run_app(
+    req: &Request,
+    with: &Ready,
+    dir: &Path,
+    fed: Option<&std::fs::File>,
+    limits: app::Limits<'_>,
+    canceled: &(dyn Fn() -> bool + Sync),
+) -> Result<Outcome, String> {
+    app::run(&app::Request {
+        host: app::Host { canceled, ..with.host() },
         stubs: &with.stubs,
-        work: &dir,
+        work: dir,
         apk: &with.apk,
         activity: req.activity.as_deref(),
-        steps: &req.steps,
+        steps: if fed.is_some() { &[] } else { &req.steps },
         grant: &req.grant,
         animations: req.animations,
         online: with.certificates.as_deref(),
@@ -617,18 +667,102 @@ fn launch(host: &Host, req: &Request, build: &'static Build, libraries: Vec<Stoo
         dns: req.dns.as_deref(),
         strict: req.strict.then(host_app::reviewed).as_deref(),
         live: None,
+        fed,
         code: with.code.as_deref(),
-        limits: app::Limits { timeout: req.timeout, output: OUTPUT_KEPT, on_start: &|_| {} },
+        limits,
     })
-    .map_err(|e| e.to_string())?;
-    if out.canceled {
-        return Err("canceled: host_app was canceled and its process was killed".into());
+    .map_err(|e| e.to_string())
+}
+
+/// Starts the app and keeps it (#5838).
+fn keep(host: &Host, req: &Request, idle: Duration, libraries: Vec<StoodIn>, with: &std::sync::Arc<Ready>) -> Result<Value, String> {
+    let records = left::records("host-app");
+    if let Some(records) = &records {
+        left::end(records, &sim_android::host::Native, &left::kill_group);
     }
+    let work = WorkDir::new(&host.work_root)?;
+    let dir = std::fs::canonicalize(&work.0).map_err(|e| format!("{}: {e}", work.0.display()))?;
+    crate::progress::call_progress("starting the app on host ART");
+    let app = Kept { req: req.clone(), ready: with.clone(), libraries, dir };
+    runs::start(Box::new(app), work, idle, &req.asked(), req.start.clone(), records)
+}
+
+/// An app that stays, as [`runs`] has it.
+struct Kept {
+    req: Request,
+    ready: std::sync::Arc<Ready>,
+    /// The APK's own native libraries that don't load.
+    libraries: Vec<StoodIn>,
+    /// The run's folder, with no links in its path.
+    dir: PathBuf,
+}
+
+impl runs::App for Kept {
+    fn platform(&self) -> Platform {
+        Platform::Android
+    }
+
+    fn about(&self) -> Value {
+        json!({"app": self.req.apk, "sandboxed": self.req.sandbox, "network": self.req.network})
+    }
+
+    fn results(&self) -> PathBuf {
+        app::results(&self.dir)
+    }
+
+    fn read(&self, p: &Value, now: Option<Profile>) -> Result<Asked, String> {
+        let (lines, mut steps) = steps_of(p)?;
+        let networks = networks(&lines, &mut steps, self.req.network, now)?;
+        Ok(Asked { lines, steps, networks, timeout: timeout_of(p)? })
+    }
+
+    fn line(&self, i: usize, step: &Step) -> String {
+        app::step_line(&self.dir, i, step)
+    }
+
+    fn run(&self, steps: &std::fs::File, on_start: &(dyn Fn(u32) + Sync), over: &(dyn Fn() -> bool + Sync)) -> Result<runs::Ended, String> {
+        let limits = app::Limits { timeout: runs::NEVER, output: OUTPUT_KEPT, on_start };
+        let out = run_app(&self.req, &self.ready, &self.dir, Some(steps), limits, over)?;
+        // Steps that failed are their calls' to tell.
+        let mut report = host_app::parse(&out.results);
+        report.steps.retain(|s| s.crashed);
+        let why = report.error(&out.ending, &[]).map(|e| match host_app::loader_said(&out.ending, &String::from_utf8_lossy(&out.output)) {
+            Some(why) => format!("{e}: {why}"),
+            None => e,
+        });
+        Ok(runs::Ended { ending: out.ending, end: None, output: (out.output, out.truncated), why })
+    }
+
+    fn answer(&self, told: runs::Told<'_>) -> Result<Value, String> {
+        let Asked { lines, steps, networks, timeout } = told.asked;
+        let req = Request { lines: lines.clone(), steps: steps.clone(), networks: networks.clone(), timeout: *timeout, ..self.req.clone() };
+        let (output, truncated) = told.output;
+        let out = Outcome {
+            ending: told.ending,
+            results: told.results,
+            output,
+            truncated,
+            pid: told.pid,
+            elapsed: told.elapsed,
+            canceled: false,
+        };
+        let libraries = if told.starts { self.libraries.clone() } else { Vec::new() };
+        answer(&req, libraries, &self.ready, &self.dir, told.first, &out)
+    }
+
+    fn forget(&self, i: usize) {
+        app::forget_screenshot(&self.dir, i);
+    }
+}
+
+/// What the call answers of an app that ran in `dir`, whose first step was the run's step `first`.
+fn answer(req: &Request, libraries: Vec<StoodIn>, with: &Ready, dir: &Path, first: usize, out: &Outcome) -> Result<Value, String> {
+    let build = with.runtime.build();
     let report = host_app::parse(&out.results);
     let status = report.status(&out.ending, req.steps.len());
     let mut steps = Vec::new();
     for (i, done) in report.steps.iter().enumerate().take(req.steps.len()) {
-        let mut step = step_json(&dir, i, req, done)?;
+        let mut step = step_json(dir, first, i, req, done)?;
         if let Some(profile) = req.networks.get(i).and_then(Option::as_ref) {
             step["network"] = network_json(profile, done.net.unwrap_or_default());
         }
@@ -679,8 +813,8 @@ fn launch(host: &Host, req: &Request, build: &'static Build, libraries: Vec<Stoo
     Ok(v)
 }
 
-/// One step of the answer.
-fn step_json(work: &Path, i: usize, req: &Request, done: &host_app::StepResult) -> Result<Value, String> {
+/// One step of the answer: the call's step `i`, whose first was the run's step `first`.
+fn step_json(work: &Path, first: usize, i: usize, req: &Request, done: &host_app::StepResult) -> Result<Value, String> {
     let mut v = json!({"step": req.lines[i], "ok": done.ok, "ms": done.ms, "texts": done.texts});
     if let Some(top) = done.activities.last() {
         v["activity"] = json!(top);
@@ -704,7 +838,7 @@ fn step_json(work: &Path, i: usize, req: &Request, done: &host_app::StepResult) 
         v["elements"] = json!(sim_core::a11y::flatten(&tree));
     }
     if let (Step::Screenshot(path), true) = (&req.steps[i], done.ok) {
-        let png = app::read_screenshot(work, i).map_err(|e| e.to_string())?;
+        let png = app::read_screenshot(work, first + i).map_err(|e| e.to_string())?;
         let shot = crate::params::inline_bytes(|| {
             crate::params::png_result(width, height, png, &path.as_ref().map_or(json!({}), |p| json!({"path": p})))
         })?;

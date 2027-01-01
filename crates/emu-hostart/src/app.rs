@@ -266,6 +266,9 @@ pub struct Request<'a> {
     pub strict: Option<&'a str>,
     /// Has the app stay after its steps, to take changes until the other end of the socket is gone (`app/src/Live.kt`).
     pub live: Option<Live<'a>>,
+    /// Has the app stay after its steps, to do those that come through this pipe until its other end is closed
+    /// ([`crate::feed`], `app/src/Fed.kt`). Not with `live`, which takes the same standard input.
+    pub fed: Option<&'a std::fs::File>,
     /// The app's own compiled code ([`crate::app_code`]), a directory with `<isa>/base.odex` in it.
     pub code: Option<&'a Path>,
     pub limits: Limits<'a>,
@@ -287,9 +290,24 @@ pub struct Limits<'a> {
     pub on_start: &'a (dyn Fn(u32) + Sync),
 }
 
+/// In a run's folder, what the program tells of each thing it did.
+pub fn results(work: &Path) -> PathBuf {
+    work.join("results.jsonl")
+}
+
+/// Step `i` of a run in `work`, as the program reads it.
+pub fn step_line(work: &Path, i: usize, step: &Step) -> String {
+    step.to_json(&screenshot(work, i).to_string_lossy()).to_string()
+}
+
 /// Where step `i` puts its picture.
 pub fn screenshot(work: &Path, i: usize) -> PathBuf {
     work.join(format!("step-{i}.png"))
+}
+
+/// Removes step `i`'s picture, once it was read.
+pub fn forget_screenshot(work: &Path, i: usize) {
+    let _ = std::fs::remove_file(screenshot(work, i));
 }
 
 /// A picture a step left in `work`.
@@ -387,8 +405,7 @@ pub(crate) fn run_with(req: &Request<'_>, more: &More<'_>) -> Result<launch::Out
         std::fs::write(&path, bytes).map_err(Error::io(&path)).map(|()| path)
     };
     std::fs::create_dir_all(req.work).map_err(Error::io(req.work))?;
-    let steps: String =
-        req.steps.iter().enumerate().map(|(i, s)| format!("{}\n", s.to_json(&screenshot(req.work, i).to_string_lossy()))).collect();
+    let steps: String = req.steps.iter().enumerate().map(|(i, s)| step_line(req.work, i, s) + "\n").collect();
     let steps = put("steps.jsonl", steps.as_bytes())?;
     // Where no native library loads, an app without a build for this host of its own runs as any other: `not_loaded` names
     // them. On a Mac an app with none is refused, which a Linux host did not do before it loaded libraries either.
@@ -432,14 +449,19 @@ pub(crate) fn run_with(req: &Request<'_>, more: &More<'_>) -> Result<launch::Out
         }
         args.push(live.token.to_owned());
     }
+    if req.fed.is_some() {
+        put("fed", b"")?;
+    }
     if spans::on() {
         put(SPANS_ASKED, std::env::var(SPANS_TEXT).unwrap_or_default().as_bytes())?;
     }
     let runtime = req.host.runtime.build().release;
     let copies = mapped::only_true_notes(req.apk, runtime)?;
-    let shaped = req.online.is_some() && (req.shape.is_some() || req.steps.iter().any(|s| matches!(s, Step::Network { .. })));
+    // A run that stays may be asked for a network step later, and the shaper goes in at a process's start only.
+    let shaped =
+        req.online.is_some() && (req.shape.is_some() || req.fed.is_some() || req.steps.iter().any(|s| matches!(s, Step::Network { .. })));
     let env = if shaped { shaper_env(&req.host.native.shaper, &req.work.join(PROFILE)) } else { Vec::new() };
-    let with = Extra { app: Some(req.apk), code: req.code, stdin: req.live.map(|l| l.socket), env: &env, more: *more };
+    let with = Extra { app: Some(req.apk), code: req.code, stdin: req.live.map(|l| l.socket).or(req.fed), env: &env, more: *more };
     let go = || start(&req.host, req.work, &args, &with, &req.limits);
     #[cfg(unix)]
     let out = crate::codecs::beside(req.host.codecs.as_ref(), req.host.sandbox, req.work, go)?;

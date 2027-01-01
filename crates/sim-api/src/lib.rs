@@ -987,6 +987,8 @@ pub fn spawn_transcode_worker(exe: &std::path::Path, id: &str) -> std::io::Resul
 /// every iOS device's kept log stream (`logs {stream: true}`), and in a shutdown waits
 /// for the transcode worker to requeue its job: call it before the process exits.
 pub fn stop_streams() {
+    // First, and waited for: no app of `host_app`'s outlives its server (#5838).
+    host_app::runs::stop_all();
     stream::stop_all();
     record::stop_all();
     trace::stop_all();

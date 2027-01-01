@@ -1764,8 +1764,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             screenshot?: object, error?: string, stood_in?: [{kind: "service"|"native"|"library"|"outside", name: string, from?: string, harmless?: string}]}],
             stood_in: [{kind: "service"|"native"|"library"|"outside", name: string, from?: string, harmless?: string}], exact: boolean, sandboxed: boolean, network?: boolean,
             refused?: {kind: string, name: string, from?: string}, error?: string, stack?: string, screen: {width: integer, height: integer, dpi?: integer, scale?: number},
-            runtime: {release: string, api?: integer, build?: string}, pid: integer, duration_ms: integer, timeout_s: integer, output: string, output_truncated: boolean, backend_used: "native"}"#,
+            runtime: {release: string, api?: integer, build?: string}, pid: integer, duration_ms: integer, timeout_s: integer, output?: string, output_truncated?: boolean,
+            run?: string, running?: boolean, idle_s?: integer, backend_used: "native"}"#,
     ),
+    (
+        "host_app_runs",
+        r#"{runs: [{run: string, platform: "android"|"ios", app: string, package?: string, bundle_id?: string, pid: integer|null, sandboxed: boolean, network: boolean,
+            busy: boolean, age_s: integer, unused_s: integer, idle_s: integer}], most: integer}"#,
+    ),
+    ("host_app_stop", r#"{run: string, platform: "android"|"ios", stopped: boolean, output?: string, output_truncated?: boolean}"#),
     (
         "android_test",
         r#"{status: "passed"|"failed"|"no_tests", passed: boolean, summary: string, tests: integer, ok: integer, failures: integer,

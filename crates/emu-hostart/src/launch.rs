@@ -228,6 +228,15 @@ fn join_readers(readers: Vec<std::thread::JoinHandle<()>>) {
     }
 }
 
+/// Held while a process is started, and while a pipe is made for one ([`crate::feed::pipe`]).
+///
+/// On a Mac a pipe is made and then marked as not for children: another start in between would give its process
+/// this one's output, which ends only once both have closed it.
+pub(crate) fn starting() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 /// What [`supervise`] saw.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Supervised {
@@ -260,7 +269,7 @@ pub fn supervise(
 }
 
 /// [`supervise`], with the standard input `command` was given.
-fn supervise_reading(
+pub fn supervise_reading(
     command: &mut Command,
     leftovers: Leftovers,
     timeout: Duration,
@@ -273,10 +282,7 @@ fn supervise_reading(
     let program = PathBuf::from(command.get_program());
     let started = Instant::now();
     let mut child = span("spawn", || {
-        // On a Mac a pipe is made and then marked as not for children: another start in between would give its process
-        // this one's output, which ends only once both have closed it.
-        static ONE: Mutex<()> = Mutex::new(());
-        let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
+        let _one = starting();
         command.spawn()
     })
     .map_err(Error::io(&program))?;

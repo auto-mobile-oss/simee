@@ -120,6 +120,8 @@ pub(crate) const SUPPORTED: &[&str] = &[
     // Runs an APK's activity on the host; names no device (#4487).
     "host_app",
     "host_app_setup",
+    "host_app_runs",
+    "host_app_stop",
     // Runs a module's tests on the host; names no device (#4486).
     "host_test",
     // Stock over adb on a phone, as `install` (#5475).
@@ -677,6 +679,8 @@ pub(crate) const IOS_SUPPORTED: &[&str] = &[
     "demo_list",
     "host_app",
     "host_app_setup",
+    "host_app_runs",
+    "host_app_stop",
     "build_app",
     "demo_render",
     "requirement_resolve",

@@ -685,7 +685,8 @@ impl Report {
                 let i = bad?;
                 format!("{}: {}", at(i), self.steps[i].error.as_deref().unwrap_or("it failed"))
             }
-            "not_started" | "crashed" => format!("the app didn't start: {}", self.failed.as_ref()?.0),
+            "not_started" => format!("the app didn't start: {}", self.failed.as_ref()?.0),
+            "crashed" => format!("the app failed after it started: {}", self.failed.as_ref()?.0),
             "timeout" => format!("the run hit its deadline {}", reached()),
             "crash" => format!("the runtime ended with a signal {}", reached()),
             _ => format!("the process ended {}", reached()),

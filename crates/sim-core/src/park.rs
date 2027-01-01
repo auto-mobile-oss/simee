@@ -463,6 +463,8 @@ const NEVER: &[&str] = &[
     "mem_artifact_delete",
     // An APK's activity, on this host (#4487).
     "host_app",
+    "host_app_runs",
+    "host_app_stop",
     "host_app_setup",
     // Its boot, install and launch wake the device themselves (#6468).
     "host_app_push",

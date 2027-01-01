@@ -104,6 +104,9 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "build_app",
     // What the next one needs, from this host and Apple (#6466).
     "host_app_setup",
+    // The apps this process keeps running (#5838).
+    "host_app_runs",
+    "host_app_stop",
     // Pool files in the state directory and calls through the table (#3435).
     "pools",
     "pool_run",
