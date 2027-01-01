@@ -586,7 +586,7 @@ impl Native {
             match self.spaces[at].stub.wait_woken(0, limit, Some((ctl.wake, mark))) {
                 // A wake is no reason to put off what the board asked for, or a timer that is due: a stream of them
                 // must not keep the thread from being stopped for either.
-                Err(Error::Timeout | Error::Woken) if ctl.changed.load(Ordering::SeqCst) || due().is_some_and(|left| left.is_zero()) => {
+                Err(Error::Timeout) if ctl.changed.load(Ordering::SeqCst) || due().is_some_and(|left| left.is_zero()) => {
                     break;
                 }
                 Err(Error::Timeout | Error::Woken) => {}
