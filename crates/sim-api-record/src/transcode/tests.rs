@@ -1584,6 +1584,11 @@ fn a_worker_seals_the_video_in_its_final_form() {
     for no_ffmpeg in [false, true] {
         let rig = Rig::new();
         let id = rig.recording("dev", VideoState::Segments);
+        // Each as one whole box: a segment cut short isn't offered.
+        for path in &segments[1..] {
+            let kind = if path.ends_with(".m4s") { "mdat" } else { "moov" };
+            fs::write(rig.store.dir("dev", &id).unwrap().join(path), format!("\0\0\0\x08{kind}")).unwrap();
+        }
         if no_ffmpeg {
             assert_eq!(mark_unavailable(&rig.store, "no ffmpeg").unwrap(), 1);
         } else {

@@ -1444,6 +1444,10 @@ impl Recorders {
                     m.state = sim_recording::recording::State::Partial;
                     if let Ok(dir) = self.store.dir(device, id) {
                         m.span.t1_ns = m.span.t1_ns.max(client_tracks::recount(&dir, m));
+                        // A take without a transcode names its pictures as it goes: the last may be missing.
+                        if m.transcode_off {
+                            segments::name_pictures(&dir, m);
+                        }
                     }
                     let why = "crashed: the process writing it died".to_owned();
                     if !m.warnings.contains(&why) {
