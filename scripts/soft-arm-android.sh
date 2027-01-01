@@ -71,6 +71,8 @@ perf_stop() {
     perf report -i "$dir/$1.data" --no-children --sort comm,dso 2>/dev/null | head -60
     perf report -i "$dir/$1.data" --no-children --sort dso,sym 2>/dev/null | head -150
   } >"$dir/$1.txt" || true
+  # The lavapipe's rasterizer threads alone, by symbol (its linear scanline paths are lp_rast_linear* and lp_fs_linear*).
+  perf report -i "$dir/$1.data" --no-children --sort comm,sym 2>/dev/null | grep -E 'llvmpipe-[0-9]' | head -80 >"$dir/$1-lavapipe.txt" || true
   rm -f "$dir/$1.data"
 }
 # SOFT_ARM_APPS=<app-work>: once booted, what apps do (scripts/soft-arm-apps.sh), with its own host profile.
@@ -81,7 +83,7 @@ if [ -n "${SOFT_ARM_APPS:-}" ] && grep -aq "$done_line" "$log"; then
     perf record -a -e cpu-clock -F 49 -o "$dir/perf-apps.data" >"$dir/perf.log" 2>&1 &
     perf_pid=$!
   fi
-  EMU_LOG=$log timeout "${SOFT_ARM_APPS_SECONDS:-7200}" scripts/soft-arm-apps.sh emulator-5580 "$SOFT_ARM_APPS" "$dir" ||
+  EMU_LOG=$log timeout "${SOFT_ARM_APPS_SECONDS:-7200}" "${SOFT_ARM_APPS_SCRIPT:-scripts/soft-arm-apps.sh}" emulator-5580 "$SOFT_ARM_APPS" "$dir" ||
     echo "soft-arm-android: the apps run failed or timed out: status $?"
   kill -0 "$pid" 2>/dev/null || echo "soft-arm-android: emu exited during the apps run"
   perf_stop perf-apps

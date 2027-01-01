@@ -114,7 +114,7 @@ jobs:
           gh run download "$NEW_RUN" --repo auto-mobile-oss/mesa --name lavapipe-linux-arm64 --dir "$RUNNER_TEMP/new-dl"
           (cd "$RUNNER_TEMP/new-dl" && sha256sum --check ./*-linux-arm64.tar.gz.sha256)
           tar -xzf "$RUNNER_TEMP"/new-dl/*-linux-arm64.tar.gz -C "$RUNNER_TEMP/lvp-new" --strip-components=1
-          echo "new: $(jq -c '{version, commit}' "$RUNNER_TEMP/lvp-new/BUILD-INFO.json)" | tee -a host.txt
+          echo "new: $(jq -c '{version, commit}' "$RUNNER_TEMP/lvp-new/BUILD-INFO.json")" | tee -a host.txt
       - name: Drawing
         env:
           LVP_NEW: ${{ env.NEW_RUN != '' && format('{0}/lvp-new', runner.temp) || '' }}
