@@ -35,6 +35,8 @@ pub enum Error {
     Refused,
     /// The stub was ended when it left an earlier request unanswered.
     Ended,
+    /// A wait was ended early by its [`Wake`], with the thread still running.
+    Woken,
 }
 
 impl From<io::Error> for Error {
@@ -51,6 +53,7 @@ impl std::fmt::Display for Error {
             Error::Timeout => write!(f, "the stub did not answer in time"),
             Error::Refused => write!(f, "a mapping was refused"),
             Error::Ended => write!(f, "the stub was ended for not answering"),
+            Error::Woken => write!(f, "the wait was woken"),
         }
     }
 }
@@ -273,6 +276,9 @@ struct Vcpu {
 /// How long a wait that has stopped spinning gives up its CPU between looks before it sleeps between them.
 const YIELDING: Duration = Duration::from_millis(2);
 
+/// How long [`Stub::salvage`] waits for a running thread to stop.
+const SALVAGE: Duration = Duration::from_millis(200);
+
 /// How long a fork that is given up looks for the new process's number, to end it and wait for it.
 const GIVEN_UP: Duration = Duration::from_secs(1);
 
@@ -444,6 +450,25 @@ fn send(socket: &OwnedFd, fds: [RawFd; 3]) -> io::Result<()> {
     }
 }
 
+/// Where [`Stub::spawn`]'s time goes, in nanoseconds over every call, for measuring.
+#[derive(Default)]
+pub struct SpawnTimes {
+    /// The links, the stub's file and its command; `fork` and `exec` in the host's kernel; the stub's first acknowledgement;
+    /// and tracing its threads.
+    pub made: AtomicU64,
+    pub forked: AtomicU64,
+    pub ran: AtomicU64,
+    pub started: AtomicU64,
+}
+
+pub static SPAWN: SpawnTimes =
+    SpawnTimes { made: AtomicU64::new(0), forked: AtomicU64::new(0), ran: AtomicU64::new(0), started: AtomicU64::new(0) };
+
+fn spent(into: &AtomicU64, since: &mut Instant) {
+    into.fetch_add(u64::try_from(since.elapsed().as_nanos()).unwrap_or(u64::MAX), Ordering::Relaxed);
+    *since = Instant::now();
+}
+
 /// `SIGUSR1` to a stub's thread ([`Stub::thread`]).
 pub fn kick(pid: u32, tid: i32) -> io::Result<()> {
     // SAFETY: integers only. `tgkill` reaches `tid` only while it is a thread of `pid`.
@@ -476,6 +501,8 @@ pub struct Stub {
     vcpus: Vec<Vcpu>,
     mapper_seq: u32,
     requests: Requests,
+    /// The stop of a running thread that [`Stub::salvage`] made before it ended the stub, for each vCPU.
+    salvaged: Vec<Option<Event>>,
 }
 
 /// The end of the host's user addresses: the largest power of two below which the last pages can be mapped.
@@ -511,6 +538,7 @@ impl Stub {
         if hwcaps().1 & (1 << 23) != 0 {
             return Err(Error::Refused);
         }
+        let mut began = Instant::now();
         let Link { channel, channel_fd, ack, control, theirs } = Link::new(config, task_top)?;
         // The stub's first message, waiting for it when it starts.
         send(&control, [ram.fd.as_raw_fd(), ack.as_raw_fd(), channel_fd.as_raw_fd()])?;
@@ -532,14 +560,29 @@ impl Stub {
                 Ok(())
             });
         }
+        spent(&SPAWN.made, &mut began);
         let child = command.spawn()?;
+        spent(&SPAWN.forked, &mut began);
         // With the command goes the last of the supervisor's hold on the stub's end of the socket.
         drop(command);
         let process = Process::Spawned(child);
         let vcpus = vec![Vcpu::default(); vcpus as usize];
-        let mut stub = Stub { process, channel, ack, control, config, task_top, vcpus, mapper_seq: 0, requests: Requests::default() };
+        let mut stub = Stub {
+            process,
+            channel,
+            ack,
+            control,
+            config,
+            task_top,
+            vcpus,
+            mapper_seq: 0,
+            requests: Requests::default(),
+            salvaged: Vec::new(),
+        };
         stub.acked(Duration::from_secs(10))?;
+        spent(&SPAWN.ran, &mut began);
         stub.started()?;
+        spent(&SPAWN.started, &mut began);
         Ok(stub)
     }
 
@@ -615,7 +658,18 @@ impl Stub {
         let process = Process::Forked { pid: 0, ended: None };
         let (config, task_top) = (self.config, self.task_top);
         let vcpus = vec![Vcpu::default(); config.vcpus as usize];
-        Ok(Stub { process, channel, ack, control, config, task_top, vcpus, mapper_seq: 0, requests: Requests::default() })
+        Ok(Stub {
+            process,
+            channel,
+            ack,
+            control,
+            config,
+            task_top,
+            vcpus,
+            mapper_seq: 0,
+            requests: Requests::default(),
+            salvaged: Vec::new(),
+        })
     }
 
     /// Waits for the new process's first acknowledgement, and reads its ID.
@@ -731,6 +785,12 @@ impl Stub {
 
     /// The next stop of a vCPU's thread. Only the kernel can make one.
     pub fn wait(&mut self, vcpu: usize, limit: Duration) -> Result<Event, Error> {
+        self.wait_woken(vcpu, limit, None)
+    }
+
+    /// [`Stub::wait`], ended early with [`Error::Woken`] by a [`Wake::post`] after `wake` gave the mark: the thread
+    /// runs on, and the caller may wait again, as after a timeout. A stop that is there is the answer before a wake.
+    pub fn wait_woken(&mut self, vcpu: usize, limit: Duration, wake: Option<(&Wake, u32)>) -> Result<Event, Error> {
         let start = Instant::now();
         let mut spins = 0u64;
         let mut nap = Duration::from_micros(1);
@@ -751,10 +811,18 @@ impl Stub {
                 // A stop wakes nothing to sleep on with a limit, and a short sleep here takes a timer tick.
                 std::thread::yield_now();
             } else {
-                std::thread::sleep(nap.min(limit.saturating_sub(start.elapsed())));
+                let nap_for = nap.min(limit.saturating_sub(start.elapsed()));
+                match wake {
+                    // Sleeps on the word: a post changes it first, so a post since the look above ends the sleep at once.
+                    Some((word, mark)) => word.sleep(mark, nap_for),
+                    None => std::thread::sleep(nap_for),
+                }
                 nap = (nap * 2).min(Duration::from_millis(1));
             }
             self.alive()?;
+            if wake.is_some_and(|(word, mark)| word.mark() != mark) && self.vcpus[vcpu].thread.take().signal.is_none() {
+                return Err(Error::Woken);
+            }
             if start.elapsed() > limit && self.vcpus[vcpu].thread.take().signal.is_none() {
                 return Err(Error::Timeout);
             }
@@ -893,9 +961,51 @@ impl Stub {
         };
         self.requests = self.requests.answered(answer);
         if !self.requests.may_ask() {
+            self.salvage();
             self.process.kill();
         }
         result
+    }
+
+    /// Stops each thread that is running, for the registers it stopped with: a stub that is about to be ended for a request
+    /// it did not answer was not the guest's doing, so the code goes on in the interpreter from where the thread was
+    /// (see [`Stub::salvaged`]), not from where it was last resumed. A thread that can't be stopped in time is lost.
+    fn salvage(&mut self) {
+        for i in 0..self.vcpus.len() {
+            let v = self.vcpus[i];
+            if !v.thread.traced() || v.thread.may_resume() {
+                continue;
+            }
+            if kick(self.pid(), v.tid).is_err() {
+                continue;
+            }
+            if let Ok(event) = self.wait(i, SALVAGE) {
+                self.salvaged.resize(self.vcpus.len(), None);
+                self.salvaged[i] = Some(event);
+            }
+        }
+    }
+
+    /// The stop of vCPU `vcpu`'s running thread that [`Stub::salvage`] made when a request the stub didn't answer ended it.
+    pub fn salvaged(&mut self, vcpu: usize) -> Option<Event> {
+        self.salvaged.get_mut(vcpu).and_then(Option::take)
+    }
+
+    /// Ends the stub's process at once and waits for it: no thread of it runs guest code once this returns. Whether
+    /// it did end in `limit`.
+    pub fn kill(&mut self, limit: Duration) -> bool {
+        self.process.kill();
+        let start = Instant::now();
+        loop {
+            self.poll_all();
+            if let Ok(Some(_)) = self.process.try_wait() {
+                return true;
+            }
+            if start.elapsed() >= limit {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     /// Whether a mapping request went unanswered, which ended the stub.
@@ -967,6 +1077,30 @@ impl Drop for Stub {
             }
         }
         self.process.reap();
+    }
+}
+
+/// A word by which another thread ends a [`Stub::wait_woken`] early, without stopping the thread that waits for.
+#[derive(Default)]
+pub struct Wake(AtomicU32);
+
+impl Wake {
+    /// The mark to give a wait: a post after it ends that wait.
+    pub fn mark(&self) -> u32 {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    /// Ends the wait of whoever took an earlier mark, or the next that takes one before this.
+    pub fn post(&self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        futex_wake(&self.0);
+    }
+
+    /// Sleeps at most `limit`, unless the word is no longer `mark`.
+    fn sleep(&self, mark: u32, limit: Duration) {
+        let timeout = libc::timespec { tv_sec: limit.as_secs() as libc::time_t, tv_nsec: i64::from(limit.subsec_nanos()) };
+        // SAFETY: the word and the timeout outlive the call; the futex reads the word and the timeout only.
+        unsafe { libc::syscall(libc::SYS_futex, self.0.as_ptr(), libc::FUTEX_WAIT, mark, &raw const timeout) };
     }
 }
 
