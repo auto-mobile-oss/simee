@@ -1,12 +1,12 @@
 {
   "runners": [
-    {"name": "arm-a", "os": "ubuntu-24.04-arm", "order": "new new@SIMEE_CONTAINER_BLUETOOTH=1 new"},
-    {"name": "arm-b", "os": "ubuntu-24.04-arm", "order": "new@SIMEE_CONTAINER_BLUETOOTH=1 new new@SIMEE_CONTAINER_BLUETOOTH=1"}
+    {"name": "arm-a", "os": "ubuntu-24.04-arm", "order": "new@STACKS=com.android.systemui"},
+    {"name": "arm-b", "os": "ubuntu-24.04-arm", "order": "new@STACKS=com.android.systemui"}
   ],
   "base": "",
   "new_args": "",
   "base_args": "",
-  "boots": "3",
+  "boots": "2",
   "apps": "0",
-  "note": "bluetooth off against on"
+  "note": "where System UI's main thread waits in the boot"
 }

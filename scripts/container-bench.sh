@@ -53,6 +53,18 @@ boot() {
   from=$(now_ms)
   "$emu" "${args[@]}" >"$out/launcher-$name.txt" 2>&1 &
   pid=$!
+  # STACKS=<process>: where that process's threads are, three times a second apart, from 3 s after it starts (what it waits for in the boot).
+  if [ -n "${STACKS:-}" ] && [ "$name" = warm-1 ]; then
+    (
+      until [ -n "$(timeout 5 adb -s "$serial" shell pidof "$STACKS" 2>/dev/null | tr -d '\r')" ]; do sleep 0.1; done
+      target=$(timeout 5 adb -s "$serial" shell pidof "$STACKS" | tr -d '\r')
+      sleep 3
+      for k in 1 2 3; do
+        timeout 20 adb -s "$serial" shell "debuggerd -b $target; kill -3 $target" >"$out/stack-$k.txt" 2>&1
+        sleep 1
+      done
+    ) &
+  fi
   while kill -0 "$pid" 2>/dev/null; do
     if [ -z "$launched" ] && grep -q 'on emulator-' "$out/launcher-$name.txt"; then launched=$(($(now_ms) - from)); fi
     if [ -n "$launched" ] && [ "$(timeout 5 adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then
@@ -79,6 +91,7 @@ boot() {
   # Where the boot's time went, by the guest's own clock (ms since the kernel's, here the container's init's start).
   timeout 30 adb -s "$serial" logcat -d -b events 2>/dev/null | tr -d '\r' | sed -n 's/.*\(boot_progress_[a-z_]*\): \([0-9]*\).*/PHASE '"$name"' \1 \2/p' >>"$result"
   timeout 30 adb -s "$serial" shell getprop 2>/dev/null | tr -d '\r' | sed -n 's/^\[ro.boottime.\(.*\)\]: \[\(.*\)\]/BOOTTIME '"$name"' \1 \2/p' >>"$result"
+  [ -z "${STACKS:-}" ] || [ "$name" != warm-1 ] || timeout 30 adb -s "$serial" shell 'cat /data/anr/anr_* 2>/dev/null' >"$out/stack-anr.txt" 2>&1
   [ "$name" != warm-1 ] || timeout 60 adb -s "$serial" logcat -d -b all -v threadtime >"$out/logcat-$name.txt" 2>&1
   say "BOOT $name launched_ms $launched boot_completed_ms $booted home_ms ${shown:-never}"
 }

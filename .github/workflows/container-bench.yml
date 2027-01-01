@@ -188,4 +188,5 @@ jobs:
             results/**/launcher-*.txt
             results/**/container.log
             results/**/logcat-*.txt
+            results/**/stack-*.txt
           if-no-files-found: ignore
