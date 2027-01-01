@@ -1,5 +1,6 @@
 // The flat picture: each of the device's screens that the recording shows, side by side as unfolded. The one that is off
 // keeps the last picture it had, dimmed.
+import { CLOSED } from "./errors.js";
 import type { Shown } from "./decode.js";
 import type { Display } from "./types.js";
 
