@@ -33,6 +33,8 @@ const FEWEST_SPACES: usize = 64;
 /// Instructions the interpreter runs after a fault on memory no stub can have, before guest code
 /// goes native again: whatever reached it likely reaches it again.
 const BURST: u64 = 20_000;
+/// How long a stub that is to be ended has to end.
+const ENDED: Duration = Duration::from_secs(1);
 /// How long a stub may take to answer an interrupt before it is ended.
 const ANSWER: Duration = Duration::from_millis(500);
 
@@ -375,7 +377,7 @@ impl Native {
             if let Some(seed) = &mut self.seed {
                 #[cfg(test)]
                 if tests::BREAK_SEED.load(Ordering::SeqCst) {
-                    seed.kill_for_test();
+                    seed.kill(Duration::from_secs(1));
                 }
                 match seed.fork() {
                     Ok(stub) => {
@@ -582,7 +584,11 @@ impl Native {
             // Device interrupts signal the thread themselves; a timer is waited out here.
             let limit = due().map_or(LOOK, |left| left.min(LOOK));
             match self.spaces[at].stub.wait_woken(0, limit, Some((ctl.wake, mark))) {
-                Err(Error::Timeout) if ctl.changed.load(Ordering::SeqCst) || due().is_some_and(|left| left.is_zero()) => break,
+                // A wake is no reason to put off what the board asked for, or a timer that is due: a stream of them
+                // must not keep the thread from being stopped for either.
+                Err(Error::Timeout | Error::Woken) if ctl.changed.load(Ordering::SeqCst) || due().is_some_and(|left| left.is_zero()) => {
+                    break;
+                }
                 Err(Error::Timeout | Error::Woken) => {}
                 other => return other,
             }
@@ -608,13 +614,31 @@ impl Native {
         }
         self.spaces[at].dead = true;
         self.counts.stopped_for_invalidation += 1;
+        self.halt(at);
+    }
+
+    /// Stops the running thread of the space at `at`, for the vCPU to answer with nothing of the space's that the guest
+    /// dropped left in it: the stop is what the wait returns. A thread that is not stopped is ended here, so that no
+    /// answer goes out while it might still use what it has.
+    fn halt(&mut self, at: usize) {
         let stub = &mut self.spaces[at].stub;
-        self.halted = Some(stub.kick(0).map_err(Error::from).and_then(|()| stub.wait(0, ANSWER)));
+        let stopped = if stub.ended() {
+            // A request it left unanswered ended it, with the thread stopped first where that could be done.
+            stub.salvaged(0).ok_or(Error::Ended)
+        } else {
+            stub.kick(0).map_err(Error::from).and_then(|()| stub.wait(0, ANSWER))
+        };
+        if stopped.is_err() && !stub.kill(ENDED) {
+            eprintln!("emu: native user code: a stub that would not end");
+        }
+        self.halted = Some(stopped);
         self.live = None;
     }
 
-    /// A stub that died or can't be used: only the guest's own doing does that, so its kernel is
-    /// told the code did something it couldn't, and the address space gets a new one.
+    /// A stub that died or can't be used, and whose thread's registers are lost: the guest's kernel is told the code did
+    /// something it couldn't, the nearest thing to the process it has lost, and the address space gets a new stub. The
+    /// guest's own doing only sometimes; a stub that is ended for a request it left unanswered gives up its running
+    /// thread's registers first ([`Stub::salvaged`]), and then the guest goes on from them.
     fn end(&mut self, at: usize, cpu: &mut CpuState, why: &Error) -> Ran {
         self.counts.ended += 1;
         if self.counts.ended <= 16 {

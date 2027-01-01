@@ -276,6 +276,9 @@ struct Vcpu {
 /// How long a wait that has stopped spinning gives up its CPU between looks before it sleeps between them.
 const YIELDING: Duration = Duration::from_millis(2);
 
+/// How long [`Stub::salvage`] waits for a running thread to stop.
+const SALVAGE: Duration = Duration::from_millis(200);
+
 /// How long a fork that is given up looks for the new process's number, to end it and wait for it.
 const GIVEN_UP: Duration = Duration::from_secs(1);
 
@@ -498,6 +501,8 @@ pub struct Stub {
     vcpus: Vec<Vcpu>,
     mapper_seq: u32,
     requests: Requests,
+    /// The stop of a running thread that [`Stub::salvage`] made before it ended the stub, for each vCPU.
+    salvaged: Vec<Option<Event>>,
 }
 
 /// The end of the host's user addresses: the largest power of two below which the last pages can be mapped.
@@ -562,7 +567,18 @@ impl Stub {
         drop(command);
         let process = Process::Spawned(child);
         let vcpus = vec![Vcpu::default(); vcpus as usize];
-        let mut stub = Stub { process, channel, ack, control, config, task_top, vcpus, mapper_seq: 0, requests: Requests::default() };
+        let mut stub = Stub {
+            process,
+            channel,
+            ack,
+            control,
+            config,
+            task_top,
+            vcpus,
+            mapper_seq: 0,
+            requests: Requests::default(),
+            salvaged: Vec::new(),
+        };
         stub.acked(Duration::from_secs(10))?;
         spent(&SPAWN.ran, &mut began);
         stub.started()?;
@@ -642,7 +658,18 @@ impl Stub {
         let process = Process::Forked { pid: 0, ended: None };
         let (config, task_top) = (self.config, self.task_top);
         let vcpus = vec![Vcpu::default(); config.vcpus as usize];
-        Ok(Stub { process, channel, ack, control, config, task_top, vcpus, mapper_seq: 0, requests: Requests::default() })
+        Ok(Stub {
+            process,
+            channel,
+            ack,
+            control,
+            config,
+            task_top,
+            vcpus,
+            mapper_seq: 0,
+            requests: Requests::default(),
+            salvaged: Vec::new(),
+        })
     }
 
     /// Waits for the new process's first acknowledgement, and reads its ID.
@@ -706,12 +733,6 @@ impl Stub {
     pub fn fork_given_up(&mut self) -> Result<Option<i32>, Error> {
         let child = self.ask_fork()?;
         Ok(child.give_up(self.pid()))
-    }
-
-    /// Ends the stub's process at once, leaving the value as a stub that died, for testing what a caller does then.
-    #[doc(hidden)]
-    pub fn kill_for_test(&mut self) {
-        self.process.kill();
     }
 
     pub fn pid(&self) -> u32 {
@@ -940,9 +961,51 @@ impl Stub {
         };
         self.requests = self.requests.answered(answer);
         if !self.requests.may_ask() {
+            self.salvage();
             self.process.kill();
         }
         result
+    }
+
+    /// Stops each thread that is running, for the registers it stopped with: a stub that is about to be ended for a request
+    /// it did not answer was not the guest's doing, so the code goes on in the interpreter from where the thread was
+    /// (see [`Stub::salvaged`]), not from where it was last resumed. A thread that can't be stopped in time is lost.
+    fn salvage(&mut self) {
+        for i in 0..self.vcpus.len() {
+            let v = self.vcpus[i];
+            if !v.thread.traced() || v.thread.may_resume() {
+                continue;
+            }
+            if kick(self.pid(), v.tid).is_err() {
+                continue;
+            }
+            if let Ok(event) = self.wait(i, SALVAGE) {
+                self.salvaged.resize(self.vcpus.len(), None);
+                self.salvaged[i] = Some(event);
+            }
+        }
+    }
+
+    /// The stop of vCPU `vcpu`'s running thread that [`Stub::salvage`] made when a request the stub didn't answer ended it.
+    pub fn salvaged(&mut self, vcpu: usize) -> Option<Event> {
+        self.salvaged.get_mut(vcpu).and_then(Option::take)
+    }
+
+    /// Ends the stub's process at once and waits for it: no thread of it runs guest code once this returns. Whether
+    /// it did end in `limit`.
+    pub fn kill(&mut self, limit: Duration) -> bool {
+        self.process.kill();
+        let start = Instant::now();
+        loop {
+            self.poll_all();
+            if let Ok(Some(_)) = self.process.try_wait() {
+                return true;
+            }
+            if start.elapsed() >= limit {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     /// Whether a mapping request went unanswered, which ended the stub.
