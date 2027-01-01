@@ -98,6 +98,31 @@ native user code off, seconds to `boot completed`, profile off), two runners, bo
 
 Blocks made by vCPU 0: 11.0 M before, 4.0 M after. Instructions the interpreter ran: 204 M before, 30 M after.
 
+The same with the app run of `scripts/soft-arm-apps.sh` after each boot (runs 53106084279, runner A, before first, and
+53106092166, runner B, after first; native user code off; cold starts are `am start -W` totals, milliseconds, median of the
+four rounds; every checked result was right in all four boots). Boots to `boot completed`: A 275 s before, 225 s after;
+B 240 s before, 185 s after.
+
+| | A before | A after | B before | B after |
+|---|---|---|---|---|
+| shell loop of 100,000 steps | 17,749 | 12,894 | 19,290 | 10,806 |
+| 50 `service check` | 14,478 | 16,053 | 14,494 | 12,785 |
+| 10 `settings put/get` | 11,461 | 12,337 | 11,332 | 8,815 |
+| 20 swipes | 25,389 | 25,534 | 24,273 | 22,407 |
+| `dex2oat` of Settings | 99,247 | 104,188 | 110,763 | 77,881 |
+| 16 MiB gzip round trip | 5,389 | 5,999 | 3,592 | 2,643 |
+| Settings cold start | 8,302 | 8,388 | 7,098 | 6,302 |
+| Calendar cold start | 5,111 | 5,304 | 4,497 | 3,564 |
+| Camera cold start | 7,442 | 7,050 | 6,490 | 5,078 |
+| WebView shell cold start | 8,242 | 10,912 | 8,111 | 6,760 |
+
+On runner B everything is 8% to 44% shorter; on runner A, whose second boot ran on a slower host than its first, the
+shell loop and the boot are shorter and the rest is within the spread between two boots of one build (up to 30% here).
+What this says is that the change helps what is kernel and system call work most, and that an app's start is
+not decided by the ways out this lane changed alone: its jump cache misses, TLB misses and block making
+([#6531](https://github.com/auto-mobile-oss/simee/issues/6531)) are the other lanes'. Two runners are not enough to put
+a figure on it.
+
 ## Measured and left alone
 
 - Inline `LDXR`/`STXR` with a monitor in the area: 1 s of 125 in the profiled boot, and the monitor would have to travel
