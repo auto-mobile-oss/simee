@@ -26,7 +26,7 @@ on:
       frames:
         description: >-
           "1": after each boot, scroll Settings under variants and say where a frame's time goes (scripts/soft-arm-frames.sh), and skip
-          the other jobs; a boots entry's "env" ("NAME=value NAME=value") is set for that boot's emu
+          the other jobs; a boots entry's "env" ("NAME=value NAME=value") is set for that boot's emu and its "args" are added to emu's arguments
         default: "0"
       base:
         description: >-
@@ -225,7 +225,8 @@ jobs:
             ok=booted
             # shellcheck disable=SC2086
             env $BOOT_ENV EMU_ARM_NATIVE=$native EMU_ARM_TRANSLATE=$translate SOFT_ARM_DIR=$boot SOFT_ARM_PERF=1 \
-              scripts/soft-arm-android.sh "$emu" "soft$n" "$SECONDS_A_BOOT" -cores "$CORES" | tee out.txt || { ok=FAILED status=1; }
+              # shellcheck disable=SC2086
+              scripts/soft-arm-android.sh "$emu" "soft$n" "$SECONDS_A_BOOT" -cores "$CORES" $BOOT_ARGS | tee out.txt || { ok=FAILED status=1; }
             ran=$(sed -n 's/^soft-arm-android: ran \([0-9]*\) s$/\1/p' out.txt)
             echo "boot $n: translate=${entry%+*} native=$native cores=$CORES: $ok after $ran s" | tee -a results.txt
             # Each vCPU's last counts: instructions translated and interpreted.
@@ -243,6 +244,7 @@ jobs:
           EMU_ARM_NATIVE: ${{ matrix.native }}
           EMU_ARM_TRIMS: ${{ matrix.trims }}
           BOOT_ENV: ${{ matrix.env }}
+          BOOT_ARGS: ${{ matrix.args }}
           SECONDS_A_BOOT: ${{ inputs.seconds }}
           SAMPLE: ${{ inputs.sample }}
           EMU_ARM_SAMPLE_EVERY: "32768"
@@ -265,6 +267,9 @@ jobs:
             target/soft-arm-boot/*/tombstones.txt
             target/soft-arm-boot/*/gfxinfo.txt
             target/soft-arm-boot/*/frames.txt
+            target/soft-arm-boot/*/perf-frames.txt
+            target/soft-arm-boot/*/simpleperf-*.txt
+            target/soft-arm-boot/*/screencap-*.txt
             target/soft-arm-boot/*/framestats-*.txt
             target/soft-arm-boot/*/ps*.txt
             target/soft-arm-boot/*/guest-*.txt

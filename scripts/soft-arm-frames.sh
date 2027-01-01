@@ -44,23 +44,26 @@ sh_ 900 "am wait-for-broadcast-idle" >/dev/null 2>&1
 sleep 60
 sh_ 60 "wm size; wm density; getprop ro.hardware.egl; getprop ro.hardware.vulkan; getprop debug.hwui.renderer; getprop ro.surface_flinger.max_frame_buffer_acquired_buffers; dumpsys display | grep -m3 -iE 'fps|mode'" | sed 's/^/GUEST /' | tee -a "$result"
 sh_ 60 "ps -A -T -o PID,TID,NAME" >"$out/ps.txt" 2>&1
+# What HWUI was set to: a variant starts from it, not from a blank.
+hwui=$(sh_ 60 "getprop debug.hwui.renderer")
+say "GUEST hwui-renderer-at-start '$hwui'"
 
 # Back to the starting state, before each variant's own change.
 reset() {
-  sh_ 120 "wm size reset; wm density reset; settings put global window_animation_scale 1; settings put global transition_animation_scale 1; settings put global animator_duration_scale 1; settings put global disable_window_blurs 0; setprop debug.hwui.renderer ''; setprop debug.hwui.show_dirty_regions false" >/dev/null
+  sh_ 120 "wm size reset; wm density reset; settings put global window_animation_scale 1; settings put global transition_animation_scale 1; settings put global animator_duration_scale 1; settings put global disable_window_blurs 0; setprop debug.hwui.renderer '$hwui'" >/dev/null
 }
 # name: what it changes in the guest, then optionally "; host: <commands>". Each is measured after a restart of Settings.
 declare -A guest_of=(
-  [base]=""
+  [default]=""
   [noanim]="settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0"
   [noblur]="settings put global disable_window_blurs 1"
   [size540]="wm size 540x960; wm density 240"
-  [size360]="wm size 360x640; wm density 160"
   [skiagl]="setprop debug.hwui.renderer skiagl"
   [skiavk]="setprop debug.hwui.renderer skiavk"
 )
-order="base noanim noblur size540 size360 skiagl skiavk base"
+order="default noanim noblur size540 skiagl skiavk default"
 variants=${FRAMES_VARIANTS:-$order}
+variants=${variants//,/ }
 
 measure() {
   local v=$1 from
@@ -72,8 +75,35 @@ measure() {
   sh_ 120 "dumpsys gfxinfo $pkg reset" >/dev/null
   snap before
   from=$(now_ms)
+  local hostperf='' guestperf='' simp=''
+  if [ "$v" = "${FRAMES_PROFILE:-default}" ] && [ -z "$profiled" ]; then
+    profiled=1
+    if command -v perf >/dev/null; then
+      perf record -a -e cpu-clock -F 99 -o "$out/perf-frames.data" >"$out/perf-frames.log" 2>&1 &
+      hostperf=$!
+    fi
+    # The RenderThread's own time, by symbol (the guest's simpleperf, software clock): spinning for the renderer or work.
+    rt=$(sh_ 60 "ps -A -T -o PID,TID,NAME | grep RenderThread | grep -v grep")
+    tid=$(echo "$rt" | awk -v p="$(sh_ 60 "pidof $pkg")" '$1==p {print $2}' | head -1)
+    if [ -n "$tid" ]; then
+      guestperf=1
+      sh_ 900 "simpleperf record -e cpu-clock -f 100 -t $tid --duration 40 -o /data/local/tmp/rt.data" >"$out/simpleperf-record.txt" 2>&1 &
+      simp=$!
+    fi
+  fi
   # One shell for all swipes: a process start is seconds here, and a slow swipe keeps frames coming.
   sh_ 900 "i=0; while [ \$i -lt $swipes ]; do i=\$((i+1)); input swipe 500 1500 500 500 2500; input swipe 500 500 500 1500 2500; done" >/dev/null
+  if [ -n "$hostperf" ]; then
+    kill -INT "$hostperf"; wait "$hostperf"
+    { perf report -i "$out/perf-frames.data" --no-children --sort comm,dso 2>/dev/null | head -50
+      perf report -i "$out/perf-frames.data" --no-children --sort dso,sym 2>/dev/null | head -80; } >"$out/perf-frames.txt"
+    rm -f "$out/perf-frames.data"
+  fi
+  if [ -n "$guestperf" ]; then
+    wait "$simp"
+    sh_ 600 "simpleperf report -i /data/local/tmp/rt.data --sort dso,symbol 2>&1 | head -60" >"$out/simpleperf-report.txt"
+    say "$v simpleperf $(head -3 "$out/simpleperf-record.txt" | tr '\n' ' ')"
+  fi
   say "$v MS swipes-$((swipes * 2)) $(($(now_ms) - from))"
   snap after
   sh_ 300 "dumpsys gfxinfo $pkg framestats" >"$out/framestats-$v.txt"
@@ -84,16 +114,20 @@ measure() {
   echo "$v HOSTCPU $(cat "$out/hostcpu-before.txt") ## $(cat "$out/hostcpu-after.txt")" | tee -a "$result"
 }
 declare -A host_of=()
+profiled=
 for v in $variants; do measure "$v"; done
 reset
 
 # What a screenshot costs, in the guest and through adb.
 for round in 1 2 3; do
+  from=$(now_ms)
+  sh_ 60 true
+  say "screencap MS adb-true round $round: $(($(now_ms) - from))"
   for mode in "png:screencap -p" "raw:screencap"; do
     name=${mode%%:*} cmd=${mode#*:}
     from=$(now_ms)
-    bytes=$(sh_ 900 "s=\$(date +%s%N); $cmd > /data/local/tmp/s.out; e=\$(date +%s%N); echo \$(( (e-s)/1000000 )) \$(stat -c %s /data/local/tmp/s.out)")
-    say "screencap MS $name-guest round $round: ${bytes% *} ms, ${bytes#* } bytes; with adb $(($(now_ms) - from))"
+    sh_ 900 "time $cmd > /data/local/tmp/s.out" >"$out/screencap-$name.txt" 2>&1
+    say "screencap MS $name round $round: $(($(now_ms) - from)) with adb; guest $(tr '\n' ' ' <"$out/screencap-$name.txt"), $(sh_ 60 "stat -c %s /data/local/tmp/s.out") bytes"
   done
 done
 say "end"
