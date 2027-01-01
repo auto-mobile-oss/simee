@@ -275,7 +275,12 @@ impl RecordingStore {
 
     /// [`Self::delete`] whether or not somebody holds it.
     pub fn delete_held(&self, device: &str, id: &str) -> io::Result<()> {
-        self.delete_if(device, id, |_, _| true).map(|_| ())
+        self.delete_if(device, id, |m, dir| {
+            // Only for the log: who holds it doesn't matter.
+            let _ = hold::check_unheld(dir, m.is_some_and(|m| m.state.is_live()), hold::now_ms());
+            true
+        })
+        .map(|_| ())
     }
 
     /// [`Self::delete`] when `allow` says so, decided under `manifest.lock` from the manifest as

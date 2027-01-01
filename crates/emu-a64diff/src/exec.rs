@@ -284,7 +284,10 @@ pub fn differences(first: (&str, &Run, &Image), second: (&str, &Run, &Image), al
         }
     }
     let differs = |i: &usize| !skip.iter().any(|r| r.contains(i)) && first.2.bytes[*i] != second.2.bytes[*i];
-    if let Some(at) = window.clone().find(differs) {
+    // Memory is nearly always the same, and a slice comparison says so thousands of times faster
+    // than asking byte by byte.
+    let same = first.2.bytes[window.clone()] == second.2.bytes[window.clone()];
+    if !same && let Some(at) = window.clone().find(differs) {
         let count = window.filter(differs).count();
         let _ = writeln!(
             out,
