@@ -426,7 +426,7 @@ fn second_space(ram: &GuestRam) {
 }
 
 #[test]
-fn what_is_learnt_in_an_address_space_is_still_known_when_the_guest_comes_back() {
+fn what_is_learned_in_an_address_space_is_still_known_when_the_guest_comes_back() {
     // `mov x0, #1; hvc` at CODE, `mov x0, #2; hvc` a page on, which the second space maps at CODE.
     let mut ours = machine(&[0xd280_0020, HVC]);
     for (i, word) in [0xd280_0040, HVC].into_iter().enumerate() {
