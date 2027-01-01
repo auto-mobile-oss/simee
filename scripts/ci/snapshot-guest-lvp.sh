@@ -62,10 +62,12 @@ sha=231afe9fceaf4ebfac6f88c31874f86b22ee3abbc0ed80057fc44b4911f2bbc5
 work=$(mktemp -d)
 curl -fsSL -o "$work/lvp.tar.gz" "https://github.com/auto-mobile-oss/mesa/releases/download/$release/$file"
 echo "$sha  $work/lvp.tar.gz" | sha256sum -c - || exit 1
-tar -xzf "$work/lvp.tar.gz" -C "$work" lib64/hw/vulkan.lvp.so
+tar -xzf "$work/lvp.tar.gz" -C "$work" || exit 1
+lvp=$(find "$work" -name vulkan.lvp.so | head -1)
+[ -n "$lvp" ] || { tar -tzf "$work/lvp.tar.gz"; exit 1; }
 adb root >/dev/null
 sleep 3
-limit=120 adb push "$work/lib64/hw/vulkan.lvp.so" /data/local/tmp/vulkan.lvp.so >/dev/null
+limit=120 adb push "$lvp" /data/local/tmp/vulkan.lvp.so || exit 1
 adb shell 'setenforce 0; chmod 644 /data/local/tmp/vulkan.lvp.so
   chcon u:object_r:same_process_hal_file:s0 /data/local/tmp/vulkan.lvp.so
   stop; sleep 3
