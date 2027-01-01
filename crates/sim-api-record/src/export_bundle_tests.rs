@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use sim_recording::recording::tar::entries;
 use sim_recording::recording::{Attachment, Audio, Manifest, Video, VideoState};
 
+use super::export_bundle::{is_plain_file, plain_manifest};
 use super::read_tests::{Rig, event, logs_fixture, ms, write_track};
 
 /// The secrets the fixture holds outside its video: typed text, an argument, an SMS and a console
@@ -840,4 +841,60 @@ fn a_redacted_bundle_holds_no_home_directory_and_no_user_name_in_any_file() {
     // Read back as JSON, not as bytes: a Windows home (`HOME` is set in Git Bash) has backslashes, escaped in the file.
     let raw = rows(file(&self::files(&raw, &id), "events.jsonl"));
     assert!(raw.iter().any(|r| r["type"] == "tap" && r["args"]["set"] == json!(set)), "{raw:?}");
+}
+
+/// The manifest that a server shows says what the bundle's does, by the same rules (#6293).
+#[test]
+fn a_plain_manifest_is_redacted_as_the_bundles_is() {
+    let rig = Rig::new();
+    let (id, dir) = fixture(&rig);
+    rig.rec
+        .store
+        .update("pixel", &id, |m| {
+            m.warnings.push("error: logs: /Users/zelda/simee/logs.jsonl: denied".into());
+            m.label = Some("token=abcdefghijklmnop in /home/zelda/x".into());
+            m.tracks.extra.insert("newer".into(), json!({"file": "newer/a.jsonl", "label": "password=hunter2"}));
+        })
+        .unwrap();
+    let raw = std::fs::read(dir.join("manifest.json")).unwrap();
+    let shown = plain_manifest(&dir, &raw).unwrap();
+    let out = rig.root.join("out.tar");
+    export(&rig, &id, &out, json!({})).unwrap();
+    let (shown_m, bundled) = (Manifest::parse(&shown).unwrap(), manifest_in(&out, &id));
+    assert!(!contains(&shown, "zelda") && !contains(&shown, "hunter2"), "{}", String::from_utf8_lossy(&shown));
+    assert_eq!((&shown_m.label, &shown_m.warnings, &shown_m.attachments), (&bundled.label, &bundled.warnings, &bundled.attachments));
+    assert_eq!((&shown_m.redaction.state, shown_m.redaction.rules), (&bundled.redaction.state, bundled.redaction.rules));
+    let names = |m: &Manifest| m.tracks.client.iter().map(|t| (t.file.clone(), t.label.clone())).collect::<Vec<_>>();
+    assert_eq!(names(&shown_m), names(&bundled));
+}
+
+#[test]
+fn a_plain_file_is_one_that_simee_names_and_holds_no_text() {
+    for plain in [
+        "manifest.json",
+        "video.webm",
+        "video/index.jsonl",
+        "video/init.mp4",
+        "video/seg-000000.m4s",
+        "audio/seg-000000.pcm",
+        "perf/samples.jsonl",
+        "device_state.jsonl",
+    ] {
+        assert!(is_plain_file(plain), "{plain}");
+    }
+    for held in [
+        "events.jsonl",
+        "events.idx",
+        "logs/logcat.jsonl",
+        "network/flows.jsonl",
+        "client/agent.jsonl",
+        "attachments/a.html",
+        "video/notes.txt",
+        "video/seg-1/x.m4s",
+        "audio/seg-000000.m4s",
+        "video",
+        "new",
+    ] {
+        assert!(!is_plain_file(held), "{held}");
+    }
 }

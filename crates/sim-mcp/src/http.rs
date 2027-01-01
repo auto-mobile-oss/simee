@@ -41,11 +41,13 @@ use serde_json::{Value, json};
 
 use crate::backend::Backend;
 use crate::keeper::Keeper;
+use crate::recording_files::{self, Part, RecordingFiles};
 use crate::rpc::{self, INVALID_REQUEST, Incoming, LEGACY, META_SUBSCRIPTION, MODERN, PARSE_ERROR};
 use crate::safety::Safety;
 use crate::scope::{self, Scope, Scopes, Scoping};
 use crate::server::{Server, Timing};
 use crate::tasks::Sink;
+use crate::tickets::Claimed;
 use crate::tools::Toolsets;
 use crate::viewer::{self, Viewer};
 
@@ -340,6 +342,7 @@ pub fn start(backend: Arc<dyn Backend>, config: Config) -> io::Result<Running> {
     let viewer = Viewer::new(stream_origin(addr, tls.is_some()));
     let authenticated = tokens.is_some() || oauth.is_some();
     let viewer = Arc::new(if authenticated { viewer.authenticated() } else { viewer });
+    let recordings = Arc::new(RecordingFiles::new(stream_origin(addr, tls.is_some()), authenticated));
     // `session_open`'s `mcp` mints a scoped token and `session_close` revokes it, in front of the real backend.
     let scopes = Arc::new(Scopes::default());
     let front = Arc::new(Scoping {
@@ -354,9 +357,11 @@ pub fn start(backend: Arc<dyn Backend>, config: Config) -> io::Result<Running> {
     });
     let backend: Arc<dyn Backend> = front.clone();
     let stateless = Server::with_timing(backend.clone(), sink(router.clone(), None), config.timing, config.toolsets.clone())
-        .with_viewer(viewer.clone());
+        .with_viewer(viewer.clone())
+        .with_recordings(recordings.clone());
     let shared = Arc::new(Shared {
         viewer,
+        recordings,
         backend,
         loopback: addr.ip().is_loopback(),
         config,
@@ -1121,6 +1126,8 @@ impl Drop for InFlight {
 struct Shared {
     /// The device view's live video and its tickets.
     viewer: Arc<Viewer>,
+    /// The recordings' files and their tickets.
+    recordings: Arc<RecordingFiles>,
     backend: Arc<dyn Backend>,
     config: Config,
     /// Whether the bind is loopback, so `Host` must be too.
@@ -1170,6 +1177,7 @@ impl Shared {
             scope.safety().clone(),
         )
         .with_viewer(self.viewer.clone())
+        .with_recordings(self.recordings.clone())
     }
 
     /// The sessions that haven't expired (expired ones are only dropped when looked up or when
@@ -1238,7 +1246,8 @@ impl Shared {
             self.config.toolsets.clone(),
             scope.map_or_else(Safety::shared, |s| s.safety().clone()),
         )
-        .with_viewer(self.viewer.clone());
+        .with_viewer(self.viewer.clone())
+        .with_recordings(self.recordings.clone());
         let session = Arc::new(Session {
             server,
             standalone,
@@ -1486,6 +1495,7 @@ fn reason(status: u16) -> &'static str {
         200 => "OK",
         202 => "Accepted",
         204 => "No Content",
+        206 => "Partial Content",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
@@ -1493,8 +1503,10 @@ fn reason(status: u16) -> &'static str {
         405 => "Method Not Allowed",
         406 => "Not Acceptable",
         411 => "Length Required",
+        412 => "Precondition Failed",
         413 => "Content Too Large",
         415 => "Unsupported Media Type",
+        416 => "Range Not Satisfiable",
         431 => "Request Header Fields Too Large",
         501 => "Not Implemented",
         503 => "Service Unavailable",
@@ -1783,6 +1795,9 @@ impl Exchange<'_> {
         if head.path == viewer::PATH {
             return self.video();
         }
+        if head.path.starts_with(recording_files::PREFIX) {
+            return self.recording_file();
+        }
         let metadata = self.shared.oauth.as_ref().filter(|o| head.path == o.metadata_path());
         if head.path != ENDPOINT && head.path != READY && metadata.is_none() {
             return self.fail(404, INVALID_REQUEST, &format!("the MCP endpoint is {ENDPOINT}"), &[]);
@@ -1882,7 +1897,7 @@ impl Exchange<'_> {
         let viewer = self.shared.viewer.clone();
         let now = self.shared.config.clock.now();
         let valid = |credential: &str| self.shared.authenticate(Some(credential)).is_ok();
-        let Some(viewer::Claimed { device, backend, credential, expires }) =
+        let Some(Claimed { what: device, backend, credential, expires }) =
             viewer::ticket_of(&head.query).and_then(|t| viewer.claim(t, now, &valid))
         else {
             return self.fail(403, INVALID_REQUEST, "this stream ticket is unknown or expired: `device_view` gives a new one", &cors);
@@ -1928,6 +1943,120 @@ impl Exchange<'_> {
         let mut closed = || conn.peer_state() != Peer::Open;
         viewer::pump(&mut *video, &mut out, &stopping, &mut closed);
         false
+    }
+
+    /// `GET` or `HEAD /recording/<ticket>/<path>`: a file of a recording, or a range of it, for a player
+    /// in a page (`crate::recording_files`). `Host`, `Origin` and the ticket are as for the video.
+    fn recording_file(self) -> bool {
+        let head = self.head;
+        let conn = self.reader.get_ref();
+        let cors = ("Access-Control-Allow-Origin", "*".to_owned());
+        let refuse = |status: u16, message: &str, more: &[(&str, String)]| {
+            let headers: Vec<_> = more.iter().cloned().chain([cors.clone(), ("Cache-Control", "no-store".into())]).collect();
+            // An answer to a HEAD has no body.
+            let body = if head.method == "HEAD" { String::new() } else { error_body(INVALID_REQUEST, message) };
+            let _ = write_response(conn, status, &headers, body.as_bytes(), true);
+            false
+        };
+        if self.shared.loopback && head.header("host").is_some_and(|h| !loopback_host(host_of(h))) {
+            return refuse(403, "this server is bound to loopback and answers only loopback host names", &[]);
+        }
+        match head.method.as_str() {
+            "GET" | "HEAD" => {}
+            // A browser's preflight: a local address, or a header that isn't a plain one.
+            "OPTIONS" => {
+                let headers = [
+                    cors,
+                    ("Access-Control-Allow-Methods", "GET, HEAD".into()),
+                    ("Access-Control-Allow-Headers", "Range, If-Range, If-Match".into()),
+                    ("Access-Control-Allow-Private-Network", "true".into()),
+                    ("Access-Control-Max-Age", "600".into()),
+                ];
+                let _ = write_response(conn, 204, &headers, b"", true);
+                return false;
+            }
+            _ => return refuse(405, "a recording's files take GET and HEAD", &[("Allow", "GET, HEAD, OPTIONS".into())]),
+        }
+        let recordings = &self.shared.recordings;
+        let clock = &self.shared.config.clock;
+        let now = clock.now();
+        let valid = |credential: &str| self.shared.authenticate(Some(credential)).is_ok();
+        let claimed =
+            recording_files::split(&head.path).and_then(|(ticket, sent)| Some((recordings.claim(ticket, now, &valid)?, ticket, sent)));
+        let Some((Claimed { what, backend, credential, expires }, ticket, sent)) = claimed else {
+            return refuse(403, "this ticket is unknown or expired: `recording_files` without `since` gives a new one", &[]);
+        };
+        self.slot.release_peer();
+        // The same answer for what isn't there and what isn't listed: which it is, is nobody's to learn here.
+        let missing = "the recording has no such file now: `recording_files` lists them";
+        let Some(path) = recording_files::decode(sent) else { return refuse(404, missing, &[]) };
+        if !what.reveal && !sim_api::is_plain_file(&path) {
+            let why =
+                "this file may hold typed text, tokens and headers as recorded: a ticket from `recording_files {reveal: true}` opens it";
+            return refuse(403, why, &[]);
+        }
+        let Some(_admitted) = recordings.admit() else {
+            let busy = format!("{} files are being sent, the most this server sends at once", recording_files::MAX_TRANSFERS);
+            return refuse(503, &busy, &[("Retry-After", "1".into())]);
+        };
+        let mut opened = match backend.recording_file(&what.id, &path, what.reveal) {
+            Ok(Some(opened)) => opened,
+            Ok(None) => return refuse(404, missing, &[]),
+            Err(why) if why.starts_with(crate::safety::REFUSED) => {
+                return refuse(403, "the client this ticket was made for may not read this recording now", &[]);
+            }
+            // The reason may name a path of the host.
+            Err(_) => return refuse(503, "the recording can't be read now", &[("Retry-After", "1".into())]),
+        };
+        let (size, etag) = (opened.bytes, format!("\"{}\"", opened.tag));
+        if head.header("if-match").is_some_and(|tags| !recording_files::matches(tags, &etag)) {
+            return refuse(412, "the file isn't the one you had: it was replaced", &[("ETag", etag)]);
+        }
+        // A part is of the file the client has the rest of, or it gets the whole new one.
+        let range = head.header("range").filter(|_| head.method == "GET" && head.header("if-range").is_none_or(|tag| tag == etag));
+        let (status, start, len) = match recording_files::part(range, size) {
+            Part::Whole => (200, 0, size),
+            Part::Range { start, len } => (206, start, len),
+            Part::Unsatisfiable => {
+                return refuse(416, "the range is past the end of the file", &[("Content-Range", format!("bytes */{size}"))]);
+            }
+        };
+        let mut start_line = format!(
+            "HTTP/1.1 {status} {}\r\nContent-Type: {}\r\nContent-Length: {len}\r\nAccept-Ranges: bytes\r\nETag: {etag}\r\n\
+             Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; sandbox\r\n\
+             Referrer-Policy: no-referrer\r\nAccess-Control-Allow-Origin: *\r\n\
+             Access-Control-Expose-Headers: Accept-Ranges, Content-Length, Content-Range, ETag\r\n",
+            reason(status),
+            recording_files::content_type(&path),
+        );
+        if status == 206 {
+            start_line.push_str(&format!("Content-Range: bytes {start}-{}/{size}\r\n", start + len - 1));
+        }
+        start_line.push_str("\r\n");
+        let limits = &self.shared.config.limits;
+        let mut out = conn;
+        if conn.set_write_timeout(limits.stall).is_err() {
+            return false;
+        }
+        // As for a stream: not at every piece.
+        let checked = std::cell::Cell::new(now);
+        let stopping = || {
+            let now = clock.now();
+            if now.saturating_duration_since(checked.get()) >= limits.recheck {
+                checked.set(now);
+                if credential.as_deref().is_some_and(|c| !valid(c)) {
+                    return true;
+                }
+                recordings.touch(ticket, now);
+            }
+            now >= expires || self.shared.stopping.load(Ordering::SeqCst)
+        };
+        let within = limits.stall * recording_files::PIECE_STALLS;
+        if recording_files::write_within(start_line.as_bytes(), &mut out, within, &stopping).and_then(|()| out.flush()).is_err() {
+            return false;
+        }
+        let sent = head.method == "HEAD" || recording_files::send(&mut *opened.body, start, len, &mut out, within, &stopping).is_ok();
+        sent && conn.set_write_timeout(limits.write_timeout).is_ok()
     }
 
     /// Reads the body, within the size and time limits. `Err` once the error is answered (the
@@ -2126,6 +2255,7 @@ impl Exchange<'_> {
                     if let Some(credential) = self.head.header("authorization") {
                         self.shared.viewer.bind(&line, credential);
                     }
+                    self.bind_recordings(&line);
                     return match &sse {
                         None => {
                             let status = if modern { modern_status(&line) } else { 200 };
@@ -2138,6 +2268,7 @@ impl Exchange<'_> {
                     if !streams {
                         continue;
                     }
+                    self.bind_recordings(&line);
                     if sse.is_none() {
                         match Sse::start(stream, self.head.http11, headers) {
                             Ok(started) => sse = Some(started),
@@ -2191,6 +2322,14 @@ impl Exchange<'_> {
         }
     }
 
+    /// Binds a recording's ticket in what is about to be sent to this request's credential: a task's answer comes in a
+    /// notification.
+    fn bind_recordings(&self, line: &str) {
+        if let Some(credential) = self.head.header("authorization") {
+            self.shared.recordings.bind(line, credential);
+        }
+    }
+
     /// A session's stream of what belongs to no request, until the client closes it, the session
     /// ends or expires (the stream's own pings are not activity), or another `GET` takes its place.
     fn get(self) -> bool {
@@ -2213,6 +2352,7 @@ impl Exchange<'_> {
             Ok(sse) => loop {
                 match rx.recv_timeout(self.shared.config.limits.ping) {
                     Ok(Out::Note(line) | Out::Response(line)) => {
+                        self.bind_recordings(&line);
                         if sse.event(&line).is_err() {
                             break false;
                         }

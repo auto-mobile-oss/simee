@@ -126,11 +126,15 @@ runs the code (`TLBI`, the stubs' mappings, devices, `WFI`) is visible in emu's 
 
 ## What to do, in order
 
-Sizes are of this profile. None of the changes was built or timed.
+Sizes are of this profile, and for it none of the changes was built or timed. Since it was taken, #6441 booted Android
+with the translator on ([its results](arm64-translator.md#a-boot-with-the-translator-6235)): with both of its fixes,
+`boot completed` came about 2 to 3 times sooner than interpreted, on shared runners, and translation stays opt-in. So
+the first half of 1 is done. That run counted floating point and SIMD as four of five instructions still interpreted,
+which agrees with 2.
 
 | | Change | Size | Confidence |
 |---|---|---|---|
-| 1 | Boot with the translator on, then turn it on by default if it holds | Takes 96% of the kernel's instructions. The 4% left, at today's cost, caps the gain on kernel code near 14 times | Coverage: high. Speed: not measured |
+| 1 | Boot with the translator on (done, #6441), then turn it on by default if it holds | Takes 96% of the kernel's instructions. The 4% left, at today's cost, caps the gain on kernel code near 14 times | Coverage: high. Speed: measured by #6441, not here |
 | 2 | Translate SIMD and crypto, AES first | 3.6% of all instructions, nearly all of what the translator leaves: about 4.6 ns for every guest instruction while it is interpreted, likely more than the translated code itself | Share: high. Gain: medium |
 | 3 | 4 vCPUs: don't turn a long batch of invalidations into "everything" for the stubs, and apply one by address to its ASID only | Up to 14% of a busy vCPU | Medium: read from the code, not measured |
 | 4 | Return to native user code sooner after a fault on memory no stub maps | Up to 3.9% of interpreted instructions (2.8% with 4 vCPUs) | Size: high. Fix: medium, since each return to native code costs a resume |
@@ -167,7 +171,7 @@ console log doesn't say why. Neither later boot did that.
 
 ## Not measured
 
-- A boot with `EMU_ARM_TRANSLATE=1`, and anything built since #6393.
+- Here: a boot with `EMU_ARM_TRANSLATE=1` (the sampler is off under it), and anything built since #6393.
 - vCPUs 1 to 3: the workflow uploaded only vCPU 0's samples. It uploads all of them now.
 - Native user code's own instructions, and a boot with `EMU_ARM_NATIVE=0`.
 - How long translation, TLB misses and leaving translated code would take on this code.
@@ -177,8 +181,8 @@ console log doesn't say why. Neither later boot did that.
 ## Reproduce
 
 ```bash
-gh workflow run soft-arm-boot.yml -f sample=true -f boots='[{"name":"cores-1","native":"1","cores":"1","trims":"none"},
-  {"name":"cores-4","native":"1","cores":"4","trims":"none"}]'
+gh workflow run soft-arm-boot.yml -f sample=true -f boots='[{"name":"cores-1","native":"1","cores":"1","trims":"none","order":"0"},
+  {"name":"cores-4","native":"1","cores":"4","trims":"none","order":"0"}]'
 gh run download <run> -n soft-arm-android-log-cores-1 -D boot
-scripts/soft-arm-profile.py boot
+scripts/soft-arm-profile.py boot/target/soft-arm-boot/1-translate-0
 ```

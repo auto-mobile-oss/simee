@@ -763,6 +763,8 @@ impl Instance {
         #[cfg(soft)]
         let sleeps = !emulated
             && plan.sleep_in_waits(&self.avd, std::env::var(emu_avd::vendor_fix::WAITS_ENV).ok().as_deref()).map_err(anyhow::Error::msg)?;
+        #[cfg(soft)]
+        plan.fill_extension_lists(&self.avd);
         // Without a stream the service has nothing to write.
         let log_port = self.logcat.is_some()
             && plan.log_through_a_port(&self.avd, std::env::var(emu_avd::log_port::ENV).ok().as_deref()).map_err(anyhow::Error::msg)?;
@@ -868,6 +870,10 @@ impl Instance {
                         }
                         // On stdout, like the launch line: tools can watch for it.
                         println!("emu: boot completed in {:.1}s", started.elapsed().as_secs_f64());
+                        // A second on, when the boot's last threads are done (#6433).
+                        if let Err(e) = emu_hvf::host::trim_heap_later(std::time::Duration::from_secs(1), verbose) {
+                            eprintln!("emu: the memory the boot freed stays with emu: {e}");
+                        }
                         for change in [&locale, &refresh_rate].into_iter().flatten() {
                             change.change();
                         }
@@ -1915,6 +1921,26 @@ impl BootPlan {
         Ok(changed)
     }
 
+    /// Has the guest's Vulkan driver fill its lists of extensions on every call, in memory (#6310, `emu_avd::vendor_fix::extension_lists`). Whether
+    /// this boot has it: not one as shipped, nor an image with another driver.
+    #[cfg_attr(not(soft), allow(dead_code))]
+    fn fill_extension_lists(&mut self, avd: &Avd) -> bool {
+        if self.unmodified.is_some() {
+            return false;
+        }
+        let patch = emu_avd::vendor_fix::extension_lists(avd, &self.patch_source, &self.over_system()).unwrap_or_else(|why| {
+            eprintln!("emu: apps that start graphics on two threads at once can crash on this boot (#6310): {why}");
+            Default::default()
+        });
+        let changed = self.lay_over_system(patch);
+        if changed {
+            eprintln!(
+                "emu: Android's graphics driver is changed in memory: it no longer tells a thread of a half-filled list of extensions"
+            );
+        }
+        changed
+    }
+
     /// Has the guest's log service write to a port of its own instead of a terminal, in memory (#2720, `emu_avd::log_port`),
     /// `var` being `EMU_GUEST_LOG`'s value. Whether this boot has it: not one as shipped, nor an image with another service.
     #[cfg_attr(not(boots), allow(dead_code))]
@@ -2338,7 +2364,7 @@ fn intel_hda(avd: &Avd, virtio_snd: bool, hda_override: Option<&str>) -> bool {
 /// The modem of `-phone-number`, `-no-sim` and `-timezone`. The number is an international one
 /// whatever was typed, as stock writes it: `-phone-number 5551234567` shows as `+5551234567`.
 #[cfg_attr(not(boots), allow(dead_code))]
-fn modem_setup(opts: &Opts) -> emu_vmm::telephony::ModemSetup {
+pub fn modem_setup(opts: &Opts) -> emu_vmm::telephony::ModemSetup {
     emu_vmm::telephony::ModemSetup {
         number: opts.guest.phone_number.as_ref().map(|n| format!("+{n}")),
         no_sim: opts.guest.no_sim,
@@ -4201,6 +4227,7 @@ mod tests {
         assert_eq!(p.sleep_in_waits(&avd, Some("stock")), Ok(false));
         assert!(p.sleep_in_waits(&avd, Some("off")).is_err());
         assert!(!p.lay_over_system(Default::default()));
+        assert!(!p.fill_extension_lists(&avd), "no vendor partition to change");
         assert_eq!(system(&p), None);
 
         let patch = |at| emu_avd::vendor_fix::Patch { writes: vec![(at, vec![1])], fixed: vec!["waits"] };

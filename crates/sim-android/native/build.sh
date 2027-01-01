@@ -63,14 +63,20 @@ fi
 sums() { (cd "$1" && sha256sum "$2.java" "$2.dex"); }
 
 stale=0
-for source in "$here/SimeeUi" "$here/SimeeSettings" "$here/../../emu-container/native/SimeeScreen" "$here/../../emu-container/native/SimeeSensors"; do
+for source in "$here/SimeeUi" "$here/SimeeSettings" "$here/../../emu-container/native/SimeeScreen" "$here/../../emu-container/native/SimeeSensors" "$here/../../emu-container/native/SimeeRadio" "$here/../../emu-container/native/SimeeAudio"; do
   class=${source##*/} home=${source%/*}
   out=$work/$class
   mkdir -p "$out/classes" "$out/stubs"
   # The classes a device has and the SDK leaves out: compiled against, and not in the dex.
   with=$platform hidden=()
-  if [[ $class == SimeeSensors ]]; then
-    "$javac" --release 8 -nowarn -Xlint:none -XDsuppressNotes -encoding UTF-8 -cp "$platform" -d "$out/stubs" "$home"/stubs/android/os/*.java
+  stubs=()
+  case $class in
+    SimeeSensors) stubs=("$home"/stubs/android/os/*.java) ;;
+    SimeeAudio) stubs=("$home"/stubs/android/media/audiopolicy/*.java) ;;
+    *) ;;
+  esac
+  if ((${#stubs[@]})); then
+    "$javac" --release 8 -nowarn -Xlint:none -XDsuppressNotes -encoding UTF-8 -cp "$platform" -d "$out/stubs" "${stubs[@]}"
     with=$out/stubs:$platform hidden=(--classpath "$out/stubs")
   fi
   "$javac" --release 8 -nowarn -Xlint:none -XDsuppressNotes -encoding UTF-8 -cp "$with" -d "$out/classes" "$home/$class.java"

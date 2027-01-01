@@ -35,7 +35,7 @@ fn unavailable() -> Failure {
 
 /// The Linux keycodes (with shift held or not) one key event types: text, a named or single-character
 /// `key`, or a `key_code` in Linux (evdev) or USB HID numbering.
-fn keystrokes(e: &KeyboardEvent) -> Result<Vec<(u16, bool)>, Failure> {
+pub fn keystrokes(e: &KeyboardEvent) -> Result<Vec<(u16, bool)>, Failure> {
     let unmapped = |what: String| Failure::new(status::UNIMPLEMENTED, format!("no keyboard key for {what}"));
     if !e.text.is_empty() {
         return e
@@ -61,6 +61,39 @@ fn keystrokes(e: &KeyboardEvent) -> Result<Vec<(u16, bool)>, Failure> {
     }
 }
 
+/// The touches of one event, given the fingers `down` before it: `one` finger down (or moved) or lifted, or `several`.
+pub fn fingers(
+    down: &mut BTreeMap<i32, (i32, i32)>,
+    event: &TouchEvent,
+    one: impl Fn(i32, i32, bool),
+    several: impl Fn(&[(i32, i32)], Phase),
+) {
+    for t in &event.touches {
+        let before = down.len();
+        if t.pressure > 0 {
+            down.insert(t.identifier, (t.x, t.y));
+        } else {
+            down.remove(&t.identifier);
+        }
+        let points: Vec<(i32, i32)> = down.values().copied().collect();
+        match (before, down.len()) {
+            (0, 0) => {}
+            (_, 0) => one(t.x, t.y, false),
+            (0 | 1, 1) => one(t.x, t.y, true),
+            (b, n) => several(
+                &points,
+                if b < n {
+                    Phase::Down
+                } else if b > n {
+                    Phase::Up
+                } else {
+                    Phase::Move
+                },
+            ),
+        }
+    }
+}
+
 impl Input for Devices {
     fn touch(&self, event: &TouchEvent) -> Result<(), Failure> {
         let guard = self.inputs.lock().unwrap_or_else(|e| e.into_inner());
@@ -68,30 +101,7 @@ impl Input for Devices {
             return Err(Failure::new(status::FAILED_PRECONDITION, "this device has no touch screen"));
         };
         let mut down = self.down.lock().unwrap_or_else(|e| e.into_inner());
-        for t in &event.touches {
-            let before = down.len();
-            if t.pressure > 0 {
-                down.insert(t.identifier, (t.x, t.y));
-            } else {
-                down.remove(&t.identifier);
-            }
-            let points: Vec<(i32, i32)> = down.values().copied().collect();
-            match (before, down.len()) {
-                (0, 0) => {}
-                (_, 0) => touch.touch(t.x, t.y, false),
-                (0 | 1, 1) => touch.touch(t.x, t.y, true),
-                (b, n) => touch.touches(
-                    &points,
-                    if b < n {
-                        Phase::Down
-                    } else if b > n {
-                        Phase::Up
-                    } else {
-                        Phase::Move
-                    },
-                ),
-            }
-        }
+        fingers(&mut down, event, |x, y, on| touch.touch(x, y, on), |points, phase| touch.touches(points, phase));
         Ok(())
     }
 

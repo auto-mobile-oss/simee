@@ -20,6 +20,7 @@ use crate::drain::{Drain, Held, SHUTTING_DOWN};
 use crate::keeper::{self, Keeper};
 use crate::outputs::{self, Outputs};
 use crate::policy::ClientPolicy;
+use crate::recording_files::{Opens, RecordingFiles};
 use crate::rpc::{self, Ctx, EXT_TASKS, Era, INTERNAL_ERROR, Incoming, LEGACY, MODERN, RpcError};
 use crate::safety::{self, Answer, Confirmation, Prepared, Safety, Verdict};
 use crate::selection::Selections;
@@ -143,6 +144,8 @@ struct Inner {
     /// The HTTP transport's live video, which `device_view` hands the view a ticket to; `None`
     /// over stdio, where the view polls `screenshot`.
     viewer: Option<Arc<Viewer>>,
+    /// The HTTP transport's recordings, whose files `recording_files` gives a ticket to; `None` elsewhere.
+    recordings: Option<Arc<RecordingFiles>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -207,6 +210,7 @@ impl Server {
                 listens: Mutex::default(),
                 subscribed: Mutex::default(),
                 viewer: None,
+                recordings: None,
             }),
         }
     }
@@ -214,6 +218,12 @@ impl Server {
     /// The same server, with `viewer`'s streams offered to the device view. For a server just made.
     pub fn with_viewer(mut self, viewer: Arc<Viewer>) -> Server {
         Arc::get_mut(&mut self.inner).expect("a server just made has one owner").viewer = Some(viewer);
+        self
+    }
+
+    /// The same server, with recordings' files offered at `recordings`. For a server just made.
+    pub fn with_recordings(mut self, recordings: Arc<RecordingFiles>) -> Server {
+        Arc::get_mut(&mut self.inner).expect("a server just made has one owner").recordings = Some(recordings);
         self
     }
 
@@ -459,6 +469,8 @@ struct Call {
     sync: bool,
     /// Where a `device_view` result's stream ticket comes from (over HTTP).
     viewer: Option<Arc<Viewer>>,
+    /// Where a `recording_files` answer's `url` comes from (over HTTP).
+    recordings: Option<Arc<RecordingFiles>>,
 }
 
 /// What came of asking for a call's confirmation.
@@ -524,13 +536,29 @@ impl Call {
             let (status, detail, admission) = safety::outcome(&ran);
             safety.record(&Entry { preauthorized: prepared.preauthorized.clone(), ..self.entry(status, detail, admission) });
         }
+        let files = ran.as_ref().ok().and_then(|answer| self.files_url(answer, prepared.args(&self.args), &guarded));
         let mut result = tools::result(&self.name, ran, era);
         // A client whose revision has no `resource_link` is sent everything, as is the device view.
         if let Some(outputs) = outputs.filter(|_| !self.sync) {
             let args = prepared.args(&self.args);
             outputs.attach(&self.client, &self.name, args, &tools::output_schema(&self.name, era), &mut result);
         }
+        // After a big answer was written to a file: the ticket is in the reply only.
+        if let Some(url) = files
+            && !outputs::amend(&mut result, |answer| answer["url"] = url.clone().into())
+            && let Some(content) = result["content"].as_array_mut()
+        {
+            content.push(json!({"type": "text", "text": format!("The files are served under {url}")}));
+        }
         result
+    }
+
+    /// Where the files of the recording that `answer` lists are served, with a ticket for it. A client that
+    /// goes on from a cursor has one, and each of its calls would push out another's.
+    fn files_url(&self, answer: &Value, args: &Value, guarded: &Arc<dyn Backend>) -> Option<String> {
+        let recordings = self.recordings.as_ref().filter(|_| self.name == "recording_files" && args["since"].as_u64().unwrap_or(0) == 0)?;
+        let opens = Opens { id: answer["id"].as_str()?.to_owned(), reveal: sim_api::reveals_secrets(&self.name, args) };
+        recordings.issue(opens, guarded.clone(), Instant::now()).ok()
     }
 }
 
@@ -853,6 +881,7 @@ impl Inner {
             started: Instant::now(),
             sync: params.get("sync") == Some(&json!(true)),
             viewer: self.viewer.clone(),
+            recordings: self.recordings.clone(),
         };
         let progress = ctx.progress_token.clone().filter(|_| tools::LONG_RUNNING.contains(&call.name.as_str()));
         // Once the process is shutting down a call isn't run: it is answered, and audited, as canceled.

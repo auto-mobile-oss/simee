@@ -387,6 +387,7 @@ impl Hypervisor {
         }
         if let Some(translator) = &translator {
             eprintln!("emu: software CPU: vcpu{idx}: {:?}", translator.stats());
+            eprintln!("emu: translator: vcpu{idx}: {}", translator.report());
         }
     }
 
@@ -434,6 +435,9 @@ impl Hypervisor {
                     report = now + every;
                     eprintln!("emu: {}, at pc {:#x} (EL0)", done.line(idx, &clock, now - start), cpu.pc);
                     eprintln!("emu: {}", native.line(idx));
+                    if let Some(translator) = translator {
+                        eprintln!("emu: translator: vcpu{idx}: {}", translator.report());
+                    }
                 }
                 // A timer that has come due is the board's to raise first.
                 if now >= due {
@@ -488,6 +492,7 @@ impl Hypervisor {
                     }
                     if let Some(translator) = translator {
                         eprintln!("emu: software CPU: vcpu{idx}: {:?}", translator.stats());
+                        eprintln!("emu: translator: vcpu{idx}: {}", translator.report());
                     }
                 }
             }

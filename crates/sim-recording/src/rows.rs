@@ -25,7 +25,7 @@ use crate::recording::events::{Event, Flow, Sample};
 use crate::recording::perfetto_export::{Signpost, signposts_of};
 use crate::recording::{Attachment, Manifest, touch};
 use crate::timeline::Track;
-use crate::timeline::lanes::Data;
+use crate::timeline::lanes::{Data, FLOW_ROWS, PERF_METRICS};
 use crate::untrusted::{self, Error, MAX_FILES, MAX_LINE_BYTES, MAX_ROWS, MAX_TRACE_BYTES, MAX_TRACE_NAME_BYTES, MAX_TRACE_TEXT_BYTES};
 use crate::untrusted::{MAX_TRACES_BYTES, MAX_TRACK_BYTES, MAX_TRACKS_BYTES};
 
@@ -67,6 +67,41 @@ pub struct File {
     /// Why nothing of it is shown: a signpost trace that is damaged or too large.
     pub problem: Option<Error>,
     kind: Kind,
+}
+
+impl File {
+    /// Whether it is only ever added to while the recording is made: its bytes stay, and more follow. The perf
+    /// samples, a client's track and a signpost trace may be written anew.
+    pub fn grows(&self) -> bool {
+        matches!(self.kind, Kind::Events | Kind::Logs | Kind::Network | Kind::State)
+    }
+
+    /// Whether it is a signpost trace, whose bytes are gone once it was read.
+    pub fn is_trace(&self) -> bool {
+        self.kind == Kind::Signposts
+    }
+}
+
+/// What reading a file again takes ([`Rows::into_kept`], [`Loader::keep`]): its bytes, or a trace's signposts.
+#[derive(Debug, Default)]
+pub struct Kept {
+    bytes: Vec<u8>,
+    signposts: Vec<Signpost>,
+    problem: Option<Error>,
+}
+
+impl From<Vec<u8>> for Kept {
+    fn from(bytes: Vec<u8>) -> Kept {
+        Kept { bytes, ..Kept::default() }
+    }
+}
+
+/// Adds `bytes` to `to`, whose room grows by a quarter: twice what a large file needs is too much in a page's memory.
+pub fn append(to: &mut Vec<u8>, bytes: &[u8]) {
+    if to.capacity() - to.len() < bytes.len() {
+        to.reserve_exact(bytes.len().max(to.len() / 4));
+    }
+    to.extend_from_slice(bytes);
 }
 
 /// Where a row's JSON is.
@@ -132,6 +167,17 @@ struct LogTime {
     t: i64,
 }
 
+/// Where a row is in its lane of the timeline ([`Rows::spot`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Spot {
+    pub t: u64,
+    /// `t` itself for an instant.
+    pub end: u64,
+    /// Which of the lane's `rows` it is drawn in, from the top.
+    pub row: usize,
+    pub rows: usize,
+}
+
 /// Reads a recording's tracks as their files come in.
 #[derive(Debug)]
 pub struct Loader {
@@ -160,7 +206,10 @@ pub struct Loader {
 pub struct Rows {
     texts: Vec<Vec<u8>>,
     own: Vec<u8>,
-    signposts: Vec<Signpost>,
+    /// Each with its file's number.
+    signposts: Vec<(usize, Signpost)>,
+    /// Each file's [`File::problem`].
+    problems: Vec<Option<Error>>,
     /// The perf rows of each metric.
     perf: HashMap<String, Vec<u32>>,
     tracks: [Vec<Row>; Track::ALL.len()],
@@ -243,24 +292,56 @@ impl Loader {
             // A piece that is refused doesn't count: it would cost the other traces their signposts too.
             let all = self.trace_bytes.saturating_add(bytes.len());
             if text.bytes.len().saturating_add(bytes.len()) > MAX_TRACE_BYTES || all > MAX_TRACES_BYTES {
-                text.bytes = Vec::new();
+                self.trace_bytes -= std::mem::take(&mut text.bytes).len();
                 let (one, all) = (MAX_TRACE_BYTES >> 20, MAX_TRACES_BYTES >> 20);
                 f.problem = Some(Error::Limit(format!("{} is larger than {one} MiB, or all signpost traces than {all} MiB", f.path)));
             } else {
                 self.trace_bytes = all;
-                text.bytes.extend_from_slice(bytes);
+                append(&mut text.bytes, bytes);
             }
             return Ok(());
         }
-        if text.bytes.len().saturating_add(bytes.len()) > MAX_TRACK_BYTES {
-            return Err(Error::Limit(format!("{} is larger than {} MiB", f.path, MAX_TRACK_BYTES >> 20)));
-        }
-        self.bytes += bytes.len();
-        if self.bytes > MAX_TRACKS_BYTES {
-            return Err(Error::Limit(format!("the tracks come to more than {} MiB", MAX_TRACKS_BYTES >> 20)));
-        }
-        text.bytes.extend_from_slice(bytes);
+        self.bytes = fits(f, text, self.bytes, bytes.len())?;
+        append(&mut text.bytes, bytes);
         self.read(file, false)
+    }
+
+    /// What was kept of file `file` ([`Rows::into_kept`]) or came whole, before anything else of it: the bytes
+    /// aren't copied. A trace's signposts are kept as they are.
+    pub fn keep(&mut self, file: usize, kept: Kept) -> Result<()> {
+        let (Some(f), Some(text)) = (self.files.get_mut(file), self.texts.get_mut(file)) else { return Ok(()) };
+        if f.kind == Kind::Signposts {
+            self.events_left = self.events_left.saturating_sub(kept.signposts.len());
+            let text: usize = kept.signposts.iter().map(|s| s.name.len() + s.category.len()).sum();
+            self.text_left = self.text_left.saturating_sub(text);
+            let path = f.path.clone();
+            self.files[file].problem = kept.problem.or(self.push_signposts(file, &path, kept.signposts).err());
+            return Ok(());
+        }
+        if !text.bytes.is_empty() {
+            return self.feed(file, &kept.bytes);
+        }
+        self.bytes = fits(f, text, self.bytes, kept.bytes.len())?;
+        text.bytes = kept.bytes;
+        self.read(file, false)
+    }
+
+    /// Forgets what came of trace `file` before its end.
+    pub fn restart_trace(&mut self, file: usize) {
+        if let Some(f) = self.files.get_mut(file).filter(|f| f.kind == Kind::Signposts) {
+            f.problem = None;
+            self.trace_bytes -= std::mem::take(&mut self.texts[file].bytes).len();
+        }
+    }
+
+    /// How many bytes of file `file` are here: those of a trace are gone once it was read.
+    pub fn file_len(&self, file: usize) -> usize {
+        self.texts.get(file).map_or(0, |t| t.bytes.len())
+    }
+
+    /// How many rows there are so far.
+    pub fn count(&self) -> usize {
+        self.count
     }
 
     /// File `file` has come whole. A last line without its line break counts when it is a row.
@@ -268,11 +349,15 @@ impl Loader {
         if self.files.get(file).is_some_and(|f| f.kind == Kind::Signposts) {
             let bytes = std::mem::take(&mut self.texts[file].bytes);
             if self.files[file].problem.is_none() {
-                self.files[file].problem = self.read_trace(&self.files[file].path.clone(), &bytes).err();
+                self.files[file].problem = self.read_trace(file, &self.files[file].path.clone(), &bytes).err();
             }
             return Ok(());
         }
-        self.read(file, true)
+        let read = self.read(file, true);
+        if let Some(text) = self.texts.get_mut(file) {
+            text.bytes.shrink_to_fit();
+        }
+        read
     }
 
     fn read(&mut self, file: usize, last: bool) -> Result<()> {
@@ -389,7 +474,7 @@ impl Loader {
 
     /// The signposts of one trace: all of them, or none and why. Those from before the recording are left out,
     /// as in the desktop.
-    fn read_trace(&mut self, path: &str, bytes: &[u8]) -> Result<()> {
+    fn read_trace(&mut self, file: usize, path: &str, bytes: &[u8]) -> Result<()> {
         // Its names, tracks and clocks are kept while it is read, as many as there are events for them.
         let limits =
             perfetto::Limits { events: self.events_left, text: self.text_left, name: MAX_TRACE_NAME_BYTES, entries: self.events_left };
@@ -401,6 +486,10 @@ impl Loader {
         self.text_left -= events.iter().map(|e| e.name.len() + e.categories.first().map_or(0, |c| c.len())).sum::<usize>();
         let mut signposts = signposts_of(&events, self.origin_mono_ns);
         signposts.retain(|s| s.t >= 0);
+        self.push_signposts(file, path, signposts)
+    }
+
+    fn push_signposts(&mut self, file: usize, path: &str, signposts: Vec<Signpost>) -> Result<()> {
         if self.count + signposts.len() > MAX_ROWS {
             return Err(Error::Limit(format!("{path}: the recording has more than {MAX_ROWS} rows with its signposts")));
         }
@@ -409,14 +498,14 @@ impl Loader {
             self.out.data.push_signpost(&s);
             let at = Place { file: SIGNPOST, start: self.out.signposts.len() as u32, len: 0 };
             self.out.tracks[Track::Signposts as usize].push(Row { t: ns(s.t), at });
-            self.out.signposts.push(s);
+            self.out.signposts.push((file, s));
         }
         Ok(())
     }
 
     /// The rows of what was fed.
     pub fn finish(self) -> Rows {
-        let Loader { texts, touches, metrics, metric_ids, mut states, mut out, .. } = self;
+        let Loader { files, texts, touches, metrics, metric_ids, mut states, mut out, .. } = self;
         let mut perf: Vec<(u64, u32)> = out.tracks[Track::Perf as usize].iter().map(|r| r.t).zip(metrics).collect();
         perf.sort_by_key(|(t, _)| *t);
         let mut by_id = vec![Vec::new(); metric_ids.len()];
@@ -444,11 +533,63 @@ impl Loader {
         out.clients.iter_mut().for_each(|lane| lane.sort_by_key(|r| r.t));
         out.gestures = touches.finish();
         out.texts = texts.into_iter().map(|t| t.bytes).collect();
+        out.problems = files.into_iter().map(|f| f.problem).collect();
         out
     }
 }
 
+/// How many bytes the tracks have with `more` for `file`, when that is allowed.
+fn fits(file: &File, text: &Text, all: usize, more: usize) -> Result<usize> {
+    if text.bytes.len().saturating_add(more) > MAX_TRACK_BYTES {
+        return Err(Error::Limit(format!("{} is larger than {} MiB", file.path, MAX_TRACK_BYTES >> 20)));
+    }
+    Some(all.saturating_add(more))
+        .filter(|all| *all <= MAX_TRACKS_BYTES)
+        .ok_or_else(|| Error::Limit(format!("the tracks come to more than {} MiB", MAX_TRACKS_BYTES >> 20)))
+}
+
 impl Rows {
+    /// How many bytes of file `file` of [`Loader::files`] are kept: none of a signpost trace.
+    pub fn file_len(&self, file: usize) -> usize {
+        self.texts.get(file).map_or(0, Vec::len)
+    }
+
+    /// What is kept of the files, by their number: a recording that has grown is read again from this and what
+    /// came after it.
+    pub fn into_kept(self) -> Vec<Kept> {
+        let Rows { texts, problems, signposts, .. } = self;
+        let mut kept: Vec<Kept> =
+            texts.into_iter().zip(problems).map(|(bytes, problem)| Kept { bytes, problem, signposts: Vec::new() }).collect();
+        for (file, s) in signposts {
+            kept[file].signposts.push(s);
+        }
+        kept
+    }
+
+    /// Where the timeline draws a row, or where it would be: that of a metric without a line of its own has the whole
+    /// lane. `None` when there is no such row.
+    pub fn spot(&self, track: Track, row: usize) -> Option<Spot> {
+        let t = self.time(Lane::Track(track), row)?;
+        let mut spot = Spot { t, end: t, row: 0, rows: 1 };
+        if let Some(item) = self.data.items(track).and_then(|i| i.items.get(row)) {
+            spot.end = item.end;
+        }
+        if let Some(rows) = self.data.rows(track) {
+            (spot.row, spot.rows) = (rows.get(row).copied().map_or(0, usize::from), FLOW_ROWS);
+        }
+        match track {
+            Track::Attachments => spot.end = self.data.attachments.get(row).map_or(t, |a| a.end),
+            Track::Perf => {
+                let of = |m: &&str| self.perf.get(*m).is_some_and(|rows| rows.binary_search(&(row as u32)).is_ok());
+                if let Some(metric) = PERF_METRICS.iter().position(of) {
+                    (spot.row, spot.rows) = (metric, PERF_METRICS.len());
+                }
+            }
+            _ => {}
+        }
+        Some(spot)
+    }
+
     /// Every lane that can have rows, in the timeline's order, then the state's and the clients'.
     pub fn lanes(&self) -> impl Iterator<Item = Lane> {
         let tracks = Track::ALL.into_iter().filter(|t| *t != Track::Video).map(Lane::Track);
@@ -534,7 +675,7 @@ impl Rows {
             Lane::Client(i) => return self.client(self.clients.get(i)?.get(row)?),
         };
         let json = match at.file {
-            SIGNPOST => serde_json::to_string(self.signposts.get(at.start as usize)?).ok()?.into(),
+            SIGNPOST => serde_json::to_string(&self.signposts.get(at.start as usize)?.1).ok()?.into(),
             _ => String::from_utf8_lossy(self.bytes(at)?),
         };
         let mut detail = Detail { t_ns: t, end_ns: None, summary: None, json };
@@ -653,6 +794,31 @@ mod tests {
     }
 
     #[test]
+    fn what_was_kept_is_read_again_without_a_copy_and_bytes_grow_by_a_quarter() {
+        let mut m = Manifest::new("rec-1".into(), Device::default(), Origin::default(), Clock::start("x", 0, 0));
+        m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), ..Default::default() });
+        let row = b"{\"t\":5,\"track\":\"app\",\"type\":\"launch\",\"src\":\"api\"}\n";
+        let mut l = Loader::new(&m).unwrap();
+        l.feed(0, &row[..20]).unwrap();
+        l.feed(0, &row[20..]).unwrap();
+        l.end(0).unwrap();
+        let mut kept = l.finish().into_kept();
+        let at = kept[0].bytes.as_ptr();
+        let mut l = Loader::new(&m).unwrap();
+        l.keep(0, std::mem::take(&mut kept[0])).unwrap();
+        assert_eq!((l.texts[0].bytes.as_ptr(), l.file_len(0), l.count()), (at, row.len(), 1));
+        l.feed(0, row).unwrap();
+        assert_eq!(l.finish().count(Lane::Track(Track::App)), 2);
+
+        let mut bytes = Vec::new();
+        for _ in 0..1_000 {
+            append(&mut bytes, &[0; 100]);
+            assert!(bytes.capacity() <= bytes.len() + bytes.len() / 4 + 100, "{}", bytes.capacity());
+        }
+        assert_eq!(bytes.len(), 100_000);
+    }
+
+    #[test]
     fn the_row_at_a_time_and_the_nearest_one() {
         let state: String = [10, 20, 20, 40].iter().map(|t| format!("{{\"t\":{t}}}\n")).collect();
         let (rows, _) = load(&[(Kind::State, &state)]);
@@ -743,7 +909,7 @@ mod tests {
         let (rows, files) = traced(&vec![half; 10], 0);
         assert_eq!(problems(&files)[..3], [None, None, Some("limit")]);
         assert_eq!(rows.count(SIGNPOSTS), MAX_TRACE_TEXT_BYTES / MAX_TRACE_NAME_BYTES);
-        let kept: usize = rows.signposts.iter().map(|s| s.name.len()).sum();
+        let kept: usize = rows.signposts.iter().map(|(_, s)| s.name.len()).sum();
         assert!(kept <= MAX_TRACE_TEXT_BYTES && rows.own.len() < 10_000, "no copy of the text as JSON: {kept}, {}", rows.own.len());
     }
 
@@ -799,7 +965,7 @@ mod tests {
         l.feed(1, &part).unwrap();
         l.end(1).unwrap();
         assert_eq!(l.files()[1].problem.as_ref().map(Error::kind), Some("limit"), "it costs its own signposts alone");
-        assert_eq!(l.trace_bytes, part.len(), "what was refused leaves the others their share");
+        assert_eq!(l.trace_bytes, 0, "what was refused leaves the others their share");
         l.count = MAX_ROWS - 1;
         l.feed(0, b"{\"t\":1}\n").unwrap();
         assert_eq!(l.feed(0, b"{\"t\":1}\n").unwrap_err().kind(), "limit");

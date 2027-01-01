@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use sim_api::ReadableFile;
 
 use crate::backend::{Backend, Video};
 
@@ -87,6 +88,10 @@ impl Backend for Keeper {
 
     fn video(&self, device: &str) -> Result<Box<dyn Video>, String> {
         self.backend.video(device)
+    }
+
+    fn recording_file(&self, id: &str, path: &str, reveal: bool) -> Result<Option<ReadableFile>, String> {
+        self.backend.recording_file(id, path, reveal)
     }
 }
 

@@ -89,6 +89,7 @@ because they make a boot faster or keep known faults away.
 | --- | --- |
 | `/init` without its wait | x86_64, API 31 and later: a boot takes about 2 s longer |
 | The GPU driver in the first stage | x86_64, API 33 and later: on a busy host the graphics allocator can crash and the boot never ends (#5423); with kernel 6.12 and later (API 37) a boot takes about 5 s longer, and surfaceflinger restarts once |
+| The fix to the Vulkan driver's extension lists | x86_64, API 35 and 36: an app that starts graphics on two threads at once can crash, Google Maps among them |
 | The fixes to vendor files | API 35, and API 34 on XR and Automotive: playing a video can crash its decoder or restart the display; on API 35's x86_64 `default` image a wait for the GPU can hang; on Wear OS 34, 35 and 36 the sensor service restarts as the screen goes off or on |
 | The log's own port | API 31 and later: `logcat`'s stream to the host takes more CPU, most of all while Android starts its apps. Production images (Play Store, TV, Wear OS 36) send no log, so the saved log is empty and emu doesn't notice when a phone's screen turns |
 | Longer timeouts on an emulated CPU | without KVM, Android can stop apps, or its own services, for being slow; API 37.2 keeps its own 3 times |
@@ -151,11 +152,22 @@ same result on all three. The screen went off and on 10 times in each boot, and 
 
 The first value doesn't wake the watch: 5 s after each time the screen went off it was still asleep.
 
+**The graphics driver's extension lists, so that apps don't crash (#6310).** The guest's Vulkan driver asks the renderer for its lists of
+extensions once per process and keeps them without a lock: a list is given its size, then filled when the answer comes. A thread that asks in between
+reads blank entries and is told there is no swapchain. HWUI then aborts (`!hasKHRSwapchainExtension`), or ANGLE fails `eglInitialize` and the app
+dies in libEGL or at `eglChooseConfig`. Google Maps starts graphics on two threads at once and hits this. emu changes two instructions of
+`vulkan.ranchu.so` in memory, so that every call fills the list before it reads it. It does so for the x86_64 drivers of API 35, 36 and 36.1
+(`sim_core::vendor_fix::EXTENSION_LISTS`), not yet for API 34, API 37 or arm64. Measured with a test whose new processes start graphics on two
+threads at once (API 36 Play Store on KVM, three of GitHub's runners, 2026-12-31, 3,618 processes per arm): 118 were told a short list by the driver as
+shipped and 4 with the change; with the sleeps below, 300 and 2
+([run 52959245667](https://github.com/auto-mobile-oss/simee/actions/runs/52959245667)). What is left is expected from two threads that find the
+list empty at the same moment, which the driver as shipped has too.
+
 **The graphics driver's waits, for less CPU, off unless you ask (#5470, #6310).** When Android's graphics driver needs an answer from the renderer, it looks for it
 again and again, and sleeps only after 50 million empty looks, so in practice never. In a scroll that took 47% of the guest's CPU. emu leaves the driver as shipped
 unless the boot has `EMU_GUEST_WAITS=sleep`, because apps crashed more with the change. On GitHub's runners (API 36 x86_64 on KVM, 2026-12-31),
 Google Maps started again and again crashed 51 times in 3,330 starts with the sleeps and 20 times in 3,312 without (one-sided P 0.00017,
-[#6310](https://github.com/auto-mobile-oss/simee/issues/6310)). Why the sleeps make it crash more isn't known yet. With `EMU_GUEST_WAITS=sleep`, on x86_64 Linux
+[#6310](https://github.com/auto-mobile-oss/simee/issues/6310)). The sleeps make the wait longer during which an extension list is half filled (above). With `EMU_GUEST_WAITS=sleep`, on x86_64 Linux
 with KVM, emu makes the driver of the `default` and `google_apis` images of API 34 to 37, and of the watch and TV images below, sleep after 20,000 looks: the limit, at six to nine places
 in each of `vulkan.ranchu.so` and `libOpenglSystemCommon.so`, on the phone images of API 34 only the second.
 The driver's own sleeps are 1 µs and then 2, and setting timers that short took about 20% of the guest's busy CPU, so emu makes them 50 and then 100 µs
@@ -441,6 +453,12 @@ memory haven't been measured on a quiet host ([owed](benchmarks-pending.md)).
 **adb no longer loses its connection in the middle of a large copy or a long log** on guests whose kernel can run out of the memory
 one large packet takes ([#5894](https://github.com/auto-mobile-oss/simee/issues/5894)); `adb pull` is slower on them
 ([why](#performance-notes)). Up to 0.7.0, `adb exec-out` could end early there with exit code 0 and part of the output.
+
+**Freed memory goes back after each boot** (#6433). glibc's heaps keep what a boot's threads freed, so `emu` trims them about a
+second after `boot completed` and again between a reboot's two machines. In 40 reboots on three GitHub runners (2026-12-31,
+API 36, lavapipe), what `emu` holds beside the guest's RAM was 259 to 282 MiB with that trim and 259 to 352 MiB without it,
+where it sat at either of two levels about 60 MiB apart; a trim took 8 to 9 ms at the median. `malloc_stats` showed
+130 to 133 MiB in use after each of 40 boots, so it isn't a leak.
 
 **arm64.** The rest of this section. Android has booted on arm64 KVM in a nested VM only, not on bare metal.
 
@@ -1346,7 +1364,7 @@ way on this CPU, API 36 `default` and Google TV, had none either. The fault that
 | --- | --- | --- |
 | WebView | the graphics driver sometimes refuses to give an image its memory (`vkBindImageMemory`) while another thread makes images | [refuses too](https://github.com/auto-mobile-oss/simee/actions/runs/51986219276); a call refused on purpose gives [the same crash](https://github.com/auto-mobile-oss/simee/actions/runs/51961094469) |
 | the Google app, in the garbage collector of Android's runtime (ART) | the collector meets a proxy class that is half made | [4 of 20 rounds](https://github.com/auto-mobile-oss/simee/actions/runs/51986241253) of a test app |
-| Google Maps | two threads that start Vulkan at once can be told a list with extensions missing | [6.7% of processes](https://github.com/auto-mobile-oss/simee/actions/runs/51989359154) of a test that does that, 5.3% on this CPU |
+| Google Maps | two threads that start Vulkan at once can be told a list with extensions missing | [6.7% of processes](https://github.com/auto-mobile-oss/simee/actions/runs/51989359154) of a test that does that, 5.3% on this CPU; emu changes the driver on x86_64 API 35 and 36 ([#6310](https://github.com/auto-mobile-oss/simee/issues/6310)) |
 
 That those faults are what happened in the three crashes themselves can't be shown any more. The collector's race comes more often here because the
 guest is slower: KVM made [about as slow](https://github.com/auto-mobile-oss/simee/actions/runs/52090432832) has it about as often. The graphics driver's refusals depend on how the
@@ -1641,8 +1659,8 @@ without Google Play services, and not the AVD's system image; the AVD gives the 
 device's files (`<avd>/simee/container`, removed by `-wipe-data`). The device is `emulator-<console port>` to adb, which
 needs the host's key, is among the running instances, and has a console that answers `avd name|id|status`, `event`
 (keys, text and the wheel), `geo` (a test provider of Android's location service, so an app that looks sees that the
-fix is a mock), `ping`, `help` and `kill`. Every other console command says it isn't available, as a container has no modem, battery or camera
-of its own. `sensor` and `rotate` set the sensors a virtual machine has. `-memory` and `-cores` limit what the container takes of the host (its control group's `memory.max` and
+fix is a mock), `ping`, `help` and `kill`. Every other console command says it isn't available, as a container has no battery or camera
+of its own. `sensor` and `rotate` set the sensors a virtual machine has, `gsm` and `sms` its modem, `audio` its sound. `-memory` and `-cores` limit what the container takes of the host (its control group's `memory.max` and
 `cpu.max`); without them it has no limit, whatever the AVD says, and Android sees the host's memory and processors either way.
 `-dry-run` prints what a boot would run, what it would download first and what the host lacks.
 AutoMobile's harness drives it on both architectures (`.github/workflows/container-launch.yml`, weekly): what fails there is
@@ -1660,6 +1678,19 @@ which Android's init starts before the framework and which serves `android.hardw
 shared-memory queue and so no native code. Its sensors and their values are those of a virtual machine (a watch's heart rate and
 wrist gesture and the color sensor aside), from the same service in emu, over a Unix socket (`apps/emu/src/container_sensors.rs`).
 A value crosses when it changes; the HAL repeats a continuous sensor's at the rate its listeners ask for.
+
+**Calls and messages.** The image's radio has no modem, so the container adds a radio HAL of simee's
+(`crates/emu-container/native/SimeeRadio.java`, version 3 of the AIDL interfaces), which speaks AT commands over a Unix socket with
+the modem emu gives a virtual machine. Android registers for voice, and calls and text messages go both ways. It has no mobile
+data: the network is the container's Ethernet, which `gsm data off` cuts all the same.
+
+**Sound.** The image has no sound card, so a program of simee's in the container (`crates/emu-container/native/SimeeAudio.java`,
+run by Android's init as the shell user once Android has booted) records Android's own mix while something listens, and an audio
+policy of its own gives apps that record what emu sends. (Android has that policy's microphone only while a track plays into
+it, so one plays for as long as something is injected; otherwise apps hear the image's silent microphone.) In emu both ends are a virtual machine's
+(`apps/emu/src/container_audio.rs`), so gRPC's `streamAudio` and `injectAudio` (`-grpc`) and the console's `audio` work as they do
+there. Three differences: a capture is at full volume whatever the device's, it holds the silence between sounds too, and nothing plays on the host. When a call starts or ends, Android
+switches its audio mode, and what is injected can have a gap of a few hundred milliseconds.
 
 **Graphics** are drawn on the CPU by a Vulkan driver inside the guest: the image's SwiftShader, or with `-gpu lavapipe`
 simee's own build of Mesa's lavapipe for Android, which `-container-pull` downloads (about 21 MB, pinned by
