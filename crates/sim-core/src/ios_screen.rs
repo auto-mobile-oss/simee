@@ -1,6 +1,6 @@
 //! Which iOS screen is showing, with a key that doesn't change with the device's language (#4086,
 //! docs/research/ios-screen-identity.md). The reader library `launch {nav_reader: true}` inserts
-//! into an app (`crates/sim-api/native/navreader.m`) appends a JSON line to
+//! into an app (`crates/sim-api-engine/native/navreader.m`) appends a JSON line to
 //! `$TMPDIR/simee-nav/<pid>.jsonl` each time the front window's controller tree changes; [`Reader`]
 //! turns those lines into [`Reading`]s.
 //!

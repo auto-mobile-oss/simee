@@ -102,7 +102,7 @@ Bounds: 3 vCPUs.
 
 `ObserveDiff.tla` models the observe/watch diff protocol of [docs/observe.md](../observe.md) ("Applying a diff",
 "Watching"; #2286, from #2112): the feed behind `watch` (`FeedState` and `Feed::poll` in
-`crates/sim-api/src/observe.rs`) and a client that applies its diffs (`wire::Frame::apply`,
+`crates/sim-api-engine/src/observe.rs`) and a client that applies its diffs (`wire::Frame::apply`,
 `crates/sim-a11y/src/wire.rs`).
 
 What is modeled: a tree is a map from keys to values and a diff carries the keys that changed, so a diff applied to
