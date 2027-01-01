@@ -70,7 +70,8 @@ fn an_apk(dir: &Scratch, abi: &str) -> String {
     let manifest = [("manifest", &attrs[..]), ("uses-sdk", &sdk[..])];
     let library = format!("lib/{abi}/liba.so");
     let path = dir.join("app.apk");
-    std::fs::write(&path, apk(&manifest, &[(&library, &sim_core::apk_check::testing::elf(&[1 << 14]), true)], None)).expect("write");
+    std::fs::write(&path, apk(&manifest, &[(&library, &sim_core::apk_check::testing::elf(&[1 << 14]), true)], Some(b"a certificate")))
+        .expect("write");
     path.display().to_string()
 }
 

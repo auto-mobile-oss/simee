@@ -131,6 +131,7 @@ fn push(s: &mut dyn Methods, p: &Value, ios: CheckIos) -> Result<Value, String> 
                 .into(),
         );
     }
+    let named = named.map(|name| s.resolve(&json!({"device": name}))).transpose()?;
     let app = App::read(path, ios)?;
     let devices = candidates(s, &app, named)?;
     if dry_run {
@@ -146,20 +147,14 @@ fn push(s: &mut dyn Methods, p: &Value, ios: CheckIos) -> Result<Value, String> 
 }
 
 /// The devices to answer about: the one named, whatever its platform, or every one of the app's platform.
-fn candidates(s: &mut dyn Methods, app: &App, named: Option<&str>) -> Result<Vec<DeviceInfo>, String> {
-    let (platform, id) = match named {
-        Some(name) => {
-            let (platform, id) = s.resolve(&json!({"device": name}))?;
-            (platform, Some(id))
-        }
-        None => (app.platform(), None),
-    };
+fn candidates(s: &mut dyn Methods, app: &App, named: Option<(Platform, String)>) -> Result<Vec<DeviceInfo>, String> {
+    let platform = named.as_ref().map_or(app.platform(), |(platform, _)| *platform);
     let listed = s.call("devices", &json!({"platform": platform, "brief": true}))?;
     let mut devices: Vec<DeviceInfo> = serde_json::from_value(listed).map_err(|e| format!("devices: {e}"))?;
-    if let Some(id) = id {
+    if let Some((_, id)) = named {
         devices.retain(|d| d.udid == id);
         if devices.is_empty() {
-            return Err(format!("{} isn't an emulator or simulator of this computer", named.unwrap_or(&id)));
+            return Err(format!("{id} isn't an emulator or simulator of this computer"));
         }
     }
     Ok(devices)
