@@ -327,6 +327,22 @@ fn the_license_is_accepted_by_the_person_or_not_at_all() {
     assert!(!setup.accepted);
 }
 
+/// A dry run says `would_install` with the license flagged beside it: the sheet asks at once, not
+/// after a first try was refused. One accepted before isn't asked for again.
+#[test]
+fn a_dry_run_flags_the_license_to_accept() {
+    let (mut rt, _g) = window(ready_scene);
+    let mut needs = demo_needs("would_install", "would_install", "have");
+    needs["items"][1]["needs_license"] = json!(true);
+    says("host_app_setup?", vec![Ok(needs.clone())]);
+    press(&mut rt, "host-app-open");
+    until(&mut rt, "the sheet shows", shown("host-app-accept-checkbox"));
+    press(&mut rt, "host-app-get");
+    assert_eq!(calls("host_app_setup").len(), 1, "only the dry run: nothing is got without the tick");
+    needs["items"][1]["needs_license"] = json!(false);
+    assert!(Needs::parse(&needs).items.iter().all(|i| !i.needs_license), "accepted before");
+}
+
 /// What only the person can do: nothing to fetch, so the button looks again.
 #[test]
 fn a_missing_compiler_says_the_command_and_checks_again() {

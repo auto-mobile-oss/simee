@@ -107,6 +107,9 @@ pub struct Item {
     pub at_most: bool,
     pub source: Option<String>,
     pub license: Option<License>,
+    /// That license is still to be accepted. A dry run says so beside `would_install`, a real one as
+    /// the status; a license without either was accepted before.
+    pub needs_license: bool,
     /// What only the person can do (install a compiler, Xcode).
     pub action: Option<String>,
     /// Why it has its status.
@@ -128,6 +131,7 @@ impl Item {
             at_most: v["archive_bytes"].as_u64().is_none() && v["archive_bytes_at_most"].is_u64(),
             source: own("source"),
             license: license["title"].as_str().map(|t| License { title: t.to_owned(), url: license["url"].as_str().map(str::to_owned) }),
+            needs_license: v["needs_license"] == true || v["status"] == "needs_license",
             action: own("action"),
             reason: own("reason"),
             optional: v["optional"] == true,
@@ -360,7 +364,7 @@ impl Setup {
     /// The licenses still to accept, each once.
     pub fn licenses(&self) -> Vec<License> {
         let mut out: Vec<License> = Vec::new();
-        for l in self.items.iter().filter(|i| i.status == "needs_license").filter_map(|i| i.license.clone()) {
+        for l in self.items.iter().filter(|i| i.needs_license).filter_map(|i| i.license.clone()) {
             if !out.contains(&l) {
                 out.push(l);
             }
@@ -369,7 +373,7 @@ impl Setup {
     }
 
     fn needs_license(&self) -> bool {
-        self.items.iter().any(|i| i.status == "needs_license")
+        self.items.iter().any(|i| i.needs_license)
     }
 
     /// How many components the button gets, and their size where it is known.
