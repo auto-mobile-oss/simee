@@ -184,6 +184,7 @@ mod observe_handoff;
 #[cfg(target_os = "macos")]
 mod observe_ios;
 mod observe_shot;
+mod others;
 mod outputs;
 pub(crate) use sim_api_core::params;
 mod android_widgets;
@@ -288,6 +289,7 @@ pub use forward::{DESKTOP_APP, HANDSHAKE_TIMEOUT, IN_CALLER, forwards, identity,
 pub use ios::{flush_input, track_input};
 #[cfg(target_os = "macos")]
 pub use ios::{shutdown_device, upright_turn};
+pub use others::{as_client, name_process};
 pub use params::{app_param, use_device_set};
 pub use park::sweep_parked;
 pub use perf::{StoreSink, use_perf_dir};

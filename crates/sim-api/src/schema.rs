@@ -267,6 +267,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "owner" => Str,
         "ttl_s" if method == "device_lease" => Num,
         "persist" if method == "device_lease" => Bool,
+        "quiet_s" if method == "device_lease" => Num,
         // journal (#2462): reveal is below with the other secret-bearing flag; revert's point.
         "to_seq" if method == "journal_revert" => Int,
         // every iOS method's device set (#409)
@@ -1656,6 +1657,7 @@ mod tests {
                 Ok((w, crate::ui_trace::top(p)?, crate::perf::keep_trace(p)?, crate::ui_trace::level(p)?, crate::ui_trace::relaunch(p)?))
             })),
             (_, "hang_watch") => text(crate::ios_hang::action(p)),
+            (_, "device_lease") => text(crate::others::wait_options(p)),
             // Android's `settle` reads what iOS's does.
             (Platform::Android, "settle") => text(crate::settle::options(p)),
             // It needs a platform to read the rest.

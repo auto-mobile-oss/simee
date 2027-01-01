@@ -79,6 +79,8 @@ the JSON-lines unix socket API:
 - `launchctl_slot.rs` (the pure part of `launchctl_helper`: which calls the helper answers, the per-device slot, and the backoff after a failed start or a timed-out call (an exit restarts at once); builds on every host)
 - `mem_artifacts/` (memory artifacts (#686): `mem_artifacts`, `mem_artifact` and `mem_artifact_delete` over the heap dumps and reports the memory tools keep in the perf store, under a byte budget (`SIMEE_MEM_ARTIFACTS_GB`) that evicts the oldest; tests in `mem_artifacts/tests.rs`)
 - `metrics.rs` (the metrics endpoint, #4281: a process-wide registry every API call feeds (`simee_calls_total`, `simee_call_seconds`, `simee_admission_refusals_total`) and the loopback-only `GET /metrics` listener `simee serve --metrics` and `simee mcp --metrics` start)
+- `others.rs` (`others_acted` in a result, #6419: what other clients did to the device since this caller's last call, noted from the dispatcher and the desktop's own input; `device_lease {action: wait}`)
+- `others_tests.rs` (two callers on one device over one record)
 - `outputs.rs` (what each method returns as a JSON Schema, written in a short type grammar like `METHODS` writes parameters, for the MCP server's output schemas)
 - `park.rs` (the platform-independent part of `park` and `unpark` (#653): per-device ledgers under `<simee state>/parked/` written under a file lock, the sweeper that stops jobs `launchd_sim` starts in parked devices, and what a call does to a parked device)
 - `part_of_screen.rs` (`screenshot`'s `crop` and `observe`'s `scope`, #4778, and `observe`'s `suggest`, #4785: the parameters, the element looked up, the picture cut; tests in `part_of_screen_tests.rs`)

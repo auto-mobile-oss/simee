@@ -2286,6 +2286,26 @@ simee's own state, shared by every process through a file under the state direct
   The queue is keyed by the device as the call names it (its resolved id once any lease exists; an iOS simulator's
   name or `booted` is looked up then), and covers one process; the iOS pointer's file lock (`pointer-mark.lock`)
   still keeps processes apart.
+- **After a takeover.** When `force` takes a lease from another owner, that owner's refused calls say so until the lease
+  ends: `device_owned_by_other: a person in the simee desktop app took <device> over from you 12s ago...`, or `another
+  client` where the new holder isn't the desktop (#6419). The code is the same; the text tells an agent to ask, not to retry.
+- **Who else acted** (`others_acted`, #6419). With no lease two clients can use one device, and neither is told by the
+  device itself. So when another client has acted on a device since a caller's last call on it, the caller's next result
+  has `others_acted {by: [{who, actions, last, ago_ms}], more?, app_changed?, screen_changed?}`, and otherwise it has no such
+  key. `who` is the `owner` the other named, else `simee-desktop`, `simee-cli`, an MCP client's name, `simee-client` (a
+  socket connection that named no owner) or `simee`; `actions` counts its input and its calls that change the device or an
+  app (the calls a recording's `events` track holds; a finger's whole drag is one) and `last` is the latest one's method.
+  `app_changed` is there when the caller's `launch`, `foreground` or `observe` said before what was in front, and
+  `screen_changed` when two `observe`s named a screen. A result that isn't an object (nothing, a list) leaves the news for
+  the next one that is, and each is told once. A caller is the `owner` it names, in any process; else the MCP client, the
+  socket connection or the process, so a CLI command hears of others only with `--owner` (it says so on stderr). Two MCP
+  clients of one HTTP server that give the same name count as one. The record is the last 128 actions within an hour,
+  in `<state dir>/activity/`, which every simee process shares.
+  Not seen: input by a program outside simee (Simulator's own window, XCUITest, `adb shell input`) and a finger on
+  a physical device's own screen.
+- **Waiting for the others.** `device_lease {device, action: "wait", quiet_s?, timeout_s?}` returns `{quiet: true, waited_ms,
+  last_action_ms_ago}` once no other client has acted for `quiet_s` (5), or `quiet: false` after `timeout_s` (60); each is at
+  most 600. It needs no lease and takes none. CLI: `simee device-lease <device> wait --quiet 10 --timeout 120`.
 - **Not a security boundary.** A lease coordinates cooperating clients: any client can name the holder's `owner`, or
   `force` the lease. It stops two well-behaved tools from driving one device at once, nothing more. State lives in
   one server process; the desktop and an in-process MCP server keep their own tables, so a lease taken in one is

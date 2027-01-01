@@ -53,7 +53,7 @@ var methodHashes = [...]uint64{
 	0x3a086e3980bf58ed, // farm_status
 	0x9799302ae8dc2f3b, // ready
 	0x73d4dfcbf1714ec0, // farm_ceiling
-	0x7c7d55c5b4f0d801, // device_lease
+	0x6d449a73d1b8cc6d, // device_lease
 	0x1dcdbac5778784a0, // journal
 	0x57d0a3ebb3fb473b, // journal_revert
 	0x8f16eed410273dec, // highlight

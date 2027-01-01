@@ -465,8 +465,8 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     {
         return Some(Effect::Read);
     }
-    // A lease's status changes nothing: only it reads.
-    if method == "device_lease" && params.get("action").and_then(serde_json::Value::as_str).is_none_or(|a| a == "status") {
+    // A lease's status changes nothing, and neither does a wait for the others: only they read.
+    if method == "device_lease" && params.get("action").and_then(serde_json::Value::as_str).is_none_or(|a| matches!(a, "status" | "wait")) {
         return Some(Effect::Read);
     }
     // `biometric {action: status}` only reads what is enrolled.

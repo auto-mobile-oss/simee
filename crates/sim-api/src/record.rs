@@ -133,6 +133,7 @@ pub fn set_log_sources(sources: Arc<LogSources>) -> Result<(), String> {
 /// `d_ns`. A no-op when nobody records the device; delivered to its owner, here or in another
 /// process, when someone does. Returns whether a recorder exists.
 pub fn note_input(device: &str, kind: &str, args: Value, t_ns: u64, d_ns: u64) -> bool {
+    crate::others::note_input(device, kind, &args);
     sim_api_record::events::note_input(&HOST, device, kind, args, t_ns, d_ns)
 }
 
