@@ -48,6 +48,8 @@ export function lose(device) {
 export class Scene {
   calls = [];
   pictures = new Map();
+  /** Every picture it got: `[display, tNs]`. */
+  given = [];
   background = null;
   reduced = null;
   mode = "auto";
@@ -101,6 +103,7 @@ export class Scene {
     this.#check();
     if (frame.closed) throw new Error("a closed frame was drawn");
     this.pictures.set(display, tNs);
+    this.given.push([display, tNs]);
     this.changed = true;
   }
   darken(display) {

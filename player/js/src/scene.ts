@@ -155,6 +155,8 @@ export class Solid {
   #scene: Scene | null = null;
   /** Counted among the page's scenes. */
   #counted = false;
+  /** What the scene's body was chosen by. */
+  #body: string | null = null;
   /** The scene has its GPU memory and takes pictures. */
   #holds = false;
   /** It has them all. */
@@ -252,6 +254,33 @@ export class Solid {
     return new Promise((done) => this.#waiting.push(done));
   }
 
+  /** What of the recording names its body. */
+  #device(): string {
+    const { deviceId, device, platform, formFactor, subPlatform, screen, displays } = JSON.parse(this.#host.info() || "{}");
+    return JSON.stringify([deviceId, device, platform, formFactor, subPlatform, screen, displays, this.#host.displays()]);
+  }
+
+  /** The recording was read anew and may be another one. Another device gets a scene of its own, and the flat picture shows until then. */
+  renew() {
+    // Before a scene was asked for there is nothing of the old recording.
+    if (this.#stop.signal.aborted || this.#ended || this.#body === null) return;
+    if (this.#body === this.#device()) {
+      // A script's hinge steps set off from the recording's angles.
+      if (this.#scene && !this.#broken && this.#mode === "script") this.#direct(["script", this.#script]);
+      return;
+    }
+    this.#body = null;
+    // The old device may have had no body.
+    const again = this.#failed && !this.#scene;
+    this.#close("2d");
+    this.#ask(() => this.#scene?.free());
+    this.#scene = null;
+    if (again) this.ask(this.#asked);
+    else this.#settle();
+    // After what is being opened now, which goes on with the page's device.
+    void this.#work.then(() => this.#scene || this.#uncount());
+  }
+
   get wanted(): boolean {
     return this.#asked !== "2d" && !this.#failed;
   }
@@ -292,6 +321,7 @@ export class Solid {
       if (late()) return gpu.free();
       if (this.#scene) this.#scene.useGpu(gpu);
       else {
+        this.#body = this.#device();
         const scene = await m.Scene.open(this.#canvas, this.#host.info(), (e) => this.#lose(e), gpu);
         if (late()) return scene.free();
         const has = scene.displays;

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { encoded, files, manifest, player, sleep, until } from "../page.mjs";
+import { failure, stage } from "../scene.mjs";
 import { tar } from "../tar.mjs";
 
 const testdata = new URL("../../../crates/sim-recording/testdata/", import.meta.url);
@@ -55,8 +56,8 @@ test("a bundle of a recording that was still being made isn't live, and is as lo
 });
 
 /** A bundle on a host where it can be replaced, with segments so large that the later ones aren't read at once. */
-async function replaceable(t) {
-  const own = files("segments");
+async function replaceable(t, recording = "segments", options = {}) {
+  const own = files(recording);
   for (const [name, bytes] of Object.entries(own)) {
     if (!name.endsWith(".m4s")) continue;
     // A `free` box behind it.
@@ -74,7 +75,7 @@ async function replaceable(t) {
     const to = Math.min(end + 1, host.tar.length);
     return new Response(host.tar.slice(start, to), { status: 206, headers: { ETag: `"${host.version}"`, "Content-Range": `bytes ${start}-${to - 1}/${host.tar.length}` } });
   };
-  const made = await player(t, "segments", { src: "https://h.test/x", bundle: true, fetch });
+  const made = await player(t, recording, { src: "https://h.test/x", bundle: true, fetch, ...options });
   return { ...made, own, replace: (now) => Object.assign(host, { tar: packed(now), version: host.version + 1 }), host };
 }
 const counts = (p) => Object.fromEntries(p.getState().lanes.map((l) => [l.name, l.count]));
@@ -125,6 +126,59 @@ test("the selected row is found again in a bundle that was exported again, or is
     assert.deepEqual(p.getState().selected, gone ? null : { ...selected, row: 0, count: input.length - 1 });
     assert.deepEqual(told, [1, gone ? null : 0]);
   }
+});
+
+test("3D goes on with the bundle that was exported again: its fold, its pictures and its device", async (t) => {
+  Object.defineProperty(navigator, "gpu", { configurable: true, value: { requestAdapter: async () => ({}) } });
+  t.after(() => delete navigator.gpu);
+  for (const other of [false, true]) {
+    Object.assign(stage, { scenes: [], gpus: [], handles: 0, before: {}, displays: ["outer", "inner"] });
+    const { p, own, replace, events } = await replaceable(t, "fold-duo-segments", { view: "3d", cameraScript: { steps: [] }, camera: "script" });
+    await until(() => p.getState().view === "3d");
+    const [scene] = stage.scenes;
+    const last = () => stage.scenes.at(-1).drawn.at(-1);
+    const scripts = (s) => s.calls.filter(([, mode]) => typeof mode === "object").length;
+    await p.seek(5.5e9);
+    await until(() => last().live === "inner" && Object.keys(last().pictures).length === 2);
+    const [given, handles] = [scene.given.length, stage.handles];
+    const m = manifest(own);
+    const state = new TextDecoder().decode(own["device_state.jsonl"]);
+    assert.ok(state.includes('"angle":180.0'));
+    replace({
+      ...own,
+      "manifest.json": encoded({ ...m, label: "again", device: { ...m.device, ...(other && { name: "Another" }) } }),
+      "device_state.jsonl": new TextEncoder().encode(state.replaceAll('"angle":180.0', '"angle":90.00')),
+    });
+    await p.seek(3.5e9);
+    await until(() => p.getState().title === "again" && p.getState().view === "3d" && last().tNs === 3.5e9 && last().hinge === 90);
+    await until(() => Object.keys(last().pictures).length === 2);
+    assert.equal(p.getState().error, null);
+    assert.equal(p.getState().camera, "script");
+    const now = stage.scenes.at(-1);
+    assert.equal(now.info.device, other ? "Another" : m.device.name);
+    assert.deepEqual([stage.scenes.length, scene.freed, stage.handles], other ? [2, true, handles] : [1, false, handles]);
+    assert.deepEqual(events, other ? ["ready", "3d", "2d", "3d"] : ["ready", "3d"]);
+    assert.equal(scripts(now), other ? 1 : 2, "the script's hinge steps set off from the new angles");
+    // The glass that is off had a picture of the same time, of the recording that was there before.
+    const since = other ? now.given : scene.given.slice(given);
+    assert.deepEqual([...new Set(since.map(([display]) => display))].sort(), ["inner", "outer"]);
+    p.dispose();
+  }
+});
+
+test("a device without a 3D model stays flat, until the bundle is another device's", async (t) => {
+  Object.defineProperty(navigator, "gpu", { configurable: true, value: { requestAdapter: async () => ({}) } });
+  t.after(() => delete navigator.gpu);
+  Object.assign(stage, { scenes: [], gpus: [], handles: 0, displays: ["outer", "inner"], before: { scene: () => { throw failure("no-body", "none"); } } });
+  const { p, own, replace } = await replaceable(t, "fold-duo-segments", { view: "3d" });
+  await until(() => p.getState().flat?.reason === "no-body");
+  await p.seek(5.5e9);
+  stage.before = {};
+  const m = manifest(own);
+  replace({ ...own, "manifest.json": encoded({ ...m, label: "again", device: { ...m.device, name: "Another" } }) });
+  await p.seek(3.5e9);
+  await until(() => p.getState().view === "3d");
+  assert.equal(p.getState().flat, null);
 });
 
 test("a bundle exported again with fewer events shows those alone", async (t) => {

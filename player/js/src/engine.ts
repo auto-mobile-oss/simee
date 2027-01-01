@@ -316,6 +316,10 @@ class Engine implements Player {
     }
     this.#closeVideo();
     [this.#video, this.#index] = [video, index];
+    // A frame of the same time may be another picture now.
+    this.#glass.clear();
+    this.#dark.clear();
+    this.#passed.clear();
     if (this.#asked !== null) recording.seek(this.#asked);
     this.#asked = null;
     if (recording.playing) video.play();
@@ -419,6 +423,9 @@ class Engine implements Player {
           this.#recording!.update(this.#manifest);
         }
         await this.#readRows();
+        if (this.#disposed) return true;
+        this.#solid.renew();
+        // Who heard of the view may have closed the player.
         if (this.#disposed) return true;
         this.#offerSound(true);
         await this.#openVideo();
