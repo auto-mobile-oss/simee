@@ -192,3 +192,125 @@ fn any_view_a_page_asks_for_is_bounded() {
     assert!(t.reveal(u64::MAX) && !t.reveal(u64::MAX));
     t.draw(&r);
 }
+
+/// Two tracks of clients: an agent's with a nested call, a message and a failure, and one without a color.
+fn with_clients(state: &str, clients: &[(&str, &str)]) -> Recording {
+    let tracks: Vec<_> = clients
+        .iter()
+        .map(|(name, _)| json!({"name": name, "label": format!("The {name}"), "color": "#336699", "file": format!("client/{name}.jsonl")}))
+        .collect();
+    let mut r = Recording::new(&client_manifest(state, &tracks)).unwrap();
+    for (i, (_, text)) in clients.iter().enumerate() {
+        r.feed(i, 0, text.as_bytes()).unwrap();
+        r.end(i).unwrap();
+    }
+    r.finish().unwrap();
+    r
+}
+
+fn client_manifest(state: &str, tracks: &[Value]) -> Vec<u8> {
+    let m = json!({
+        "schema_version": 1, "id": "rec-1", "simee_version": "0.7.1", "device": {"id": "d"}, "state": state,
+        "origin": {"kind": "manual"}, "span": {"t0_ns": 0, "t1_ns": 1_000},
+        "clock": {"base": "host-monotonic", "source": "x", "origin_mono_ns": 0, "origin_unix_ns": 0},
+        "tracks": {"client": tracks}, "attachments": []
+    });
+    serde_json::to_vec(&m).unwrap()
+}
+
+const AGENT: &str = r#"{"t":100,"kind":"span","id":"run","open":true,"title":"Run"}
+{"t":200,"kind":"call","d":300,"title":"tap","ok":false,"error":"token=abc123def456"}
+{"t":600,"kind":"text","role":"user","body":"Hello"}
+{"t":900,"kind":"end","id":"run"}
+"#;
+const STEPS: &str = "{\"t\":400,\"kind\":\"point\",\"title\":\"step\"}\nnot a row\n";
+
+#[test]
+fn a_clients_lane_is_drawn_hit_and_found_as_the_others_are() {
+    let r = with_clients("complete", &[("agent", AGENT), ("steps", STEPS)]);
+    let mut t = Timeline::new(&r, 1_000.0);
+    let lanes: Value = serde_json::from_str(&t.lanes(&r)).unwrap();
+    let last: Vec<_> = lanes.as_array().unwrap().iter().rev().take(2).rev().map(|l| (l["name"].clone(), l["label"].clone())).collect();
+    assert_eq!(last, [("client:agent".into(), "The agent".into()), ("client:steps".into(), "The steps".into())]);
+
+    // Each row where the pointer finds it, and what it says without the secret.
+    let mut said = Vec::new();
+    for (name, rows) in [("client:agent", 3), ("client:steps", 1)] {
+        let (y, h) = lane(&t, &r, name);
+        assert_eq!(r.count(name), Ok(rows));
+        for row in 0..rows {
+            let [x0, x1, top, height] = t.place_of(&r, name, row).unwrap()[..] else { panic!("{name} {row}") };
+            assert!(x1 >= x0 && top >= y && top + height <= y + h + 0.01);
+            let hit: Value = serde_json::from_str(&t.hit(&r, (x0 + x1) / 2.0, top + height / 2.0).unwrap()).unwrap();
+            assert_eq!((&hit["lane"], &hit["row"]), (&json!(name), &json!(row)));
+            said.push((x0, x1, (top - y) / height, hit["text"].as_str().unwrap().split(" · 0:").next().unwrap().to_owned()));
+        }
+    }
+    let want = [
+        (100.0, 900.0, 1.0, "Run"),
+        (200.0, 500.0, 2.0, "tap · failed: token=[redacted]"),
+        (600.0, 600.0, 0.0, "user: Hello"),
+        (400.0, 400.0, 0.0, "step"),
+    ];
+    assert_eq!(said, want.map(|(a, b, row, text)| (a, b, row, text.to_owned())));
+    assert!(t.place_of(&r, "client:agent", 3).unwrap().is_empty());
+    let (y, h) = lane(&t, &r, "client:steps");
+    let note: Value = serde_json::from_str(&t.hit(&r, 5.0, y + h - 1.0).unwrap()).unwrap();
+    assert_eq!((&note["text"], &note["row"]), (&json!("Can't read 1 of this track's 2 rows"), &Value::Null));
+
+    // The roles say whose color a shape has.
+    let numbers = t.draw(&r);
+    assert!(t.texts().contains("Can't read 1 of this track's 2 rows") && !t.texts().contains("abc123"));
+    let roles = pack::roles();
+    let (mut at, mut seen) = (0, Vec::new());
+    while at < numbers.len() {
+        let role = roles[numbers[at + 1] as usize];
+        if role.track == Some("client") {
+            seen.push((role.role, role.client.unwrap(), role.tone.unwrap()));
+        }
+        at += pack::STRIDE + if numbers[at] == 3.0 { numbers[at + 2] as usize * 2 } else { 0 };
+    }
+    seen.sort_unstable();
+    assert_eq!(seen, [("bar", 0, "failed"), ("bar", 0, "plain"), ("dot", 0, "plain"), ("dot", 1, "plain")]);
+}
+
+#[test]
+fn a_hidden_clients_lane_stays_hidden_when_its_track_comes_later() {
+    let mut r = with_clients("recording", &[("agent", AGENT)]);
+    let mut t = Timeline::new(&r, 1_000.0);
+    let names = |t: &Timeline, r: &Recording| -> Vec<String> {
+        let lanes: Value = serde_json::from_str(&t.lanes(r)).unwrap();
+        lanes.as_array().unwrap().iter().filter_map(|l| l["name"].as_str()?.strip_prefix("client:").map(str::to_owned)).collect()
+    };
+    t.hide(&["logs".into(), "client:steps".into()]).unwrap();
+    assert_eq!(names(&t, &r), ["agent"]);
+    let tracks = ["agent", "steps", "more"].map(|name| json!({"name": name, "file": format!("client/{name}.jsonl")}));
+    r.update(&client_manifest("recording", &tracks)).unwrap();
+    for (i, text) in [(1, STEPS), (2, STEPS)] {
+        r.feed(i, 0, text.as_bytes()).unwrap();
+        r.end(i).unwrap();
+    }
+    r.finish().unwrap();
+    assert_eq!(names(&t, &r), ["agent", "more"]);
+    assert!(t.place_of(&r, "client:steps", 0).unwrap().is_empty() && !t.place_of(&r, "client:more", 0).unwrap().is_empty());
+    t.hide(&["client:agent".into()]).unwrap();
+    assert_eq!(names(&t, &r), ["steps", "more"]);
+    // The old rows of a file that didn't come again are there once.
+    assert_eq!(r.rows().data.clients[0].items.items.len(), 3);
+}
+
+#[test]
+fn more_clients_than_are_drawn_are_lanes_of_rows_alone() {
+    let names: Vec<_> = (0..20).map(|i| format!("c{i}")).collect();
+    let r = with_clients("complete", &names.iter().map(|n| (n.as_str(), AGENT)).collect::<Vec<_>>());
+    let mut t = Timeline::new(&r, 1_000.0);
+    let known = pack::roles().len() as f32;
+    let numbers = t.draw(&r);
+    let mut at = 0;
+    while at < numbers.len() {
+        assert!(numbers[at + 1] < known);
+        at += pack::STRIDE + if numbers[at] == 3.0 { numbers[at + 2] as usize * 2 } else { 0 };
+    }
+    assert!(!t.place_of(&r, "client:c15", 0).unwrap().is_empty() && t.place_of(&r, "client:c16", 0).unwrap().is_empty());
+    assert_eq!(r.count("client:c19"), Ok(3));
+}

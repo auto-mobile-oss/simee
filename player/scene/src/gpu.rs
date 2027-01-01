@@ -27,17 +27,17 @@ const FLOOR_SHADOW_BLEND: wgpu::BlendState = wgpu::BlendState {
 /// per environment preset (#1766), one sorted line each. One module, so the files share one
 /// namespace: a test checks no name is defined twice.
 pub(crate) const SCENE_WGSL: &str = concat!(
-    include_str!("scene.wgsl"),
+    include_str!(concat!(env!("OUT_DIR"), "/scene.wgsl")),
     "\n",
-    include_str!("environment.wgsl"),
+    include_str!(concat!(env!("OUT_DIR"), "/environment.wgsl")),
     "\n",
-    include_str!("environment_city.wgsl"),
+    include_str!(concat!(env!("OUT_DIR"), "/environment_city.wgsl")),
     "\n",
-    include_str!("environment_forest.wgsl"),
+    include_str!(concat!(env!("OUT_DIR"), "/environment_forest.wgsl")),
     "\n",
-    include_str!("environment_highway.wgsl"),
+    include_str!(concat!(env!("OUT_DIR"), "/environment_highway.wgsl")),
     "\n",
-    include_str!("environment_jog.wgsl"),
+    include_str!(concat!(env!("OUT_DIR"), "/environment_jog.wgsl")),
 );
 
 use std::num::NonZeroU64;
@@ -63,6 +63,8 @@ use super::wgpu;
 pub mod compositor;
 #[path = "offscreen.rs"]
 pub mod offscreen;
+#[path = "view.rs"]
+pub mod view;
 
 const SAMPLES: u32 = 4;
 /// The color format the window draws the scene in: sRGB-encoded on store, so the shader's linear
@@ -898,7 +900,7 @@ impl Gpu {
         });
         let blit_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("simee scene blit"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("blit.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(include_str!(concat!(env!("OUT_DIR"), "/blit.wgsl")).into()),
         });
         Gpu {
             color,
@@ -968,6 +970,35 @@ impl Gpu {
             ],
         });
         self.targets = Some(Targets { size, msaa, depth, resolve, blit });
+    }
+
+    /// Frees the targets on the GPU now; the next draw makes new ones.
+    fn free_targets(&mut self) {
+        for view in self.targets.take().iter().flat_map(|t| [&t.msaa, &t.depth, &t.resolve]) {
+            view.texture().destroy();
+        }
+    }
+
+    /// Frees everything it has on the GPU now. It must not draw again.
+    fn destroy(&mut self) {
+        self.free_targets();
+        let meshes = [self.mesh.take(), self.mate_mesh.take()].into_iter().flatten().flat_map(|m| [m.vertices, m.indices]);
+        let kept = self.cache.drain(..).map(|c| c.frame_u);
+        for buffer in meshes.chain(kept).chain(self.draws.take().map(|(_, buffer, _)| buffer)) {
+            buffer.destroy();
+        }
+        for buffer in [&self.frame_u, &self.mate_frame_u, &self.other_frame_u, &self.blit_u] {
+            buffer.destroy();
+        }
+        self.ready = false;
+    }
+
+    /// What its targets and meshes take on the GPU, bytes, reckoned from their sizes.
+    fn bytes(&self) -> u64 {
+        // Four samples of color and depth and the resolve, 4 bytes each.
+        let targets = self.targets.as_ref().map_or(0, |t| u64::from(t.size.0) * u64::from(t.size.1) * 36);
+        let meshes: u64 = [&self.mesh, &self.mate_mesh].into_iter().flatten().map(|m| m.vertices.size() + m.indices.size()).sum();
+        targets + meshes
     }
 
     /// The body's vertex and index buffers, made once per body and mesh ([`MeshKey`]).
@@ -1782,6 +1813,17 @@ mod tests {
                 x.abs().max(y.abs())
             })
             .fold(0.0, f32::max)
+    }
+
+    /// `build.rs` takes out comments and indentation alone, and no line.
+    #[test]
+    fn the_built_in_shader_has_the_sources_lines() {
+        let bare = include_str!(concat!(env!("OUT_DIR"), "/scene.wgsl"));
+        let source = include_str!("scene.wgsl");
+        assert_eq!(bare.lines().count(), source.lines().count());
+        for (b, s) in bare.lines().zip(source.lines()) {
+            assert!(!b.contains("//") && s.trim_start().starts_with(b), "{b:?} of {s:?}");
+        }
     }
 
     #[test]

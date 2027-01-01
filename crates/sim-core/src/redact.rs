@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value};
 
+use crate::device::invisible;
 use crate::dirs::address_shown;
 
 /// The version of these rules; an export records it beside its `redacted` state.
@@ -370,10 +371,12 @@ fn mask_json(text: &str, depth: usize) -> Option<String> {
     if !json.starts_with(['{', '[', '"']) || !json.ends_with(['}', ']', '"']) {
         return None;
     }
-    let mut value: Value = serde_json::from_str(json).ok()?;
+    // As bytes, like all else the web player's module reads: its parser is there once.
+    let mut value: Value = serde_json::from_slice(json.as_bytes()).ok()?;
     let changed = mask_value(&mut value, depth + 1);
     // The word rule sees what the walk doesn't: a key that is there twice.
-    Some(if changed { mask_words(&value.to_string()) } else { mask_words(text) })
+    // A `Value` always can be written; its `to_string` would be a second writer in the module.
+    Some(if changed { mask_words(&serde_json::to_string(&value).unwrap_or_else(|_| REDACTED.into())) } else { mask_words(text) })
 }
 
 /// Masks the values of secret keys in `value` and the secrets in its other strings, which are `depth` strings
@@ -440,6 +443,20 @@ fn holds_secret(key: &str, value: &Value) -> bool {
 fn is_secret_number(key: &str) -> bool {
     let key = key.to_ascii_lowercase();
     SECRET_WORDS.iter().any(|w| names(&key, w) && (*w != "token" || key.ends_with("token") || key.ends_with("code")))
+}
+
+/// Whether `s`, in lowercase, is what `f64`'s parser takes, but for a `+` before it. Parsing it would bring tables of 10 KB
+/// into the web player's module.
+fn is_number(s: &str) -> bool {
+    let s = s.strip_prefix('-').unwrap_or(s);
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    let (number, exponent) = s.split_once('e').map_or((s, None), |(n, e)| (n, Some(e)));
+    let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
+    let exponent = exponent.is_none_or(|e| {
+        let e = e.strip_prefix(['+', '-']).unwrap_or(e);
+        !e.is_empty() && digits(e)
+    });
+    matches!(s, "inf" | "infinity" | "nan") || (whole.len() + fraction.len() > 0 && digits(whole) && digits(fraction) && exponent)
 }
 
 fn is_delimiter(b: u8) -> bool {
@@ -772,7 +789,7 @@ fn mask_words(text: &str) -> String {
         } else {
             let mut end = scan.word(i, is_delimiter);
             let shown = &lower[i..end];
-            let number = shown.starts_with(|c: char| c.is_ascii_digit() || c == '-') && shown.parse::<f64>().is_ok();
+            let number = shown.starts_with(|c: char| c.is_ascii_digit() || c == '-') && is_number(shown);
             // `case "password": return x` is source.
             let source = is_key && matches!(shown, "return" | "break" | "continue" | "throw");
             let count = number && is_key && !is_secret_number(&text[name.start..name.end]);
@@ -1037,6 +1054,55 @@ pub fn redact_client_row(row: &Value) -> Value {
         }
     }
     out
+}
+
+/// Letters and marks that draw as nothing: fillers and joiners, and the empty Braille cell.
+const BLANK: [char; 8] = ['\u{34f}', '\u{115f}', '\u{1160}', '\u{17b4}', '\u{17b5}', '\u{2800}', '\u{3164}', '\u{ffa0}'];
+
+/// `text` on one line: one space for blanks and line ends, and no character that can't be seen or turns text round.
+fn one_line(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    loop {
+        // A word at a time: a text may be long.
+        let word = rest.bytes().take_while(u8::is_ascii_graphic).count();
+        out.push_str(&rest[..word]);
+        rest = &rest[word..];
+        let Some(c) = rest.chars().next() else { break };
+        rest = &rest[c.len_utf8()..];
+        if !c.is_whitespace() {
+            if !invisible(c) && !BLANK.contains(&c) {
+                out.push(c);
+            }
+        } else if !out.is_empty() && !out.ends_with(' ') {
+            out.push(' ');
+        }
+    }
+    out.truncate(out.trim_end().len());
+    out
+}
+
+/// The text `text` of a client row's field `name` for a reader that shows it: on one line, and then by the rules of
+/// [`redact_client_row`], so that they see what the reader of it does. An `id` or `parent` without a secret stays as it is.
+pub fn redact_client_text(name: &str, text: &str) -> String {
+    let first = one_line(text);
+    let mut line = first.clone();
+    // JSON that is written anew may have such characters again, which were escapes in it: once for each string in a string.
+    for _ in 0..=MAX_TEXT_DEPTH {
+        let now = mask_home(&scrub_string(&line), Home::host());
+        let settled = now == line || {
+            line = one_line(&now);
+            line == now
+        };
+        if settled {
+            return match name {
+                "id" | "parent" if now == first => text.to_owned(),
+                "id" | "parent" => stand_in(text),
+                _ => now,
+            };
+        }
+    }
+    REDACTED.to_owned()
 }
 
 /// A mark that is the same for the same `value`, while this process runs: its key is random, so the value can't be
