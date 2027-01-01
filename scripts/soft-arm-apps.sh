@@ -27,7 +27,8 @@ phase() {
 }
 # A command in the guest, at most the first argument's seconds.
 sh_() {
-  local t=$1; shift
+  local t=$1
+  shift
   timeout "$t" "$adb" -s "$serial" shell "$@" </dev/null | tr -d '\r'
 }
 now_ms() { date +%s%3N; }
