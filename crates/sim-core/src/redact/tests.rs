@@ -684,6 +684,7 @@ fn a_client_rows_text_is_redacted_as_it_is_shown() {
     for (text, shown) in [
         ("pass\u{1}word=tok-1 and", "password=[redacted] and"),
         ("api\u{202e}_k\u{200b}ey: tok-2", "api_key: [redacted]"),
+        ("api\u{34f}_k\u{3164}e\u{2800}y: tok-2", "api_key: [redacted]"),
         ("password:\n\n tok-3", "password: [redacted]"),
         ("token\u{2028}=\r\n\ttok-4", "token = [redacted]"),
         ("Bearer\u{a0}tok-5", "Bearer [redacted]"),

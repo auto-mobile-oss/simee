@@ -1056,6 +1056,9 @@ pub fn redact_client_row(row: &Value) -> Value {
     out
 }
 
+/// Letters and marks that draw as nothing: fillers and joiners, and the empty Braille cell.
+const BLANK: [char; 8] = ['\u{34f}', '\u{115f}', '\u{1160}', '\u{17b4}', '\u{17b5}', '\u{2800}', '\u{3164}', '\u{ffa0}'];
+
 /// `text` on one line: one space for blanks and line ends, and no character that can't be seen or turns text round.
 fn one_line(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -1068,7 +1071,7 @@ fn one_line(text: &str) -> String {
         let Some(c) = rest.chars().next() else { break };
         rest = &rest[c.len_utf8()..];
         if !c.is_whitespace() {
-            if !invisible(c) {
+            if !invisible(c) && !BLANK.contains(&c) {
                 out.push(c);
             }
         } else if !out.is_empty() && !out.ends_with(' ') {
