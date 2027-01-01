@@ -320,8 +320,11 @@ test("a release outside the stage ends the drag, and a finger that scrolls the p
   });
   assert.deepEqual(await camera(), ["auto", false, false]);
   await tab.send("Emulation.setTouchEmulationEnabled", { enabled: true });
-  /** Scrolls with a finger from there, and waits for the page to have heard of it; what it saw until then is the answer. */
-  const scroll = async (x) => {
+  /**
+   * Scrolls with a finger from there, and waits for the page to have heard of it; what it saw until then is the answer. By
+   * touch events: on Linux, a headless Chrome's `Input.synthesizeScrollGesture` by touch scrolls no page at all.
+   */
+  const scroll = async (path) => {
     await run(async () => {
       scrollTo(0, 0);
       await page.sleep(100);
@@ -333,44 +336,27 @@ test("a release outside the stage ends the drag, and a finger that scrolls the p
         addEventListener(type, (e) => saw.push([Math.round(performance.now() - since), type, e.pointerType ?? "", Math.round(e.clientX ?? 0), Math.round(e.clientY ?? 0), Math.round(scrollY)].join(" ")), { capture: true, passive: true, signal: seeing.signal });
       }
     });
-    await tab.send("Input.synthesizeScrollGesture", { x, y: at.y, yDistance: -150, speed: 400, gestureSourceType: "touch" });
-    return run(async () => {
-      const gone = performance.now();
-      // The gesture is over for the browser before a slow page has heard of all of it.
-      while (scrollY === 0 && performance.now() - gone < 10_000) await page.sleep(50);
-      return { scrolled: scrollY > 0, waited: Math.round(performance.now() - gone), touchAction: getComputedStyle(one.p.stage).touchAction, room: document.documentElement.scrollHeight - innerHeight, saw };
-    });
-  };
-  /** A finger that sets out a little sideways, as one does; whether the page scrolled. */
-  const finger = async () => {
-    await run(async () => {
-      scrollTo(0, 0);
-      await page.sleep(100);
-    });
     const touch = (type, ...touchPoints) => tab.send("Input.dispatchTouchEvent", { type, touchPoints });
     const from = { x: at.x + 200, y: at.y };
     await touch("touchStart", from);
-    for (const [x, y] of [[5, -3], [8, -14], [9, -40], [9, -80], [9, -130]]) {
+    for (const [x, y] of path) {
       await touch("touchMove", { x: from.x + x, y: from.y + y });
       await run(() => page.sleep(30));
     }
     await touch("touchEnd");
     return run(async () => {
-      for (const end = performance.now() + 10_000; scrollY === 0 && performance.now() < end; ) await page.sleep(50);
-      return scrollY > 0;
+      const gone = performance.now();
+      // The gesture is over for the browser before a slow page has heard of all of it.
+      while (scrollY === 0 && performance.now() - gone < 10_000) await page.sleep(50);
+      return { scrolled: scrollY > 0, touchAction: getComputedStyle(one.p.stage).touchAction, room: document.documentElement.scrollHeight - innerHeight, saw };
     });
   };
-  const over = await scroll(at.x + 200);
-  // Where it didn't, whether the page scrolls beside the player, and with another kind of touch, tells whose fault it is.
-  if (!over.scrolled) {
-    const [beside, touched] = [await scroll(at.x - 50), await finger()];
-    assert.fail(`the page doesn't scroll over the player: ${JSON.stringify(over)}; beside it: ${JSON.stringify(beside)}; over it with touch events: ${touched}`);
-  }
+  const over = await scroll([[0, -6], [0, -20], [0, -50], [0, -90], [0, -140]]);
   const seen = JSON.stringify(over);
+  assert.ok(over.scrolled, `the page doesn't scroll over the player: ${seen}`);
   assert.ok(over.saw.some((s) => s.includes("pointerdown touch")), seen);
   assert.deepEqual(await camera(), ["auto", false, true], seen);
-  t.diagnostic(`scrolled over the player: ${seen}`);
-  await finger();
+  await scroll([[5, -3], [8, -14], [9, -40], [9, -80], [9, -130]]);
   assert.deepEqual(await camera(), ["auto", false, true], "a finger that sets out a little sideways");
 });
 

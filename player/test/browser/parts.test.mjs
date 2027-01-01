@@ -402,9 +402,10 @@ test("the sound's controls come with sound only; the mouse and the keys mute and
     await page.until("document.querySelector('[role=dialog]')?.textContent.includes('change the volume')");
     await page.press("Escape");
     await page.until("!document.querySelector('[role=dialog]')");
+    // The closed dialog gives the focus back a moment later, which would close a menu opened before that.
+    await page.until(`document.activeElement === document.querySelector('${label("Keyboard shortcuts")}')`);
     await page.click(label("Speed, 1×"));
-    await page.until("document.querySelector('[role=menu]')");
-    assert.equal(await page.read("document.getElementById(document.querySelector('[role=menu]').getAttribute('aria-describedby')).textContent"), "There is sound at 1× only");
+    assert.equal(await page.read("document.getElementById(document.querySelector('[role=menu]')?.getAttribute('aria-describedby'))?.textContent ?? null"), "There is sound at 1× only");
   });
   // Without room for the slider, the button's own arrows are left.
   await inPage("?run=audio-pcm", async (page) => {
