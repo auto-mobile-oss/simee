@@ -4,7 +4,7 @@
    a whole frame when it can't.
 
    Models docs/observe.md "Applying a diff" and "Watching"; code: `FeedState` and `Feed::poll` in
-   crates/sim-api/src/observe.rs, `wire::Frame::diff` and `wire::Frame::apply` in
+   crates/sim-api-engine/src/observe.rs, `wire::Frame::diff` and `wire::Frame::apply` in
    crates/sim-a11y/src/wire.rs. Configs and how to run: docs/specs/README.md.
 
    A tree is a map from node keys to values; a diff carries the keys that changed between its two

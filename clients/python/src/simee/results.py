@@ -1671,6 +1671,38 @@ class Device(TypedDict):
     udid: str
 
 
+class DeviceDiagnoseResult(TypedDict):
+    device: str
+    findings: List[DeviceDiagnoseResultFindingsItem]
+    name: str
+    state: str
+    status: Literal["ok", "warn", "fail"]
+
+
+class DeviceDiagnoseResultFindingsItem(TypedDict):
+    evidence: Any
+    finding: str
+    fix: Optional[Union[DeviceDiagnoseResultFindingsItemFix, DeviceDiagnoseResultFindingsItemFix2, DeviceDiagnoseResultFindingsItemFix3]]
+    id: str
+    status: Literal["ok", "info", "warn", "fail"]
+
+
+class DeviceDiagnoseResultFindingsItemFix(TypedDict):
+    command: str
+    kind: Literal["command"]
+
+
+class DeviceDiagnoseResultFindingsItemFix2(TypedDict):
+    kind: Literal["method"]
+    method: str
+    params: Dict[str, Any]
+
+
+class DeviceDiagnoseResultFindingsItemFix3(TypedDict):
+    doc: str
+    kind: Literal["doc"]
+
+
 class _DeviceFinishResult(TypedDict):
     custom: bool
     device: str
@@ -1737,6 +1769,7 @@ class DeviceIncidentsResultIncidentsItem(_DeviceIncidentsResultIncidentsItem, to
     output_unavailable: Literal["adopted"]
     process_exit: DeviceIncidentsResultIncidentsItemProcessExit
     replacement_device: str
+    runtime: DeviceIncidentsResultIncidentsItemRuntime
     session: DeviceIncidentsResultIncidentsItemSession
 
 
@@ -1767,6 +1800,15 @@ class DeviceIncidentsResultIncidentsItemRecoveryPolicy(TypedDict):
     on_loss: bool
 
 
+class _DeviceIncidentsResultIncidentsItemRuntime(TypedDict):
+    identifier: str
+
+
+class DeviceIncidentsResultIncidentsItemRuntime(_DeviceIncidentsResultIncidentsItemRuntime, total=False):
+    root: str
+    root_there: bool
+
+
 class DeviceIncidentsResultIncidentsItemSession(TypedDict):
     has_received_heartbeat: bool
     heartbeat_timeout_ms: int
@@ -1778,16 +1820,19 @@ class DeviceIncidentsResultIncidentsItemSession(TypedDict):
 class _DeviceLeaseResult(TypedDict):
     action: str
     device: str
-    held: bool
 
 
 class DeviceLeaseResult(_DeviceLeaseResult, total=False):
+    held: bool
     holder: Optional[DeviceLeaseResultHolder]  # None or absent: no value
+    last_action_ms_ago: Optional[int]  # None or absent: no value
     observers: int
     observing: bool
     previous: Optional[DeviceLeaseResultPrevious]  # None or absent: no value
+    quiet: bool
     released: bool
     restored: List[DeviceLeaseResultRestoredItem]
+    waited_ms: int
 
 
 class DeviceLeaseResultHolder(TypedDict):
@@ -2731,12 +2776,14 @@ class FoldResult(TypedDict, total=False):
     angle: Optional[float]  # None or absent: no value
     angle_source: str
     band: Optional[str]  # None or absent: no value
+    continuous: bool
     device_state: str
     display: str
     display_source: str
     duration: Optional[float]  # None or absent: no value
     folded: bool
     height: float
+    held_s: int
     motion: str
     orientation: Optional[str]  # None or absent: no value
     posture: str
@@ -2746,6 +2793,64 @@ class FoldResult(TypedDict, total=False):
     springboard_posture: str
     target: float
     width: float
+
+
+class _FoldStressResult(TypedDict):
+    app: str
+    checks: int
+    cycles: int
+    duration_ms: int
+    hinge: float
+    passed: bool
+    screens: FoldStressResultScreens
+    seed: int
+    steps: int
+
+
+class FoldStressResult(_FoldStressResult, total=False):
+    again: FoldStressResultAgain
+    canceled: bool
+    failure: FoldStressResultFailure
+
+
+class FoldStressResultAgain(TypedDict):
+    bundle_id: str
+    cycles: int
+    seed: int
+
+
+class FoldStressResultFailure(TypedDict):
+    angle: float
+    crash: Optional[Dict[str, Any]]
+    cycle: int
+    evidence: Dict[str, Any]
+    finding: str
+    id: Literal["not_running", "not_in_front", "wrong_screen", "no_window", "window_size", "other_screen", "outside"]
+    kind: Literal["sweep", "stop", "reversal"]
+    moves: List[FoldStressResultFailureMovesItem]
+    screenshot: Optional[str]
+    step: int
+
+
+class FoldStressResultFailureMovesItem(TypedDict):
+    ms: int
+    rest: bool
+    to: float
+
+
+class FoldStressResultScreens(TypedDict):
+    closed: Optional[FoldStressResultScreensClosed]
+    open: FoldStressResultScreensOpen
+
+
+class FoldStressResultScreensClosed(TypedDict):
+    height: int
+    width: int
+
+
+class FoldStressResultScreensOpen(TypedDict):
+    height: int
+    width: int
 
 
 class _ForegroundResult(TypedDict):

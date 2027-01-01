@@ -432,7 +432,7 @@ mod tests {
         assert_eq!(classify(&wrapped).to_json(Some("emulator-5554")), detail);
         assert_eq!(lost("emulator-5554", "plan_run", wrapped.clone()), wrapped);
         assert!(app_failure("app_launch_failed", wrapped).starts_with("device_undoing: "));
-        let owned = crate::device_lease::Refusal::Owned { holder: "alice".into(), expires_in_ms: 9_000 }.message("d");
+        let owned = crate::device_lease::Refusal::Owned { holder: "alice".into(), expires_in_ms: 9_000, taken_ms: None }.message("d");
         assert_eq!((classify(&owned).code, classify(&owned).retry_after_ms), ("device_owned_by_other", None));
     }
 

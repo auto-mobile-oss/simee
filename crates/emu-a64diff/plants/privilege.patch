@@ -1,0 +1,12 @@
+diff --git a/crates/emu-a64run/src/lib.rs b/crates/emu-a64run/src/lib.rs
+index 31202580e..4b8dea8a9 100644
+--- a/crates/emu-a64run/src/lib.rs
++++ b/crates/emu-a64run/src/lib.rs
+@@ -251,6 +251,7 @@ impl Translator {
+         let mut ran = Ran { step: Step::Next, instructions: 0, interrupted: false };
+         while ran.instructions < budget {
+             if !ran.interrupted
++                && false
+                 && let Some(vector) = pending
+                 && cpu.interrupt(vector)
+             {

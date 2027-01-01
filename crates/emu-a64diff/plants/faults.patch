@@ -1,0 +1,13 @@
+diff --git a/crates/emu-a64run/src/lib.rs b/crates/emu-a64run/src/lib.rs
+index 31202580e..49a606e1a 100644
+--- a/crates/emu-a64run/src/lib.rs
++++ b/crates/emu-a64run/src/lib.rs
+@@ -469,7 +469,7 @@ impl Translator {
+     /// Puts the page of `va` in a view's table, when an access like the one that missed may use
+     /// it.
+     fn fill(&mut self, cpu: &CpuState, va: u64, view: u32, write: bool) {
+-        let reach = if write { Reach::Write } else { Reach::Read };
++        let reach = if write { Reach::Read } else { Reach::Read };
+         let mut translation = cpu.translation();
+         translation.privileged_access_never = view == 2;
+         let access = Access { reach, unprivileged: view == 0 };
