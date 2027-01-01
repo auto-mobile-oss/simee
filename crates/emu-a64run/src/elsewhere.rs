@@ -40,6 +40,14 @@ impl Code {
 
     pub(crate) fn synchronize() {}
 
+    pub(crate) fn ticks() -> u64 {
+        0
+    }
+
+    pub(crate) fn tick_hz() -> u64 {
+        1
+    }
+
     pub(crate) fn address(&self, _entry: usize) -> u64 {
         match self.0 {}
     }

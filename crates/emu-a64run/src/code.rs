@@ -169,6 +169,21 @@ impl Code {
         self.published_words(sites.iter().map(|&(at, _)| at));
     }
 
+    /// The generic counter's value and its frequency, for timing short things.
+    pub(crate) fn ticks() -> u64 {
+        let t: u64;
+        // SAFETY: reads a register EL0 may read.
+        unsafe { core::arch::asm!("mrs {}, cntvct_el0", out(reg) t, options(nomem, nostack)) };
+        t
+    }
+
+    pub(crate) fn tick_hz() -> u64 {
+        let f: u64;
+        // SAFETY: reads a register EL0 may read.
+        unsafe { core::arch::asm!("mrs {}, cntfrq_el0", out(reg) f, options(nomem, nostack)) };
+        f
+    }
+
     /// Context synchronization: what this thread fetches from now on is what other threads
     /// published before (Arm ARM B2.2.5: each thread that runs code another wrote does it).
     pub(crate) fn synchronize() {

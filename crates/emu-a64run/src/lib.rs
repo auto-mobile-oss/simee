@@ -205,7 +205,16 @@ impl Translator {
 
     /// What it has left to the interpreter and why it has dropped what it made, in one line.
     pub fn report(&self) -> String {
-        format!("{}; {}", self.counts.report(), self.cache.report())
+        let hz = code::Code::tick_hz() as f64;
+        let c = &self.counts;
+        format!(
+            "{}; {}; in seconds: table lookups {:.1}, entering code {:.1}, linking {:.1}",
+            c.report(),
+            self.cache.report(),
+            c.lookup_ticks as f64 / hz,
+            c.enter_ticks as f64 / hz,
+            c.link_ticks as f64 / hz
+        )
     }
 
     /// Forgets every translation of an address: the TLB and the jump caches. For an invalidation
@@ -462,7 +471,10 @@ impl Translator {
         }
         let physical = self.fetch(cpu, pc)?;
         let key = Key { pc, page: physical & !0xfff, mode };
-        let found = match self.cache.lookup(&key) {
+        let from = code::Code::ticks();
+        let looked = self.cache.lookup(&key);
+        self.counts.lookup_ticks += code::Code::ticks() - from;
+        let found = match looked {
             Lookup::Hit(found) => {
                 self.counts.found += 1;
                 found
@@ -497,7 +509,10 @@ impl Translator {
         if found.at != at {
             return;
         }
-        match self.cache.link(site, &key, found) {
+        let from = code::Code::ticks();
+        let linked = self.cache.link(site, &key, found);
+        self.counts.link_ticks += code::Code::ticks() - from;
+        match linked {
             Linked::Made => self.counts.linked += 1,
             Linked::Later => self.counts.link_later += 1,
             Linked::Not => {}
@@ -570,7 +585,9 @@ impl Translator {
         let reason = loop {
             // Taken anew each time: what ran in between may have borrowed `cpu`.
             self.area.set(area::V, cpu.fp.v.as_mut_ptr().addr() as u64);
+            let from = code::Code::ticks();
             self.cache.enter(&self.cpu, &mut self.synced);
+            self.counts.enter_ticks += code::Code::ticks() - from;
             // SAFETY: the cache starts with the gate, `entry` is a block in the index at the
             // count this translator holds the cache at (`find`), and the TLB's entries are pages
             // of `ram`, which lives as long as this value (`fill`). `V` is the address of `cpu`'s

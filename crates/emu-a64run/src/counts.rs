@@ -152,6 +152,9 @@ pub struct Counts {
     pub linked: u64,
     pub link_later: u64,
     /// Blocks found after an `IC IALLU` whose page was as it was, and whose page was not.
+    pub lookup_ticks: u64,
+    pub enter_ticks: u64,
+    pub link_ticks: u64,
     pub verified: u64,
     pub changed: u64,
 }
