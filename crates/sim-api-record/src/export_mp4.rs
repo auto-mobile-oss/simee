@@ -70,7 +70,8 @@ pub(super) fn write_mp4(job: &Job<'_>) -> Result<Report, String> {
     let _ = std::fs::remove_dir_all(&work);
     let report = done.and_then(|done| {
         let written = |e: std::io::Error| format!("writing {}: {e}", job.out.display());
-        File::open(&tmp).and_then(|f| f.sync_all()).map_err(written)?;
+        // Opened to write: Windows refuses to flush a file that was opened to be read.
+        File::options().write(true).open(&tmp).and_then(|f| f.sync_all()).map_err(written)?;
         let bytes = std::fs::metadata(&tmp).map_err(written)?.len();
         sim_api_core::owner_files::publish(&tmp, job.out, job.replace).map_err(|e| match e.kind() {
             std::io::ErrorKind::AlreadyExists if !job.replace => {
