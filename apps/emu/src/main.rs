@@ -665,6 +665,10 @@ fn real_main() -> Result<ExitCode> {
         }
         return container::boot(&env, &name, &opts, signals, launched);
     }
+    #[cfg(target_os = "linux")]
+    if !opts.dry_run {
+        container::hint_without_kvm(&env, &name, &opts);
+    }
     pin(&env, &name, &mut opts)?;
     // An override that can't work is an error, never a quiet other renderer.
     emu_sdk::renderer::check_env_override().map_err(anyhow::Error::msg)?;

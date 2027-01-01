@@ -162,6 +162,18 @@ pub fn check() -> (bool, String) {
     (report.usable(), std::iter::once(head.to_owned()).chain(report.lines()).collect::<Vec<_>>().join("\n"))
 }
 
+/// A virtual machine is about to boot on a host without usable KVM: say that a container would be faster, or the one
+/// step that would let it be (`select::advice`). One line on stderr; nothing when KVM works or a container couldn't help.
+pub fn hint_without_kvm(env: &emu_avd::Env, name: &str, opts: &args::Opts) {
+    if emu_kvm::open().and_then(|k| k.create_vm(0)).is_ok() {
+        return;
+    }
+    let Ok(avd) = opts.load_imageless(env, name) else { return };
+    if let Some(text) = select::advice(&FsView, avd.get("abi.type").unwrap_or("")) {
+        eprintln!("emu: no usable KVM on this host, so the guest runs on simee's own CPU, far slower than a container: {text}");
+    }
+}
+
 /// The AVD's screen, as the container's display.
 fn display(avd: &emu_avd::Avd) -> Display {
     let (width, height, dpi) = avd.lcd();

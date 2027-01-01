@@ -149,6 +149,32 @@ fn host_abi(host: &str) -> &'static str {
     }
 }
 
+/// What to tell a user whose guest is about to run as a virtual machine without KVM (simee's own CPU, minutes to boot): what a
+/// container would do on this host, and when it can't, the one step that would let it. `None` when a container couldn't help
+/// (the guest is not the host's architecture). The step is the first required check that fails, with its fix; `-backend
+/// container -accel-check` lists them all.
+pub fn advice(view: &dyn HostView, abi: &str) -> Option<String> {
+    let guest = abi_arch(abi)?;
+    if guest != view.arch() {
+        return None;
+    }
+    let report = probe(view);
+    let blockers = report.blockers();
+    let Some(first) = blockers.first() else {
+        return Some(
+            "this host has what a container needs: Android 15 runs on its own CPU with no virtual machine, and boots in seconds. \
+             `emu -create-avd NAME -backend container`, then `emu -avd NAME -backend container -container-pull`"
+                .into(),
+        );
+    };
+    let more = if blockers.len() > 1 {
+        format!(" ({} more: `emu -backend container -accel-check` lists them)", blockers.len() - 1)
+    } else {
+        String::new()
+    };
+    Some(format!("a container would run Android on this host's own CPU in seconds, with one step first: {}{more}", first.line()))
+}
+
 /// [`select`] with the container's facts read from `view`. `kvm` and `tcg` come from the caller,
 /// which already knows how: `emu_kvm::open()` and creating a VM for KVM, `emu_vmm::hv::x86::soft_usable()` for software mode.
 pub fn select_on(view: &dyn HostView, want: Option<Backend>, abi: &str, kvm: Availability, tcg: Availability) -> Result<Selection, Error> {
@@ -339,5 +365,27 @@ mod tests {
         // The answer depends on the machine; with KVM up it is KVM everywhere.
         let s = choose(None, "x86_64", up(), up()).expect("kvm");
         assert_eq!(s.backend, Backend::Kvm);
+    }
+    #[test]
+    fn advice_tells_an_arm64_host_without_binder_the_one_step() {
+        let mut host = FakeView::container_host().file("/proc/filesystems", "nodev\toverlay\n").path("/lib/modules/6.8.0-147-generic");
+        host.arch = "aarch64".into();
+        let text = advice(&host, "arm64-v8a").expect("a container could help");
+        assert!(text.contains("one step") && text.contains("binder:") && text.contains("modules-extra"), "{text}");
+        assert!(!text.contains("more:"), "{text}");
+    }
+
+    #[test]
+    fn advice_on_a_binder_host_names_the_commands() {
+        let mut host = FakeView::container_host();
+        host.arch = "aarch64".into();
+        let text = advice(&host, "arm64-v8a").expect("usable");
+        assert!(text.contains("-backend container") && text.contains("-container-pull"), "{text}");
+    }
+
+    #[test]
+    fn advice_is_silent_where_a_container_cannot_run_the_guest() {
+        assert_eq!(advice(&FakeView::container_host(), "arm64-v8a"), None);
+        assert_eq!(advice(&FakeView::container_host(), "riscv"), None);
     }
 }
