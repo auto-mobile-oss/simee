@@ -10,7 +10,7 @@ the Android emulator binary, a drop-in for the SDK's `emulator`: `args.rs` (SDK 
 - `container_net.rs` (the network of a device in a container, #210: the NAT of the virtual machines on its TAP device, and the console's `network`, `gsm data`, `proxy` and `redir`)
 - `container_screen.rs` (the screen and input of a device in a container, #210: frames from `crates/emu-container/native/SimeeScreen.java`, run through adb, in a file shared with the guest and read only when a client wants one; touches, keys and the wheel go to the same program)
 - `container_audio.rs` (the sound of a device in a container, #210: what plays goes to a virtual machine's tap and what apps record comes from its injection, over a Unix socket to `crates/emu-container/native/SimeeAudio.java`)
-- `container_hal.rs` (the host's side of a container's HALs, #210: a virtual machine's pipe service over a Unix socket, for the guest's programs `crates/emu-container/native/SimeeSensors.java` and `SimeeRadio.java`)
+- `container_hal.rs` (the host's side of a container's HALs, #210: a virtual machine's pipe service over a Unix socket, for the guest's programs `crates/emu-container/native/SimeeSensors.java`, `SimeeRadio.java` and `SimeeFingerprint.java`)
 - `container_sensors.rs` (the sensors of a device in a container, #210: the virtual machines' sensor service over a Unix socket for the guest's HAL, `crates/emu-container/native/SimeeSensors.java`)
 - `display_server.rs` (frames and input on `display.sock` (an owner-only named pipe on Windows), frames through a shared ring for clients that ask; builds and tests on any host)
 - `drive.rs` (a device whose drive is unplugged or unmounted stops and says so; a start without it is refused, #5615)
