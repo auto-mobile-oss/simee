@@ -129,4 +129,15 @@ for round in 1 2 3; do
     say "screencap MS $name round $round: $(($(now_ms) - from)) with adb; guest $(tr '\n' ' ' <"$out/screencap-$name.txt"), $(sh_ 60 "stat -c %s /data/local/tmp/s.out") bytes"
   done
 done
+# The host's own copy of the frame, which asks the guest for nothing (FRAMES_AVD names the device, SIMEE_BIN is simee).
+if [ -n "${SIMEE_BIN:-}" ] && [ -n "${FRAMES_AVD:-}" ]; then
+  for round in 1 2 3; do
+    for backend in native stock; do
+      from=$(now_ms)
+      SIMEE_ADB=native SIMEE_IN_PROCESS=1 timeout 300 "$SIMEE_BIN" call screenshot "{\"device\": \"$FRAMES_AVD\", \"backend\": \"$backend\"}" >"$out/simee-screenshot-$backend.json" 2>&1
+      status=$?
+      say "screenshot MS simee-$backend round $round: $(($(now_ms) - from)) status $status bytes $(wc -c <"$out/simee-screenshot-$backend.json")"
+    done
+  done
+fi
 say "end"

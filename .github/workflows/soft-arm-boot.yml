@@ -165,8 +165,8 @@ jobs:
         run: cargo build --locked --profile dist -p simee-emu
         env:
           CARGO_PROFILE_DIST_STRIP: "false"
-      - name: Build simee, which reads the guest's symbols after a sampled boot
-        if: inputs.sample
+      - name: Build simee, which reads the guest's symbols after a sampled boot and takes the frames run's screenshots
+        if: inputs.sample || inputs.frames == '1'
         run: cargo build --locked --release -p simee
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: inputs.base != ''
@@ -226,6 +226,7 @@ jobs:
             if [[ $translate == base-* ]]; then emu=target/base/dist/emu translate=${translate#base-}; fi
             target/dist/emu -provision 36 -tag default -abi arm64-v8a -create-avd "soft$n" -no-golden
             boot=$PWD/target/soft-arm-boot/$n-translate-$tag-native-$native
+            if [ "$FRAMES" = 1 ]; then export SIMEE_BIN=$PWD/target/release/simee; fi
             if [ "$SAMPLE" = true ] && [ "$translate" = 0 ]; then
               export EMU_ARM_SAMPLE=$boot/samples SIMEE_BIN=target/release/simee
             else
@@ -233,7 +234,7 @@ jobs:
             fi
             ok=booted
             # shellcheck disable=SC2086
-            env $benv EMU_ARM_NATIVE=$native EMU_ARM_TRANSLATE=$translate SOFT_ARM_DIR=$boot SOFT_ARM_PERF=1 \
+            env $benv FRAMES_AVD=soft$n EMU_ARM_NATIVE=$native EMU_ARM_TRANSLATE=$translate SOFT_ARM_DIR=$boot SOFT_ARM_PERF=1 \
               scripts/soft-arm-android.sh "$emu" "soft$n" "$SECONDS_A_BOOT" -cores "$cores" $bargs | tee out.txt || { ok=FAILED status=1; }
             ran=$(sed -n 's/^soft-arm-android: ran \([0-9]*\) s$/\1/p' out.txt)
             echo "boot $n: translate=${entry%+*} native=$native cores=$cores knobs=${knobs:-none}: $ok after $ran s" | tee -a results.txt
@@ -253,6 +254,7 @@ jobs:
           EMU_ARM_TRIMS: ${{ matrix.trims }}
           BOOT_ENV: ${{ matrix.env }}
           BOOT_ARGS: ${{ matrix.args }}
+          FRAMES: ${{ inputs.frames }}
           SECONDS_A_BOOT: ${{ inputs.seconds }}
           SAMPLE: ${{ inputs.sample }}
           EMU_ARM_SAMPLE_EVERY: "32768"

@@ -850,6 +850,12 @@ impl Instance {
                 let adb = self.delay_adb(opts);
                 let locale = crate::locale::AtBoot::new(&self.avd, &opts.guest.locale, self.console_port);
                 let refresh_rate = crate::refresh_rate::at_boot(&self.avd, plan.unmodified.is_some(), self.console_port);
+                let trimmed: Vec<crate::locale::AtBoot> = plan
+                    .trims
+                    .iter()
+                    .filter_map(|t| t.guest_command())
+                    .map(|command| crate::locale::AtBoot::running(&self.avd, self.console_port, command.to_owned(), "animation scales"))
+                    .collect();
                 Some(std::sync::Arc::new(move |event: &str| {
                     if event == "bootcomplete" {
                         new_disks.boot_completed();
@@ -873,7 +879,7 @@ impl Instance {
                         if let Err(e) = emu_hvf::host::trim_heap_later(std::time::Duration::from_secs(1), verbose) {
                             eprintln!("emu: the memory the boot freed stays with emu: {e}");
                         }
-                        for change in [&locale, &refresh_rate].into_iter().flatten() {
+                        for change in [&locale, &refresh_rate].into_iter().flatten().chain(&trimmed) {
                             change.change();
                         }
                         // What the boot cost the vCPUs (scripts/android-bench.sh reads vcpu0's).
