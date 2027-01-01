@@ -1775,6 +1775,7 @@ pub type Early = fn(&Value) -> Result<(), String>;
 /// The Android methods that refuse a call for its parameters before they reach the device, each
 /// as its handler reads them ([`refuse_early`]).
 pub const EARLY: &[(&str, Early)] = &[
+    ("fold_stress", |p| crate::fold_stress::Request::parse(p).map(drop)),
     ("trace_start", |p| crate::trace::options("trace_start", sim_core::platform::Platform::Android, p).map(drop)),
     ("trace", |p| crate::trace::options("trace", sim_core::platform::Platform::Android, p).map(drop)),
     ("tap", |p| tap_request(p).map(drop)),

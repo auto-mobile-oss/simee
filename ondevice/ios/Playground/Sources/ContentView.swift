@@ -27,6 +27,23 @@ struct ContentView: View {
     @Environment(\.autoMobileTheme) private var theme
 
     var body: some View {
+        Group {
+            // Nothing of the app is under the fold page: its layout is what is checked.
+            if let mode = OpenedLinks.shared.fold {
+                FoldDemo(mode: mode).id(mode)
+            } else {
+                tabs
+            }
+        }
+        .onOpenURL { url in
+            OpenedLinks.shared.open(url)
+            if OpenedLinks.shared.showDeviceEvents || OpenedLinks.shared.showNotifications {
+                selectedTab = .demos
+            }
+        }
+    }
+
+    private var tabs: some View {
         TabView(selection: $selectedTab) {
             DiscoverTab()
                 .tabItem {
@@ -56,12 +73,6 @@ struct ContentView: View {
         // by `.autoMobileTheme()` at the app root — no hard-coded override here.
         .onAppear {
             trackTab(selectedTab)
-        }
-        .onOpenURL { url in
-            OpenedLinks.shared.open(url)
-            if OpenedLinks.shared.showDeviceEvents || OpenedLinks.shared.showNotifications {
-                selectedTab = .demos
-            }
         }
         .onChange(of: selectedTab) { _, newTab in
             trackTab(newTab)

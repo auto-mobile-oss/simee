@@ -659,7 +659,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "device_lease",
-        "device, action?(acquire|renew|release|force|observe|unobserve|status), owner?, ttl_s?, persist?",
+        "device, action?(acquire|renew|release|force|observe|unobserve|wait|status), owner?, ttl_s?, persist?, quiet_s?(5), timeout_s?(60)",
         "Who may change a device (#2461), on Android and iOS: a lease gives `owner` exclusive control of the device for `ttl_s` (default 60, at most 3600). `action` defaults to `status`; `persist` to false. While it \
          is held, another client's mutating call on the device (any method that isn't read-only) is refused with \
          `device_owned_by_other`, naming the holder and how long it has left; reads are never refused, and a device with no lease \
@@ -670,7 +670,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          A lease ends at its ttl; one taken without `persist` also ends when its connection closes, and a session with no connection of \
          its own (the CLI, MCP) holds by `owner` only, so its lease persists. The short input calls (`lease::ORDERED`: docs/api.md) on one device also run one at a time, in \
          arrival order (a wait over 10 minutes fails with `device_busy`); no other method queues. The table is shared by every simee process of the user through a file under the state directory (docs/api.md \"One table per host\"). \
-         Returns device (its id), action, held, holder {owner, expires_in_s, persist}, previous (force), released (release), observers, observing. \
+         `wait` (#6419; no lease needed) returns once no other client has acted on the device for `quiet_s`, or with quiet: false after `timeout_s` (each at most 600). \
+         Returns device (its id), action, held, holder {owner, expires_in_s, persist}, previous (force), released (release), observers, observing; for wait quiet, waited_ms and last_action_ms_ago. \
          Simee's own state: no stock tool does this, so `backend` does not apply",
     ),
     (
@@ -1848,12 +1849,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "device_incidents",
-        "device?, limit?",
-        "The devices this host lost, newest first (#2469): one incident for each emulator simee booted that went away without simee stopping it \
+        "device?, limit?; iOS: set?",
+        "The devices this host lost, newest first (#2469): one incident for each emulator or simulator simee booted that went away without simee stopping it \
          (a crash, an out-of-memory kill, a stop from outside simee), kept across restarts, the newest 50. Each has id, observed_at_ms, device, detection \
          (watched_process_exit: the process that booted it saw it exit; discovery_miss: it was found gone by a later listing), process_exit {code, signal} \
          when the exit was seen, output_tail (the end of its log), last_frame (a host PNG of the last thumbnail kept during that run, absent when \
-         none was) and session when a broker session held it. `shutdown` leaves none, and an emulator simee didn't boot isn't followed. Needs no device",
+         none was) and session when a broker session held it. `shutdown` leaves none, and a device simee didn't boot isn't followed. A simulator's has `runtime` {identifier, root, root_there}: whether its runtime's folder was \
+         still there (#6422). Needs no device",
     ),
     (
         "sessions",
@@ -2761,6 +2763,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("ca_debug_state", "device, set?", "Every render overlay and whether it is on"),
     ("reset_keychain", "device, set?", "Delete every keychain item"),
     (
+        "device_diagnose",
+        "device, set?",
+        "Why this simulator is slow, hangs as it boots or went away (#6422): `status`, the worst of its findings (ok, warn or fail), and `findings`, each {id, status \
+         (ok|info|warn|fail), finding, evidence, fix}, as `doctor` gives a host's. It looks at the runtime (installed, usable, its image still mounted), daemons that keep \
+         crashing (`daemon_crash_loop`: 3 times or more in the last 5 minutes by the device's own log, with the rate and whether simee knows the problem on this runtime \
+         build; apps don't count, `failures_watch` has those), the boot (the stage it reached and what it waits for; over 3 minutes is a failure), the host's verdict \
+         (`host`) and whether the device went away by itself in the last day (`shut_itself_down`, from `device_incidents`). It only reads: a fix is a command \
+         or a method to call. Simulators only: an emulator's losses are in `device_incidents`, its host's checks in `doctor`",
+    ),
+    (
         "keychain_items",
         "device, bundle_id, action?(list|delete), class?(generic_password|internet_password|certificate|key), account?, service?, server?, \
          group?, all?, backend?(auto|native|stock), set?",
@@ -3329,6 +3341,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          replays each known transition instead and says which still hold. reset starts the app again every reset_every interactions (15). dry_run sends nothing and answers what it would press \
          first. Answers {app, stopped: why, interactions, screens, new_screens, new_transitions, coverage: {pressed, found, percent}, current, duration_ms}; validate {holds, transitions: [{id, \
          from, to, holds, ended, error?}]}; dry_run {found, plan: [{method, params, label, score, leads_to}]}",
+    ),
+    // A foldable opened and closed until the app breaks (#6421).
+    (
+        "fold_stress",
+        "device, bundle_id, cycles?(10, at most 1000), seed?; iOS: set?",
+        "Closes and opens a foldable over and over with the app bundle_id in front, on the screen it shows (launched when it isn't in front), and stops at the first thing that breaks. A cycle is one close and one open, \
+         each a whole sweep, a sweep with a stop partway, or one turned around before it ends, at speeds from 0.12 to 1 s: a seeded sequence, the same for the same seed. \
+         After each rest the app must be the same process, in front, its window filling the screen in use, its content not the size of the other screen, and nothing that can be pressed off the screen \
+         (a list's items aside); each gets 5 s to settle. Takes about 1 to 3 s a rest. Answers {app, seed, cycles, passed, steps: how many ran, checks, screens: {closed, open}, hinge: where it was put back, duration_ms, \
+         failure? {step, cycle, kind: sweep|stop|reversal, moves: [{to, ms, rest}], angle, id: not_running|not_in_front|wrong_screen|no_window|window_size|other_screen|outside, \
+         finding, evidence, crash?, screenshot?}, again?: the parameters that reach it again, from the same screen of the app}. An app that is wrong before the first fold is an error. Android's lock screen, which closing brings up, is taken away first. \
+         Simulated foldables only: an iPhone Duo and Android's foldable AVDs, both natively; there is no stock path",
     ),
     // The open share sheet (#4100).
     (
@@ -4320,7 +4344,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          the screen in use, named in display), and on iOS display_source (what says which screen display and folded name: settled, that screen was read as the only one lit; springboard, SpringBoard logged the move to it; both are reads. fallback, neither within 3 s: check with screen before relying on it), motion, profile, band, duration, orientation and seconds (the fold's time). iOS: a new set of fold options first parses SpringBoard's settings, about 4 s once \
          before the hinge moves and not in seconds; the 32 most recent sets are kept. iOS continuous (with angle alone, iOS 27.2) moves the hinge as \
          Xcode's hinge slider does, through the runtime's device-state relay, which takes it there over 0.3 s while SpringBoard's \
-         continuous fold follows; it returns once the angle is sent, with angle (the whole degrees sent, 0-180), target and posture. \
+         continuous fold follows; it returns once the angle is sent, with angle (the whole degrees sent, 0-180), target and posture, and held_s while a fold of the other kind before it still \
+         holds the pose: the angle has no effect until so many seconds later, and then only if it is another than the last one sent. \
          Send angles as a slider moves, every 1/30 s or so: SpringBoard settles a hinge held mid-way to one screen. The first call \
          starts the device's relay program, kept until shutdown, erase or delete",
     ),
@@ -4669,6 +4694,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "nav_graph",
     "navigate_to",
     "explore",
+    "fold_stress",
     "set_ui_state",
     // The active notifications, and one found, tapped, dismissed or answered (#2471).
     "notifications",
@@ -4780,7 +4806,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "session_status",
     "session_watch",
     "sessions",
-    // Emulators are followed; a simulator is here when a session lost it (#2469).
+    // The devices simee booted are followed on both (#2469, #6422).
     "device_incidents",
     // What an app's SDK answers over the SDK channel (`sdk_request.rs`, #3338).
     "sdk_capabilities",
@@ -5337,10 +5363,17 @@ fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
     result
 }
 
+/// [`call_gated`], whose result says what other clients did to the device since the caller's last call (#6419).
 fn call_in_session(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    let p = if p.is_null() { &Value::Object(Default::default()) } else { p };
+    let noted = crate::others::begin(s, method, p);
+    let result = call_gated(s, method, p);
+    noted.end(s, method, p, result)
+}
+
+fn call_gated(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     // What a cancel has it undo stays the undo's until it answers (#6042).
     let _call = crate::undo::in_call();
-    let p = if p.is_null() { &Value::Object(Default::default()) } else { p };
     let (p, passive) = take_passive(p);
     let p = p.as_ref();
     // A `backend` that isn't one, or one given to a method with one path, runs nothing (#2428).
@@ -8100,6 +8133,21 @@ fn routed_around(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
             reads_only: false,
         };
         return crate::navigation::run(&mut live, platform, store, &device, p, req);
+    }
+    // A foldable's hinge, moved over and over with an app in front (#6421).
+    if method == "fold_stress" {
+        let req = crate::fold_stress::Request::parse(p)?;
+        let (platform, _) = resolve(s, p)?;
+        let picture = crate::fold_stress::picture(&crate::lease::device_key(s, p)?);
+        let mut live = crate::by_selector::Live {
+            session: s,
+            platform,
+            params: p,
+            route: routed_around,
+            started: std::time::Instant::now(),
+            reads_only: false,
+        };
+        return crate::fold_stress::run(&mut live, platform, picture, p, &req);
     }
     // A call on a device whose screens are being learned: sent as it is, and where it led is kept.
     if let Some(store) = crate::navigation::recorded(method, || crate::lease::device_key(s, p).ok()) {
@@ -12576,6 +12624,10 @@ pub(crate) mod tests {
             "reads through the device's UI reader, which the shared fake adb can't run: navigation_tests.rs runs it on a fake app",
         ),
         ("explore", "reads through the device's UI reader, which the shared fake adb can't run: navigation_tests.rs runs it on a fake app"),
+        (
+            "fold_stress",
+            "reads through the device's UI reader, which the shared fake adb can't run: fold_stress_tests.rs runs it on a fake foldable",
+        ),
         (
             "share_sheet",
             "reads through the device's UI reader, which the shared fake adb can't run: share_sheet_tests.rs runs it on a fake sheet",

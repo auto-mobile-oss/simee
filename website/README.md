@@ -103,3 +103,6 @@ workflow runs it before a deploy.
 
 Check an image before deploying: `docker build -t simee website && docker run --rm -p 8080:8080
 simee`, then http://localhost:8080 (WebGPU works on localhost).
+
+Device screens in the renders are Playground screenshots, `scripts/media/screens/<width>x<height>.png`, which
+`scripts/media/*.sh` hand the desktop as `SIMEE_MEDIA_SCREENS`; a size with no file draws a gradient.
