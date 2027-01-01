@@ -1467,6 +1467,7 @@ fn setup(s: &mut State, waker: Waker) {
 pub fn serve_api(s: &mut State, socket: std::path::PathBuf) {
     // The API's identity says this is the desktop: `simee serve` reaches its camera feeds by it.
     sim_api::set_app(sim_api::DESKTOP_APP);
+    sim_api::name_process(lease_notice::OWNER);
     match sim_api::serve_in_background(socket.clone()) {
         Ok(()) => s.socket = Some(socket.display().to_string()),
         Err(e) => {

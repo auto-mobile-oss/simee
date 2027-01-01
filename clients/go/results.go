@@ -1816,15 +1816,19 @@ type DeviceIncidentsResultIncidentsItemSession struct {
 type DeviceLeaseResult struct {
 	Action string `json:"action"`
 	Device string `json:"device"`
-	Held   bool   `json:"held"`
+	Held   *bool  `json:"held,omitzero"`
 	// Nil is null or absent: both mean no value.
-	Holder    *DeviceLeaseResultHolder `json:"holder,omitzero"`
-	Observers *int64                   `json:"observers,omitzero"`
-	Observing *bool                    `json:"observing,omitzero"`
+	Holder *DeviceLeaseResultHolder `json:"holder,omitzero"`
+	// Nil is null or absent: both mean no value.
+	LastActionMsAgo *int64 `json:"last_action_ms_ago,omitzero"`
+	Observers       *int64 `json:"observers,omitzero"`
+	Observing       *bool  `json:"observing,omitzero"`
 	// Nil is null or absent: both mean no value.
 	Previous *DeviceLeaseResultPrevious      `json:"previous,omitzero"`
+	Quiet    *bool                           `json:"quiet,omitzero"`
 	Released *bool                           `json:"released,omitzero"`
 	Restored []DeviceLeaseResultRestoredItem `json:"restored,omitzero"`
+	WaitedMs *int64                          `json:"waited_ms,omitzero"`
 }
 
 // DeviceLeaseResultHolder is part of a result.

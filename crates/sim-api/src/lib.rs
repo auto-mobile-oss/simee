@@ -83,6 +83,7 @@ use sim_api_engine::observe;
 #[cfg(target_os = "macos")]
 #[cfg(not(target_os = "macos"))]
 use sim_api_engine::observe_ios;
+use sim_api_engine::others;
 use sim_api_engine::park;
 use sim_api_engine::part_of_screen;
 use sim_api_engine::perf;
@@ -242,6 +243,7 @@ pub fn identity() -> &'static serde_json::Value {
 pub use ios::{flush_input, track_input};
 #[cfg(target_os = "macos")]
 pub use ios::{shutdown_device, upright_turn};
+pub use others::{as_client, name_process};
 pub use params::{app_param, use_device_set};
 pub use park::sweep_parked;
 pub use perf::{StoreSink, use_perf_dir};
