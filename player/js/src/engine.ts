@@ -21,6 +21,10 @@ const MANIFEST = "manifest.json";
 const LEAP_MS = 250;
 /** The time in the state changes this often while playing. */
 const COARSE_MS = 250;
+/** A selected row is looked for among this many at its time. */
+const SAME_TIME = 1000;
+/** What a client's `end` says, and so may change in the row of an open span or call. */
+const ENDS = new Set(["open", "d", "ok", "result", "error", "data", "redacted"]);
 /** Playing waits this long before the state says so. */
 const WAIT_MS = 250;
 /**
@@ -265,7 +269,7 @@ class Engine implements Player {
       failed.push(asPlayerError(e, "format"));
     }
     this.#learn();
-    this.#chosenAgain();
+    this.#findSelected(r);
     this.#reread = true;
     this.#wake();
     const changed = failed.find((e) => e.code === "changed");
@@ -805,6 +809,31 @@ class Engine implements Player {
     this.#select(row, false);
   }
 
+  /**
+   * The selected row after the rows were read anew: it may have ended or have another number, or be gone. It is looked for
+   * from its number on to both sides.
+   */
+  #findSelected(r: InstanceType<CoreModule["Recording"]>) {
+    const { selected } = this.#state;
+    if (!selected) return;
+    const { track, tNs } = selected;
+    const own = ({ json }: SelectedRow) => JSON.stringify(Object.entries(json).filter(([key]) => !selected.client?.open || !ENDS.has(key)));
+    const is = own(selected);
+    const last = this.rowAt(track, tNs) ?? -1;
+    const first = Math.min(last, tNs > 0 ? (this.rowAt(track, tNs - 1) ?? -1) + 1 : 0);
+    const from = Math.min(last, Math.max(first, selected.row));
+    for (let n = 0; last >= 0 && n < SAME_TIME; n++) {
+      const row = from + (n % 2 ? (n + 1) / 2 : -n / 2);
+      if (row < first || row > last) continue;
+      const found = this.#row(r, track, row);
+      if (found?.tNs !== tNs || own(found) !== is) continue;
+      if (JSON.stringify(found) !== JSON.stringify(selected)) this.#set({ selected: found });
+      if (row !== selected.row) this.#events.emit("select", found);
+      return;
+    }
+    this.select(null);
+  }
+
   /** `stepped`: a key moved the playhead to the row, and the next step goes on from it. */
   #select(row: { track: Track; row: number } | null, stepped: boolean) {
     if (!row) {
@@ -816,6 +845,7 @@ class Engine implements Player {
     void this.#ready.then(() => {
       const r = this.#recording;
       if (this.#disposed || !r) return;
+      if (!Number.isInteger(row.row) || row.row < 0 || row.row >= r.count(row.track)) return;
       const selected = this.#row(r, row.track, row.row);
       if (!selected) return;
       const { tNs } = selected;
@@ -841,16 +871,6 @@ class Engine implements Player {
       // The core module has read it as one.
       client: track.startsWith("client:") ? (json as unknown as ClientRow) : null,
     };
-  }
-
-  /** The chosen row as it is after the rows were read again: it may have ended since, and one that came later may be before it. */
-  #chosenAgain() {
-    const [r, was] = [this.#recording, this.#state.selected];
-    if (!r || !was || !this.#state.lanes.some((l) => l.name === was.track)) return;
-    const is = (now: SelectedRow | null) => now?.tNs === was.tNs && (["t", "kind", "id", "title", "body"] as const).every((key) => now.json[key] === was.json[key]);
-    let now = this.#row(r, was.track, was.row);
-    for (let row = r.rowAt(was.track, was.tNs) ?? -1; !is(now) && row >= 0 && r.time(was.track, row) === was.tNs; row--) now = this.#row(r, was.track, row);
-    if (now && is(now) && JSON.stringify(now) !== JSON.stringify(was)) this.#set({ selected: now });
   }
 
   // ----- keys

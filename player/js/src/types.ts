@@ -65,7 +65,10 @@ export interface PlayerEvents {
   ready: { durationNs: Ns; displays: Display[]; rows: number };
   /** At most once an animation frame. */
   timeupdate: { tNs: Ns; playing: boolean };
-  /** The row that was chosen, by a click, a key or `select()`; null when it no longer is. */
+  /**
+   * The row that was chosen, by a click, a key or `select()`, and again when it has another number in a recording that was
+   * read again; null when it no longer is chosen, or is gone.
+   */
   select: SelectedRow | null;
   viewchange: { view: View; reason?: FlatReason };
   camerachange: { mode: "auto" | "free" | "script"; camera: Camera };
@@ -175,7 +178,7 @@ export interface PlayerState {
   /** The part of the recording that the timeline shows. */
   span: { t0: Ns; t1: Ns; whole: boolean };
   range: { t0: Ns; t1: Ns; loop: boolean } | null;
-  /** The chosen row. While the recording grows it may get an end, or another number. */
+  /** The chosen row. While the recording grows it may get an end or another number, or be gone. */
   selected: SelectedRow | null;
   sound: SoundState;
   muted: boolean;
@@ -245,6 +248,7 @@ export interface Player {
   setLoop(loop: boolean): void;
   /** The lanes not to draw. */
   hideLanes(names: string[]): void;
+  /** Chooses a row by its number, from 0 on; a number that no row has changes nothing. */
   select(row: { track: Track; row: number } | null): void;
   /** A track's last row at or before a time; null before its first, and for a track that the recording doesn't have. */
   rowAt(track: Track, tNs: Ns): number | null;

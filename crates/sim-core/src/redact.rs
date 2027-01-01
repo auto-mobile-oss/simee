@@ -1128,11 +1128,12 @@ fn mask_shown(value: &mut Value) {
     }
     match value {
         Value::Object(map) => {
-            if map.keys().any(|key| masked(key).is_some()) {
-                rename_keys(map, |key| masked(key).unwrap_or_else(|| key.to_owned()));
-            }
+            // By the key as it was written: what it is shown as may not name a secret.
             for (key, v) in map.iter_mut() {
                 if holds_secret(&one_line(key), v) { *v = REDACTED.into() } else { mask_shown(v) }
+            }
+            if map.keys().any(|key| masked(key).is_some()) {
+                rename_keys(map, |key| masked(key).unwrap_or_else(|| key.to_owned()));
             }
         }
         Value::Array(items) => items.iter_mut().for_each(mask_shown),
