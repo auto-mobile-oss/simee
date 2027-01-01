@@ -1,7 +1,7 @@
 //! A guest of a few pages: a kernel that sets up translation and a GIC, and a user program that is
 //! mapped, remapped, unmapped, refused, preempted and makes system calls. What it says is the same
 //! interpreted and, on arm64 Linux, run natively (#6234).
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
 use super::*;
 
@@ -86,8 +86,8 @@ fn run(native: Option<Options>, device_line: bool) -> String {
     run_as(native, device_line, false)
 }
 
-/// [`run`], and with `storm` a thread that, all the while, tells vCPU 0 that others have broadcast invalidations
-/// (`Vcpu::shot`) and wakes its wait, as a stream of them would.
+/// [`run`], and with `storm` a stream of invalidations' wakes: each time vCPU 0 serves it is told again that others
+/// have broadcast, and its wait is woken, after the mark the wait was given (`Shared::storm`).
 fn run_as(native: Option<Options>, device_line: bool, storm: bool) -> String {
     let hv = Arc::new(Hypervisor::with(native, 1));
     let ram = hv.guest_ram(RAM, 8 << 20).expect("ram");
@@ -122,18 +122,8 @@ fn run_as(native: Option<Options>, device_line: bool, storm: bool) -> String {
             line.set(true);
         })
     });
-    let stop = Arc::new(AtomicBool::new(false));
-    let stormy = storm.then(|| {
-        let (hv, stop) = (hv.clone(), stop.clone());
-        std::thread::spawn(move || {
-            let vcpu = &hv.shared.vcpus[0];
-            while !stop.load(Ordering::SeqCst) {
-                vcpu.shot.store(true, Ordering::SeqCst);
-                vcpu.nudge.post();
-                std::hint::spin_loop();
-            }
-        })
-    });
+    hv.shared.storm.store(storm, Ordering::SeqCst);
+    hv.shared.vcpus[0].shot.store(storm, Ordering::SeqCst);
     let threads = hv.start_vcpus(&cpus, RAM, 0).expect("started");
     let stopped = cpus.wait_stop(Duration::from_secs(60));
     if stopped.is_none() {
@@ -141,10 +131,6 @@ fn run_as(native: Option<Options>, device_line: bool, storm: bool) -> String {
     }
     for thread in threads {
         thread.join().expect("the vCPU");
-    }
-    stop.store(true, Ordering::SeqCst);
-    if let Some(stormy) = stormy {
-        stormy.join().expect("the storm");
     }
     let said = String::from_utf8_lossy(&written.lock().expect("written")).into_owned();
     assert_eq!(stopped, Some(StopReason::PowerOff), "after {said:?}");
@@ -253,10 +239,10 @@ fn no_write_lands_after_the_barrier_that_follows_an_unmap() {
     }
 }
 
-/// A stream of invalidations' wakes must not keep a timer from interrupting the running user program. With no spinning
-/// each wait looks at its wake after a system call or two, by when the stream has posted again: every wait ends as woken.
+/// A stream of invalidations' wakes must not keep a timer from interrupting the running user program. Every wait here is
+/// woken at once, so only the look at the timer after a wake lets the timer's interrupt through.
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 #[test]
 fn a_stream_of_wakes_does_not_keep_the_timer_from_firing() {
-    assert_eq!(run_as(Some(Options { spin: 0, ..Options::default() }), false, true), SAYS);
+    assert_eq!(run_as(Some(Options::default()), false, true), SAYS);
 }

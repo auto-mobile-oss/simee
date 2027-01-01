@@ -104,6 +104,8 @@ impl Shared {
             shootdown: Shootdown::new(count),
             mapped: HostMap::default(),
             live,
+            #[cfg(test)]
+            storm: false.into(),
         }
     }
 
@@ -156,6 +158,11 @@ impl Shared {
 
     /// vCPU `idx`, between two instructions, drops what the others asked it to.
     pub(super) fn serve(&self, idx: usize, own: &mut Caches<'_>) {
+        #[cfg(test)]
+        if self.storm.load(Ordering::SeqCst) {
+            self.vcpus[idx].shot.store(true, Ordering::SeqCst);
+            self.vcpus[idx].nudge.post();
+        }
         self.shootdown.serve(idx, |asked| {
             for &what in asked.tlb.items.iter().take(asked.tlb.len) {
                 own.mmu.flush(what);
