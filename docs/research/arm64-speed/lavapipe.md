@@ -122,6 +122,47 @@ runners of the median of all four rounds. Every picture was the default's, byte 
 - **What follows:** there is nothing to switch. The one case left, a 13 % gain on the compositor with a 3 to 9 % loss on fills and
   glyphs, is not worth an environment variable by itself. A NEON path for 8 lanes is not worth trying on this evidence.
 
+## Stencil buffers and noperspective inputs: auto-mobile-oss/mesa#23
+
+What was measured: the Linux arm64 build of [mesa run 53121614093](https://github.com/auto-mobile-oss/mesa/actions/runs/53121614093) (the
+`lavapipe` workflow on pull request #23, event `pull_request`, conclusion success), against `lavapipe-26.2.8-15` as the base in the same job.
+Checked before use: the run's head is `5dc44ded8`, a merge of it into `b4d1fbba5`, which is exactly the `lavapipe-26.2.8-15` tag (`BUILD-INFO.json`
+of the build says commit `57cf41c66`, that merge); `5dc44ded8` is two commits over the tag (the driver change and a bench commit); the
+archive's SHA-256 matches its `.sha256`. It is used in the workflow run only (`new_run`, `lavapipe_run`), downloaded from the run and pinned nowhere.
+**#23 has since been merged** (11:34 UTC), and `lavapipe-26.2.8-16` is the tag plus that one commit, so what is measured here is what `-16` ships.
+
+### Drawing alone
+
+[Run 53141602044](https://github.com/auto-mobile-oss/simee/actions/runs/53141602044), three `ubuntu-24.04-arm` runners, 4 rounds,
+`mesa_ref` `5dc44ded8` for the bench (its `quadbench` has `--stencil`). Rounds alternate which build draws first; the two orders and the three
+runners each differ by at most 0.02 except where noted. New over base (below 1 is faster), ms a frame of the base:
+
+| workload (what it draws) | 1080x2400 base ms | 1080x2400 | 540x960 |
+|---|---|---|---|
+| the nine of the earlier runs, `compositor` to `blur` | 0.5 to 66 | 0.99 to 1.01 | 0.98 to 1.02 |
+| `image-stencil`: images, a stencil buffer nothing tests | 58.7 | 0.41 to 0.42 | 0.42 to 0.44 |
+| `glyph-stencil` | 10.7 | 0.61 to 0.64 | 0.69 to 0.70 |
+| `solid-stencil` | 12.2 | 0.90 to 0.92 | 0.82 to 0.83 |
+| `round-stencil` | 4.1 | 0.76 to 0.77 | 0.68 to 0.69 |
+| `image-np`: `noperspective` inputs | 55.4 | 0.42 to 0.43 | 0.45 |
+| `mask-np` | 54.9 | 0.40 | 0.42 to 0.43 |
+| `stretch-np` | 67.1 | 0.30 to 0.31 | 0.32 to 0.34 |
+| `image-android`: both, as Skia draws an image in an app window | 57.3 | 0.42 to 0.43 | 0.43 to 0.44 |
+| `stretch-android` | 69.7 | 0.30 to 0.32 | 0.32 to 0.33 |
+
+- **Nothing that already had its fast path moves** (the first row, and `layer-*`): the change is neutral where no stencil buffer or
+  `noperspective` input is in play. CPU time follows the frame: `image-android` 10.1 s to 4.5 s a run, `stretch-android` 12.3 s to 4.1 s.
+- **With either blocker, the base falls off the fast path** (`image-stencil` 58.7 ms against `image` 23.6 without a stencil buffer), and the new build
+  is back at 24.9, within 5 % of no stencil buffer. `image-np` and `mask-np` are 55 ms in the base for the same reason.
+- **The pictures are the plain ones with the new build, and not with the base.** Against the same draw without a stencil buffer or
+  `noperspective`: new max difference 0 in every one of 36 cells; base max difference up to 129 for images, 83 to 185 for the stretch effect and
+  up to 255 for glyphs, at 0.006 to 0.19 % of bytes (the release clips to the target when there is a stencil buffer and moves samples, as the
+  bench's own comments say). With `noperspective` alone the base is within 1 of the right picture. So the new build is the more exact one.
+- **`LP_PERF=no_rast_linear,no_solid` takes the new build back to the base's cost or worse** (2.2 to 3.3 times slower for the `-android` cases), so the
+  whole gain is the fast path.
+- Not measured here: the dEQP groups (the mesa run's `check` jobs passed on both architectures; what they cover is that repository's), and shader compile time and memory, which the
+  change does not touch (it changes which path a draw takes, not the shaders).
+
 ## Which layers miss the texture-only path
 
 Host composition is gfxstream's `CompositorVk` (fork branch `simee`, `host/vulkan/compositor_vk.cpp`). It draws each layer of a
