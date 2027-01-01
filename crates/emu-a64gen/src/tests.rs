@@ -184,7 +184,7 @@ fn no_access_passes_an_empty_slot() {
             // complement, around the slot's number.
             for upper in [0, u64::MAX, tag, !tag] {
                 for low in [0, 1, 0x800, 0xfc0, 0xff8, 0xfff] {
-                    let address = (upper & !0xf_ffff) | (u64::from(slot) << 12) | low;
+                    let address = (upper & !((u64::from(area::PAGES) << 12) - 1)) | (u64::from(slot) << 12) | low;
                     assert!(!area::passes(tag, address, size), "slot {slot}, size {size}, address {address:#x}");
                 }
             }

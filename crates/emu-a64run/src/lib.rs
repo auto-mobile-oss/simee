@@ -236,8 +236,8 @@ impl Translator {
             Tlbi::Address { va, .. } | Tlbi::EveryAsid { va } => va,
         };
         let shift = self.block_shift[usize::from(va & (1 << 55) != 0)];
-        // A table of 256 pages: a block of 1 MiB or more holds entries in all its slots.
-        if shift >= 20 {
+        // A block with as many pages as a table has slots holds entries in all of them.
+        if shift >= 12 + area::PAGES.trailing_zeros() {
             return self.empty_tlb();
         }
         self.counts.tlbi_address += 1;
