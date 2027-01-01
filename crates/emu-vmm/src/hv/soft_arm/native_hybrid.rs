@@ -94,7 +94,7 @@ mod tests {
         assert_eq!(bursts[0], FIRST);
         assert_eq!(bursts[1], 2 * FIRST);
         assert!(bursts.windows(2).all(|w| w[1] >= w[0]));
-        assert_eq!(*bursts.last().unwrap(), LONGEST);
+        assert_eq!(bursts.last(), Some(&LONGEST));
     }
 
     #[test]
