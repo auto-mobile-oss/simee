@@ -18,7 +18,8 @@ on:
           names), cores (the vCPU count), order (EMU_ARM_TRANSLATE values to boot with one after another on one runner,
           space-separated; "+native-0" or "+native-1" after one overrides native for that boot), name (the artifact's), seq (instead of
           order: steps of scripts/soft-arm-boot-seq.sh, such as "fresh again clone", with EMU_ARM_TRANSLATE in "translate", and "kernel": "0" boots without -show-kernel). Several run
-          side by side, on a runner each
+          side by side, on a runner each. With "starts": parts, knobs, trace_states, filters, rounds, knob_rounds, installs and
+          install_apps, the settings of scripts/soft-arm-starts.sh (its header)
         default: '[{"name":"native-1-cores-4","native":"1","cores":"4","trims":"default","order":"0 1"},{"name":"native-0-cores-4","native":"0","cores":"4","trims":"default","order":"0 1"}]'
       apps:
         description: >-
@@ -194,9 +195,12 @@ jobs:
       - name: The guest's work
         if: ${{ inputs.apps == '1' || inputs.starts == '1' }}
         run: |
-          gcc -O2 -static -pthread -Wall -o "$RUNNER_TEMP/app-work" docs/research/arm64-translator/app-work.c -lm
-          for w in int fp simd mem atomics smc faults syscalls; do "$RUNNER_TEMP/app-work" "$w"; done
-          echo "SOFT_ARM_APPS=$RUNNER_TEMP/app-work" >>"$GITHUB_ENV"
+          # The starts run has its own state to set and leaves the apps' run out: that compiles Settings with `speed`.
+          if [ "${{ inputs.apps }}" = 1 ]; then
+            gcc -O2 -static -pthread -Wall -o "$RUNNER_TEMP/app-work" docs/research/arm64-translator/app-work.c -lm
+            for w in int fp simd mem atomics smc faults syscalls; do "$RUNNER_TEMP/app-work" "$w"; done
+            echo "SOFT_ARM_APPS=$RUNNER_TEMP/app-work" >>"$GITHUB_ENV"
+          fi
           # Google ships no adb for arm64 Linux, and simee's build isn't published yet: the distribution's.
           sudo apt-get install -yq --no-install-recommends adb
           echo "ADB=$(command -v adb)" >>"$GITHUB_ENV"
@@ -253,6 +257,12 @@ jobs:
           SOFT_ARM_STARTS: ${{ inputs.starts }}
           STARTS_PARTS: ${{ matrix.parts }}
           STARTS_KNOBS: ${{ matrix.knobs }}
+          STARTS_TRACE_STATES: ${{ matrix.trace_states }}
+          STARTS_FILTERS: ${{ matrix.filters }}
+          STARTS_ROUNDS: ${{ matrix.rounds }}
+          STARTS_KNOB_ROUNDS: ${{ matrix.knob_rounds }}
+          STARTS_INSTALLS: ${{ matrix.installs }}
+          STARTS_INSTALL_APPS: ${{ matrix.install_apps }}
           SECONDS_A_BOOT: ${{ inputs.seconds }}
           SAMPLE: ${{ inputs.sample }}
           EMU_ARM_SAMPLE_EVERY: "32768"
@@ -275,7 +285,7 @@ jobs:
             target/soft-arm-boot/*/apps.txt
             target/soft-arm-boot/*/starts.txt
             target/soft-arm-boot/*/starts-logcat.txt
-            target/soft-arm-boot/*/*.pftrace
+            target/soft-arm-boot/*/*.pftrace*
             target/soft-arm-boot/*/trace.cfg
             target/soft-arm-boot/*/apps-logcat.txt
             target/soft-arm-boot/*/dmesg.txt
