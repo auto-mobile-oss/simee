@@ -15,9 +15,14 @@ on:
       boots:
         description: >-
           The boots, as JSON: native ("0": guest user code interpreted, "1": native), trims (EMU_ARM_TRIMS: default, none, or
-          names), cores (the vCPU count), order (EMU_ARM_TRANSLATE values to boot with one after another on one runner,
-          space-separated), name (the artifact's). Several run side by side, on a runner each
+          names), cores (the vCPU count), order (the boots to run one after another on one runner, space-separated, each
+          an EMU_ARM_TRANSLATE value or <translate>:<native>), name (the artifact's). Several run side by side, on a
+          runner each
         default: '[{"name":"native-1-cores-4","native":"1","cores":"4","trims":"default","order":"0 1"},{"name":"native-0-cores-4","native":"0","cores":"4","trims":"default","order":"0 1"}]'
+      apps:
+        description: >-
+          "1": after each boot, run apps and checked work in the guest (scripts/soft-arm-apps.sh), and skip the other jobs
+        default: "0"
   pull_request:
     paths:
       - .github/workflows/soft-arm-boot.yml
@@ -48,6 +53,7 @@ env:
 
 jobs:
   boot:
+    if: ${{ inputs.apps != '1' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
@@ -89,6 +95,7 @@ jobs:
           if-no-files-found: ignore
 
   native:
+    if: ${{ inputs.apps != '1' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
@@ -155,20 +162,32 @@ jobs:
         run: |
           export ANDROID_HOME=$RUNNER_TEMP/sdk ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk
           target/dist/emu -provision 36 -tag default -abi arm64-v8a
+      # What the apps run checks the guest's results against: the same binary, run on this host too.
+      - name: The guest's work
+        if: ${{ inputs.apps == '1' }}
+        run: |
+          gcc -O2 -static -pthread -Wall -o "$RUNNER_TEMP/app-work" docs/research/arm64-translator/app-work.c -lm
+          for w in int fp simd mem atomics smc faults syscalls; do "$RUNNER_TEMP/app-work" "$w"; done
+          echo "SOFT_ARM_APPS=$RUNNER_TEMP/app-work" >>"$GITHUB_ENV"
+          "$RUNNER_TEMP/sdk/platform-tools/adb" start-server
       # Each boot is the first one of its own AVD, so that the boots of a job compare.
       - name: Boot Android
         run: |
           export ANDROID_HOME=$RUNNER_TEMP/sdk ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk
           n=0 status=0
-          for translate in $ORDER; do
+          for boot_of in $ORDER; do
+            translate=${boot_of%:*}
+            native=$EMU_ARM_NATIVE
+            case $boot_of in *:*) native=${boot_of#*:} ;; esac
             n=$((n + 1))
             target/dist/emu -provision 36 -tag default -abi arm64-v8a -create-avd "soft$n" -no-golden
-            boot=$PWD/target/soft-arm-boot/$n-translate-$translate
+            boot=$PWD/target/soft-arm-boot/$n-translate-$translate-native-$native
             ok=booted
-            EMU_ARM_TRANSLATE=$translate SOFT_ARM_DIR=$boot SOFT_ARM_PERF=1 \
+            EMU_ARM_TRANSLATE=$translate EMU_ARM_NATIVE=$native SOFT_ARM_DIR=$boot SOFT_ARM_PERF=1 \
               scripts/soft-arm-android.sh target/dist/emu "soft$n" "$SECONDS_A_BOOT" -cores "$CORES" | tee out.txt || { ok=FAILED status=1; }
             ran=$(sed -n 's/^soft-arm-android: ran \([0-9]*\) s$/\1/p' out.txt)
-            echo "boot $n: translate=$translate native=$EMU_ARM_NATIVE cores=$CORES: $ok after $ran s" | tee -a results.txt
+            echo "boot $n: translate=$translate native=$native cores=$CORES: $ok after $ran s" | tee -a results.txt
+            [ ! -f "$boot/apps.txt" ] || grep -aE '^(MS|CHECK|FAIL|SEEN-COUNT|START|GFX) ' "$boot/apps.txt" >>results.txt || true
           done
           { echo '```'; cat results.txt; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
           cat results.txt
@@ -190,4 +209,14 @@ jobs:
             target/soft-arm-boot/*/logcat.txt*
             target/soft-arm-boot/*/perf.txt
             target/soft-arm-boot/*/perf.log
+            target/soft-arm-boot/*/perf-apps.txt
+            target/soft-arm-boot/*/*.out
+            target/soft-arm-boot/*/apps.txt
+            target/soft-arm-boot/*/apps-logcat.txt
+            target/soft-arm-boot/*/dmesg.txt
+            target/soft-arm-boot/*/dropbox*.txt
+            target/soft-arm-boot/*/tombstones.txt
+            target/soft-arm-boot/*/gfxinfo.txt
+            target/soft-arm-boot/*/proc.txt
+            target/soft-arm-boot/*/screen.png
           if-no-files-found: ignore

@@ -34,18 +34,35 @@ fi
 done_line='emu: boot completed'
 while kill -0 "$pid" 2>/dev/null && ! grep -aq "$done_line" "$log" && [ $((SECONDS - start)) -lt "$limit" ]; do sleep 5; done
 ran=$((SECONDS - start))
+# Where the host's time went, by symbol, of what `perf record` wrote to "$1".
+perf_stop() {
+  [ -n "$perf_pid" ] || return 0
+  kill -INT "$perf_pid" 2>/dev/null || echo "soft-arm-android: perf had already exited"
+  wait "$perf_pid" || echo "soft-arm-android: perf failed: $(tail -1 "$dir/perf.log")"
+  perf_pid=
+  {
+    perf report -i "$dir/$1.data" --no-children --sort comm,dso 2>/dev/null | head -60
+    perf report -i "$dir/$1.data" --no-children --sort dso,sym 2>/dev/null | head -150
+  } >"$dir/$1.txt" || true
+  rm -f "$dir/$1.data"
+}
+# SOFT_ARM_APPS=<app-work>: once booted, what apps do (scripts/soft-arm-apps.sh), with its own host profile.
+if [ -n "${SOFT_ARM_APPS:-}" ] && grep -aq "$done_line" "$log"; then
+  perf_boot=$perf_pid
+  perf_stop perf
+  if [ -n "$perf_boot" ]; then
+    perf record -a -e cpu-clock -F 49 -o "$dir/perf-apps.data" >"$dir/perf.log" 2>&1 &
+    perf_pid=$!
+  fi
+  EMU_LOG=$log timeout "${SOFT_ARM_APPS_SECONDS:-7200}" scripts/soft-arm-apps.sh emulator-5580 "$SOFT_ARM_APPS" "$dir" ||
+    echo "soft-arm-android: the apps run failed or timed out: status $?"
+  kill -0 "$pid" 2>/dev/null || echo "soft-arm-android: emu exited during the apps run"
+  perf_stop perf-apps
+fi
 kill -INT "$pid" 2>/dev/null || echo "soft-arm-android: emu had already exited"
 wait "$pid" 2>/dev/null || true
 echo "soft-arm-android: ran $ran s"
-if [ -n "$perf_pid" ]; then
-  kill -INT "$perf_pid" 2>/dev/null || echo "soft-arm-android: perf had already exited"
-  wait "$perf_pid" || echo "soft-arm-android: perf failed: $(tail -1 "$dir/perf.log")"
-  {
-    perf report -i "$dir/perf.data" --no-children --sort comm,dso 2>/dev/null | head -60
-    perf report -i "$dir/perf.data" --no-children --sort dso,sym 2>/dev/null | head -150
-  } >"$dir/perf.txt" || true
-  rm -f "$dir/perf.data"
-fi
+perf_stop perf
 # Of each vCPU's running counts, the last.
 grep -aE "starting service '(zygote|surfaceflinger|bootanim)'|software CPU: |native user code: |translator: |map blob|$done_line" "$log" |
   awk '/software CPU: vcpu[0-9]+: interrupts/ { next }
