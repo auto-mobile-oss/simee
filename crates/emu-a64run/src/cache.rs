@@ -270,6 +270,15 @@ pub(crate) struct Cache {
     /// The number of the last block added.
     published: AtomicU64,
     evictions: AtomicU64,
+    /// What it cost and did, for the report: nanoseconds the write lock was held by evictions and
+    /// by links, branches put back, and links by where the target is (as old as the branch, a
+    /// region that goes after the branch's, or one that goes before it).
+    held_evicting: AtomicU64,
+    held_linking: AtomicU64,
+    restored: AtomicU64,
+    linked_same: AtomicU64,
+    linked_newer: AtomicU64,
+    linked_older: AtomicU64,
 }
 
 impl Cache {
@@ -321,6 +330,12 @@ impl Cache {
             all: AtomicU64::new(1),
             published: AtomicU64::new(0),
             evictions: AtomicU64::new(0),
+            held_evicting: AtomicU64::new(0),
+            held_linking: AtomicU64::new(0),
+            restored: AtomicU64::new(0),
+            linked_same: AtomicU64::new(0),
+            linked_newer: AtomicU64::new(0),
+            linked_older: AtomicU64::new(0),
         }))
     }
 
@@ -351,6 +366,21 @@ impl Cache {
     /// How many times a region has been evicted.
     pub(crate) fn evictions(&self) -> u64 {
         self.evictions.load(SeqCst)
+    }
+
+    /// What evictions and links cost, in a line.
+    pub(crate) fn report(&self) -> String {
+        let get = |a: &AtomicU64| a.load(SeqCst);
+        format!(
+            "cache: evictions={} held evicting {:.2} s, linking {:.2} s; branches put back={}; links into the same region={} an older={} a newer={}",
+            get(&self.evictions),
+            get(&self.held_evicting) as f64 / 1e9,
+            get(&self.held_linking) as f64 / 1e9,
+            get(&self.restored),
+            get(&self.linked_same),
+            get(&self.linked_older),
+            get(&self.linked_newer),
+        )
     }
 
     /// Holds the cache at its eviction count until [`Cache::unpin`], and says which.
@@ -480,6 +510,7 @@ impl Cache {
     /// Takes region `r`'s blocks out and the links into it, and starts waiting for the vCPUs that
     /// could be in it.
     fn evict(&self, b: &mut Books, r: usize) {
+        let began = std::time::Instant::now();
         self.evictions.fetch_add(1, SeqCst);
         let keys = std::mem::take(&mut b.regions[r].keys);
         let mut pages = Vec::new();
@@ -517,8 +548,10 @@ impl Cache {
         }
         // SAFETY: each site is a `B` that `link` replaced with a `B`, and is put back.
         unsafe { self.code.patch(&restore) };
+        self.restored.fetch_add(restore.len() as u64, SeqCst);
         let epoch = self.epoch.fetch_add(1, SeqCst) + 1;
         b.regions[r].state = State::Draining(epoch);
+        self.held_evicting.fetch_add(began.elapsed().as_nanos() as u64, SeqCst);
     }
 
     /// Adds the block made at `at` (a chunk's), or the first instruction's not being translated
@@ -575,12 +608,24 @@ impl Cache {
         if !b.cpus.iter().all(|c| c.running.load(SeqCst) >= target.seq) {
             return Linked::Later;
         }
+        let began = std::time::Instant::now();
+        // The ring's order: the region after the one being filled goes first.
+        let n = b.regions.len();
+        let rank = |r: usize| (r + n - b.filling - 1) % n;
+        if from == to {
+            self.linked_same.fetch_add(1, SeqCst);
+        } else if rank(to) >= rank(from) {
+            self.linked_newer.fetch_add(1, SeqCst);
+        } else {
+            self.linked_older.fetch_add(1, SeqCst);
+        }
         if from != to {
             b.linked.insert(site as u32, self.code.word(site));
             b.regions[to].incoming.push(site as u32);
         }
         // SAFETY: the site is the `B` that a block leaves by, made for a link.
         unsafe { self.code.patch(&[(site, emu_a64gen::asm::b(target.at as i32 - site as i32))]) };
+        self.held_linking.fetch_add(began.elapsed().as_nanos() as u64, SeqCst);
         Linked::Made
     }
 

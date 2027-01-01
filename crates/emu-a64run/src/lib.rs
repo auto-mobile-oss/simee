@@ -205,7 +205,7 @@ impl Translator {
 
     /// What it has left to the interpreter and why it has dropped what it made, in one line.
     pub fn report(&self) -> String {
-        self.counts.report()
+        format!("{}; {}", self.counts.report(), self.cache.report())
     }
 
     /// Forgets every translation of an address: the TLB and the jump caches. For an invalidation

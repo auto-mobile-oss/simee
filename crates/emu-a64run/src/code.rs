@@ -166,9 +166,7 @@ impl Code {
             unsafe { (*self.write.add(at).cast::<core::sync::atomic::AtomicU32>()).store(word, core::sync::atomic::Ordering::Relaxed) };
         }
         self.writable(false);
-        for &(at, _) in sites {
-            self.published(at, 1);
-        }
+        self.published_words(sites.iter().map(|&(at, _)| at));
     }
 
     /// Context synchronization: what this thread fetches from now on is what other threads
@@ -186,6 +184,37 @@ impl Code {
 
     #[cfg(target_os = "linux")]
     fn writable(&self, _on: bool) {}
+
+    /// Makes the words at these places what the CPU fetches, with one barrier for all.
+    #[cfg(target_os = "macos")]
+    fn published_words(&self, at: impl Iterator<Item = usize> + Clone) {
+        for at in at {
+            self.published(at, 1);
+        }
+    }
+
+    /// As `published` for single words: the data cache cleaned for all, a barrier, the instruction
+    /// cache invalidated for all, barriers.
+    #[cfg(target_os = "linux")]
+    fn published_words(&self, at: impl Iterator<Item = usize> + Clone) {
+        let ctr: u64;
+        // SAFETY: reads a register EL0 may read on Linux.
+        unsafe { core::arch::asm!("mrs {}, ctr_el0", out(reg) ctr, options(nomem, nostack)) };
+        let line = |field: u64| 4usize << (field & 15);
+        let (data, code) = (line(ctr >> 16), line(ctr));
+        for at in at.clone() {
+            // SAFETY: a word of the writing mapping: cache maintenance on a mapped address.
+            unsafe { core::arch::asm!("dc cvau, {}", in(reg) (self.write.add(at).addr() & !(data - 1)), options(nostack)) };
+        }
+        // SAFETY: a barrier.
+        unsafe { core::arch::asm!("dsb ish", options(nostack)) };
+        for at in at {
+            // SAFETY: as above, for the running mapping.
+            unsafe { core::arch::asm!("ic ivau, {}", in(reg) (self.run.add(at).addr() & !(code - 1)), options(nostack)) };
+        }
+        // SAFETY: barriers.
+        unsafe { core::arch::asm!("dsb ish", "isb", options(nostack)) };
+    }
 
     /// Makes what was written at `words` words from `at` what the CPU fetches.
     #[cfg(target_os = "macos")]
