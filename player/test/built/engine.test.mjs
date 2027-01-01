@@ -37,6 +37,25 @@ test("the clock waits for the picture of a seek made while playing, and says so"
   assert.equal(p.getState().buffering, false);
 });
 
+test("playing that runs out of bytes on a host that hangs says so, and goes on by itself once the host answers", async (t) => {
+  let hangs = false;
+  const { p, events } = await player(t, "fold-duo-segments", {
+    answer: (file, _, signal) => (hangs && file.endsWith(".m4s") ? new Promise((_, fail) => signal.addEventListener("abort", () => fail(signal.reason))) : undefined),
+  });
+  await p.seek(0);
+  hangs = true;
+  p.play();
+  await until(() => p.getState().buffering);
+  const { tNs } = p.getState();
+  const { shown } = p.stats();
+  await sleep(300);
+  assert.deepEqual([p.getState().tNs, p.stats().shown, p.getState().playing], [tNs, shown, true]);
+  hangs = false;
+  await until(() => p.stats().shown > shown + 20);
+  assert.equal(p.getState().buffering, false);
+  assert.deepEqual(events.filter(([type]) => type === "error"), []);
+});
+
 test("after a jump while playing, the screen that is off has its picture of that time", async (t) => {
   const { p } = await player(t, "fold-duo");
   const unfolded = manifest(files("fold-duo")).video.pictures[1].t_ns + 5e8;
@@ -172,6 +191,17 @@ test("the state says what the video shows, how the lanes lie and what the metric
   assert.deepEqual(metrics.map((m) => m.color), ["c1", "c2", "c3", "c4"]);
   p.setTheme({ ...theme, charts: ["d"] });
   assert.deepEqual(new Set(p.getState().metrics.map((m) => m.color)), new Set(["d"]));
+});
+
+test("a client's lane has the color it chose, if that is one", async (t) => {
+  const client = (name, color) => ({ name, label: name, file: `client/${name}.jsonl`, count: 0, ...(color === undefined ? {} : { color }) });
+  const own = files("webm");
+  const m = manifest(own);
+  m.tracks.client = [client("agent", "#3366ff"), client("odd", "red;background:url(//h.test)"), client("plain")];
+  own["manifest.json"] = encoded(m);
+  const { p } = await player(t, "webm", { own });
+  const lanes = p.getState().lanes.filter((l) => l.name.startsWith("client:"));
+  assert.deepEqual(lanes.map((l) => [l.name, l.color]), [["client:agent", "#3366ff"], ["client:odd", undefined], ["client:plain", undefined]]);
 });
 
 test("a page can loop, zoom about the playhead and ask for the row at a time", async (t) => {

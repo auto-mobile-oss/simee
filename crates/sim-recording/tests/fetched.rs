@@ -64,12 +64,17 @@ struct Page<'a> {
 impl<'a> Page<'a> {
     fn open(files: &'a Files, m: &Manifest, form: Form) -> Result<Page<'a>, Error> {
         let mut page = Page { files, demux: Demux::new(m, form)?, requests: 0, bytes: 0 };
+        page.open_it()?;
+        Ok(page)
+    }
+
+    fn open_it(&mut self) -> Result<(), Error> {
         loop {
-            let need = page.demux.need_open()?;
+            let need = self.demux.need_open()?;
             if need.is_empty() {
-                return Ok(page);
+                return Ok(());
             }
-            page.fetch(need)?;
+            self.fetch(need)?;
         }
     }
 
@@ -174,6 +179,98 @@ fn the_demuxers_frames_are_those_of_the_files_reader() {
         }
     }
     assert!(seen >= 14, "{seen}");
+}
+
+/// Every frame of a recording's sound, and the page that read it.
+fn sound_of<'a>(files: &'a Files, m: &Manifest) -> Result<(Page<'a>, Vec<Encoded>), Error> {
+    let mut page = Page { files, demux: Demux::sound(m)?.unwrap(), requests: 0, bytes: 0 };
+    page.open_it()?;
+    let all = page.walk()?;
+    Ok((page, all))
+}
+
+#[test]
+fn a_webms_sound_is_its_opus_track_in_the_same_chunks() {
+    let (files, m) = (files("webm"), manifest("webm"));
+    let (page, all) = sound_of(&files, &m).unwrap();
+    let config = page.demux.config(all[0].config).unwrap();
+    assert_eq!((config.codec.as_str(), config.sample_rate, config.channels), ("opus", 48_000, 2));
+    // `OpusHead`, version 1, two channels, 312 samples to leave out: 6.5 ms, and the recorder heard 55 ms late.
+    assert_eq!((&config.description[..10], &config.description[10..12]), (b"OpusHead\x01\x02".as_slice(), 312u16.to_le_bytes().as_slice()));
+    assert_eq!(page.demux.delay_ns(), 61_500_000);
+    let offset = m.video.as_ref().unwrap().offset_ns;
+    assert_eq!(all[0].t_ns, offset);
+    assert!(all.len() > 120 && all.iter().all(|f| f.keyframe && f.len > 0 && page.data(f)[0] >> 3 != 0), "{}", all.len());
+    // 20 ms each, in whole milliseconds.
+    assert!(all.windows(2).all(|w| (19_000_000..=21_000_000).contains(&(w[1].t_ns - w[0].t_ns))));
+    assert!(all.last().unwrap().t_ns + 100_000_000 > m.span.t1_ns);
+    // The video asks for the same bytes, so a page that keeps them fetches nothing for the sound.
+    let mut video = Page::open(&files, &m, Form::Webm).unwrap();
+    video.walk().unwrap();
+    assert_eq!((page.requests, page.bytes), (video.requests, video.bytes));
+}
+
+#[test]
+fn sound_that_waits_for_the_transcode_is_a_frame_for_each_file() {
+    let (files, m) = (files("audio-pcm"), manifest("audio-pcm"));
+    let (mut page, all) = sound_of(&files, &m).unwrap();
+    let seen: Vec<_> = all.iter().map(|f| (f.t_ns, f.len, page.demux.config(f.config).unwrap().sample_rate)).collect();
+    assert_eq!(seen, [(500_000_000, 48_000, 8_000), (2_000_000_000, 6_400, 8_000), (2_300_000_000, 19_200, 16_000)]);
+    assert!(all.iter().all(|f| f.len == files[&f.file].len() as u64));
+    assert_eq!((page.requests, page.demux.delay_ns()), (1, 55_000_000), "the list says it all");
+    let at = page.find(|d| d.frame_at(2_250_000_000)).unwrap().unwrap();
+    assert_eq!(page.demux.frame(at).unwrap(), all[1], "in a gap, the one before it");
+
+    // The list grows with the recording, and its last line may be torn.
+    let list = &files["audio/index.jsonl"];
+    let first = list.iter().position(|b| *b == b'\n').unwrap() + 1;
+    let mut early = files.clone();
+    early.insert("audio/index.jsonl".into(), list[..first + 20].to_vec());
+    let (mut page, begun) = sound_of(&early, &m).unwrap();
+    assert_eq!(begun, all[..1]);
+    page.files = &files;
+    page.fetch(page.demux.need_more()).unwrap();
+    assert_eq!(page.walk().unwrap(), all);
+    page.files = &early;
+    assert_eq!(page.fetch(page.demux.need_more()).unwrap_err().kind(), "changed");
+}
+
+#[test]
+fn a_list_of_sound_from_somebody_else_stays_within_the_limits() {
+    let m = manifest("audio-pcm");
+    let read = |list: &str| {
+        let files = Files::from([("audio/index.jsonl".to_owned(), list.as_bytes().to_vec())]);
+        sound_of(&files, &m).map(|(_, all)| all.iter().map(|f| (f.t_ns, f.len)).collect::<Vec<_>>())
+    };
+    assert_eq!(read(""), Ok(vec![]));
+    let odd = "{\"seq\":0,\"t_ns\":9,\"samples\":1,\"rate\":0}\n[]\n{\"seq\":1,\"t_ns\":9,\"samples\":0}\n{\"seq\":2,\"t_ns\":7,\"samples\":2}\n{\"seq\":3,\"t_ns\":5,\"samples\":2}\n";
+    assert_eq!(read(odd), Ok(vec![(7, 8), (7, 8)]), "times never go back");
+    assert_eq!(read(&format!("{{\"seq\":0,\"t_ns\":0,\"samples\":{}}}\n", u64::MAX)).unwrap_err().kind(), "limit");
+    assert_eq!(read(&"{\"seq\":0,\"t_ns\":0,\"samples\":1}\n".repeat((1 << 18) + 1)).unwrap_err().kind(), "limit");
+    let mut none = m.clone();
+    none.audio = None;
+    assert!(Demux::sound(&none).unwrap().is_none());
+    // The manifest says it is in the WebM, and that has none.
+    let (files, mut m) = (files("fold-duo"), manifest("fold-duo"));
+    m.audio = manifest("webm").audio;
+    assert_eq!(sound_of(&files, &m).map(|(_, all)| all.len()).unwrap_err().kind(), "missing");
+}
+
+/// A WebM cut at any byte gives the sound that is before the cut, or an error.
+#[test]
+fn a_webm_cut_short_has_the_sound_before_the_cut() {
+    let (whole, m) = (files("webm"), manifest("webm"));
+    let all = sound_of(&whole, &m).unwrap().1;
+    let mut cut = whole.clone();
+    let mut heard = 0;
+    for len in (0..whole["video.webm"].len()).step_by(97) {
+        cut.insert("video.webm".into(), whole["video.webm"][..len].to_vec());
+        if let Ok((_, some)) = sound_of(&cut, &m) {
+            assert_eq!(some, all[..some.len()], "cut at {len}");
+            heard += usize::from(!some.is_empty());
+        }
+    }
+    assert!(heard > 100, "{heard}");
 }
 
 /// A new demuxer for each time, so nothing that was read before helps.

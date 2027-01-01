@@ -14,6 +14,12 @@ const MAX_UNRANGED_BYTES = 512 << 20;
 const REST_BYTES = 1 << 30;
 /** Waits before asking again. */
 const RETRY_MS = [250, 1000, 3000];
+/**
+ * A request for which nothing comes for this long is made again, and again until something does: a host that hangs may
+ * answer the next one. Each waits twice as long as the last, without an end to it: a host, or a page's own source that
+ * answers once it has everything, may take minutes, and is heard in the end.
+ */
+const SILENT_MS = 3000;
 /** A request that nobody waits for any more goes on this long: the next reader often wants the same bytes. */
 const LEAVE_MS = 100;
 
@@ -103,6 +109,9 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 const unplaced = (path: string) => new PlayerError("fetch", `${path}: no usable Content-Range; another origin's server must expose it`);
+/** One request: `heard` says that something came. */
+interface Attempt { signal: AbortSignal; heard(): void }
+
 const gone = () => new PlayerError("fetch", "the read was given up");
 
 /** A request under way, for all who wait for it. */
@@ -125,6 +134,9 @@ export class Files {
   readonly #source: RecordingSource;
   readonly #retry: number[];
   readonly #keep: number;
+  readonly #silent: number;
+  /** How long this host may say nothing, from how long it last did. */
+  #patience: number;
   readonly #stop = new AbortController();
   #known = new Map<string, Known>();
   /** By path and block, or path alone for a whole file; the least recently used first. */
@@ -134,10 +146,11 @@ export class Files {
   /** Goes up in `forget`: what was asked for before then isn't kept. */
   #age = 0;
 
-  constructor(source: RecordingSource, o: { keep?: number; retry?: number[] } = {}) {
+  constructor(source: RecordingSource, o: { keep?: number; retry?: number[]; silent?: number } = {}) {
     this.#source = source;
     this.#keep = o.keep ?? KEEP_BYTES;
     this.#retry = o.retry ?? RETRY_MS;
+    this.#silent = this.#patience = o.silent ?? SILENT_MS;
   }
 
   /** Bytes `start` to `end` of a file, or fewer where it ends; all from `start` on for a null `end`. */
@@ -287,10 +300,11 @@ export class Files {
     }
   }
 
-  async #body(path: string, r: Response, max: number): Promise<Uint8Array> {
+  async #body(path: string, r: Response, max: number, heard: () => void): Promise<Uint8Array> {
     const pieces: Uint8Array[] = [];
     let size = 0;
     for await (const p of this.#pieces(path, r)) {
+      heard();
       size += p.length;
       if (size > max) throw new PlayerError("limit", `${path} is larger than ${max >> 20} MiB`);
       pieces.push(p);
@@ -305,10 +319,41 @@ export class Files {
     return all;
   }
 
-  async #tries<T>(signal: AbortSignal, f: () => Promise<T>): Promise<T> {
+  /** Undefined when nothing came for `silent` ms. */
+  async #attempt<T>(stop: AbortSignal, silent: number, f: (a: Attempt) => Promise<T>): Promise<{ value: T } | undefined> {
+    const quiet = new AbortController();
+    const signal = AbortSignal.any([stop, quiet.signal]);
+    let [timer, last, longest] = [setTimeout(() => quiet.abort(), silent), performance.now(), 0];
+    const heard = () => {
+      const now = performance.now();
+      longest = Math.max(longest, now - last);
+      last = now;
+      clearTimeout(timer);
+      timer = setTimeout(() => quiet.abort(), silent);
+    };
+    try {
+      // A page's own source may not heed the signal.
+      const given = new Promise<never>((_, fail) => signal.addEventListener("abort", () => fail(gone()), { once: true }));
+      const value = await Promise.race([f({ signal, heard }), given]);
+      this.#patience = Math.max(this.#silent, 2 * longest);
+      return { value };
+    } catch (e) {
+      if (quiet.signal.aborted && !stop.aborted) return undefined;
+      throw e;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async #tries<T>(signal: AbortSignal, f: (a: Attempt) => Promise<T>): Promise<T> {
+    let silent = this.#patience;
     for (let tries = 0; ; tries++) {
       try {
-        return await f();
+        for (;;) {
+          const got = await this.#attempt(signal, silent, f);
+          if (got) return got.value;
+          silent *= 2;
+        }
       } catch (e) {
         if (signal.aborted) throw gone();
         if (!(e instanceof Passing) || tries >= this.#retry.length) throw e;
@@ -321,9 +366,11 @@ export class Files {
     const kept = this.#use(path);
     if (kept) return kept;
     const flight = this.#flights.get(path) ?? this.#fly([path], (stop) =>
-      this.#tries(stop, async () => {
+      this.#tries(stop, async ({ signal, heard }) => {
         const age = this.#age;
-        const bytes = await this.#body(path, await this.#get(path, null, stop), MAX_WHOLE_BYTES);
+        const r = await this.#get(path, null, signal);
+        heard();
+        const bytes = await this.#body(path, r, MAX_WHOLE_BYTES, heard);
         if (!grows(path) && age === this.#age) this.#store(path, bytes);
         return bytes;
       }));
@@ -333,12 +380,13 @@ export class Files {
   /** Blocks by their numbers. None when the host sent the whole file: it is in `Known` then. */
   #blocks(path: string, first: number, n: number, stop: AbortSignal): Promise<Map<number, Uint8Array>> {
     const [known, age] = [this.#of(path), this.#age];
-    return this.#tries(stop, async () => {
+    return this.#tries(stop, async ({ signal, heard }) => {
       const got = new Map<number, Uint8Array>();
       const start = first * BLOCK_BYTES;
-      const r = await this.#get(path, { start, end: start + n * BLOCK_BYTES }, stop);
+      const r = await this.#get(path, { start, end: start + n * BLOCK_BYTES }, signal);
+      heard();
       if (r.status === 200) {
-        known.whole = await this.#body(path, r, MAX_UNRANGED_BYTES);
+        known.whole = await this.#body(path, r, MAX_UNRANGED_BYTES, heard);
         known.total = known.whole.length;
         return got;
       }
@@ -359,7 +407,7 @@ export class Files {
         return got;
       }
       const want = Math.min(n * BLOCK_BYTES, total - start);
-      const body = await this.#body(path, r, n * BLOCK_BYTES);
+      const body = await this.#body(path, r, n * BLOCK_BYTES, heard);
       if (body.length !== want) throw new Passing("fetch", `${path}: ${body.length} bytes came instead of ${want}`);
       for (let i = 0; i * BLOCK_BYTES < body.length; i++) {
         // A copy, so that a block that is let go frees its memory.

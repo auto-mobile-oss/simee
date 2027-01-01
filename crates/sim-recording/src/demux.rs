@@ -1,4 +1,4 @@
-//! The video's encoded frames, for a player that fetches bytes itself (#6293): which bytes of which file a
+//! The encoded frames of the video and of the sound, for a player that fetches bytes itself (#6293): which bytes of which file a
 //! time needs, and then where each frame lies in them. Nothing here reads, waits or decodes.
 //!
 //! - [`Demux::need_open`] says what to fetch before anything else ([`Need`]); every fetched piece goes to
@@ -14,8 +14,9 @@
 //! While a recording is made its list of segments grows: [`Demux::need_more`] asks for it again, and what it
 //! has more is added. A frame that was found keeps its [`At`].
 //!
-//! The sound isn't read yet. A WebM's lies between the video's blocks, in the bytes a chunk already asks
-//! for: it is a second list in a chunk, read by the same [`Demux::feed`].
+//! The sound has a demuxer of its own ([`Demux::sound`]), which is asked in the same way. In a WebM its chunks are the
+//! video's, so a player that keeps what it fetched fetches them once. Before the transcode it is PCM: a frame is a whole
+//! `audio/seg-<n>.pcm`, and `audio/index.jsonl` says everything about it.
 //!
 //! The files are untrusted: see [`crate::untrusted`].
 
@@ -65,6 +66,19 @@ const MAX_FRAMES: usize = 1 << 22;
 /// frame, or a file that says of itself what isn't so, and each of its chunks is a request.
 const MAX_WALK: usize = 64;
 const LIST: &str = "video/index.jsonl";
+const SOUND_LIST: &str = "audio/index.jsonl";
+/// The longest line of the sound's list that is read.
+const MAX_SOUND_LINE: usize = 1 << 10;
+/// PCM is 16 bits a sample, two channels interleaved; its rate where a line says none, and those that sound has.
+const PCM_CHANNELS: u32 = 2;
+const PCM_FRAME_BYTES: u64 = 4;
+const PCM_RATE: u32 = 48_000;
+const PCM_RATES: std::ops::RangeInclusive<u32> = 3_000..=384_000;
+/// What Opus decodes to, whatever was recorded.
+const OPUS_RATE: u32 = 48_000;
+/// The most channels, and the longest `OpusHead`: 21 bytes and one for each of 255 channels.
+const MAX_CHANNELS: u32 = 8;
+const MAX_OPUS_HEAD: usize = 276;
 
 /// `video/index.jsonl` has a segment's exact time, and the segment has it cut down to a tick of 90 kHz.
 const TICK_NS: u64 = 11_112;
@@ -109,14 +123,27 @@ pub struct Encoded {
 }
 
 /// What a decoder is set up with.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Config {
-    /// As WebCodecs names it: `vp09.00.31.08`, `avc1.42c01e`.
+    /// As WebCodecs names it: `vp09.00.31.08`, `avc1.42c01e`, `opus`, `pcm-s16`.
     pub codec: String,
+    /// 0 for sound.
     pub width: u32,
     pub height: u32,
-    /// H.264's `avcC`: with it a frame is decoded as it lies in the file. Empty for VP9.
+    /// 0 for a picture.
+    pub sample_rate: u32,
+    pub channels: u32,
+    /// H.264's `avcC`: with it a frame is decoded as it lies in the file. Opus's `OpusHead`. Empty for VP9 and PCM.
     pub description: Vec<u8>,
+}
+
+/// A line of `audio/index.jsonl`.
+#[derive(serde::Deserialize)]
+struct SoundLine {
+    seq: u32,
+    t_ns: u64,
+    samples: u64,
+    rate: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -133,6 +160,8 @@ enum Place {
     Range(u64, u64),
     /// This segment's file.
     Segment(u32),
+    /// This segment of PCM.
+    Pcm(u32),
 }
 
 /// The frames that are fetched together.
@@ -168,6 +197,8 @@ struct Webm {
     file: String,
     offset_ns: u64,
     fps: u32,
+    /// The sound is read, and not the video.
+    sound: bool,
     /// The file's length, by the first piece.
     len: Option<u64>,
     /// The pieces that were read to open it, by where they start.
@@ -191,6 +222,7 @@ enum Source {
         /// The chunks that were read and wait for their init segment, or for the first segment.
         waiting: Vec<usize>,
     },
+    Pcm,
 }
 
 /// See the module's comment.
@@ -202,6 +234,8 @@ pub struct Demux {
     open: bool,
     /// The frames of all chunks that were read.
     frames: usize,
+    /// How much earlier than its frames' times the sound is played.
+    delay_ns: u64,
 }
 
 impl Form {
@@ -236,7 +270,30 @@ impl Demux {
                 }
             }
         };
-        Ok(Demux { source, chunks: Vec::new(), inits: Vec::new(), open: false, frames: 0 })
+        Ok(Demux { source, chunks: Vec::new(), inits: Vec::new(), open: false, frames: 0, delay_ns: 0 })
+    }
+
+    /// The sound's frames, which are each a keyframe; `None` for a recording without sound. `audio.state` says where it
+    /// is, whatever `video.state` says.
+    pub fn sound(m: &Manifest) -> Result<Option<Demux>> {
+        let Some(audio) = &m.audio else { return Ok(None) };
+        let mut d = if audio.state == VideoState::Webm {
+            let mut d = Demux::new(m, Form::Webm)?;
+            if let Source::Webm(w) = &mut d.source {
+                w.sound = true;
+            }
+            d
+        } else {
+            Demux { source: Source::Pcm, chunks: Vec::new(), inits: Vec::new(), open: false, frames: 0, delay_ns: 0 }
+        };
+        d.delay_ns = u64::from(audio.offset_ms.unwrap_or(0)) * 1_000_000;
+        Ok(Some(d))
+    }
+
+    /// Play the sound this much earlier than its frames' times: what the recorder heard late, and what the decoder gives
+    /// before the sound begins. Known once it is open; 0 for the video.
+    pub fn delay_ns(&self) -> u64 {
+        self.delay_ns
     }
 
     /// What opening the video still needs; nothing once it is open.
@@ -244,9 +301,8 @@ impl Demux {
         if self.open {
             return Ok(Vec::new());
         }
-        let Source::Webm(w) = &mut self.source else {
-            return Ok(vec![Need { file: LIST.into(), start: 0, end: None }]);
-        };
+        let list = self.need_more();
+        let Source::Webm(w) = &mut self.source else { return Ok(list) };
         let need = |w: &Webm| vec![Need { file: w.file.clone(), start: w.asked.0, end: Some(w.asked.1) }];
         let Some(len) = w.len else { return Ok(need(w)) };
         let missed = Cell::new(None);
@@ -264,6 +320,9 @@ impl Demux {
         };
         self.chunks = w.chunks(&index)?;
         self.inits = vec![Init { file: String::new(), timescale: 0, config: Some(w.config(&index)?) }];
+        if let Some(audio) = index.info.audio.as_ref().filter(|_| w.sound) {
+            self.delay_ns = self.delay_ns.saturating_add(audio.delay_ns);
+        }
         w.head = Vec::new();
         w.index = Some(index);
         self.open = true;
@@ -276,6 +335,7 @@ impl Demux {
         match self.source {
             Source::Webm(_) => Vec::new(),
             Source::Segments { .. } => vec![Need { file: LIST.into(), start: 0, end: None }],
+            Source::Pcm => vec![Need { file: SOUND_LIST.into(), start: 0, end: None }],
         }
     }
 
@@ -304,7 +364,9 @@ impl Demux {
                 Ok(())
             }
             Source::Webm(_) => Ok(()),
-            Source::Segments { .. } if start != 0 || end != total => Err(short(file)),
+            Source::Segments { .. } | Source::Pcm if start != 0 || end != total => Err(short(file)),
+            Source::Pcm if file == SOUND_LIST => self.read_sound_list(bytes),
+            Source::Pcm => Ok(()),
             Source::Segments { .. } if file == LIST => self.read_list(bytes),
             Source::Segments { by_seq, by_init, .. } => {
                 let name = file.strip_prefix("video/").unwrap_or_default();
@@ -335,7 +397,7 @@ impl Demux {
         let missed = Cell::new(None);
         let pieces = || Pieces { len: total, parts: vec![(start, bytes)], at: 0, missed: &missed };
         let bad = |e: webm::Error| Error::Format(format!("{} at {from}: {e}", w.file));
-        let (blocks, cut) = webm::blocks_in(pieces(), index, from..to).map_err(bad)?;
+        let (blocks, cut) = webm::blocks_in(pieces(), index, w.track(index), from..to).map_err(bad)?;
         if blocks.iter().any(|b| b.laced) {
             return Err(Error::Format(format!("{} at {from}: several frames in a block", w.file)));
         }
@@ -422,6 +484,54 @@ impl Demux {
         Ok(())
     }
 
+    /// `audio/index.jsonl`, a chunk of one frame for each line. A line that isn't one is skipped, as the torn last one of
+    /// a take that is still written, and so is one at a rate that no sound has. What is new in a longer list is added.
+    fn read_sound_list(&mut self, bytes: &[u8]) -> Result<()> {
+        let over = || Error::Limit(format!("{SOUND_LIST} has more than {MAX_SEGMENTS} segments or {} MiB", MAX_LIST_BYTES >> 20));
+        if bytes.len() > MAX_LIST_BYTES {
+            return Err(over());
+        }
+        let text = std::str::from_utf8(bytes).map_err(|e| Error::Format(format!("{SOUND_LIST}: {e}")))?;
+        let lines = text.lines().filter(|l| l.len() <= MAX_SOUND_LINE).filter_map(|l| serde_json::from_str::<SoundLine>(l).ok());
+        let mut n = 0;
+        let mut latest = 0;
+        for SoundLine { seq, t_ns, samples, rate } in lines {
+            let rate = rate.unwrap_or(PCM_RATE);
+            if samples == 0 || !PCM_RATES.contains(&rate) {
+                continue;
+            }
+            let len = samples.saturating_mul(PCM_FRAME_BYTES);
+            if len > MAX_CHUNK_BYTES {
+                return Err(Error::Limit(format!("{SOUND_LIST}: segment {seq} is larger than {} MiB", MAX_CHUNK_BYTES >> 20)));
+            }
+            latest = t_ns.min(untrusted::MAX_NS).max(latest);
+            if let Some(chunk) = self.chunks.get(n) {
+                let had = chunk.video.as_ref().and_then(|f| f.first()).map(|f| (f.t_ns, f.len));
+                if !matches!(chunk.place, Place::Pcm(s) if s == seq) || had != Some((latest, len)) {
+                    return Err(Error::Changed(format!("{SOUND_LIST} no longer begins with the segments it had")));
+                }
+            } else if n < MAX_SEGMENTS {
+                let has = |i: &Init| i.config.as_ref().is_some_and(|c| c.sample_rate == rate);
+                // Few: a device has two or three rates. A list that names more has them all the same.
+                let init = self.inits.iter().position(has).unwrap_or_else(|| {
+                    let config = Config { codec: "pcm-s16".into(), sample_rate: rate, channels: PCM_CHANNELS, ..Config::default() };
+                    self.inits.push(Init { file: String::new(), timescale: 0, config: Some(config) });
+                    self.inits.len() - 1
+                });
+                let frame = Frame { t_ns: latest, keyframe: true, offset: 0, len };
+                self.chunks.push(Chunk { video: Some(vec![frame]), ..Chunk::new(Place::Pcm(seq), latest, init) });
+            } else {
+                return Err(over());
+            }
+            n += 1;
+        }
+        if n < self.chunks.len() {
+            return Err(Error::Changed(format!("{SOUND_LIST} no longer has the segments it had")));
+        }
+        self.open = true;
+        Ok(())
+    }
+
     fn feed_init(&mut self, i: usize, bytes: &[u8]) -> Result<()> {
         let file = &self.inits[i].file;
         if bytes.len() > MAX_INIT_BYTES {
@@ -438,7 +548,7 @@ impl Demux {
         untrusted::side(init.width, init.height, file)?;
         let description = fmp4::avcc_record(&init.sps, &init.pps).ok_or_else(|| bad("unusable parameter sets"))?;
         let profile: String = init.sps.iter().skip(1).take(3).map(|b| format!("{b:02x}")).collect();
-        let config = Config { codec: format!("avc1.{profile}"), width: init.width, height: init.height, description };
+        let config = Config { codec: format!("avc1.{profile}"), width: init.width, height: init.height, description, ..Config::default() };
         (self.inits[i].timescale, self.inits[i].config) = (init.timescale, Some(config));
         self.place();
         Ok(())
@@ -492,6 +602,7 @@ impl Demux {
     fn file_of(&self, chunk: &Chunk) -> String {
         match (&chunk.place, &self.source) {
             (Place::Segment(seq), _) => segment_file(*seq),
+            (Place::Pcm(seq), _) => format!("audio/seg-{seq:06}.pcm"),
             (_, Source::Webm(w)) => w.file.clone(),
             _ => String::new(),
         }
@@ -634,7 +745,37 @@ impl Webm {
         Ok(out)
     }
 
+    /// The number of the track that is read; 0, which none has, when it isn't there.
+    fn track(&self, index: &webm::Index) -> u64 {
+        let (audio, video) = (index.info.audio.as_ref().map(|a| a.number), index.info.video.as_ref().map(|v| v.number));
+        if self.sound { audio } else { video }.unwrap_or(0)
+    }
+
+    fn sound_config(&self, index: &webm::Index) -> Result<Config> {
+        let bad = |why: &str| Error::Format(format!("{}: {why}", self.file));
+        let audio = index.info.audio.as_ref().ok_or_else(|| Error::Missing(format!("{}: no track with sound", self.file)))?;
+        if audio.codec != "A_OPUS" {
+            return Err(Error::Format(format!("{}: its sound is {:?}, and a recording's is Opus", self.file, audio.codec)));
+        }
+        if !(1..=MAX_CHANNELS).contains(&audio.channels) {
+            return Err(bad("its sound has no channels, or too many"));
+        }
+        if audio.private.len() > MAX_OPUS_HEAD || !(audio.private.is_empty() || audio.private.starts_with(b"OpusHead")) {
+            return Err(bad("its sound doesn't begin with an OpusHead"));
+        }
+        Ok(Config {
+            codec: "opus".into(),
+            sample_rate: OPUS_RATE,
+            channels: audio.channels,
+            description: audio.private.clone(),
+            ..Config::default()
+        })
+    }
+
     fn config(&self, index: &webm::Index) -> Result<Config> {
+        if self.sound {
+            return self.sound_config(index);
+        }
         let video = index.info.video.as_ref().ok_or_else(|| Error::Format(format!("{}: no video track", self.file)))?;
         if video.codec != "V_VP9" {
             return Err(Error::Format(format!("{}: its codec is {:?}, and a recording's is VP9", self.file, video.codec)));
@@ -644,7 +785,7 @@ impl Webm {
         }
         untrusted::side(video.width, video.height, &self.file)?;
         let codec = vp9_codec(video.width, video.height, self.fps);
-        Ok(Config { codec, width: video.width, height: video.height, description: Vec::new() })
+        Ok(Config { codec, width: video.width, height: video.height, ..Config::default() })
     }
 }
 

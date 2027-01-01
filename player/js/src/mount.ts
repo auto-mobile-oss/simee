@@ -21,6 +21,7 @@ function said(s: PlayerState): string {
   if (s.error) return s.error.message;
   if (s.status === "loading") return "Loading the recording…";
   if (s.buffering) return "Waiting for the video…";
+  if (s.sound.message && !s.muted) return `No sound: ${s.sound.message}`;
   return s.flat ? `Flat view. ${s.flat.message}` : "";
 }
 
@@ -40,7 +41,8 @@ export function mountPlayer(host: HTMLElement, o: PlayerOptions): Player {
   const slider = make("input", { flex: "1 1 120px", minWidth: "0", accentColor: "var(--primary, auto)" }, { type: "range", min: "0", max: "0", step: "any", "aria-label": "Time" });
   const rate = make("select", { font: "inherit" }, { "aria-label": "Speed" });
   for (const r of RATES) rate.append(new Option(`${r}×`, String(r), r === 1, r === 1));
-  bar.append(button, time, slider, rate);
+  const mute = make("button", { font: "inherit", minWidth: "4.5em" }, { type: "button" });
+  bar.append(button, time, slider, rate, mute);
 
   const tracks = make("div", { display: "flex", alignItems: "flex-start", gap: "8px", overflowY: "auto", flex: "0 1 auto" });
   const names = make("div", { position: "relative", flex: "none", width: "84px", fontSize: "11px", color: "var(--muted-foreground, inherit)" }, { "aria-hidden": "true" });
@@ -77,6 +79,8 @@ export function mountPlayer(host: HTMLElement, o: PlayerOptions): Player {
     slider.setAttribute("aria-valuetext", `${(s.tNs / 1e9).toFixed(1)} of ${(s.durationNs / 1e9).toFixed(1)} seconds`);
     if (![...rate.options].some((r) => Number(r.value) === s.rate)) rate.append(new Option(`${s.rate}×`, String(s.rate)));
     rate.value = String(s.rate);
+    text(mute, s.muted ? "Unmute" : "Mute");
+    mute.style.display = s.sound.status === "none" ? "none" : "";
     name(s.lanes);
     text(status, said(s));
   };
@@ -91,6 +95,7 @@ export function mountPlayer(host: HTMLElement, o: PlayerOptions): Player {
   // They go with the elements, which nothing else holds.
   button.addEventListener("click", () => (player.getState().playing ? player.pause() : player.play()));
   slider.addEventListener("input", () => void player.seek(slider.valueAsNumber));
+  mute.addEventListener("click", () => player.setMuted(!player.getState().muted));
   rate.addEventListener("change", () => player.setRate(Number(rate.value)));
   root.addEventListener("keydown", (e) => player.key(e));
   show();

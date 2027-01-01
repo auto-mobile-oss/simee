@@ -9,6 +9,7 @@ import { type LanePlace, Lanes } from "./lanes.js";
 import { type CoreModule, loadCore, stops } from "./modules.js";
 import { afterPaint, readTheme, watchTheme } from "./page.js";
 import { Flat, openScene } from "./scene.js";
+import { Sound } from "./sound.js";
 import { Stage } from "./stage.js";
 import type {
   CameraMode, Display, ErrorCode, Hover, LaneInfo, Ns, Player, PlayerEvents, PlayerOptions, PlayerState, PlayerStats,
@@ -58,6 +59,7 @@ class Engine implements Player {
   readonly #files: Files;
   readonly #stage: Stage;
   readonly #lanes: Lanes;
+  readonly #sound: Sound;
   readonly #stop = new AbortController();
   readonly #subscribers = new Listeners<void>();
   readonly #tickers = new Listeners<Tick>();
@@ -125,7 +127,7 @@ class Engine implements Player {
     this.#state = {
       status: "loading", error: null, title: "", live: false, durationNs: 0, tNs: 0, playing: false, buffering: false, rate: 1,
       view: "2d", flat: null, camera: cameraName(o.camera ?? "auto"), displays: [], lanes: [], ruler: 0, laneGap: 0, video: [], metrics: [], span: { t0: 0, t1: 0, whole: true },
-      range: null, selected: null, muted: o.muted ?? false, volume: Math.min(1, Math.max(0, o.volume ?? 1)),
+      range: null, selected: null, sound: { status: "none", message: null }, muted: o.muted ?? false, volume: Math.min(1, Math.max(0, o.volume ?? 1)),
     };
     this.#stage = new Stage({ click: () => this.#toggle(), shown: () => this.#colors() });
     this.#lanes = new Lanes({
@@ -142,6 +144,10 @@ class Engine implements Player {
     });
     if (this.#theme) this.#lanes.theme(this.#theme);
     watchTheme(() => this.#colors(), this.#stop.signal);
+
+    this.#sound = new Sound({
+      files: this.#files, changed: (sound) => this.#set({ sound }), wake: () => this.#wake(), stopped: (e) => this.#fail(e),
+    }, this.#state.muted, this.#state.volume);
 
     let rows: Promise<void> | undefined;
     this.#opened = this.#open((r) => (rows = r));
@@ -184,6 +190,7 @@ class Engine implements Player {
     const reading = this.#readRows();
     this.#reading = reading.catch(() => {});
     rows(reading);
+    this.#offerSound();
     // Its failure leaves the rows and the clock.
     await this.#openVideo().catch((e: unknown) => this.#videoFailed(e));
     if (!this.#disposed && this.#wanted === "3d") void this.setView("3d");
@@ -294,6 +301,16 @@ class Engine implements Player {
     await this.#reach().catch(() => {});
   }
 
+  /** Its failure is told in the state, and never stops the picture. */
+  #offerSound() {
+    try {
+      this.#sound.offer(this.#core!.Video.sound(this.#recording!));
+    } catch (e) {
+      if (stops(e)) this.#fail(e);
+      else this.#set({ sound: { status: "failed", message: asPlayerError(e, "format").message } });
+    }
+  }
+
   #closeVideo() {
     this.#video?.dispose();
     this.#index?.free();
@@ -336,6 +353,7 @@ class Engine implements Player {
     this.#raf = 0;
     // The last picture stays on screen.
     if (stopped) this.#video?.dispose();
+    this.#sound.dispose();
     this.#set({ status: "failed", playing: false, buffering: false });
     this.#tell(error);
   }
@@ -369,7 +387,9 @@ class Engine implements Player {
         this.#files.forget();
         if (!(await this.#update())) throw cause;
         await this.#readRows();
-        if (!this.#disposed) await this.#openVideo();
+        if (this.#disposed) return true;
+        this.#offerSound();
+        await this.#openVideo();
         return true;
       } catch (e) {
         if (stops(e)) this.#fail(e);
@@ -419,6 +439,7 @@ class Engine implements Player {
     }
     await this.#readRows();
     if (this.#disposed) return;
+    this.#offerSound();
     if (!this.#video || this.#info?.video?.state !== was) await this.#openVideo().catch((e: unknown) => this.#videoFailed(e));
     else {
       await this.#video.grow();
@@ -503,7 +524,7 @@ class Engine implements Player {
       // Slowly up, at once down: the display's own time between frames, which moving to another display changes.
       if (passed > 2) this.#between = Math.min(this.#between * 1.02, passed);
       // The clock waits for bytes, but not for a slow decoder.
-      if (this.#waiting === null) r.advance(Math.min(LEAP_MS, passed) * 1e6);
+      if (this.#waiting === null) r.advance(Math.min(LEAP_MS, this.#sound.pace(r.tNs, passed)) * 1e6);
       const ticked = video?.tick(r.tNs, { rate: r.rate, now: performance.now(), gap: passed > 1.5 * this.#between });
       if (this.#disposed) return;
       if (ticked === "buffering") this.#waiting ??= now;
@@ -513,6 +534,7 @@ class Engine implements Player {
       this.#lanes.follow(r.tNs);
     }
     if (!r.playing) this.#waiting = null;
+    this.#sound.follow(r.tNs, r.playing && r.rate === 1 && this.#waiting === null);
     const buffering = this.#waiting !== null && now - this.#waiting > WAIT_MS;
     if (buffering !== this.#state.buffering) this.#set({ buffering });
     // Whoever follows the state may have closed the player.
@@ -616,13 +638,15 @@ class Engine implements Player {
     this.#set({ camera: cameraName(mode) });
   }
 
-  // Kept for the sound, which the player doesn't play yet.
   setVolume(volume: number) {
     this.#set({ volume: Math.min(1, Math.max(0, volume)) });
+    this.#sound.volume = this.#state.volume;
   }
 
   setMuted(muted: boolean) {
     this.#set({ muted });
+    this.#sound.muted = muted;
+    this.#sound.arm();
   }
 
   setTheme(theme: Theme | null) {
@@ -668,12 +692,14 @@ class Engine implements Player {
     if (this.#disposed || !r) return;
     const places = this.#lanes.lay();
     const placed = new Map(places.map((l): [string, LanePlace] => [l.name, l]));
-    const all = JSON.parse(r.lanes()) as { name: string; label: string; count: number }[];
+    const all = JSON.parse(r.lanes()) as { name: string; label: string; color?: string | null; count: number }[];
     // The core's lanes are those with rows.
     if (this.#info?.video) all.unshift({ name: "video", label: "Video", count: this.#state.video.length });
-    const lanes = all.map(({ name, label, count }): LaneInfo => {
+    const lanes = all.map(({ name, label, color, count }): LaneInfo => {
       const at = placed.get(name);
-      return { name: name as LaneInfo["name"], label: visible(label), count, place: at ? { y: at.y, height: at.height } : null };
+      // The recording's own text, which a page puts into its styles: a color and nothing else.
+      const own = color && /^#[0-9a-f]{6}$/i.test(color) ? { color } : {};
+      return { name: name as LaneInfo["name"], label: visible(label), ...own, count, place: at ? { y: at.y, height: at.height } : null };
     });
     const [first, second] = places;
     this.#set({ lanes, ruler: this.#lanes.ruler, laneGap: second ? second.y - first.y - first.height : 0 });
@@ -922,6 +948,7 @@ class Engine implements Player {
   play() {
     this.#elsewhere();
     this.#resuming = null;
+    this.#sound.arm();
     void this.#opened.then(() => {
       const r = this.#recording;
       if (this.#disposed || this.#ended || !r || r.playing) return;
@@ -1042,6 +1069,7 @@ class Engine implements Player {
     this.#stage.dispose();
     this.#lanes.dispose();
     this.#video?.dispose();
+    this.#sound.dispose();
     this.#files.dispose();
     for (const o of [this.#index, this.#timeline, this.#recording]) {
       try {
