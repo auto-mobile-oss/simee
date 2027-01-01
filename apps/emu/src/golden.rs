@@ -21,6 +21,20 @@ use crate::args::Opts;
 /// How long the build waits for `boot completed`: a first boot takes about 6 minutes in software
 /// mode on 4 vCPUs (docs/research/software-mode-profile.md).
 const BOOT_LIMIT: Duration = Duration::from_secs(30 * 60);
+/// How many times longer every wait of the build is when simee's own arm64 CPU runs the guest (`EMU_ARM_CPU=interpreter`, #6233):
+/// a translated first boot takes a quarter of an hour on 4 vCPUs, and each `adb` round trip seconds, so limits sized for a
+/// hypervisor would fail a build that is only slow.
+const EMULATED_CPU_STRETCH: u32 = 6;
+
+/// [`EMULATED_CPU_STRETCH`] when the guest's CPU is simee's own arm64 one, else 1.
+fn stretch() -> u32 {
+    if crate::instance::arm_cpu_is_emulated().unwrap_or(false) { EMULATED_CPU_STRETCH } else { 1 }
+}
+
+/// `limit` for this host's CPU.
+fn slower(limit: Duration) -> Duration {
+    limit * stretch()
+}
 /// How long, after `boot completed`, the build waits for the launcher and an idle guest before it
 /// settles for what it has.
 const SETTLE_LIMIT: Duration = Duration::from_secs(10 * 60);
@@ -121,9 +135,12 @@ fn can_boot(avd: &Avd) -> Result<(), String> {
         if avd.is_x86_64() {
             return Err("this host boots arm64 images only (x86_64 needs an x86_64 Linux host)".into());
         }
-        let (ok, what) = crate::accel_check(None);
-        if !ok {
-            return Err(format!("no way to boot it here: {what}"));
+        // Simee's own CPU boots it without KVM (#6233), slowly: the build's waits are stretched (`stretch`).
+        if !crate::instance::arm_cpu_is_emulated().map_err(|e| e.to_string())? {
+            let (ok, what) = crate::accel_check(None);
+            if !ok {
+                return Err(format!("no way to boot it here: {what}"));
+            }
         }
     }
     #[cfg(soft)]
@@ -136,7 +153,7 @@ fn can_boot(avd: &Avd) -> Result<(), String> {
             return Err(format!("no way to boot it here: {what}"));
         }
     }
-    if let Some(why) = graphics_gap(crate::instance::renderer(avd).is_some(), cfg!(hv_kvm)) {
+    if let Some(why) = graphics_gap(crate::instance::renderer(avd).is_some()) {
         return Err(why);
     }
     match crate::instance::unsupported(avd).filter(|_| !crate::instance::allow_old_images()) {
@@ -145,19 +162,10 @@ fn can_boot(avd: &Avd) -> Result<(), String> {
     }
 }
 
-/// Why a golden build shouldn't wait for `boot completed` with these graphics facts: without the
-/// renderer Android never gets there (its hwcomposer needs it, #2270), and under KVM no full boot
-/// has been seen yet, renderer or not, so the build could wait out `BOOT_LIMIT` for nothing. None
-/// when it can go ahead.
+/// Why a golden build shouldn't wait for `boot completed` without a renderer: Android never gets there (its hwcomposer needs it,
+/// #2270). None when it can go ahead. (KVM on arm64 was refused here until #6504: API 36 boots there, #2240 and #6224.)
 #[cfg(any(boots, test))]
-fn graphics_gap(has_renderer: bool, kvm: bool) -> Option<String> {
-    if kvm {
-        return Some(
-            "no Android image has been seen to finish booting on the KVM backend yet (#2239), and this step waits for one to; \
-             -no-golden skips it"
-                .into(),
-        );
-    }
+fn graphics_gap(has_renderer: bool) -> Option<String> {
     (!has_renderer).then(|| {
         "no gfxstream renderer in the SDK, and Android doesn't finish booting without it (#2270): install it with \
          emu -provision-renderer, or skip this step with -no-golden"
@@ -230,7 +238,7 @@ fn progress_line(port: Option<u16>, elapsed: Duration) -> String {
         Some(p) => format!("booting on emulator-{p}, waiting for boot completed"),
         None => "starting emu, waiting for its console port".to_string(),
     };
-    format!("{stage} ({:.0} s of {} s)", elapsed.as_secs_f64(), BOOT_LIMIT.as_secs())
+    format!("{stage} ({:.0} s of {} s)", elapsed.as_secs_f64(), slower(BOOT_LIMIT).as_secs())
 }
 
 fn drive(
@@ -268,11 +276,11 @@ fn drive(
             last_progress = Instant::now();
             say(&progress_line(port, started.elapsed()));
         }
-        if started.elapsed() > BOOT_LIMIT {
+        if started.elapsed() > slower(BOOT_LIMIT) {
             return Err(Error::Config(format!(
                 "{} didn't reach boot completed in {} s; see {}",
                 avd.name,
-                BOOT_LIMIT.as_secs(),
+                slower(BOOT_LIMIT).as_secs(),
                 log_path.display()
             )));
         }
@@ -296,21 +304,21 @@ fn drive(
             // Google Messages' deferred startup sets when a clone's post-boot tail ends (#2720):
             // the golden keeps it off, and `sms` turns it on at a device's first SMS. Before the
             // reboot, so the second boot settles without it and the reboot keeps the change.
-            if adb_shell(adb, port, &turn_off_line(OFF_IN_GOLDEN), Duration::from_secs(60)).is_none() {
+            if adb_shell(adb, port, &turn_off_line(OFF_IN_GOLDEN), slower(Duration::from_secs(60))).is_none() {
                 say("couldn't turn Google Messages off (adb failed); clones start with it on");
             }
             // The second boot of a user data does one-time work of its own (#2720: a clone's first
             // boot spent 30 CPU-s in its tail, the clone's next boots 20 to 24). Booting the golden
             // twice pays it here, once per image, instead of in every clone.
             say("settled; rebooting once, so clones start past the second boot's one-time work");
-            let _ = adb_shell(adb, port, "reboot", Duration::from_secs(30));
+            let _ = adb_shell(adb, port, "reboot", slower(Duration::from_secs(30)));
             let rebooted = Instant::now();
-            wait_booted(&rx, REBOOT_LIMIT).map_err(|why| match why {
+            wait_booted(&rx, slower(REBOOT_LIMIT)).map_err(|why| match why {
                 NotBooted::Exited => died(child, "exited during the golden's second boot"),
                 NotBooted::TimedOut => Error::Config(format!(
                     "{} didn't reach boot completed again within {} s of its reboot; see {}",
                     avd.name,
-                    REBOOT_LIMIT.as_secs(),
+                    slower(REBOOT_LIMIT).as_secs(),
                     log_path.display()
                 )),
             })?;
@@ -321,7 +329,7 @@ fn drive(
                 adb,
                 port,
                 &format!("pm list packages -d; [ -e {MESSAGES_OFF_MARKER} ] && echo @marked"),
-                Duration::from_secs(60),
+                slower(Duration::from_secs(60)),
             );
             if listed.as_deref().is_some_and(|l| off_in(l, &[MESSAGES]).len() == 1 && !l.lines().any(|l| l.trim() == "@marked")) {
                 say(&format!("{MESSAGES_OFF_MARKER} is missing: `sms` leaves Messages off in clones"));
@@ -337,7 +345,7 @@ fn drive(
                 "no adb in the SDK (`emu -provision-package platform-tools` installs it): giving the guest {} s instead",
                 NO_ADB_DWELL.as_secs()
             ));
-            std::thread::sleep(NO_ADB_DWELL);
+            std::thread::sleep(slower(NO_ADB_DWELL));
         }
     }
     if child.try_wait().ok().flatten().is_some() {
@@ -345,8 +353,8 @@ fn drive(
     }
     if let Some(adb) = &adb {
         // The guest syncs, unmounts user data and powers off; emu exits when it does.
-        let _ = adb_shell(adb, port, "reboot -p", Duration::from_secs(30));
-        match wait_exit(child, POWEROFF_LIMIT)? {
+        let _ = adb_shell(adb, port, "reboot -p", slower(Duration::from_secs(30)));
+        match wait_exit(child, slower(POWEROFF_LIMIT))? {
             Some(status) if status.success() => {
                 say("stopped by the guest's own power-off (adb shell reboot -p)");
                 return Ok(());
@@ -354,9 +362,10 @@ fn drive(
             Some(status) => {
                 return Err(Error::Config(format!("emu exited with {status} after the guest's power-off; see {}", log_path.display())));
             }
-            None => {
-                say(&format!("the guest didn't power off within {} s; stopping through emu's console instead", POWEROFF_LIMIT.as_secs()))
-            }
+            None => say(&format!(
+                "the guest didn't power off within {} s; stopping through emu's console instead",
+                slower(POWEROFF_LIMIT).as_secs()
+            )),
         }
     } else {
         say("stopping through emu's console (without adb the guest isn't shut down first)");
@@ -437,8 +446,8 @@ fn settle(adb: &Path, port: u16, since: Instant, say: &mut dyn FnMut(&str)) -> R
          echo HOME=$(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tail -1); \
          dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity'";
     let (mut quiet, mut answered) = (0, false);
-    while since.elapsed() < SETTLE_LIMIT {
-        if let Some(out) = adb_shell(adb, port, probe, Duration::from_secs(180)) {
+    while since.elapsed() < slower(SETTLE_LIMIT) {
+        if let Some(out) = adb_shell(adb, port, probe, slower(Duration::from_secs(180))) {
             answered = true;
             let (busy, launcher) = (busy_share(&out), launcher_resumed(&out));
             if launcher && busy.is_some_and(|b| b < IDLE_BELOW) {
@@ -454,9 +463,9 @@ fn settle(adb: &Path, port: u16, since: Instant, say: &mut dyn FnMut(&str)) -> R
         std::thread::sleep(Duration::from_secs(5));
     }
     Err(if answered {
-        format!("the guest didn't settle (launcher resumed, CPUs idle) within {} s of boot completed", SETTLE_LIMIT.as_secs())
+        format!("the guest didn't settle (launcher resumed, CPUs idle) within {} s of boot completed", slower(SETTLE_LIMIT).as_secs())
     } else {
-        format!("adb never answered within {} s of boot completed", SETTLE_LIMIT.as_secs())
+        format!("adb never answered within {} s of boot completed", slower(SETTLE_LIMIT).as_secs())
     })
 }
 
@@ -591,17 +600,14 @@ pub(crate) fn console_kill_with(port: u16, token: Option<&str>) -> std::io::Resu
 #[cfg(test)]
 mod tests {
     #[test]
-    fn graphics_gap_refuses_no_renderer_and_kvm_and_names_the_fixes() {
-        let none = super::graphics_gap(false, false).expect("no renderer refuses");
+    fn graphics_gap_refuses_no_renderer_and_names_the_fixes() {
+        let none = super::graphics_gap(false).expect("no renderer refuses");
         assert!(none.contains("emu -provision-renderer") && none.contains("-no-golden"), "{none}");
-        let kvm = super::graphics_gap(true, true).expect("kvm refuses");
-        assert!(kvm.contains("-no-golden") && kvm.contains("#2239"), "{kvm}");
-        assert!(super::graphics_gap(false, true).is_some());
     }
 
     #[test]
     fn graphics_gap_allows_a_boot_with_a_renderer() {
-        assert_eq!(super::graphics_gap(true, false), None);
+        assert_eq!(super::graphics_gap(true), None);
     }
 
     #[test]
