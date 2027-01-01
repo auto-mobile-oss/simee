@@ -303,7 +303,7 @@ test("the timeline is dragged, clicked and zoomed with the pointer", async () =>
   assert.deepEqual(got.painted, [true, true]);
 });
 
-test("asked for 3D, the picture is flat and says why", async () => {
+test("asked for 3D without WebGPU, the picture is flat and says why", async () => {
   for (const gpu of [true, false]) {
     const got = await inPage(async (page, has) => {
       Object.defineProperty(navigator, "gpu", { value: has ? {} : undefined, configurable: true });
@@ -312,7 +312,7 @@ test("asked for 3D, the picture is flat and says why", async () => {
       const status = page.host.querySelector("[role=status]").textContent;
       return { state: one.p.getState(), events: one.events.filter(([t]) => t === "viewchange"), status, on: one.glasses()[0].number };
     }, [gpu]);
-    const reason = gpu ? "no-body" : "no-webgpu";
+    const reason = "no-webgpu";
     assert.deepEqual([got.state.view, got.state.flat.reason, got.events], ["2d", reason, [["viewchange", { view: "2d", reason }]]]);
     assert.match(got.status, /^Flat view\. /);
     assert.notEqual(got.on, null);

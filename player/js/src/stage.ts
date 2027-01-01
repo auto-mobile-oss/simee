@@ -45,7 +45,7 @@ export class Stage {
     });
     root.tabIndex = 0;
     root.setAttribute("role", "group");
-    root.setAttribute("aria-label", "The recorded screen. Space plays and pauses, the arrow keys go from frame to frame.");
+    root.setAttribute("aria-label", "The recorded screen. Space plays and pauses, the arrow keys go from frame to frame, V changes between 3D and flat.");
     this.#sizes = new ResizeObserver(([e]) => {
       const before = this.#room;
       const { width, height } = e.contentRect;

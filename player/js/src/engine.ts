@@ -7,12 +7,12 @@ import { Events, Listeners } from "./events.js";
 import { Files, folderSource } from "./files.js";
 import { type LanePlace, Lanes } from "./lanes.js";
 import { type CoreModule, loadCore, stops } from "./modules.js";
-import { afterPaint, readTheme, watchTheme } from "./page.js";
-import { Flat, openScene } from "./scene.js";
+import { afterPaint, channels, readTheme, watchTheme } from "./page.js";
+import { Solid } from "./scene.js";
 import { Stage } from "./stage.js";
 import type {
   CameraMode, Display, ErrorCode, Hover, LaneInfo, Ns, Player, PlayerEvents, PlayerOptions, PlayerState, PlayerStats,
-  SelectedRow, Theme, Tick, Track, VideoPart, View,
+  SelectedRow, Theme, Tick, Track, VideoPart, ViewSetting,
 } from "./types.js";
 
 const MANIFEST = "manifest.json";
@@ -43,10 +43,9 @@ interface Info {
   } | null;
 }
 
-interface Names { displays: string[]; postures: string[] }
+interface Names { displays: string[]; postures: string[]; screens: string[] }
 
 const isDisplay = (name: string | null | undefined): name is Display => name === "inner" || name === "outer";
-const cameraName = (mode: CameraMode) => (typeof mode === "string" ? mode : "script");
 const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((v, i) => v === b[i]);
 
 export function createPlayer(o: PlayerOptions): Player {
@@ -58,6 +57,7 @@ class Engine implements Player {
   readonly #files: Files;
   readonly #stage: Stage;
   readonly #lanes: Lanes;
+  readonly #solid: Solid;
   readonly #stop = new AbortController();
   readonly #subscribers = new Listeners<void>();
   readonly #tickers = new Listeners<Tick>();
@@ -65,10 +65,11 @@ class Engine implements Player {
   #state: PlayerState;
   /** The page's variables are read when there is none. */
   #theme: Theme | null;
+  #background = "#ffffff";
   #disposed = false;
 
   #core: CoreModule | null = null;
-  #names: Names = { displays: [], postures: [] };
+  #names: Names = { displays: [], postures: [], screens: [] };
   #recording: InstanceType<CoreModule["Recording"]> | null = null;
   #timeline: InstanceType<CoreModule["Timeline"]> | null = null;
   #index: InstanceType<CoreModule["Video"]> | null = null;
@@ -111,23 +112,29 @@ class Engine implements Player {
   /** The time asked for before the recording was there. */
   #asked: Ns | null = null;
 
-  /** The time whose frame each glass shows; "live" for the one that is on. */
-  readonly #glass = new Map<Display, "live" | "none" | Ns>();
-  #filling = false;
+  /** The time of the frame on each glass; null for dark. */
+  readonly #glass = new Map<Display, Ns | null>();
+  /** The glass that is on. */
+  #live: Display | null = null;
+  /**
+   * Those that went off while playing: a frame before their last may be on them, when that came too late. Finding it takes
+   * the decoder's time, so it waits until the playhead rests.
+   */
+  readonly #passed = new Set<Display>();
+  #filling: Promise<void> | null = null;
   /** The glasses whose picture couldn't be had. The next jump tries again. */
   readonly #dark = new Set<Display>();
-  #wanted: View;
 
   constructor(o: PlayerOptions) {
-    this.#wanted = o.view ?? "3d";
     this.#theme = o.theme ?? null;
     this.#files = new Files(typeof o.src === "string" ? folderSource(o.src, o.fetch) : o.src);
+    this.#stage = new Stage({ click: () => this.#toggle(), shown: () => this.#colors() });
+    this.#solid = this.#makeSolid(o);
     this.#state = {
       status: "loading", error: null, title: "", live: false, durationNs: 0, tNs: 0, playing: false, buffering: false, rate: 1,
-      view: "2d", flat: null, camera: cameraName(o.camera ?? "auto"), displays: [], lanes: [], ruler: 0, laneGap: 0, video: [], metrics: [], span: { t0: 0, t1: 0, whole: true },
+      ...this.#solid.state, displays: [], lanes: [], ruler: 0, laneGap: 0, video: [], metrics: [], span: { t0: 0, t1: 0, whole: true },
       range: null, selected: null, muted: o.muted ?? false, volume: Math.min(1, Math.max(0, o.volume ?? 1)),
     };
-    this.#stage = new Stage({ click: () => this.#toggle(), shown: () => this.#colors() });
     this.#lanes = new Lanes({
       scrub: (t, phase) => this.#drag(t, phase),
       pick: ({ lane, tNs, row }) => {
@@ -186,7 +193,6 @@ class Engine implements Player {
     rows(reading);
     // Its failure leaves the rows and the clock.
     await this.#openVideo().catch((e: unknown) => this.#videoFailed(e));
-    if (!this.#disposed && this.#wanted === "3d") void this.setView("3d");
   }
 
   async #readManifest(): Promise<Uint8Array<ArrayBuffer>> {
@@ -206,6 +212,7 @@ class Engine implements Player {
     if (shown.join() !== this.#stage.displays.join()) {
       this.#stage.open(shown.map((name) => ({ name, own: own.get(name) ?? null })));
       this.#glass.clear();
+      this.#live = null;
     }
     const displays = own.size > 0 ? [...own.keys()] : shown;
     const pictures = info.video?.pictures ?? [];
@@ -315,6 +322,7 @@ class Engine implements Player {
     const { durationNs } = r;
     this.#set({ status: "ready" });
     this.#events.emit("ready", { durationNs, displays: this.#state.displays, rows });
+    this.#solid.start();
     this.#follow(LIVE_MS);
   }
 
@@ -350,7 +358,7 @@ class Engine implements Player {
       if (!this.#reopening) void this.#reopen(error);
       return;
     }
-    this.pause();
+    this.#pause(false);
     this.#tell(error);
     this.#videoError = this.#state.error;
   }
@@ -374,7 +382,7 @@ class Engine implements Player {
       } catch (e) {
         if (stops(e)) this.#fail(e);
         else if (!this.#disposed) {
-          this.pause();
+          this.#pause(false);
           this.#tell(asPlayerError(e, "fetch"));
           this.#videoError = this.#state.error;
         }
@@ -509,7 +517,7 @@ class Engine implements Player {
       if (ticked === "buffering") this.#waiting ??= now;
       else this.#waiting = null;
       // At the end the last frame may still be on its way.
-      if (!r.playing) this.#halt(video?.seek(r.tNs));
+      if (!r.playing) this.#rest();
       this.#lanes.follow(r.tNs);
     }
     if (!r.playing) this.#waiting = null;
@@ -531,12 +539,17 @@ class Engine implements Player {
     }
     const s = this.#state.selected;
     this.#lanes.frame(s && { lane: s.track, row: s.row });
-    if (r.playing) this.#wake();
+    const more = this.#solid.frame();
+    // Whoever heard of the view or its camera may have closed the player.
+    if (!this.#disposed && !this.#ended && (more || r.playing)) this.#wake();
   }
 
-  #halt(last?: Promise<unknown>) {
+  /** Playing is over: what shows from now on is what a seek to the same time shows, late frames or not. */
+  #rest() {
     this.#video?.pause();
-    last?.catch(() => {});
+    this.#video?.seek(this.#recording!.tNs).catch(() => {});
+    this.#passed.clear();
+    void this.#fill();
   }
 
   // ----- pictures
@@ -545,75 +558,130 @@ class Engine implements Player {
   #shown(s: Shown, sought: boolean) {
     this.#showsAgain();
     if (this.#disposed) return;
-    this.#stage.draw(s);
+    this.#draw(s);
     this.#stage.light(s.display);
-    if (sought) this.#dark.clear();
-    for (const [display, shows] of this.#glass) {
-      // The screen that was on until now keeps its last picture, unless this is a jump: then it may be another's.
-      if (display !== s.display && shows === "live") this.#glass.set(display, sought ? -1 : (this.#recording?.glassAt(display, s.tNs) ?? "none"));
-    }
-    this.#glass.set(s.display, "live");
+    if (sought) {
+      this.#dark.clear();
+      this.#passed.clear();
+    } else if (this.#live && this.#live !== s.display) this.#passed.add(this.#live);
+    this.#passed.delete(s.display);
+    this.#live = s.display;
     void this.#fill();
     this.#wake();
   }
 
+  /** Puts a frame on its glass, where that is seen. */
+  #draw(s: Shown) {
+    if (!this.#solid.picture(s)) this.#stage.draw(s);
+    this.#glass.set(s.display, s.tNs);
+  }
+
+  /** Gives every glass its picture anew, in the view that takes over. */
+  #redraw(): Promise<void> {
+    if (this.#disposed) return Promise.resolve();
+    this.#glass.clear();
+    this.#passed.clear();
+    const live = this.#video?.current;
+    if (live) this.#draw(live);
+    return this.#fill();
+  }
+
   /** Gives the glass that is off the last picture it had, after a jump. */
-  async #fill(): Promise<void> {
-    if (this.#filling) return;
-    this.#filling = true;
+  #fill(): Promise<void> {
+    return (this.#filling ??= this.#fillAll().finally(() => {
+      this.#filling = null;
+    }));
+  }
+
+  async #fillAll(): Promise<void> {
     try {
       for (;;) {
         const [video, r] = [this.#video, this.#recording];
         const live = video?.current;
         if (!video || !r || !live) return;
-        const last = (d: Display) => r.glassAt(d, live.tNs) ?? "none";
-        const display = this.#stage.displays.find((d) => d !== live.display && !this.#dark.has(d) && this.#glass.get(d) !== last(d));
+        const off = this.#stage.displays.filter((d) => d !== live.display && !this.#dark.has(d) && !this.#passed.has(d));
+        const missing = (e: unknown) => (stops(e) && this.#fail(e), null);
+        let display: Display | undefined;
+        let at: Ns | null = null;
+        for (const d of off) {
+          const last = r.glassAt(d, live.tNs);
+          // Without its time the still fails too, and says why.
+          at = last === undefined ? null : await video.timeOf(last).catch((e: unknown) => (missing(e), last));
+          if (this.#glass.get(d) === at) continue;
+          display = d;
+          break;
+        }
         if (!display) return;
-        const at = last(display);
-        const still = at === "none" ? null : await video.still(at).catch((e: unknown) => (stops(e) && this.#fail(e), null));
+        if (this.#disposed || this.#ended) return;
+        const still = at === null ? null : await video.still(at).catch(missing);
         try {
           if (this.#disposed || this.#ended) return;
           // Another video, or the screen went on meanwhile: look again.
           if (this.#video !== video || video.current?.display === display) continue;
-          if (still?.display === display) this.#stage.draw(still);
+          if (still?.display === display) this.#draw(still);
           else {
             this.#stage.blank(display);
+            this.#solid.dark(display);
             // The video's own errors are told by its seeks.
-            if (at !== "none") {
-              this.#dark.add(display);
-              this.#glass.set(display, -1);
-              continue;
-            }
+            if (at !== null) this.#dark.add(display);
+            this.#glass.set(display, null);
           }
-          this.#glass.set(display, at);
         } finally {
           still?.frame.close();
         }
       }
     } catch (e) {
       this.#fail(e, "format");
-    } finally {
-      this.#filling = false;
     }
   }
 
-  async setView(view: View): Promise<void> {
-    this.#wanted = view;
-    if (view === "2d") return this.#set({ flat: null });
-    await this.#opened.catch(() => {});
-    try {
-      await openScene();
-    } catch (e) {
-      if (this.#disposed || this.#wanted !== view) return;
-      const { reason, message } = e instanceof Flat ? e : new Flat("gpu-error", asPlayerError(e, "gpu").message);
-      this.#wanted = "2d";
-      this.#set({ flat: { reason, message } });
-      this.#events.emit("viewchange", { view: "2d", reason });
-    }
+  // ----- the 3D view
+
+  #makeSolid(o: PlayerOptions): Solid {
+    /** Asks the core module, whose end is the player's and not the view's. */
+    const ask = <T>(f: (r: InstanceType<CoreModule["Recording"]>) => T): T | undefined => {
+      const r = this.#recording;
+      if (this.#disposed || this.#ended || !r) return undefined;
+      try {
+        return f(r);
+      } catch (e) {
+        this.#fail(e, "format");
+        return undefined;
+      }
+    };
+    const SCREEN = 6;
+    return new Solid({
+      root: this.stage,
+      info: () => ask((r) => r.info()) ?? "",
+      displays: () => this.#stage.displays,
+      now: () => ask((r) => {
+        const { tNs, playing } = r;
+        const held = r.stateAt(tNs);
+        return {
+          tNs, playing, live: this.#live ?? this.#stage.displays[0], hinge: held?.[1] ?? NaN, on: !held || this.#names.screens[held[SCREEN]] !== "off",
+        };
+      }) ?? null,
+      hingeAt: (tNs) => ask((r) => r.stateAt(tNs)?.[1]) ?? NaN,
+      touches: (tNs) => ask((r) => r.touches(tNs)),
+      background: () => channels(this.#background),
+      set: (change) => this.#set(change),
+      viewed: (view, reason) => this.#events.emit("viewchange", reason ? { view, reason } : { view }),
+      moved: (mode, camera) => this.#events.emit("camerachange", { mode, camera }),
+      redraw: () => this.#redraw(),
+      wake: () => this.#wake(),
+      wrong: (message) => this.#tell(new PlayerError("format", message)),
+    }, { view: o.view ?? "auto", camera: o.camera, script: o.cameraScript });
+  }
+
+  async setView(view: ViewSetting): Promise<void> {
+    if (this.#disposed) return;
+    this.#solid.ask(view);
+    await this.#ready.catch(() => {});
+    await this.#solid.settled();
   }
 
   setCamera(mode: CameraMode) {
-    this.#set({ camera: cameraName(mode) });
+    if (!this.#disposed) this.#solid.camera(mode);
   }
 
   // Kept for the sound, which the player doesn't play yet.
@@ -637,6 +705,10 @@ class Engine implements Player {
     const theme = this.#theme ?? (at && readTheme(at));
     if (!theme) return;
     this.#lanes.theme(theme);
+    if (theme.background !== this.#background) {
+      this.#background = theme.background;
+      this.#solid.background(channels(theme.background));
+    }
     this.#metricsChanged();
   }
 
@@ -804,7 +876,10 @@ class Engine implements Player {
     // A control's own keys: a button's, and the arrows inside a group of them.
     if ((e.key === " " || e.key === "Enter") && on?.closest("button,a[href],summary,[role=radio],[role^=menuitem]")) return false;
     if (/^(Arrow|Home|End|Page)/.test(e.key) && on?.closest("[role=radio],[role=menu],[role=slider],[role=tab],[role=listbox]")) return false;
-    if (!this.#ownKey(e.key, r, !!on && this.timeline.contains(on)) && !this.#transportKey(e.key, e.shiftKey, r)) return false;
+    if (
+      !this.#solid.key(e.key, e.shiftKey, !!on && this.stage.contains(on)) && !this.#ownKey(e.key, r, !!on && this.timeline.contains(on)) &&
+      !this.#transportKey(e.key, e.shiftKey, r)
+    ) return false;
     e.preventDefault();
     e.stopPropagation();
     return true;
@@ -870,7 +945,7 @@ class Engine implements Player {
         return true;
       case "v":
       case "V":
-        void this.setView(this.#wanted === "3d" ? "2d" : "3d");
+        void this.setView(this.#solid.wanted ? "2d" : "3d");
         return true;
       default:
         return false;
@@ -888,7 +963,7 @@ class Engine implements Player {
     if (r.playing !== was) {
       this.#elsewhere();
       if (r.playing) this.#started();
-      else this.#halt();
+      else this.#rest();
     }
     const chosen = r.chosen();
     if (chosen !== undefined && chosen !== row) {
@@ -934,13 +1009,20 @@ class Engine implements Player {
   }
 
   pause() {
+    this.#pause(true);
+  }
+
+  /** `rest`: the picture is made what a seek shows; not when the video has failed. */
+  #pause(rest: boolean) {
     this.#resuming = null;
     this.#resume = false;
     // One that was asked for before the recording was there.
     void this.#opened.then(() => {
       if (this.#disposed || this.#ended) return;
+      const was = this.#recording?.playing;
       this.#recording?.pause();
-      this.#halt();
+      this.#video?.pause();
+      if (was && rest) this.#rest();
       this.#wake();
     }).catch(() => {});
   }
@@ -1029,7 +1111,7 @@ class Engine implements Player {
 
   stats(): PlayerStats {
     const { decoded = 0, shown = 0, late = 0, missed = 0 } = this.#video ?? {};
-    return { decoded, shown, late, missed, wasmBytes: this.#memory?.buffer.byteLength ?? 0 };
+    return { decoded, shown, late, missed, wasmBytes: this.#memory?.buffer.byteLength ?? 0, draws: this.#solid.draws, gpuBytes: this.#solid.gpuBytes };
   }
 
   dispose() {
@@ -1039,6 +1121,7 @@ class Engine implements Player {
     this.#stop.abort();
     clearTimeout(this.#liveTimer);
     cancelAnimationFrame(this.#raf);
+    this.#solid.dispose();
     this.#stage.dispose();
     this.#lanes.dispose();
     this.#video?.dispose();

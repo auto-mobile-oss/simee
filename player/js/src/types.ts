@@ -5,14 +5,57 @@ export type Ns = number;
 /** A foldable's screens; a device with one screen has `inner`. */
 export type Display = "inner" | "outer";
 export type View = "2d" | "3d";
+/** What to show: `auto` is 3D where the browser draws it with a graphics card, and flat where it would do so in software. */
+export type ViewSetting = View | "auto";
 export type Track =
   | "input" | "device" | "app" | "marker" | "network" | "signposts" | "logs" | "perf" | "attachments" | "state"
   | `client:${string}`;
 
 /** Degrees; `zoom` in stops. */
 export interface Camera { yaw: number; pitch: number; zoom: number; panX: number; panY: number }
-export interface CameraStep extends Partial<Camera> { atNs: Ns; seconds: number; ease?: string }
-export type CameraMode = "auto" | "free" | { script: CameraStep[] };
+/** Sides to look at the device from. */
+export type CameraView = "front" | "three_quarter" | "side" | "back" | "face";
+/** A step of `scene_record`'s script: what it changes, and when. What it leaves out stays. */
+export interface CameraStep {
+  /** Milliseconds from the recording's start. Without it the step begins when the one before it ends. */
+  at_ms?: number;
+  /** It begins with the one before it. */
+  with_previous?: boolean;
+  /** How long the change takes; 1000 without it. */
+  duration_ms?: number;
+  ease?: "linear" | "in_out_cubic" | "out_cubic" | "in_cubic";
+  /** A pause, for a step that changes nothing. */
+  wait_ms?: number;
+  /** Back to where the script began. */
+  reset?: boolean;
+  view?: CameraView;
+  /** Degrees; `zoom` in stops; the pans in heights of the picture. */
+  yaw?: number;
+  pitch?: number;
+  zoom?: number;
+  pan_x?: number;
+  pan_y?: number;
+  one_to_one?: number;
+  lens_mm?: number;
+  focus?: "screen" | "device";
+  focus_mm?: number;
+  f_number?: number;
+  flip?: boolean;
+  /** Quarter turns. */
+  spin?: number;
+  /** Holds the hinge at an angle, whatever the recording has. */
+  hinge?: number;
+  studio?: { key?: number; fill?: number; rim?: number; key_yaw?: number; key_pitch?: number };
+  /** The device that `flip`, `spin` and `hinge` are for, by its id or name. */
+  device?: string;
+  /** The player draws neither: `PlayerState.cameraScript.skipped` says so. */
+  environment?: unknown;
+  finish?: unknown;
+}
+/** `scene_record`'s script. Its time 0 is the recording's start. */
+export interface CameraScript { name?: string; device?: string; steps: CameraStep[] }
+/** `auto` follows the hinge, `free` is moved by hand, `script` is the script given last; a view turns there and is `free` then. */
+export type CameraMode = "auto" | "free" | "script" | CameraView | { script: CameraScript };
 
 /** Colors as CSS writes them, for the canvases: they can't read the page's variables themselves. */
 export interface Theme {
@@ -43,10 +86,12 @@ export interface PlayerOptions {
   src: string | RecordingSource;
   /** For an address: the page's own `fetch`, with its sign-in. Without it no cookie goes to another origin. */
   fetch?: typeof fetch;
-  /** Default `3d`; where that can't be shown the picture is flat, and `viewchange` says why. */
-  view?: View;
-  /** Default `auto`. */
+  /** Default `auto`. Where 3D can't be shown the picture is flat, and `viewchange` says why. */
+  view?: ViewSetting;
+  /** Default `auto`, and `script` with a `cameraScript`. */
   camera?: CameraMode;
+  /** The script that the camera mode `script` plays, on the recording's clock. */
+  cameraScript?: CameraScript;
   /** Default: the page's shadcn variables (`--background`, …), read again when they change. */
   theme?: Theme;
   muted?: boolean;
@@ -60,12 +105,13 @@ export type FlatReason = "no-webgpu" | "device-lost" | "no-body" | "gpu-error";
 export type ErrorCode = "fetch" | "missing" | "format" | "version" | "decode" | "limit" | "gpu";
 
 export interface PlayerEvents {
-  /** The picture and the rows are there. */
+  /** The flat picture and the rows are there. 3D begins to load only then: `viewchange` says when it shows. */
   ready: { durationNs: Ns; displays: Display[]; rows: number };
   /** At most once an animation frame. */
   timeupdate: { tNs: Ns; playing: boolean };
   select: { track: Track; row: number; tNs: Ns } | null;
   viewchange: { view: View; reason?: FlatReason };
+  /** The 3D view was drawn from another place than before: at most once an animation frame. */
   camerachange: { mode: "auto" | "free" | "script"; camera: Camera };
   error: { code: ErrorCode; message: string };
 }
@@ -111,9 +157,18 @@ export interface PlayerState {
   /** Playing waits for the network. */
   buffering: boolean;
   rate: number;
+  /** What `setView` or the page asked for. */
+  asked: ViewSetting;
+  /** What shows: `2d` too while 3D is loading. A player that is out of sight gives its 3D back and keeps saying `3d`. */
   view: View;
+  /** Why the picture is flat although 3D was asked for. `setView` tries again. */
   flat: { reason: FlatReason; message: string } | null;
+  /** What moves the 3D camera. A drag makes it `free`. */
   camera: "auto" | "free" | "script";
+  /** The side that was asked for, until something else moves the camera. */
+  cameraView: CameraView | null;
+  /** The script that `camera` can be set to, and what of it isn't drawn (`step 3: …`), known once 3D shows. */
+  cameraScript: { name: string | null; skipped: string[] } | null;
   displays: Display[];
   lanes: LaneInfo[];
   /** The height of the timeline's ruler and the room between two lanes, in CSS pixels. */
@@ -160,6 +215,9 @@ export interface PlayerStats {
   /** Frames that were ready in time, for which the browser gave no animation frame. */
   missed: number;
   wasmBytes: number;
+  /** Drawings of the 3D view, and what its textures and buffers take on the graphics card; 0 while it is flat or out of sight. */
+  draws: number;
+  gpuBytes: number;
 }
 
 export interface Player {
@@ -177,7 +235,12 @@ export interface Player {
   step(by: 1 | -1): Promise<void>;
   /** 0.25 to 4. */
   setRate(rate: number): void;
-  setView(view: View): Promise<void>;
+  /** Resolves once that view shows, or `state.flat` says why it doesn't; at once for a player that is out of sight. */
+  setView(view: ViewSetting): Promise<void>;
+  /**
+   * For the 3D view. Its viewer turns the device with a drag or W, A, S and D, moves it with Shift, and zooms with a pinch,
+   * Ctrl and the wheel, or + and - on the picture. 1 to 5 are the views in `CameraView`'s order, C follows the device again.
+   */
   setCamera(mode: CameraMode): void;
   setVolume(volume: number): void;
   setMuted(muted: boolean): void;

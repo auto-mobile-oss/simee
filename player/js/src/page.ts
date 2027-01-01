@@ -65,6 +65,17 @@ export function readTheme(el: Element): Theme {
   };
 }
 
+/** What a color of a theme is, red, green and blue; black for one that isn't a color. */
+export function channels(color: string): [number, number, number] {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 1;
+  const g = canvas.getContext("2d", { willReadFrequently: true })!;
+  g.fillStyle = color;
+  g.fillRect(0, 0, 1, 1);
+  const [r, green, b] = g.getImageData(0, 0, 1, 1).data;
+  return [r, green, b];
+}
+
 /** Calls `changed` when the page's theme may have changed, until `signal` is aborted. */
 export function watchTheme(changed: () => void, signal: AbortSignal) {
   const watch = new MutationObserver(changed);

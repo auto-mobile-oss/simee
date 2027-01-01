@@ -186,6 +186,24 @@ test("the clock is held while bytes are on their way", async (t) => {
   assert.deepEqual(errors, []);
 });
 
+test("a clock that ran past what is known, behind a slow decoder, goes on once that decoder gives its frames", async (t) => {
+  const { video, codecs, seen, errors } = await open(t, { index: new Index(200) });
+  await video.seek(0);
+  codecs.auto = false;
+  video.play();
+  video.tick(0, { rate: 1, now: 0, gap: false });
+  await settle();
+  assert.equal(video.tick(at(150), { rate: 1, now: 5000, gap: false }), "buffering");
+  codecs.auto = true;
+  codecs.release();
+  let ticked;
+  for (let i = 0; i < 20 && ticked !== "ok"; i++) {
+    await settle();
+    ticked = video.tick(at(150), { rate: 1, now: 5016 + 16 * i, gap: false });
+  }
+  assert.deepEqual([ticked, seen.at(-1), errors], ["ok", 150, []]);
+});
+
 test("the clock is held while a seek, or a loop, waits for its picture", async (t) => {
   let arrive;
   const arrived = new Promise((done) => (arrive = done));

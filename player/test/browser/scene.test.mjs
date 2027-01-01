@@ -1,0 +1,382 @@
+// The player's 3D view in the pinned headless Chrome, on WebGPU in software, as player.test.mjs runs the rest: after
+// player/build.sh; CHROME_FLAGS="" draws on the machine's graphics card. With PLAYER_SHOTS=<folder> the pictures it compares are kept there.
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test, { after, before } from "node:test";
+import { launch } from "../chrome.mjs";
+import { serve } from "../server.mjs";
+import { SOFTWARE } from "../webgpu.mjs";
+import { build } from "./build.mjs";
+
+const corpus = path.resolve(import.meta.dirname, "../../../crates/sim-recording/testdata/recordings/v1");
+const CSP = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'";
+const [, unfolded] = JSON.parse(readFileSync(path.join(corpus, "fold-duo/manifest.json"))).video.pictures;
+
+let [dir, server, chrome] = [];
+let asked = [];
+before(async () => {
+  dir = mkdtempSync(path.join(tmpdir(), "player-scene-"));
+  await build(dir);
+  server = await serve(dir, {
+    headers: { "Content-Security-Policy": CSP },
+    answer: async (name) => {
+      asked.push(name);
+      const at = path.join(corpus, name.slice(3));
+      return name.startsWith("/r/") && at.startsWith(corpus + path.sep) ? { body: readFileSync(at) } : undefined;
+    },
+  });
+  chrome = await launch(process.env.CHROME_FLAGS?.split(" ").filter(Boolean) ?? SOFTWARE);
+}, { timeout: 120_000 });
+after(async () => {
+  await chrome?.close();
+  await server?.close();
+  if (dir) rmSync(dir, { recursive: true, force: true });
+});
+
+/** A page of its own for a test: `run` calls a function there, `shot` keeps what is on screen by a name. */
+async function open(t, errors = []) {
+  asked = [];
+  const tab = await chrome.open(`${server.url}/index.html`);
+  const run = (f, ...args) => tab.read(`window.page && (${f})(window.page, ...${JSON.stringify(args)}).then((v) => v ?? "nothing")`, 60_000);
+  t.after(async () => {
+    const bad = await tab.read("({ violations: page.violations, errors: page.errors })").finally(() => tab.close());
+    assert.deepEqual(bad, { violations: [], errors }, "what the page logged");
+  });
+  await run(async (page) => {
+    window.shots = {};
+    window.SLOW_MS = 40_000;
+    window.mount3d = async (options) => {
+      window.one = await page.mount({ view: "3d", ...options });
+      await one.until((s) => s.view === "3d" || s.flat || s.asked === "2d");
+      return one;
+    };
+    /** The share of pixels that differ by more than a little between two shots. */
+    window.differ = (a, b) => {
+      const [x, y] = [shots[a], shots[b]];
+      let n = 0;
+      for (let i = 0; i < x.length; i += 4) n += [0, 1, 2].some((k) => Math.abs(x[i + k] - y[i + k]) > 24);
+      return n / (x.length / 4);
+    };
+  });
+  const shot = async (name, view = "3d") => {
+    const clip = await run(async (page, view) => {
+      // What was asked for last is on screen after a few frames.
+      await page.sleep(400);
+      if (one.p.getState().view !== view) throw new Error(`not ${view}: ${JSON.stringify(one.p.getState().flat)}`);
+      const { x, y, width, height } = one.p.stage.getBoundingClientRect();
+      return { x: x + scrollX, y: y + scrollY, width, height, scale: 1 };
+    }, view);
+    const { data } = await tab.send("Page.captureScreenshot", { format: "png", clip });
+    if (process.env.PLAYER_SHOTS) writeFileSync(path.join(process.env.PLAYER_SHOTS, `${t.name.replaceAll(/\W+/g, "-")}-${name}.png`), data, "base64");
+    await run(async (_, key, png) => {
+      const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))]));
+      const g = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d");
+      g.drawImage(bitmap, 0, 0);
+      shots[key] = g.getImageData(0, 0, bitmap.width, bitmap.height).data;
+    }, name, data);
+  };
+  return { tab, run, shot, differ: (a, b) => run(async (_, x, y) => differ(x, y), a, b) };
+}
+
+test("the device folds: shut, half open and open look different, and a seek back looks the same", { timeout: 120_000 }, async (t) => {
+  const { run, shot, differ } = await open(t);
+  const first = await run(async (page) => {
+    const one = await page.mount({ src: "/r/fold-duo", view: "3d" });
+    const atReady = one.p.getState().view;
+    await one.until((s) => s.view === "3d" || s.flat);
+    window.one = one;
+    return { atReady, state: one.p.getState(), events: one.events.filter(([type]) => type !== "select").map(([type, e]) => [type, e.view]), stats: one.p.stats() };
+  });
+  assert.equal(first.state.flat, null, JSON.stringify(first.state.flat));
+  assert.equal(first.atReady, "2d", "ready doesn't wait");
+  assert.deepEqual(first.events, [["ready", undefined], ["viewchange", "3d"]].map((e) => e.map((v) => v ?? null)));
+  assert.ok(first.stats.gpuBytes > 0);
+  for (const [name, at] of [["shut", 0], ["half", unfolded.t_ns], ["open", 3.05e9], ["again", 0]]) {
+    await run((_, tNs) => one.p.seek(tNs), at);
+    await shot(name);
+  }
+  for (const [a, b] of [["shut", "half"], ["half", "open"], ["open", "shut"]]) assert.ok((await differ(a, b)) > 0.02, `${a} and ${b}: ${await differ(a, b)}`);
+  assert.ok((await differ("shut", "again")) < 0.002, `${await differ("shut", "again")}`);
+  const drawn = await run(async (page) => {
+    const before = one.p.stats().draws;
+    await page.sleep(500);
+    return one.p.stats().draws - before;
+  });
+  assert.equal(drawn, 0, "nothing is drawn at rest");
+});
+
+test("a pause looks like a seek to the same time, flat and in 3D", { timeout: 120_000 }, async (t) => {
+  const { run, shot, differ } = await open(t);
+  for (const view of ["3d", "2d"]) {
+    const at = await run(async (page, view, from) => {
+      if (!window.one) await mount3d({ src: "/r/fold-duo" });
+      await one.p.setView(view);
+      await one.p.seek(from - 3e8);
+      one.p.play();
+      await one.until((s) => s.tNs > from + 1e8, SLOW_MS);
+      one.p.pause();
+      await page.sleep(300);
+      return one.p.getState().tNs;
+    }, view, unfolded.t_ns);
+    await shot(`${view}-pause`, view);
+    await run(async (_, tNs) => {
+      await one.p.seek(0);
+      await one.p.seek(tNs);
+    }, at);
+    await shot(`${view}-seek`, view);
+    const d = await differ(`${view}-pause`, `${view}-seek`);
+    assert.ok(d < 0.002, `${view}: ${d}`);
+  }
+});
+
+test("the view changes while it plays, and flat is what was there before 3D", { timeout: 120_000 }, async (t) => {
+  const { run, shot, differ } = await open(t);
+  const got = await run(async (page) => {
+    await mount3d({ src: "/r/fold-duo", view: "2d" });
+    const before = one.p.stats().gpuBytes;
+    one.p.play();
+    const seen = [];
+    for (const view of ["3d", "2d", "3d", "2d"]) {
+      await one.p.setView(view);
+      const { tNs } = one.p.getState();
+      // Until software has drawn its first pictures, Chrome's GPU process decodes none.
+      await one.until((s) => s.tNs > tNs, SLOW_MS);
+      const s = one.p.getState();
+      seen.push([s.view, s.playing, one.p.stats().gpuBytes > 0]);
+    }
+    one.p.pause();
+    return { seen, before };
+  });
+  assert.equal(got.before, 0);
+  assert.deepEqual(got.seen, ["3d", "2d", "3d", "2d"].map((view) => [view, true, view === "3d"]));
+  await shot("flat", "2d");
+  await run((page) => {
+    const { tNs } = one.p.getState();
+    one.p.dispose();
+    return mount3d({ src: "/r/fold-duo", view: "2d" }).then(() => one.p.seek(tNs));
+  });
+  await shot("only-flat", "2d");
+  assert.ok((await differ("flat", "only-flat")) < 0.002);
+});
+
+test("3D is fetched when it is first shown, and not for software where the player may choose", { timeout: 120_000, skip: process.env.CHROME_FLAGS === "" && "for a browser without a graphics card" }, async (t) => {
+  const { run } = await open(t);
+  const flat = await run(async () => (await mount3d({ src: "/r/webm", view: "auto" })).p.getState().flat);
+  assert.equal(flat.reason, "no-webgpu");
+  assert.ok(!asked.some((name) => name.includes("scene_web")), `${asked}`);
+  const now = await run(async () => {
+    await one.p.setView("3d");
+    return one.p.getState();
+  });
+  assert.ok(asked.some((name) => name.includes("scene_web")));
+  assert.ok(now.view === "3d" || now.flat.reason === "no-body", JSON.stringify(now.flat));
+});
+
+test("a lost GPU device leaves the flat picture playing, and 3D comes back when asked", { timeout: 120_000 }, async (t) => {
+  const { run } = await open(t);
+  const got = await run(async (page) => {
+    const devices = [];
+    const own = GPUAdapter.prototype.requestDevice;
+    GPUAdapter.prototype.requestDevice = async function (...a) {
+      const d = await own.apply(this, a);
+      devices.push(d);
+      return d;
+    };
+    await mount3d({ src: "/r/fold-duo" });
+    one.p.play();
+    await one.until((s) => s.tNs > 3e8);
+    devices.at(-1).destroy();
+    await one.until((s) => s.flat);
+    const lost = one.p.getState();
+    await one.until((s) => s.tNs > lost.tNs + 3e8);
+    const number = one.glasses()[0].number;
+    await one.p.setView("3d");
+    return { lost, number, back: one.p.getState(), devices: devices.length, status: page.host.querySelector("[role=status]").textContent };
+  });
+  assert.deepEqual([got.lost.view, got.lost.flat.reason, got.lost.playing, got.lost.error], ["2d", "device-lost", true, null]);
+  assert.notEqual(got.number, null);
+  assert.deepEqual([got.back.view, got.back.flat, got.devices, got.status], ["3d", null, 2, ""]);
+});
+
+test("of several players only those in sight have a scene, on one device", { timeout: 180_000 }, async (t) => {
+  const { run } = await open(t);
+  const got = await run(async (page) => {
+    let devices = 0;
+    const own = GPUAdapter.prototype.requestDevice;
+    GPUAdapter.prototype.requestDevice = function (...a) {
+      devices++;
+      return own.apply(this, a);
+    };
+    const all = Array.from({ length: 4 }, () => {
+      const at = page.host.appendChild(document.createElement("div"));
+      Object.assign(at.style, { width: "600px", height: "100vh" });
+      return page.player.mountPlayer(at, { src: "/r/fold-duo", view: "3d" });
+    });
+    page.host.style.height = "auto";
+    const holds = () => all.map((p) => p.stats().gpuBytes > 0);
+    const until = async (f) => {
+      for (const end = performance.now() + 20_000; !f(); await page.sleep(20)) if (performance.now() > end) throw new Error(`${f}: ${holds()}`);
+    };
+    await until(() => all[0].getState().view === "3d");
+    await page.sleep(500);
+    const top = holds();
+    all[3].stage.scrollIntoView();
+    await until(() => holds()[3] && !holds()[0]);
+    const bottom = holds();
+    const views = all.map((p) => p.getState().view);
+    for (const p of all) p.dispose();
+    return { top, bottom, views, devices };
+  });
+  assert.deepEqual([got.top[0], got.top[2], got.top[3]], [true, false, false]);
+  assert.deepEqual([got.bottom[0], got.bottom[1], got.bottom[3]], [false, false, true]);
+  assert.equal(got.views[0], "3d", "it is 3D still, out of sight");
+  assert.equal(got.devices, 1);
+});
+
+test("the camera turns by hand, by keys, by name and by script, and the page still scrolls", { timeout: 120_000 }, async (t) => {
+  const { tab, run, shot, differ } = await open(t);
+  await run(async () => void (await mount3d({ src: "/r/fold-duo" })));
+  await shot("auto");
+  const { x, y } = await run(async () => {
+    const r = one.p.stage.getBoundingClientRect();
+    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+  });
+  const mouse = (type, dx = 0, more = {}) => tab.send("Input.dispatchMouseEvent", { type, x: x + dx, y, button: "left", buttons: 1, clickCount: 1, ...more });
+  await mouse("mousePressed");
+  for (const dx of [20, 60, 120]) await mouse("mouseMoved", dx);
+  await mouse("mouseReleased", 120);
+  await shot("dragged");
+  const free = await run(async () => one.p.getState());
+  assert.deepEqual([free.camera, free.playing], ["free", false]);
+  assert.ok((await differ("auto", "dragged")) > 0.02);
+  const wheel = await run(async () => {
+    const turn = (ctrlKey) => !one.p.stage.dispatchEvent(new WheelEvent("wheel", { deltaY: -40, ctrlKey, bubbles: true, cancelable: true }));
+    return [turn(false), turn(true)];
+  });
+  assert.deepEqual(wheel, [false, true], "whether the page's scrolling was stopped");
+  const seen = await run(async (page) => {
+    const moves = [];
+    one.p.on("camerachange", (e) => moves.push(e.mode));
+    one.p.stage.focus();
+    one.p.stage.dispatchEvent(new KeyboardEvent("keydown", { key: "4", bubbles: true, cancelable: true }));
+    await page.sleep(1500);
+    return { view: one.p.getState().cameraView, moves: moves.length, touch: getComputedStyle(one.p.stage).touchAction };
+  });
+  assert.deepEqual([seen.view, seen.touch], ["back", "pan-y"]);
+  assert.ok(seen.moves > 0);
+  await shot("back");
+  assert.ok((await differ("dragged", "back")) > 0.02);
+  const script = await run(async (page) => {
+    one.p.setCamera({ script: { name: "turn", steps: [{ at_ms: 0, duration_ms: 1000, yaw: 70 }, { hinge: 20, finish: "gold" }] } });
+    await one.p.seek(0);
+    // From the back it glides to where the script has it.
+    await page.sleep(1500);
+    return one.p.getState();
+  });
+  assert.deepEqual([script.camera, script.cameraScript.name, script.error], ["script", "turn", null]);
+  assert.ok(script.cameraScript.skipped.some((s) => /finish/.test(s)), JSON.stringify(script.cameraScript));
+  await shot("script-0");
+  await run(() => one.p.seek(9e8));
+  await shot("script-9");
+  await run(() => one.p.seek(0));
+  await shot("script-again");
+  assert.ok((await differ("script-0", "script-9")) > 0.02);
+  assert.ok((await differ("script-0", "script-again")) < 0.002, `${await differ("script-0", "script-again")}`);
+});
+
+test("in React a script written anew at each render leaves the camera in the viewer's hand", { timeout: 60_000 }, async (t) => {
+  const { run } = await open(t);
+  const got = await run(async (page) => {
+    const { createElement: h, createRoot, useState } = page.react;
+    const out = {};
+    function Own() {
+      const [name, set] = useState("one");
+      const [count, again] = useState(0);
+      Object.assign(out, { set, again, count });
+      return h(page.hooks.SimeePlayer, { src: "/r/fold-duo", view: "2d", cameraScript: { name, steps: [{ yaw: 30 }] }, onPlayer: (p) => (out.p = p) });
+    }
+    createRoot(page.host).render(h(Own));
+    const until = async (f) => {
+      for (const end = performance.now() + 10_000; !f(); await page.sleep(10)) if (performance.now() > end) throw new Error(`never: ${f}`);
+    };
+    await until(() => out.p?.getState().status === "ready");
+    const camera = () => [out.p.getState().camera, out.p.getState().cameraScript.name];
+    const first = camera();
+    out.p.setCamera("free");
+    out.again(1);
+    await until(() => out.count === 1);
+    await page.sleep(50);
+    const kept = camera();
+    out.set("two");
+    await until(() => camera()[1] === "two");
+    return { first, kept, last: camera() };
+  });
+  assert.deepEqual(got, { first: ["script", "one"], kept: ["free", "one"], last: ["script", "two"] });
+});
+
+test("less motion: the camera is there at once", { timeout: 60_000 }, async (t) => {
+  const { tab, run } = await open(t);
+  await tab.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+  const moves = await run(async (page) => {
+    await mount3d({ src: "/r/fold-duo" });
+    await page.sleep(300);
+    const all = [];
+    one.p.on("camerachange", (e) => all.push(e.camera.yaw));
+    one.p.setCamera("back");
+    await page.sleep(1200);
+    return all.length;
+  });
+  assert.equal(moves, 1);
+});
+
+test("a tap is drawn on the glass that was touched", { timeout: 60_000 }, async (t) => {
+  const { run, shot } = await open(t);
+  const painted = (at) => run(async (page, tNs) => {
+    if (!window.one) await mount3d({ src: "/r/fold-duo" });
+    await one.p.seek(tNs);
+    await page.sleep(300);
+    const over = one.p.stage.querySelector("canvas[aria-hidden]");
+    if (!over.width) return 0;
+    return over.getContext("2d").getImageData(0, 0, over.width, over.height).data.reduce((n, v, i) => n + (i % 4 === 3 && v > 60 ? 1 : 0), 0);
+  }, at);
+  assert.equal(await painted(0), 0);
+  const tap = await painted(4.6e8);
+  assert.ok(tap > 20, `${tap} pixels`);
+  await shot("tap");
+  assert.ok((await painted(3.5e9)) > 0, "a swipe on the inner screen");
+  await shot("swipe");
+  assert.equal(await painted(2.5e9), 0);
+});
+
+test("opening and closing 30 players in 3D leaves nothing", { timeout: 240_000 }, async (t) => {
+  const { run } = await open(t);
+  const got = await run(async (page) => {
+    const live = new Set();
+    const own = GPUDevice.prototype.createTexture;
+    GPUDevice.prototype.createTexture = function (...a) {
+      const texture = own.apply(this, a);
+      live.add(texture);
+      const destroy = texture.destroy.bind(texture);
+      texture.destroy = () => {
+        live.delete(texture);
+        destroy();
+      };
+      return texture;
+    };
+    const flats = [];
+    for (let i = 0; i < 30; i++) {
+      const p = page.player.mountPlayer(page.host, { src: ["/r/fold-duo", "/r/fold-pixel"][i % 2], view: "3d" });
+      p.on("viewchange", (e) => e.reason && flats.push(e.reason));
+      if (i % 3 === 0) await page.sleep((i * 37) % 400);
+      else for (const end = performance.now() + 20_000; p.getState().view !== "3d" && !p.getState().flat && performance.now() < end; ) await page.sleep(10);
+      if (i % 3 === 1) p.play();
+      p.dispose();
+      p.dispose();
+    }
+    await page.sleep(1000);
+    return { live: live.size, flats, open: page.open, children: page.host.childElementCount };
+  });
+  assert.deepEqual([got.live, got.flats, got.open.decoders, got.open.frames, got.children], [0, [], 0, 0, 0]);
+});

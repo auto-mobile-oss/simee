@@ -15,6 +15,7 @@ use sim_core::form_factor::FormFactor;
 use sim_core::platform::{Platform, SubPlatform};
 use sim_recording::playback::{self, Command, Key};
 use sim_recording::recording::device_state::{Display, Posture, Screen as Lit};
+use sim_recording::recording::touch::Style;
 use sim_recording::recording::{DeviceDisplay, Manifest, Picture, Screen, State, VideoState};
 use sim_recording::rows::{self, File, Kept, Lane, Loader, Rows};
 use sim_recording::timeline::{Anchor, Cursor, Dir, Track, lanes};
@@ -564,6 +565,33 @@ impl Recording {
     /// just before the picture went to another. `None` when it hasn't shown one.
     pub fn glass_at(&self, display: &str, t_ns: u64) -> Option<u64> {
         playback::glass_at(self.pictures(), display, t_ns).map(|end| end.map_or(t_ns, |end| end.saturating_sub(1)))
+    }
+
+    /// The touches to draw on the picture at `t_ns`, one after another: `[u, v, ru, rv, alpha, n]`, a ring's middle and its
+    /// two radii as shares of the picture's width and height, how opaque it is, and `n` points of a trail, `u` and `v`
+    /// each. A swipe has a trail, from where it began.
+    pub fn touches(&self, t_ns: u64) -> Vec<f64> {
+        let marks = self.rows.gestures.marks(&Style::default(), i64::try_from(t_ns).unwrap_or(i64::MAX));
+        let device = &self.manifest.device;
+        let picture = playback::picture_at(self.pictures(), t_ns);
+        // The picture may be smaller than the screen, whose pixels the touches are in.
+        let own = picture.and_then(|p| device.displays.iter().find(|d| p.display.as_ref() == Some(&d.name))).map(|d| (d.width, d.height));
+        let shown = picture.map(|p| (p.width, p.height)).or(self.manifest.video.as_ref().map(|v| (v.width, v.height)));
+        let Some((mut w, mut h)) = own.or(device.screen.as_ref().map(|s| (s.width, s.height))).or(shown).filter(|s| s.0 > 0 && s.1 > 0)
+        else {
+            return Vec::new();
+        };
+        if shown.is_some_and(|s| (s.0 > s.1) != (w > h)) {
+            (w, h) = (h, w);
+        }
+        let (w, h) = (f64::from(w), f64::from(h));
+        let mut out = Vec::new();
+        for m in marks {
+            let radius = f64::from(m.size) / 2.0;
+            out.extend([m.at[0] / w, m.at[1] / h, radius, radius * w / h, f64::from(m.alpha), m.trail.len() as f64]);
+            out.extend(m.trail.iter().flat_map(|p| [p[0] / w, p[1] / h]));
+        }
+        out
     }
 
     // ----- the playhead

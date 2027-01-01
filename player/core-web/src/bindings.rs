@@ -177,6 +177,13 @@ impl Recording {
         self.0.glass_at(display, ns(t_ns)).map(|t| t as f64)
     }
 
+    /// The touches to draw on the picture at a time, one after another: `[u, v, ru, rv, alpha, n]`, a ring's middle and its two
+    /// radii as shares of the picture's width and height, how opaque it is, and `n` points of a swipe's trail, `u` and `v`
+    /// each, from where it began. Undefined for none.
+    pub fn touches(&self, #[wasm_bindgen(js_name = tNs)] t_ns: f64) -> Option<Vec<f64>> {
+        some(self.0.touches(ns(t_ns)))
+    }
+
     // ----- the playhead
 
     #[wasm_bindgen(getter, js_name = tNs)]

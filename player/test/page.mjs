@@ -2,6 +2,7 @@
 // know the last frame drawn on them, and animation frames from a timer. With the real core module and a stand-in for
 // WebCodecs; what needs a layout or real pictures is tested in Chrome (browser/).
 import { readdirSync, readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import path from "node:path";
 import { Codecs, memorySource } from "./fakes.mjs";
 import { source } from "./source.mjs";
@@ -19,8 +20,12 @@ class Element extends EventTarget {
   shown = null;
   append(...all) {
     this.children = [...this.children.filter((c) => !all.includes(c)), ...all];
+    for (const c of all) c.removed = false;
   }
-  remove() {}
+  removed = false;
+  remove() {
+    this.removed = true;
+  }
   contains(el) {
     return el === this || this.children.some((c) => c.contains(el));
   }
@@ -51,6 +56,10 @@ class Element extends EventTarget {
   }
 }
 
+/** Tells an element's observers whether it is in sight. */
+const sights = new Map();
+export const sight = (el, isIntersecting) => sights.get(el)([{ isIntersecting }]);
+
 /** A media query that a test can say has changed. */
 export const queries = [];
 
@@ -70,6 +79,18 @@ Object.assign(globalThis, {
       clearTimeout(this.timer);
     }
   },
+  IntersectionObserver: class {
+    constructor(f) {
+      this.f = f;
+    }
+    observe(el) {
+      sights.set(el, this.f);
+      this.timer = setTimeout(() => this.f([{ isIntersecting: true }]));
+    }
+    disconnect() {
+      clearTimeout(this.timer);
+    }
+  },
   MutationObserver: class {
     observe() {}
     disconnect() {}
@@ -84,6 +105,9 @@ Object.assign(globalThis, {
   requestAnimationFrame: (f) => setTimeout(() => f(performance.now()), 16),
   cancelAnimationFrame: clearTimeout,
 });
+
+// The 3D module's stand-in, `scene.mjs`.
+registerHooks({ resolve: (name, context, next) => next(name.endsWith("/scene/scene_web.js") ? new URL("scene.mjs", import.meta.url).href : name, context) });
 
 export const codecs = new Codecs();
 codecs.install();
@@ -116,11 +140,12 @@ export async function player(t, name, { answer, own = files(name), wait = true, 
   t.after(() => p.dispose());
   const events = [];
   for (const type of ["ready", "error"]) p.on(type, (e) => events.push(type === "error" ? e.code : type));
+  p.on("viewchange", (e) => events.push([e.view, e.reason].filter(Boolean).join(" ")));
   if (wait) await until(() => p.getState().status !== "loading");
   return { p, events, own };
 }
 
-/** A pointer event on the timeline; the ruler is at its top. */
-export function pointer(p, type, x, { y = 2, id = 1 } = {}) {
-  p.timeline.dispatchEvent(Object.assign(new Event(type), { button: 0, clientX: x, clientY: y, pointerId: id, shiftKey: false }));
+/** A pointer event on the timeline, whose ruler is at its top, or `on` another element. */
+export function pointer(p, type, x, { y = 2, id = 1, on = p.timeline, shiftKey = false } = {}) {
+  on.dispatchEvent(Object.assign(new Event(type), { button: 0, clientX: x, clientY: y, pointerId: id, shiftKey }));
 }

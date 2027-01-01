@@ -1116,6 +1116,10 @@ mod tests {
                     assert!(uv.iter().all(|c| (0.0..=1.0).contains(c)), "{uv:?}");
                     // A cell's edge is a mix of both colors.
                     let at = cell(uv);
+                    if display == want && (x + y) % 40 == 0 {
+                        let back = view.places(display, &[uv])[0].unwrap_or_else(|| panic!("{uv:?} is in sight"));
+                        assert!((back[0] - x as f32 - 0.5).abs() < 0.1 && (back[1] - y as f32 - 0.5).abs() < 0.1, "{back:?} for {x}, {y}");
+                    }
                     if display != want || at.iter().any(|c| !(0.2..=0.8).contains(&c.fract())) {
                         continue;
                     }

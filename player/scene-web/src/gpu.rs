@@ -59,6 +59,8 @@ pub struct Shared {
     listeners: RefCell<Vec<(u32, Function)>>,
     /// The browser refused to copy a video frame to this device by itself: a canvas goes between from then on.
     pub by_canvas: Cell<bool>,
+    /// It draws without a graphics card.
+    pub software: bool,
 }
 
 impl Shared {
@@ -88,6 +90,7 @@ impl Shared {
             *last = last.wrapping_add(1);
             *last
         });
+        let software = adapter.get_info().device_type == wgpu::DeviceType::Cpu;
         let shared = Rc::new(Shared {
             device,
             queue,
@@ -97,6 +100,7 @@ impl Shared {
             failed: RefCell::default(),
             listeners: RefCell::default(),
             by_canvas: Cell::new(false),
+            software,
         });
         OPEN.with_borrow_mut(|(_, open)| open.insert(number, Rc::downgrade(&shared)));
         shared.device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| tell(number, Reason::GpuError, e.to_string())));

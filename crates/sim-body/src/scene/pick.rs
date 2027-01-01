@@ -41,7 +41,8 @@ pub enum Target {
 pub struct Solid {
     pub target: Target,
     mesh: Arc<Mesh>,
-    /// Each panel's model, world to local.
+    /// Each panel's model, and its way back from the world.
+    models: [Mat4; 2],
     inverse: [Mat4; 2],
     /// The screen shown: its display, and its edges in the body's frame as `Screen::rect`
     /// (left, right, bottom, top), and the face it is on.
@@ -54,7 +55,7 @@ pub struct Solid {
 
 impl Solid {
     pub fn new(target: Target, mesh: Arc<Mesh>, models: [Mat4; 2], live: Display, rect: [f32; 4], face: Face, quarters: u32) -> Solid {
-        Solid { target, mesh, inverse: models.map(|m| rigid_inverse(&m)), live, rect, face, quarters }
+        Solid { target, mesh, models, inverse: models.map(|m| rigid_inverse(&m)), live, rect, face, quarters }
     }
 
     /// `ray` in the frame of `panel`'s parts.
@@ -96,7 +97,8 @@ pub struct Hit {
 
 /// One frame's scene to cast pointer rays into.
 pub struct Pick {
-    /// Clip space back to the world.
+    /// The world to clip space, and back.
+    view_proj: Mat4,
     inverse: Mat4,
     /// The slot, in the points the pointer is in.
     size: (f32, f32),
@@ -107,7 +109,7 @@ impl Pick {
     /// The scene seen through `view_proj` in a slot of `size` points; none when the matrix
     /// can't be undone.
     pub fn new(view_proj: &Mat4, size: (f32, f32), solids: Vec<Solid>) -> Option<Pick> {
-        Some(Pick { inverse: camera::invert(view_proj)?, size, solids })
+        Some(Pick { view_proj: *view_proj, inverse: camera::invert(view_proj)?, size, solids })
     }
 
     /// The ray through slot point `[x, y]` (points from the slot's top-left).
@@ -149,6 +151,34 @@ impl Pick {
         }
         let solid = &self.solids[si];
         Some(Hit { target: solid.target, uv: solid.frame(uv), face: Surface { solid: si, panel, z } })
+    }
+
+    /// The slot point at which `target`'s screen shows place `uv` of its upright frame: the way back from [`Pick::at`].
+    /// None beside the screen, and where the place is turned away or hidden.
+    pub fn place(&self, target: Target, uv: [f32; 2]) -> Option<[f32; 2]> {
+        let solid = self.solids.iter().find(|s| s.target == target)?;
+        let mesh = &*solid.mesh;
+        // The roll undone is the rest of a whole turn.
+        let [u, v] = super::frame::frame_uv(uv, 4 - solid.quarters % 4);
+        let on = mesh.parts.iter().filter(|part| part.role == Role::Screen(solid.live)).find_map(|part| {
+            mesh.part_indices(part).as_chunks::<3>().0.iter().find_map(|tri| {
+                let [a, b, c] = tri.map(|i| i as usize);
+                let [ua, ub, uc] = [a, b, c].map(|i| mesh.uvs[i]);
+                let (e1, e2, e) = ([ub[0] - ua[0], ub[1] - ua[1]], [uc[0] - ua[0], uc[1] - ua[1]], [u - ua[0], v - ua[1]]);
+                let det = e1[0] * e2[1] - e1[1] * e2[0];
+                let (s, t) = ((e[0] * e2[1] - e[1] * e2[0]) / det, (e1[0] * e[1] - e1[1] * e[0]) / det);
+                // Not so either for a triangle without an area, whose weights aren't numbers.
+                (s >= 0.0 && t >= 0.0 && s + t <= 1.0).then(|| {
+                    let [pa, pb, pc] = [a, b, c].map(|i| mesh.positions[i]);
+                    let p = std::array::from_fn(|k| (1.0 - s - t) * pa[k] + s * pb[k] + t * pc[k]);
+                    camera::apply(&solid.models[part.panel.min(1)], p)
+                })
+            })
+        })?;
+        let [x, y, _] = camera::apply(&self.view_proj, on);
+        let p = [(x + 1.0) / 2.0 * self.size.0, (1.0 - y) / 2.0 * self.size.1];
+        let hit = self.at(p)?;
+        (hit.target == target && (0..2).all(|k| (hit.uv[k] - uv[k]).abs() < 0.01)).then_some(p)
     }
 
     /// Whether any part of any body but a live screen (and the cutouts drawn on it) stands on
@@ -354,6 +384,27 @@ mod tests {
             let hit = pick.at(drawn(&vp, x, y)).expect("on the screen");
             assert!(near(hit.uv, crate::scene::frame::frame_uv([0.25, 0.1], quarters), 1e-4), "{quarters}: {:?}", hit.uv);
         }
+    }
+
+    /// Every way a body may be rolled and seen, `place` leads to where `at` finds the place again.
+    #[test]
+    fn a_place_on_the_screen_is_found_in_the_slot_and_back() {
+        for (quarters, yaw, pitch) in [(0, 0.0, 0.0), (1, 30.0, 20.0), (2, -45.0, 10.0), (3, 60.0, -30.0)] {
+            let (pick, _) = scene(screen_mesh(), Face::Front, quarters, yaw, pitch);
+            for uv in [[0.05, 0.04], [0.5, 0.5], [0.3, 0.9], [0.95, 0.2]] {
+                let p = pick.place(Target::Device, uv).unwrap_or_else(|| panic!("{quarters} {yaw}/{pitch}: {uv:?} is in sight"));
+                assert!(near(pick.at(p).expect("on the screen").uv, uv, 1e-3), "{quarters} {yaw}/{pitch}: {uv:?}");
+            }
+            assert_eq!(pick.place(Target::Device, [1.1, 0.5]), None, "beside it");
+            assert_eq!(pick.place(Target::Companion, [0.5, 0.5]), None, "there is no such screen");
+        }
+        let (pick, _) = scene(screen_mesh(), Face::Front, 0, 180.0, 0.0);
+        assert_eq!(pick.place(Target::Device, [0.5, 0.5]), None, "turned away");
+        let mut mesh = screen_mesh();
+        quad(&mut mesh, Role::Shell, [0.0, 50.0, -100.0, 100.0], 6.0, 1.0);
+        let (pick, _) = scene(mesh, Face::Front, 0, 0.0, 0.0);
+        assert!(pick.place(Target::Device, [0.2, 0.5]).is_some());
+        assert_eq!(pick.place(Target::Device, [0.8, 0.5]), None, "under another part");
     }
 
     #[test]

@@ -171,7 +171,8 @@ export class Video {
     return new Promise((done, fail) => {
       if (this.#disposed) return done({ shown: null, superseded: true });
       this.#now = tNs;
-      for (const w of this.#next?.waiters ?? []) w.superseded = true;
+      // One for the same time takes nothing away from it.
+      for (const w of this.#next?.waiters ?? []) w.superseded ||= this.#next!.tNs !== tNs;
       this.#next = { tNs, waiters: [...(this.#next?.waiters ?? []), { done, fail, superseded: false }] };
       if (!this.#seeking) this.#pictured = performance.now();
       if (performance.now() - this.#pictured < PATIENCE_MS) this.#giveUp?.abort();
@@ -272,6 +273,11 @@ export class Video {
     // Of frames at one time only the last is ever shown.
     const other = await this.#found((i) => (by > 0 ? i.next(c.chunk, c.index) : c.tNs > 0 ? i.frameAt(c.tNs - 1) : undefined));
     return other && (by > 0 ? other.tNs > c.tNs : other.tNs < c.tNs) ? other.tNs : null;
+  }
+
+  /** When the frame of a time starts; null without one. */
+  async timeOf(tNs: Ns): Promise<Ns | null> {
+    return (await this.#found((i) => i.frameAt(tNs)))?.tNs ?? null;
   }
 
   /** The time of the last frame there is so far; null without any. */
@@ -581,8 +587,9 @@ export class Video {
         const shown = await this.#seekTo(job.tNs);
         if (shown === "superseded") {
           // Its bytes were still on their way: the newer seek answers for it.
-          for (const w of job.waiters) w.superseded = true;
-          (this.#next as { waiters: Waiter[] } | null)?.waiters.unshift(...job.waiters);
+          const newer = this.#next as { tNs: Ns; waiters: Waiter[] } | null;
+          for (const w of job.waiters) w.superseded ||= newer?.tNs !== job.tNs;
+          newer?.waiters.unshift(...job.waiters);
         } else for (const w of job.waiters) w.done({ shown, superseded: w.superseded });
       } catch (e) {
         if (this.#disposed) {
@@ -666,6 +673,13 @@ export class Video {
       }
       if (this.#dropped && !this.#seeking && this.#ready.length < MOST_READY / 2) this.#rewind();
       if (this.#seeking || this.#dropped || this.#ready.length + this.#fed.size >= AHEAD + this.#keeps) {
+        // Behind a slow decoder the clock may pass what the index knows. It takes none of the frames that are ready before
+        // it knows more, and nobody else asks.
+        const at = this.#now;
+        if (!this.#seeking && Array.isArray(this.#find((i) => i.frameAt(at)))) {
+          await this.#found((i) => i.frameAt(at));
+          continue;
+        }
         const starved = !this.#seeking && this.#ready.length === 0 && this.#keeps < MOST_KEPT && !this.#decoder?.decodeQueueSize;
         // `tick` ends a wait in every frame: only the clock says how long the decoder has been silent.
         const left = this.#given + KEEPS_MS - performance.now();

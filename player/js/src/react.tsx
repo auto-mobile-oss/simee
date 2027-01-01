@@ -19,13 +19,15 @@ function useOwn(options: PlayerOptions, make: (o: PlayerOptions) => Player | nul
   useEffect(() => {
     latest.current = { options, make };
   });
-  const { src, view, camera, theme, muted, volume } = options;
+  const { src, view, theme, muted, volume } = options;
+  // By what they say: a page may write them anew at each render, which mustn't take the camera from the viewer's hand.
+  const cameras = JSON.stringify([options.camera, options.cameraScript]);
   // What the player was given so far: a change may come in the same commit as the player.
-  const taken = useRef<{ player: Player | null; view: unknown; camera: unknown; theme: unknown; muted: unknown; volume: unknown }>(null);
+  const taken = useRef<{ player: Player | null; view: unknown; cameras: unknown; theme: unknown; muted: unknown; volume: unknown }>(null);
   useEffect(() => {
     const { options, make } = latest.current;
     const own = make(options);
-    taken.current = { player: own, view: options.view, camera: options.camera, theme: options.theme, muted: options.muted, volume: options.volume };
+    taken.current = { player: own, view: options.view, cameras: JSON.stringify([options.camera, options.cameraScript]), theme: options.theme, muted: options.muted, volume: options.volume };
     setPlayer(own);
     return () => {
       own?.dispose();
@@ -36,13 +38,17 @@ function useOwn(options: PlayerOptions, make: (o: PlayerOptions) => Player | nul
     const was = taken.current;
     // One that was closed already, whose successor is still to come.
     if (!player || was?.player !== player) return;
-    taken.current = { player, view, camera, theme, muted, volume };
-    if (view !== was.view) void player.setView(view ?? "3d");
-    if (camera !== was.camera) player.setCamera(camera ?? "auto");
+    taken.current = { player, view, cameras, theme, muted, volume };
+    if (view !== was.view) void player.setView(view ?? "auto");
+    if (cameras !== was.cameras) {
+      const { camera, cameraScript } = latest.current.options;
+      if (cameraScript) player.setCamera({ script: cameraScript });
+      if (camera || !cameraScript) player.setCamera(camera ?? "auto");
+    }
     if (theme !== was.theme) player.setTheme(theme ?? null);
     if (muted !== was.muted) player.setMuted(muted ?? false);
     if (volume !== was.volume) player.setVolume(volume ?? 1);
-  }, [player, view, camera, theme, muted, volume]);
+  }, [player, view, cameras, theme, muted, volume]);
   return player;
 }
 
