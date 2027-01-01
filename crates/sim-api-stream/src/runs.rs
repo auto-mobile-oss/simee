@@ -66,6 +66,8 @@ pub(crate) fn find(device: &str) -> Option<Result<Target, String>> {
     )
 }
 
+/// The run's frames, for a source of the host's encoder: a Linux build without one has no use for them.
+#[cfg_attr(not(any(target_os = "macos", all(target_os = "linux", feature = "openh264"))), allow(dead_code))]
 pub(crate) fn frames(device: &str) -> Option<Arc<RunFrames>> {
     runs().get(device).map(|r| r.frames.clone())
 }
