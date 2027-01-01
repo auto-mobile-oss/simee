@@ -407,7 +407,7 @@ simee record status --device booted            # every recording running on the 
 simee record mark <label> <id>                 # a marker at the recording clock's now (`--id <id>` works too; or --device to mark every one on it)
 simee record stop <id>                         # seals the last segment, completes the manifest
 simee recordings [device] [--limit N] [--cursor C]   # newest first
-simee recording show <id>                      # the manifest, as JSON
+simee recording show <id> [--reveal]           # the manifest, as JSON; redacted unless --reveal
 simee recording keep <id> [--unpin]            # pin against pruning, or not
 simee recording events <id> --track events|logs|network|perf|signposts|client [--source S] [--from-ns N] [--to-ns N] [-q TEXT] [--limit N] [--cursor C] [--reverse] [--reveal]
                                                   # a page of rows, one JSON object a line, then `more: --cursor C`; redacted unless --reveal

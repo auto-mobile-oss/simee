@@ -28,12 +28,12 @@ rustix.workspace = true
 libc.workspace = true
 rustix.workspace = true
 
-# Windows: `FSCTL_SET_SPARSE` and `FSCTL_SET_ZERO_DATA` (`DeviceIoControl`, `windows.rs`).
+# Windows: `FSCTL_SET_SPARSE` and `FSCTL_SET_ZERO_DATA` (`DeviceIoControl`), and which file a handle is (`windows.rs`).
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
 
 # The workspace's lints, but `unsafe` is denied rather than forbidden: `macos.rs` has four `unsafe`
-# calls (`fcntl(F_PUNCHHOLE)`, `getattrlist`, `fchflags`, `compression_encode_buffer`) and `windows.rs` one `DeviceIoControl` helper, allowed on those
+# calls (`fcntl(F_PUNCHHOLE)`, `getattrlist`, `fchflags`, `compression_encode_buffer`) and `windows.rs` three functions over a file's handle, allowed on those
 # functions alone.
 [lints.rust]
 unsafe_code = "deny"

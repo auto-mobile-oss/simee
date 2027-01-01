@@ -14,8 +14,10 @@ on:
     paths:
       - "player/**"
       - "crates/emu-adbframe/**"
+      - "crates/emu-blockmath/**"
       - "crates/emu-guestclock/**"
       - "crates/emu-proto/**"
+      - "crates/emu-sparse/**"
       - "crates/sim-a11y/**"
       - "crates/sim-body/**"
       - "crates/sim-core/**"

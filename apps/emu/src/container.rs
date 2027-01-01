@@ -16,9 +16,10 @@ use emu_container::cgroup::Limits;
 use emu_container::launch::{self, AdbAuth, Display, GpuMode, Helper, IdMap, Spec};
 use emu_container::{ImageRequest, image, probe::FsView, select};
 
+use crate::container_audio::Audio;
 use crate::container_net::Net;
-use crate::container_screen::Screen;
-use crate::{args, console, container_hal, container_sensors, display_server, instance};
+use crate::container_screen::{Remote, Screen};
+use crate::{args, console, container_hal, container_sensors, display_server, grpc, grpc_machine, instance};
 
 /// `emu`'s hidden first argument: it is the container's helper then (`emu_container::helper`).
 const HELPER: &str = "__container-helper";
@@ -44,9 +45,10 @@ struct Console {
     screen: Arc<Screen>,
     net: Arc<Net>,
     sensors: Arc<emu_vmm::pipe::sensors::Sensors>,
+    audio: Arc<Audio>,
 }
 
-const COMMANDS: [(&str, &str); 14] = [
+const COMMANDS: [(&str, &str); 15] = [
     ("help|h|?", "print a list of commands"),
     ("kill", "kill the emulator instance"),
     ("quit|exit", "quit control session"),
@@ -59,6 +61,7 @@ const COMMANDS: [(&str, &str); 14] = [
     ("network", "manage network settings"),
     ("gsm", "GSM related commands"),
     ("sms", "SMS related commands"),
+    ("audio", "capture what plays, and set what the microphone hears"),
     ("proxy", "manage network proxy server settings"),
     ("redir", "manage port redirections"),
 ];
@@ -85,6 +88,7 @@ impl console::Served for Console {
             ["event", event @ ..] => answered(self.screen.event(event)),
             ["sensor", sensor @ ..] => console::sensor(&self.sensors, None, sensor),
             ["rotate", ..] => console::rotate(&self.sensors),
+            ["audio", audio @ ..] => console::audio(&self.audio.tap, self.audio.tee.as_deref(), &self.audio.mic, audio),
             ["sms", sms @ ..] => console::sms(self.net.telephony(), sms),
             // The network's part, which it has only with a NAT.
             ["gsm", gsm @ ..] if gsm.first() != Some(&"data") => console::gsm(self.net.telephony(), gsm),
@@ -284,6 +288,7 @@ pub fn boot(
     let screen = Arc::new(Screen::create(&state, display(&avd))?);
     let sensors = container_sensors::of(&avd);
     let net = Arc::new(Net::new(opts)?);
+    let audio = Arc::new(Audio::new(|tap| console::audio_tee(&avd.dir, tap)));
     let spec = Spec {
         dir: state.join("container"),
         rootfs: paths.rootfs,
@@ -304,6 +309,7 @@ pub fn boot(
             "qemud:gsm",
             emu_vmm::pipe::gsm::GsmService { telephony: net.telephony().clone() },
         )?),
+        audio: Some(audio.serve(&state)?),
         vulkan,
         limits: Limits { memory: opts.memory_mb.map(|mb| mb.saturating_mul(1 << 20)), cpus: opts.cores },
     };
@@ -321,6 +327,7 @@ pub fn boot(
         screen: screen.clone(),
         net: net.clone(),
         sensors,
+        audio: audio.clone(),
     };
     console::serve(console_port, console)?;
     if let Some(spec) = &opts.report_console {
@@ -333,9 +340,10 @@ pub fn boot(
         Some(tap) => net.serve(tap)?,
         _ => net.absent(),
     }
+    let is_booted = Arc::new(AtomicBool::new(false));
+    let extra = crate::start_grpc(opts, || services(opts, &spec, &audio, &screen, &is_booted)) + "backend=container\n";
     // Removed as it goes out of scope, on every way out of here.
-    let _advert =
-        console::Advertisement::write(&avd.name, &avd.dir, console_port, adb_port, opts.instance_id.as_deref(), "backend=container\n");
+    let _advert = console::Advertisement::write(&avd.name, &avd.dir, console_port, adb_port, opts.instance_id.as_deref(), &extra);
     let _display = display_server::start(&avd.dir, screen.frames(), screen.clone(), stop.clone());
     // On stdout: launchers watch for the first line and the `emulator-<port>` serial.
     println!("emu: {} on emulator-{console_port} (adb port {adb_port}), in a container", avd.name);
@@ -354,6 +362,7 @@ pub fn boot(
             let serial = format!("emulator-{console_port}");
             while !stop.load(Ordering::SeqCst) {
                 if booted(&adb, &serial) {
+                    is_booted.store(true, Ordering::Release);
                     println!("emu: boot completed in {:.1}s", launched.elapsed().as_secs_f64());
                     screen.run(&adb, &serial, &stop);
                     return;
@@ -373,6 +382,7 @@ pub fn boot(
         std::thread::sleep(Duration::from_millis(100));
     };
     stop.store(true, Ordering::SeqCst);
+    console::remove_audio_tee_ring(&avd.dir);
     match ended {
         // Android's own power-off ends its pid 1 with the container.
         Some(status) if !status.success() => {
@@ -381,6 +391,27 @@ pub fn boot(
         }
         _ => Ok(ExitCode::from(u8::try_from(crate::on_signal::stopped_code()).unwrap_or(u8::MAX))),
     }
+}
+
+/// What gRPC reaches.
+fn services(opts: &args::Opts, spec: &Spec, audio: &Audio, screen: &Arc<Screen>, booted: &Arc<AtomicBool>) -> grpc::Services {
+    let remote = Arc::new(Remote::new(screen.clone()));
+    let run = Arc::new(grpc_machine::Machine { booted: booted.clone() });
+    let mut services = grpc::Services::new(audio.tap.clone(), audio.inject.clone(), remote.clone(), remote, run);
+    let host_cores = || std::thread::available_parallelism().map_or(0, |n| n.get() as u32);
+    // No hypervisor, and without `-memory` no limit to name.
+    services.vm_config = emu_proto::grpc::controller::VmConfiguration {
+        hypervisor_type: 0,
+        cpu_cores: opts.cores.unwrap_or_else(host_cores),
+        ram_size_bytes: spec.limits.memory.unwrap_or(0),
+    };
+    let Display { width, height, dpi, .. } = spec.display;
+    services.hardware_config = Arc::new(vec![
+        ("hw.lcd.width".into(), width.to_string()),
+        ("hw.lcd.height".into(), height.to_string()),
+        ("hw.lcd.density".into(), dpi.to_string()),
+    ]);
+    services
 }
 
 /// Whether Android says it has booted.
@@ -414,6 +445,7 @@ mod tests {
             screen: Arc::new(screen),
             net: Arc::default(),
             sensors: Arc::default(),
+            audio: Arc::new(Audio::new(|_| None)),
         }
     }
 
@@ -430,6 +462,7 @@ mod tests {
         }
         assert!(c.command(&["gsm", "status"]).starts_with("gsm voice state: home"));
         assert!(c.command(&["gsm", "call", "5551234"]).starts_with("KO: "), "the guest hasn't turned its radio on");
+        assert_eq!(c.command(&["audio", "mic", "silence"]), "KO: this device has no sound card to feed", "Android hasn't booted");
         assert_eq!(c.command(&["sms", "send", "5551234", "hello"]), "OK");
         assert_eq!(c.command(&["network", "delay", "50"]), "OK");
         let snapshot = c.command(&["avd", "snapshot", "save", "x"]);
