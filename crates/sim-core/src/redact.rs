@@ -1105,6 +1105,47 @@ pub fn redact_client_text(name: &str, text: &str) -> String {
     REDACTED.to_owned()
 }
 
+/// A client row for a reader that shows its fields: each of its texts that has a secret is masked as
+/// [`redact_client_text`] does, and so on one line. The others stay as they are.
+pub fn redact_shown_client_row(row: &Value) -> Value {
+    let mut out = row.clone();
+    if let Value::Object(fields) = &mut out {
+        for name in ["id", "parent"] {
+            if let Some(Value::String(text)) = fields.get_mut(name) {
+                *text = redact_client_text(name, text);
+            }
+        }
+    }
+    mask_shown(&mut out);
+    out
+}
+
+fn mask_shown(value: &mut Value) {
+    /// The text when it has a secret.
+    fn masked(text: &str) -> Option<String> {
+        let shown = redact_client_text("", text);
+        (shown != one_line(text)).then_some(shown)
+    }
+    match value {
+        Value::Object(map) => {
+            // By the key as it was written, like the file's reader.
+            for (key, v) in map.iter_mut() {
+                if holds_secret(&one_line(key), v) { *v = REDACTED.into() } else { mask_shown(v) }
+            }
+            if map.keys().any(|key| masked(key).is_some()) {
+                rename_keys(map, |key| masked(key).unwrap_or_else(|| key.to_owned()));
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(mask_shown),
+        Value::String(text) => {
+            if let Some(shown) = masked(text) {
+                *text = shown;
+            }
+        }
+        _ => {}
+    }
+}
+
 /// A mark that is the same for the same `value`, while this process runs: its key is random, so the value can't be
 /// found by trying.
 fn stand_in(value: &str) -> String {
