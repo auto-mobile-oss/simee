@@ -13,12 +13,11 @@ import { RecordingDetails } from "./recording-details"
 import { RecordingStage } from "./recording-stage"
 import { RecordingTimeline } from "./recording-timeline"
 import { RecordingTransport } from "./recording-transport"
+import { useSoundNote } from "./recording-volume"
 import { usePlayerValue } from "./use-recording"
 
 export interface RecordingPlayerProps extends PlayerOptions {
   className?: string
-  /** Shows the mute button and the volume. Leave it out for a recording without sound. */
-  sound?: boolean
   /** Gets the player once it is there, and null when it goes. */
   onPlayer?: (player: Player | null) => void
 }
@@ -29,7 +28,7 @@ export function RecordingPlayer(props: RecordingPlayerProps) {
   return <Attempt key={attempt} {...props} again={attempt > 0} onRetry={() => setAttempt((n) => n + 1)} />
 }
 
-function Attempt({ className, sound, onPlayer, again, onRetry, ...options }: RecordingPlayerProps & { again: boolean; onRetry: () => void }) {
+function Attempt({ className, onPlayer, again, onRetry, ...options }: RecordingPlayerProps & { again: boolean; onRetry: () => void }) {
   const player = usePlayer(options)
   const title = usePlayerValue(player, (s) => s.title)
   const failed = usePlayerValue(player, (s) => s.status) === "failed"
@@ -67,7 +66,7 @@ function Attempt({ className, sound, onPlayer, again, onRetry, ...options }: Rec
             <>
               <div className="flex min-w-0 flex-col gap-3 @3xl:col-span-2">
                 <PartlyFailed player={player} />
-                <RecordingTransport player={player} sound={sound} />
+                <RecordingTransport player={player} />
                 <RecordingTimeline player={player} />
               </div>
               <RecordingDetails player={player} className="max-h-110 @3xl:col-start-2 @3xl:row-start-1 @3xl:h-110" />
@@ -95,9 +94,9 @@ function useKeys(root: React.RefObject<HTMLElement | null>, player: Player | nul
       const own = player.stage.contains(at) || player.timeline.contains(at) || (e.key === " " && at?.closest("[data-slot=recording-scrubber]"))
       if (/^(Home|End|Page(Up|Down)| )$/.test(e.key) && !own) return
       if (/^Arrow(Up|Down)$/.test(e.key)) {
-        // They open a menu from its button, and scroll a long row.
+        // They open a menu from its button, scroll a long row, and change the volume.
         const scrolls = at?.closest("[data-scrolls]")
-        if (at?.closest("[aria-haspopup=menu]") || (scrolls && scrolls.scrollHeight > scrolls.clientHeight)) return
+        if (at?.closest("[aria-haspopup=menu], [data-slot=recording-volume]") || (scrolls && scrolls.scrollHeight > scrolls.clientHeight)) return
       }
       // The row that it closes is where the focus is.
       if (e.key === "Escape" && at?.closest("[data-slot=recording-details]")) player.stage.focus({ preventScroll: true })
@@ -127,14 +126,18 @@ function Said({ player }: { player: Player | null }) {
   const status = usePlayerValue(player, (s) => s.status)
   const buffering = usePlayerValue(player, (s) => s.buffering)
   const flat = usePlayerValue(player, (s) => s.flat?.message)
+  const sound = useSoundNote(player)
   return (
     <>
       <p role="status" className="sr-only">
         {status === "loading" ? "Loading the recording" : buffering ? "Waiting for the video" : ""}
       </p>
-      {/* A place of its own: beside the words above it would be read again whenever they change. */}
+      {/* Places of their own: beside other words they would be read again whenever those change. */}
       <p role="status" className="sr-only">
         {flat && `Flat view. ${flat}`}
+      </p>
+      <p role="status" className="sr-only">
+        {sound}
       </p>
     </>
   )

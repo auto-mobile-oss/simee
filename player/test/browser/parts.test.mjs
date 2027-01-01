@@ -60,8 +60,8 @@ function test(name, ...rest) {
 
 const KEYS = { " ": ["Space", 32], Enter: ["Enter", 13], Escape: ["Escape", 27], Tab: ["Tab", 9], PageUp: ["PageUp", 33], Home: ["Home", 36], End: ["End", 35], ArrowLeft: ["ArrowLeft", 37], ArrowUp: ["ArrowUp", 38], ArrowRight: ["ArrowRight", 39], ArrowDown: ["ArrowDown", 40] };
 
-/** The example at `query`, once its player is there; what `f` left open is closed, and the page must have had no complaint. */
-async function inPage(query, f, { width = 1280, height = 1200, media = [], ready = true } = {}) {
+/** The example at `query`, once its player is there; what `f` left open is closed, and the page must have had no complaint. `first` runs before the page does. */
+async function inPage(query, f, { width = 1280, height = 1200, media = [], ready = true, first = "" } = {}) {
   const tab = await chrome.open("about:blank");
   const { read, send } = tab;
   try {
@@ -70,7 +70,7 @@ async function inPage(query, f, { width = 1280, height = 1200, media = [], ready
     await send("Emulation.setScrollbarsHidden", { hidden: true });
     await send("Emulation.setEmulatedMedia", { features: media });
     await send("Page.enable");
-    await send("Page.addScriptToEvaluateOnNewDocument", { source: WATCH });
+    await send("Page.addScriptToEvaluateOnNewDocument", { source: `${WATCH};${first}` });
     await send("Page.navigate", { url: `${server.url}/index.html${query}` });
     if (ready) await read("window.recording?.getState().status === 'ready' || null");
     const page = {
@@ -323,7 +323,7 @@ test("the timeline's tools: zoom, fit, lanes and the range", async () => {
   });
 });
 
-test("3D and the camera are off while the picture is flat, and the menu says why; the sound's controls only come with sound", async () => {
+test("3D and the camera are off while the picture is flat, and the menu says why", async () => {
   await inPage("?run=fold-duo", async (page) => {
     await page.until("recording.getState().flat");
     await page.click(label("View, 2D"));
@@ -332,14 +332,107 @@ test("3D and the camera are off while the picture is flat, and the menu says why
     assert.deepEqual(items, [["Flat video", false, "true"], ["3D device", true, "false"], ["Follow the device", true, "true"], ["Move by hand", true, "false"]]);
     const { message } = (await page.state()).flat;
     assert.equal(await page.read("document.getElementById(document.querySelector('[role=menu]').getAttribute('aria-describedby')).textContent"), message);
+  });
+});
+
+/** What is said of the sound: at the picture's edge, to a screen reader, and by the button. */
+const said = (page) => page.read(`[
+  document.querySelector('[data-slot=recording-sound-note]')?.textContent ?? null,
+  [...document.querySelectorAll('[data-slot=recording-player] > [role=status]')].at(-1).textContent,
+  document.querySelector('[data-slot=recording-volume] button').getAttribute("aria-description"),
+]`);
+const NOTE = "document.querySelector('[data-slot=recording-sound-note]')";
+
+test("the sound's controls come with sound only; the mouse and the keys mute and change the volume", async () => {
+  await inPage("?run=fold-duo", async (page) => {
     assert.equal(await page.read("document.querySelector('[data-slot=recording-volume]') === null"), true);
+    await page.click(label("Speed, 1×"));
+    await page.until("document.querySelector('[role=menu]')");
+    assert.doesNotMatch(await page.text("[role=menu]"), /sound/);
   });
   await inPage("?run=audio-pcm", async (page) => {
+    const volume = (percent) => page.until(`document.querySelector('${label("Volume")}').ariaValueNow === "${percent}"`);
+    await volume(100);
+    assert.deepEqual(await said(page), [null, "", null]);
     await page.click(label("Mute"));
     await page.until("recording.getState().muted");
-    await page.until(`document.querySelector('${label("Volume")}')?.ariaValueNow === "0"`);
-    await page.click(label("Mute"));
+    await volume(0);
+    await page.until(`document.querySelector('${label("Mute")}').ariaPressed === "true"`);
+    await page.press(" ");
     await page.until("!recording.getState().muted");
+    await volume(100);
+    await page.press("ArrowDown");
+    await volume(95);
+    await page.focus(label("Volume"));
+    await page.press("ArrowLeft");
+    await volume(90);
+    await page.press("Home");
+    await volume(0);
+    await page.press("ArrowUp");
+    await volume(5);
+    const { volume: level, muted, selected, playing } = await page.state();
+    assert.deepEqual([level, muted, selected, playing], [0.05, false, null, false]);
+
+    await page.click(label("Keyboard shortcuts"));
+    await page.until("document.querySelector('[role=dialog]')?.textContent.includes('change the volume')");
+    await page.press("Escape");
+    await page.until("!document.querySelector('[role=dialog]')");
+    await page.click(label("Speed, 1×"));
+    await page.until("document.querySelector('[role=menu]')");
+    assert.equal(await page.read("document.getElementById(document.querySelector('[role=menu]').getAttribute('aria-describedby')).textContent"), "There is sound at 1× only");
+  });
+  // Without room for the slider, the button's own arrows are left.
+  await inPage("?run=audio-pcm", async (page) => {
+    assert.equal((await page.box(label("Volume"))).width, 0);
+    await page.focus(label("Mute"));
+    await page.press("ArrowDown");
+    await page.until("recording.getState().volume === 0.95");
+  }, { width: 375 });
+});
+
+test("a browser that wants a click first: it says so without moving anything, and the next press starts the sound and doesn't mute it", async () => {
+  const words = "The sound starts with your next click or key press";
+  for (const press of [(page) => page.click(label("Start the sound")), (page) => page.focus(label("Start the sound")).then(() => page.press(" ")), (page) => page.click("h1")]) {
+    await inPage("?run=audio-pcm", async (page) => {
+      const place = await page.box("[data-slot=recording-timeline]");
+      await page.read("(recording.setLoop(true), recording.play(), true)");
+      await page.until("recording.getState().sound.status === 'blocked'");
+      await page.until(NOTE);
+      assert.deepEqual(await said(page), [words, words, words]);
+      assert.deepEqual(await page.box("[data-slot=recording-timeline]"), place);
+      await press(page);
+      await page.until("recording.getState().sound.status === 'ready'");
+      await page.until(`!${NOTE} && document.querySelector('${label("Mute")}')`);
+      const { muted, playing } = await page.state();
+      assert.deepEqual([muted, playing], [false, true]);
+      assert.deepEqual(await said(page), [null, "", null]);
+    });
+  }
+});
+
+test("sound that can't be had is said in words, and the picture plays on", { timeout: 60_000 }, async () => {
+  await inPage("?run=audio-pcm", async (page) => {
+    await page.click(label("Play"));
+    await page.until("recording.getState().sound.status === 'unsupported'");
+    await page.until(NOTE);
+    const words = `No sound: ${(await page.state()).sound.message}`;
+    assert.deepEqual(await said(page), [words, words, words]);
+    assert.equal(await page.read(`document.querySelector('${label("Mute")}').ariaDisabled`), "true");
+    assert.equal((await page.state()).error, null);
+    // The words leave the picture after a while, and stay with the button.
+    await page.until(`!${NOTE}`, 15_000);
+    assert.deepEqual(await said(page), [null, words, words]);
+  }, { first: "delete window.AudioContext" });
+  special = { "/v1/audio-pcm/audio/seg-000000.pcm": () => ({ status: 404, body: "" }) };
+  await inPage("?run=audio-pcm", async (page) => {
+    await page.click(label("Play"));
+    await page.until("recording.getState().sound.status === 'failed'");
+    await page.until(NOTE);
+    const words = `No sound: ${(await page.state()).sound.message}`;
+    assert.deepEqual(await said(page), [words, words, words]);
+    await page.click(label("Mute"));
+    await page.until(`!${NOTE}`);
+    assert.deepEqual(await said(page), [null, "", null]);
   });
 });
 

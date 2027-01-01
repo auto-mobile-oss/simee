@@ -22,7 +22,7 @@ const RUNS = [
   { name: "fold-duo", test: "Unfolding keeps the list position", suite: "Foldables", passed: false },
   { name: "fold-pixel", test: "The app moves to the inner screen", suite: "Foldables", passed: true },
   { name: "webm", test: "Settings are saved", suite: "Settings", passed: false },
-  { name: "audio-pcm", test: "A tone plays", suite: "Media", passed: true, sound: true },
+  { name: "audio-pcm", test: "A tone plays", suite: "Media", passed: true },
 ]
 
 interface Manifest {
@@ -115,7 +115,7 @@ export function App() {
             <CardDescription>What the device showed and did during the run</CardDescription>
           </CardHeader>
           <CardContent className="px-4 sm:px-6">
-            <RecordingPlayer src={`v1/${name}`} sound={run?.sound} onPlayer={(p) => (window.recording = p)} />
+            <RecordingPlayer src={`v1/${name}`} onPlayer={(p) => (window.recording = p)} />
           </CardContent>
         </Card>
       </main>

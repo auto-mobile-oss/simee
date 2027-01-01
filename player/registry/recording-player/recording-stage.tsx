@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
+import { RecordingSoundNote } from "./recording-volume"
 import { PlayerElement, usePlayerValue } from "./use-recording"
 
 /** The picture, and in its place what there is to say when there is none. */
@@ -45,6 +46,10 @@ export function RecordingStage({ player, onRetry, className }: { player: Player 
       )}
       {buffering && (
         <Waiting className="absolute right-3 bottom-3 rounded-md border bg-background px-2 py-1 text-xs">Waiting for the video</Waiting>
+      )}
+      {status === "ready" && (
+        // Beside the words for the video, never under them.
+        <RecordingSoundNote player={player} className={cn("absolute bottom-3 left-3 max-w-[calc(100%-1.5rem)]", buffering && "bottom-12")} />
       )}
       {live && status === "ready" && (
         <Badge variant="outline" className="absolute top-3 left-3 bg-background">

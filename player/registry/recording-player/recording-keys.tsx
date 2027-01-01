@@ -1,12 +1,15 @@
 "use client"
 
 import * as React from "react"
+import type { Player } from "@simee/player"
 import { KeyboardIcon } from "lucide-react"
 
 import { buttonVariants } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { cn } from "@/lib/utils"
+
+import { useHasSound } from "./recording-volume"
 
 const KEYS: [keys: string[], what: string][] = [
   [["Space"], "Play or pause"],
@@ -25,7 +28,8 @@ const KEYS: [keys: string[], what: string][] = [
 ]
 
 /** The keys the player takes while the focus is in it. */
-export function RecordingKeys({ className }: { className?: string }) {
+export function RecordingKeys({ player, className }: { player: Player | null; className?: string }) {
+  const sound = useHasSound(player)
   return (
     <Popover>
       <PopoverTrigger aria-label="Keyboard shortcuts" className={cn(buttonVariants({ variant: "ghost", size: "icon" }), "size-8", className)}>
@@ -44,7 +48,7 @@ export function RecordingKeys({ className }: { className?: string }) {
             </React.Fragment>
           ))}
         </dl>
-        <p className="mt-3 text-xs text-muted-foreground">Space, Home, End and the Page keys are for when the picture, the time’s slider or the timeline has the focus.</p>
+        <p className="mt-3 text-xs text-muted-foreground">Space, Home, End and the Page keys are for when the picture, the time’s slider or the timeline has the focus.{sound && " On the sound’s button, ↑ and ↓ change the volume, and Space or Enter mutes."}</p>
       </PopoverContent>
     </Popover>
   )

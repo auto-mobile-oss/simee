@@ -17,6 +17,8 @@ interface IconButtonProps {
   label: string
   /** The key that does the same. */
   keys?: string
+  /** More about it, in the tooltip and for a screen reader. */
+  note?: string | null
   /** It keeps the focus when it turns itself off, which `disabled` would lose. */
   off?: boolean
   pressed?: boolean
@@ -26,12 +28,13 @@ interface IconButtonProps {
   children: React.ReactNode
 }
 
-export function IconButton({ label, keys, off = false, pressed, onPress, variant = "ghost", className, children }: IconButtonProps) {
+export function IconButton({ label, keys, note, off = false, pressed, onPress, variant = "ghost", className, children }: IconButtonProps) {
   return (
     <Tooltip>
       <TooltipTrigger
         type="button"
         aria-label={label}
+        aria-description={note ?? undefined}
         aria-pressed={pressed}
         aria-disabled={off || undefined}
         onClick={() => !off && onPress()}
@@ -44,6 +47,7 @@ export function IconButton({ label, keys, off = false, pressed, onPress, variant
           {label}
           {keys && <Kbd>{keys}</Kbd>}
         </span>
+        {note && <span className="block max-w-56">{note}</span>}
       </TooltipContent>
     </Tooltip>
   )

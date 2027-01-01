@@ -3,7 +3,7 @@
 import * as React from "react"
 import type { Player, Tick } from "@simee/player"
 import { useTick } from "@simee/player/react"
-import { PauseIcon, PlayIcon, RepeatIcon, StepBackIcon, StepForwardIcon } from "lucide-react"
+import { InfoIcon, PauseIcon, PlayIcon, RepeatIcon, StepBackIcon, StepForwardIcon } from "lucide-react"
 
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { cn } from "@/lib/utils"
@@ -13,13 +13,13 @@ import { RecordingKeys } from "./recording-keys"
 import { RecordingSlider, writeSlider } from "./recording-slider"
 import { MenuRadioItem } from "./recording-ui"
 import { RecordingView } from "./recording-view"
-import { RecordingVolume } from "./recording-volume"
+import { RecordingVolume, useHasSound } from "./recording-volume"
 import { clock, press, usePlayerValue } from "./use-recording"
 
 const RATES = [0.25, 0.5, 1, 1.5, 2, 4]
 
 /** Play, step, time, speed, view and sound. */
-export function RecordingTransport({ player, sound = false, className }: { player: Player | null; sound?: boolean; className?: string }) {
+export function RecordingTransport({ player, className }: { player: Player | null; className?: string }) {
   const off = usePlayerValue(player, (s) => s.status) !== "ready"
   const playing = usePlayerValue(player, (s) => s.playing) ?? false
   return (
@@ -50,11 +50,11 @@ export function RecordingTransport({ player, sound = false, className }: { playe
       {/* A row of its own over the buttons where the player is narrow. */}
       <TimeSlider player={player} className="order-first basis-full @2xl:order-none @2xl:basis-0" />
       <div className="ms-auto flex items-center gap-1 @2xl:ms-0">
-        {sound && <RecordingVolume player={player} />}
+        <RecordingVolume player={player} />
         <Speed player={player} disabled={off} />
         <Loop player={player} disabled={off} />
         <RecordingView player={player} disabled={off} />
-        <RecordingKeys className="@max-sm:hidden pointer-coarse:hidden" />
+        <RecordingKeys player={player} className="@max-sm:hidden pointer-coarse:hidden" />
       </div>
     </div>
   )
@@ -62,6 +62,8 @@ export function RecordingTransport({ player, sound = false, className }: { playe
 
 function Speed({ player, disabled }: { player: Player | null; disabled: boolean }) {
   const rate = usePlayerValue(player, (s) => s.rate) ?? 1
+  const sound = useHasSound(player)
+  const id = React.useId()
   return (
     // Not modal: a modal menu adds a style element, which a strict Content-Security-Policy refuses.
     <DropdownMenu modal={false}>
@@ -72,7 +74,7 @@ function Speed({ player, disabled }: { player: Player | null; disabled: boolean 
       >
         {rate}×
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-24 min-w-0">
+      <DropdownMenuContent align="end" className={cn("min-w-0", sound ? "w-40" : "w-24")} aria-describedby={sound ? `${id}sound` : undefined}>
         <DropdownMenuRadioGroup value={String(rate)} onValueChange={(v: string) => player?.setRate(Number(v))}>
           {[...new Set([...RATES, rate])].sort((a, b) => a - b).map((r) => (
             <MenuRadioItem key={r} value={String(r)} className="tabular-nums">
@@ -80,6 +82,12 @@ function Speed({ player, disabled }: { player: Player | null; disabled: boolean 
             </MenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>
+        {sound && (
+          <p id={`${id}sound`} className="flex gap-2 px-2 py-1.5 text-xs text-muted-foreground">
+            <InfoIcon className="mt-px size-3.5 shrink-0" />
+            There is sound at 1× only
+          </p>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   )
