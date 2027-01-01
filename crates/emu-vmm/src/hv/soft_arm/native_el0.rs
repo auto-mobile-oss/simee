@@ -338,6 +338,10 @@ impl Native {
                 self.seed = Some(Stub::spawn(&self.ram.0, self.config)?);
             }
             if let Some(seed) = &mut self.seed {
+                #[cfg(test)]
+                if tests::BREAK_SEED.load(Ordering::SeqCst) {
+                    seed.kill_for_test();
+                }
                 match seed.fork() {
                     Ok(stub) => {
                         self.counts.forked += 1;
@@ -345,6 +349,8 @@ impl Native {
                     }
                     Err(e) => {
                         eprintln!("emu: native user code: no stub from the seed: {e}");
+                        #[cfg(test)]
+                        tests::FALLBACKS.fetch_add(1, Ordering::SeqCst);
                         self.seed = None;
                         self.seeding = false;
                     }
@@ -697,4 +703,13 @@ fn store(cpu: &mut CpuState, regs: &Regs) {
     }
     // An exception return and a signal both clear the host's monitor.
     cpu.monitor = None;
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+    /// A test's way to make every seed die before the fork asked of it, and the forks that then fell back to `spawn`.
+    pub(in crate::hv::soft_arm) static BREAK_SEED: AtomicBool = AtomicBool::new(false);
+    pub(in crate::hv::soft_arm) static FALLBACKS: AtomicUsize = AtomicUsize::new(0);
 }

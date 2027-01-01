@@ -705,6 +705,12 @@ impl Stub {
         Ok(child.give_up(self.pid()))
     }
 
+    /// Ends the stub's process at once, leaving the value as a stub that died, for testing what a caller does then.
+    #[doc(hidden)]
+    pub fn kill_for_test(&mut self) {
+        self.process.kill();
+    }
+
     pub fn pid(&self) -> u32 {
         self.process.id()
     }
