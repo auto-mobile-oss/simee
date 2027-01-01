@@ -12,8 +12,12 @@ name = "scene_web"
 crate-type = ["cdylib", "rlib"]
 doctest = false
 
+[features]
+# For tests/browser only: `Scene.take` draws with `simee-scene`'s offscreen renderer. The package is built without it.
+checks = []
+
 [dependencies]
-rune-gpu.workspace = true
+serde_json.workspace = true
 sim-body.workspace = true
 sim-core.workspace = true
 simee-scene.workspace = true

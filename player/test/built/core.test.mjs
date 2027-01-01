@@ -95,6 +95,39 @@ test("a drawing is an array of its own, which another thread can have", () => {
   assert.deepEqual(sent, timeline.draw(recording));
 });
 
+test("a client's lane is drawn in its color, named, hit and hidden like the others", () => {
+  const { recording } = open("webm");
+  const timeline = new core.Timeline(recording, WIDTH);
+  const { roles } = JSON.parse(core.names());
+  const clients = JSON.parse(recording.lanes()).filter(({ client }) => client !== null);
+  assert.deepEqual(clients.map(({ name, client }) => [name, client]), [["client:agent", 0], ["client:steps", 1]]);
+  assert.ok(clients.every(({ color }) => color === null || /^#[0-9a-f]{6}$/.test(color)));
+  const drawn = () => {
+    const drawing = timeline.draw(recording);
+    const seen = new Set();
+    for (let at = 0; at < drawing.length; at += 8 + (drawing[at] === 3 ? 2 * drawing[at + 2] : 0)) {
+      const { track, client } = roles[drawing[at + 1]];
+      if (track === "client") seen.add(client);
+    }
+    return [...seen].sort();
+  };
+  assert.deepEqual(drawn(), [0, 1]);
+  const shown = JSON.parse(timeline.lanes(recording));
+  for (const { name, label, count } of clients) {
+    const lane = shown.find((l) => l.name === name);
+    assert.equal(lane.label, label);
+    for (let row = 0; row < count; row += 1) {
+      const [x0, x1, y, height] = timeline.placeOf(recording, name, row);
+      assert.ok(x1 >= x0 && y >= lane.y && y + height <= lane.y + lane.height + 0.01);
+      const hit = JSON.parse(timeline.hit(recording, x0, y + height / 2));
+      assert.ok(hit.lane === name && hit.row !== null && hit.text.length > 0);
+    }
+  }
+  timeline.hide(["client:agent", "client:later"]);
+  assert.deepEqual(drawn(), [1]);
+  assert.equal(timeline.placeOf(recording, "client:agent", 0), undefined);
+});
+
 test("the playhead moves by the clock, keys and seeks", () => {
   const { recording: r } = open("fold-duo");
   r.play();

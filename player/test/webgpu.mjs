@@ -7,15 +7,18 @@ import { launch } from "./chrome.mjs";
 import { isMain } from "./main.mjs";
 import { serve } from "./server.mjs";
 
-/** Software WebGPU: what a hosted runner, which has no graphics card, draws with (2026-12-30). */
-export const SOFTWARE = ["--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader"];
+const ADAPTER = ["--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader"];
+const VULKAN = ["--enable-features=Vulkan", "--use-vulkan=swiftshader", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"];
+/**
+ * Software WebGPU: what a hosted runner, which has no graphics card, draws with (2026-12-31). On Linux all of Chrome's
+ * graphics have to be SwiftShader's Vulkan: with the adapter's alone Chrome can make no canvas or video frame that both
+ * WebGPU and the rest of the page reach, and ends the device.
+ */
+export const SOFTWARE = process.platform === "linux" ? [...ADAPTER, ...VULKAN] : ADAPTER;
 const SETS = [
   ["no flags", []],
-  ["SwiftShader for WebGPU", SOFTWARE],
-  [
-    "SwiftShader for all graphics",
-    [...SOFTWARE, "--enable-features=Vulkan", "--use-vulkan=swiftshader", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
-  ],
+  ["SwiftShader for WebGPU", ADAPTER],
+  ["SwiftShader for all graphics", [...ADAPTER, ...VULKAN]],
 ];
 
 /** The page's answer as { works, said }. */
@@ -45,7 +48,7 @@ if (isMain(import.meta.url)) {
   const server = await serve(import.meta.dirname);
   const required = process.argv.includes("--require");
   const rows = [];
-  for (const [name, flags] of SETS.filter(([, f]) => !required || f === SOFTWARE)) rows.push({ name, flags, ...(await attempt(flags, server.url)) });
+  for (const [name, flags] of SETS.filter(([, f]) => !required || String(f) === String(SOFTWARE))) rows.push({ name, flags, ...(await attempt(flags, server.url)) });
   await server.close();
   const first = rows.find((r) => r.works);
   const version = rows.find((r) => r.version)?.version ?? "Chrome";

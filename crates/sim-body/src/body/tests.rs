@@ -1665,3 +1665,54 @@ fn the_model_answers_where_no_report_can_be_read() {
     let unknown = DeviceInfo { device_type_id: "com.apple.CoreSimulator.SimDeviceType.Nothing".into(), form_factor: None, ..info };
     assert!(safe_area_model(&unknown, (100, 200), Rotation::Deg0, None).is_none_or(|m| m.source == SafeSource::Model));
 }
+
+/// A recording gives one density for both screens, so a flip phone's small cover comes out smaller than it is.
+#[test]
+fn a_flip_phones_small_cover_has_a_body() {
+    let k = Kind::new(Platform::Android, FormFactor::Foldable).expect("supported");
+    for (w, h) in [(112, 300), (300, 112)] {
+        let mut p = k.profile().with_screen(1080, 2636, Density::Dpi(420));
+        let f = p.fold.as_mut().expect("a fold");
+        (f.folded_width, f.folded_height) = (w, h);
+        let b = for_profile(&p).expect("a body");
+        assert!(!mesh::mesh_at(&b, Detail::Low).positions.is_empty(), "{w}x{h}");
+    }
+}
+
+/// Whatever screen a recording or an AVD claims, a body either isn't made or has a mesh of finite points: a panic
+/// here ends the web player's module for every scene on the page.
+#[test]
+fn any_claimed_screen_has_no_body_or_a_whole_mesh() {
+    let sides = [1, 60, 160, 200, 400, 900, 3000, 65_536];
+    let folds = [None, Some((1, 1)), Some((60, 200)), Some((200, 60)), Some((260, 260)), Some((900, 400)), Some((65_536, 65_536))];
+    let (mut made, mut refused) = (0, 0);
+    for (form_factor, platform, k) in matrix() {
+        let Ok(k) = k else { continue };
+        let densities = match platform {
+            Platform::Ios => [1, 2, 3, 16].map(Density::Scale),
+            Platform::Android => [16, 160, 420, 2560].map(Density::Dpi),
+        };
+        let folds = if form_factor == FormFactor::Foldable { &folds[..] } else { &folds[..1] };
+        for density in densities {
+            for (&w, &h) in sides.iter().flat_map(|w| sides.iter().map(move |h| (w, h))) {
+                for &folded in folds {
+                    let mut p = k.profile().with_screen(w, h, density);
+                    if let Some(f) = &mut p.fold {
+                        (f.folded_width, f.folded_height) = folded.unwrap_or((w, h));
+                    }
+                    let Some(b) = for_profile(&p) else {
+                        refused += 1;
+                        continue;
+                    };
+                    made += 1;
+                    // Not the cached one: the grid's meshes would stay.
+                    let m = mesh::mesh_at(&b, Detail::Low);
+                    let what = &b.id;
+                    assert!(m.positions.iter().flatten().chain(m.uvs.iter().flatten()).all(|v| v.is_finite()), "{what}");
+                    assert!(m.positions.len() < 400_000, "{what}: {} points", m.positions.len());
+                }
+            }
+        }
+    }
+    assert!(made > 200 && refused > 200, "{made} made, {refused} refused");
+}

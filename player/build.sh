@@ -3,6 +3,7 @@
 #
 #   player/build.sh          # both wasm modules, the JavaScript, and the size check
 #   player/build.sh --wasm   # the wasm modules and their size only: needs no npm package
+#   player/build.sh --checks # the 3D module with what its browser test needs, beside cargo's output; prints the folder
 #
 # wasm/{core,scene}/ and dist/ are what the npm package carries; git ignores both. Needs the wasm32-unknown-unknown
 # target, Node, and the wasm-bindgen CLI at exactly Cargo.lock's version. The JavaScript needs `npm ci --ignore-scripts`
@@ -11,11 +12,13 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 wasm_only=0
+checks=0
 case "${1:-}" in
   --wasm) wasm_only=1 ;;
+  --checks) checks=1 ;;
   "") ;;
   *)
-    echo "usage: player/build.sh [--wasm]" >&2
+    echo "usage: player/build.sh [--wasm|--checks]" >&2
     exit 2
     ;;
 esac
@@ -46,6 +49,13 @@ repo=$(cd .. && pwd)
 export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=/home --remap-path-prefix=$repo=/simee"
 # One package at a time: together, cargo would build the shared crates with both modules' features.
 out=$(cargo metadata --locked --no-deps --format-version 1 | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
+if [[ $checks == 1 ]]; then
+  cargo build --locked --release --target "$target" --package simee-player-scene-web --features checks
+  rm -rf "$out/scene-web-checks"
+  wasm-bindgen --target web --out-dir "$out/scene-web-checks" "$out/$target/release/scene_web.wasm"
+  echo "$out/scene-web-checks"
+  exit
+fi
 rm -rf js/wasm js/dist
 for module in core scene; do
   cargo build --locked --release --target "$target" --package "simee-player-$module-web"
