@@ -33,7 +33,7 @@ npx shadcn add ./node_modules/@simee/player/shadcn/recording-player.json
 How to serve a recording, the API, theming, bundlers, Content-Security-Policy, browsers and limits:
 [docs/web-player.md](https://github.com/auto-mobile-oss/simee/blob/main/docs/web-player.md).
 
-**A recording copied as simee stores it holds what was typed, and the headers of requests.** Publish a redacted export
-([the recording format](https://github.com/auto-mobile-oss/simee/blob/main/docs/recording-format.md)), not the folder itself.
+**Treat a recording, and any page that embeds it, as holding whatever the app sent, secrets included.** The player hands its rows
+(network, logs) to the page as they were recorded, with headers, URLs and log text.
 
 Apache-2.0. The licenses of the Rust crates in its WebAssembly are in `THIRD_PARTY_LICENSES.txt`.
