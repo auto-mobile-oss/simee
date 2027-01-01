@@ -455,38 +455,63 @@ fn what_is_learned_in_an_address_space_is_still_known_when_the_guest_comes_back(
     assert!(translator.counts.recent_hits >= 3, "{}", translator.report());
 }
 
-#[test]
-fn a_tlbi_of_one_address_drops_the_lookups_of_its_page_and_keeps_the_rest() {
+/// `a_tlbi_of_one_address_...` for code at `va` and the page after, mapped by `ttbr` at level 3: the lookups of the
+/// second page are dropped by a `TLBI` of it as `tlb::operand` gives its address (bits 55:12), and those of the first are not.
+fn tlbi_of_one_page(upper: bool) {
     // Here: `b there`. A page on, `there: mov x0, #1; hvc`. Mapped by 4 KiB pages, so a page is the block.
     let ours = machine(&[0x1400_0400]);
     for (i, word) in [0xd280_0020, HVC].into_iter().enumerate() {
         ours.ram.write(CODE + 0x1000 + 4 * i as u64, &u32::to_le_bytes(word)).unwrap();
     }
     let write = |at: u64, value: u64| ours.ram.write(at, &value.to_le_bytes()).unwrap();
+    // The low half is level 1 entry 1 of TTBR0; the upper half of 39 bits is level 1 entry 1 of TTBR1 (from
+    // 0xffff_ff80_0000_0000): a table of level 2, one of level 3, entries from 0x4000_0000 on.
     write(BASE + 0x2000 + 8, (BASE + 0x3000) | 3);
     write(BASE + 0x3000, (BASE + 0x4000) | 3);
     for page in [CODE, CODE + 0x1000] {
         let index = ((page - 0x4000_0000) >> 12) * 8;
         write(BASE + 0x4000 + index, page | (1 << 10) | (3 << 8) | 3);
     }
+    let offset = if upper { 0xffff_ff80_0000_0000 } else { 0 };
     let mut ours = ours;
     let mut translator = Translator::new().unwrap();
     translator.map(BASE, Arc::new(RamRange::new(ours.ram.clone(), BASE, SIZE as usize).unwrap()));
     let mut mmu = Box::new(Mmu::new());
     let mut run = |translator: &mut Translator| {
         let mut cpu = cpu(&mut Random(11));
-        cpu.sys.ttbr0 = BASE + 0x2000;
+        cpu.pc = CODE + offset;
+        if upper {
+            // T1SZ 25, 4 KiB granule, TTBR0 not walked.
+            cpu.sys.tcr = 25 | 25 << 16 | 2 << 30 | 1 << 7;
+            cpu.sys.ttbr1 = BASE + 0x2000;
+            cpu.sys.ttbr0 = 0;
+        } else {
+            cpu.sys.ttbr0 = BASE + 0x2000;
+        }
         while translator.run(&mut cpu, &mut mmu, &mut ours, None, 100).step == Step::Next {}
         cpu.x[0]
     };
+    // `b there` is at `CODE`: a branch of 0x1000 bytes (0x400 words): the second page is at CODE + 0x1000.
     assert_eq!(run(&mut translator), 1);
     assert_eq!(run(&mut translator), 1);
     let (recent, table) = (translator.counts.recent_hits, translator.counts.found);
-    translator.flush_tlbi(&[Tlbi::Address { va: CODE + 0x1000, asid: 0 }]);
+    // What `tlb::operand` makes of the register of a `TLBI VAE1IS` for it.
+    let va = (CODE + 0x1000 + offset) & 0x00ff_ffff_ffff_f000;
+    translator.flush_tlbi(&[Tlbi::Address { va, asid: 0 }]);
     assert_eq!(run(&mut translator), 1);
     // The first page's block was known; the second's was looked up again.
     assert_eq!((translator.counts.recent_hits - recent, translator.counts.found - table), (1, 1), "{}", translator.report());
     assert_eq!(translator.stats().blocks, 2);
+}
+
+#[test]
+fn a_tlbi_of_one_address_drops_the_lookups_of_its_page_and_keeps_the_rest() {
+    tlbi_of_one_page(false);
+}
+
+#[test]
+fn the_same_through_ttbr1_where_a_tlbi_names_no_bit_above_55() {
+    tlbi_of_one_page(true);
 }
 
 #[test]

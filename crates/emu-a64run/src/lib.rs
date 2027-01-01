@@ -57,8 +57,9 @@ const GENERATION_BITS: u32 = 8;
 /// How many pages have a generation of their own (a page's number modulo this), for a `TLBI` of one address.
 const PAGE_GENERATIONS: usize = 4096;
 
-/// A page's number in a `TLBI`'s address or a guest address: bits 55:12.
-const PAGE_BITS: u64 = 0x000f_ffff_ffff_ffff;
+/// A page's number in a `TLBI`'s address or a guest address: bits 55:12, 44 bits (a `TLBI` names no higher bit, and a
+/// kernel address has them set).
+const PAGE_BITS: u64 = 0x0000_0fff_ffff_ffff;
 
 /// How often a block is made again when code changes as it is made, before giving up.
 const TRIES: usize = 4;
@@ -262,6 +263,10 @@ impl Translator {
             }
         }
         self.empty_area_tables();
+        // Each block once: a batch may name several pages of one.
+        let shift = self.max_shift - 12;
+        pages.sort_unstable();
+        pages.dedup_by_key(|page| *page >> shift);
         for page in pages {
             self.forget_page(page);
         }
