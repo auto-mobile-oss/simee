@@ -1,0 +1,21 @@
+name: container-app-rules
+on:
+  push:
+    branches: [bench/210-container-app-rules]
+permissions:
+  contents: read
+jobs:
+  nft:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - run: |
+          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/scripts/bench/userns-nft.sh" -o nft.sh
+          chmod +x nft.sh
+          sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
+          command -v nft || sudo apt-get install -qy nftables
+          ./nft.sh
