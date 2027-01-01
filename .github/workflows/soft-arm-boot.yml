@@ -16,7 +16,8 @@ on:
         description: >-
           The boots, as JSON: native ("0": guest user code interpreted, "1": native), trims (EMU_ARM_TRIMS: default, none, or
           names), cores (the vCPU count), order (EMU_ARM_TRANSLATE values to boot with one after another on one runner,
-          space-separated; "+native-0" or "+native-1" after one overrides native for that boot), name (the artifact's). Several run
+          space-separated; "+native-0" or "+native-1" after one overrides native for that boot), name (the artifact's), seq (instead of
+          order: steps of scripts/soft-arm-boot-seq.sh, such as "fresh again clone", with EMU_ARM_TRANSLATE in "translate"). Several run
           side by side, on a runner each
         default: '[{"name":"native-1-cores-4","native":"1","cores":"4","trims":"default","order":"0 1"},{"name":"native-0-cores-4","native":"0","cores":"4","trims":"default","order":"0 1"}]'
       base:
@@ -183,6 +184,12 @@ jobs:
       - name: Boot Android
         run: |
           export ANDROID_HOME=$RUNNER_TEMP/sdk ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk
+          if [ -n "$SEQ" ]; then
+            # shellcheck disable=SC2086
+            scripts/soft-arm-boot-seq.sh target/dist/emu "$TRANSLATE" "$CORES" "$SECONDS_A_BOOT" $SEQ || status=1
+            { echo '```'; cat results.txt; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+            exit "$status"
+          fi
           n=0 status=0
           for entry in $ORDER; do
             n=$((n + 1))
@@ -211,6 +218,8 @@ jobs:
         env:
           CORES: ${{ matrix.cores }}
           ORDER: ${{ matrix.order || '0 1' }}
+          SEQ: ${{ matrix.seq }}
+          TRANSLATE: ${{ matrix.translate || '1' }}
           EMU_ARM_NATIVE: ${{ matrix.native }}
           EMU_ARM_TRIMS: ${{ matrix.trims }}
           SECONDS_A_BOOT: ${{ inputs.seconds }}
@@ -223,6 +232,7 @@ jobs:
           path: |
             results.txt
             target/soft-arm-boot/*/android.log
+            target/soft-arm-boot/*.out
             target/soft-arm-boot/*/logcat.txt*
             target/soft-arm-boot/*/perf.txt
             target/soft-arm-boot/*/perf.log

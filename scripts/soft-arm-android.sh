@@ -56,6 +56,20 @@ if [ -n "${EMU_ARM_SAMPLE:-}" ] && grep -aq "$done_line" "$log"; then
   guest 'zcat /proc/config.gz' >"$dir/config" || echo "soft-arm-android: no kernel config"
   echo "soft-arm-android: $(wc -l <"$dir/kallsyms") symbols, after $((SECONDS - start)) s"
 fi
+# SOFT_ARM_SETTLE=<s> lets the guest go on that long after `boot completed` (its background work); SOFT_ARM_POWEROFF=1 then
+# has the guest shut itself down (`adb shell reboot -p`: it syncs and unmounts /data), so the next boot of these disks, or a
+# clone of them, starts from a clean shutdown as a golden's does (docs/farm-android.md); emu stops when the guest powers off.
+if [ "${SOFT_ARM_POWEROFF:-0}" = 1 ] && grep -aq "$done_line" "$log"; then
+  sleep "${SOFT_ARM_SETTLE:-0}"
+  adb=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}/platform-tools/adb
+  off=$SECONDS
+  if [ -x "$adb" ] && timeout 1200 "$adb" -s emulator-5580 shell reboot -p </dev/null; then
+    while kill -0 "$pid" 2>/dev/null && [ $((SECONDS - off)) -lt 1200 ]; do sleep 2; done
+    echo "soft-arm-android: powered off after $((SECONDS - off)) s"
+  else
+    echo "soft-arm-android: no clean power off (no adb, or it failed)"
+  fi
+fi
 kill -INT "$pid" 2>/dev/null || echo "soft-arm-android: emu had already exited"
 wait "$pid" 2>/dev/null || true
 echo "soft-arm-android: ran $ran s"
