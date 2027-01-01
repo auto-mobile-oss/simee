@@ -178,6 +178,42 @@ fn whatever_the_words_every_instruction_written_is_one() {
     assert!(translated > 100_000, "{translated}");
 }
 
+/// Each branch and `adr` of a block lands on a word of it or of the gate, whatever the block.
+#[test]
+fn every_branch_reaches_a_word_of_its_block_or_the_gate() {
+    const START: i64 = 4096;
+    let gate = gate_at_the_start();
+    let mut checked = 0;
+    for pair in words(400_000).collect::<Vec<_>>().chunks(2) {
+        for mode in [MODE, Mode { view: 0, memory: true, check_sp: true, host: every(), el0_zva: true, el0_cache: true }] {
+            // Branches forward and back, so that the block has stubs and links of every kind.
+            let program = [pair[0], 0xb400_0040, pair[1], 0x5400_0040, pair[0], 0x3618_0061, pair[1], 0xd65f_03c0];
+            let Some(made) = block(0x1000, &program, mode, START as u32, &gate) else { continue };
+            for (i, &host) in made.code.iter().enumerate() {
+                let Some(insn) = decode(host) else { continue };
+                let offset = match insn.args {
+                    Args::Branch { offset }
+                    | Args::CondBranch { offset, .. }
+                    | Args::CompareBranch { offset, .. }
+                    | Args::TestBranch { offset, .. } => offset,
+                    Args::Adr { offset, .. } if insn.op == Op::Adr => offset,
+                    _ => continue,
+                };
+                let target = i as i64 + offset / 4;
+                let cache = START + target;
+                let inside = (0..made.code.len() as i64).contains(&target);
+                assert!(
+                    inside || cache == i64::from(gate.exit) || cache == i64::from(gate.load),
+                    "word {i} of {:#x} goes to {target}",
+                    pair[0]
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 100_000, "{checked}");
+}
+
 #[test]
 fn a_copy_is_the_same_operation_on_the_guests_registers_homes() {
     for word in words(1_000_000) {

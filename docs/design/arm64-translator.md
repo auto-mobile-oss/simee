@@ -498,8 +498,9 @@ Epic simee#6227; each piece is an issue under it (#6228 to #6235). Pure code a g
 8. Native user code: stubs, filter, mappings.
 9. Translator for the kernel's hot code: [built in part](#the-translator). What a boot's kernel runs is in
    [research/arm64-boot-profile.md](../research/arm64-boot-profile.md). Next: the counts that order what is
-   left (what still leaves translated code, and how often), proofs of the generator's arithmetic (TLB check, branch
-   offsets) in `verify/`, links across pages.
+   left (what still leaves translated code, and how often; `EMU_ARM_TRANSLATE_PROFILE`), links across pages. The
+   generator's arithmetic (branch offsets, the TLB's slots and check, the jump cache's entries) is `emu-a64math`, proved
+   in `verify/`.
 
 ## Targets
 

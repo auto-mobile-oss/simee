@@ -57,6 +57,7 @@ crates=(
   "crates/emu-pipeframe Simee/Pipeframe simee.pipeframe"
   "crates/emu-peermem Simee/Peermem simee.peermem"
   "crates/emu-x86math Simee/X86math simee.x86math"
+  "crates/emu-a64math Simee/A64math simee.a64math"
   "crates/emu-adbframe Simee/Adbframe simee.adbframe"
   "crates/emu-blockmath Simee/Blockmath simee.blockmath"
   "crates/emu-elfmath Simee/Elfmath simee.elfmath"

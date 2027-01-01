@@ -18,6 +18,7 @@ doctest = false
 [dependencies]
 emu-a64cpu.workspace = true
 emu-a64dec.workspace = true
+emu-a64math.workspace = true
 
 [lints]
 workspace = true

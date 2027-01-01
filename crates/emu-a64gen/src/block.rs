@@ -17,6 +17,10 @@ use crate::{Gate, Mode, Reason, area, asm};
 /// The most instructions a block holds.
 pub const LIMIT: usize = 32;
 
+/// The most words a block may have: its branches (at most a 14-bit offset, `TBZ`'s) reach all of
+/// it.
+pub const MAX_WORDS: usize = 0x1000;
+
 /// The words of a block's head: it takes its instructions from the budget.
 const HEAD: usize = 4;
 
@@ -168,6 +172,7 @@ pub fn block(pc: u64, words: &[u32], mode: Mode, start: u32, gate: &Gate) -> Opt
         g.go(next);
     }
     g.finish(count);
+    (g.code.len() <= MAX_WORDS).then_some(())?;
     Some(Block { code: g.code, instructions: count as u32 })
 }
 
