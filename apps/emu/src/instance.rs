@@ -853,7 +853,7 @@ impl Instance {
                 let trimmed: Vec<crate::locale::AtBoot> = plan
                     .trims
                     .iter()
-                    .filter_map(|t| t.guest_command())
+                    .flat_map(|t| t.guest_commands().iter().copied())
                     .map(|command| crate::locale::AtBoot::running(&self.avd, self.console_port, command.to_owned(), "animation scales"))
                     .collect();
                 Some(std::sync::Arc::new(move |event: &str| {
