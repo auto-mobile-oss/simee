@@ -28,6 +28,7 @@ under 200 ms, and says nothing of the rate. Here:
   symbol), and `screencap` against simee's own screenshot.
 - `emu -verbose` prints how many graphics submissions the guest made every 30 s, and how many were pings.
 
+To reproduce: `gh workflow run soft-arm-boot.yml -f frames=1 -f boots='[{"name":"x","native":"0","cores":"4","trims":"default","order":"1@FRAMES_VARIANTS=asis 1@FRAMES_VARIANTS=asis,CORES=2"}]'`.
 An order entry of the workflow's `boots` may end in `@` and knobs (`1@CORES=2,FRAMES_VARIANTS=asis`), so that one job boots
 several configurations one after another on one runner.
 
