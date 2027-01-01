@@ -44,7 +44,7 @@ export function RecordingKeys({ className }: { className?: string }) {
             </React.Fragment>
           ))}
         </dl>
-        <p className="mt-3 text-xs text-muted-foreground">Space, Home, End and the Page keys are for when the picture or the timeline has the focus.</p>
+        <p className="mt-3 text-xs text-muted-foreground">Space, Home, End and the Page keys are for when the picture, the time’s slider or the timeline has the focus.</p>
       </PopoverContent>
     </Popover>
   )

@@ -90,8 +90,10 @@ function useKeys(root: React.RefObject<HTMLElement | null>, player: Player | nul
     if (!el || !player) return
     const down = (e: KeyboardEvent) => {
       const at = e.target instanceof Element ? e.target : null
-      // These scroll the page: they are the player's only where the picture or the timeline itself has the focus.
-      if (/^(Home|End|Page(Up|Down)| )$/.test(e.key) && !player.stage.contains(at) && !player.timeline.contains(at)) return
+      // These scroll the page: they are the player's only where the picture or the timeline itself has the focus. The time's
+      // slider has the others for itself, and no use for Space.
+      const own = player.stage.contains(at) || player.timeline.contains(at) || (e.key === " " && at?.closest("[data-slot=recording-scrubber]"))
+      if (/^(Home|End|Page(Up|Down)| )$/.test(e.key) && !own) return
       if (/^Arrow(Up|Down)$/.test(e.key)) {
         // They open a menu from its button, and scroll a long row.
         const scrolls = at?.closest("[data-scrolls]")

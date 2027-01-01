@@ -152,11 +152,11 @@ function LaneName({ lane, place, player }: { lane: LaneInfo; place: { top: numbe
   )
 }
 
-/** What the canvas writes on the video's lane, for who can't see it. */
+/** What the canvas writes on the video's lane, for who can't see it. Not every recording says which screen a part is of. */
 function VideoParts({ player }: { player: Player | null }) {
   const parts = usePlayerValue(player, (s) => s.video) ?? []
   if (parts.length < 2) return null
-  return <span className="sr-only">: {parts.map((p) => `${p.display} screen from ${clock(p.t0)}`).join(", ")}</span>
+  return <span className="sr-only">: {parts.map((p) => `${p.display ? `${p.display} screen ` : ""}from ${clock(p.t0)}`).join(", ")}</span>
 }
 
 const METRICS = new Map([

@@ -150,6 +150,12 @@ test("the slider seeks by drag, and by the player's own steps from the keyboard"
     await page.until("recording.getState().tNs === 120000000");
     await page.press("End");
     await page.until("recording.getState().tNs === 6500000000");
+    await page.press("Home");
+    await page.until("recording.getState().tNs === 0");
+    await page.press(" ");
+    await page.until("recording.getState().playing");
+    await page.press(" ");
+    await page.until("!recording.getState().playing");
   });
 });
 
@@ -554,6 +560,17 @@ test("a row that can't be put in words says so, and the player around it stays",
   });
 });
 
+test("a recording that doesn't say which screen its video is of names none", async () => {
+  const manifest = JSON.parse(recorded("fold-duo/manifest.json"));
+  for (const picture of manifest.video.pictures) delete picture.display;
+  special = { "/v1/fold-duo/manifest.json": () => ({ body: Buffer.from(JSON.stringify(manifest)) }) };
+  await inPage("?run=fold-duo", async (page) => {
+    assert.deepEqual((await page.state()).video.map((p) => p.display), [null, null, null]);
+    assert.match(await page.text("[data-slot=recording-timeline] div.border-t"), /^Video: from 0:00\.\d\d, from 0:01\.\d\d, from 0:0\d\.\d\d$/);
+    assert.doesNotMatch(await page.text("[data-slot=recording-player]"), /null|undefined/i);
+  });
+});
+
 test("a recording without video says so", async () => {
   const { video, ...manifest } = JSON.parse(recorded("webm/manifest.json"));
   assert.ok(video);
@@ -597,5 +614,25 @@ test("a lane's name has for a screen reader the words that one sees", async () =
     for (const { label: name, words } of names) {
       assert.ok(words.length > 0 && words.every((w) => name.includes(w)), `${words} in ${name}`);
     }
+  });
+});
+
+test("a player that another recording took the place of leaves the page's memory", async () => {
+  await inPage("?run=fold-duo", async (page) => {
+    await page.read("(window.gone = [], true)");
+    for (const run of ["webm", "fold-duo", "webm", "fold-duo"]) {
+      await page.read(`(window.was = recording, gone.push(new WeakRef(recording)), recording.play(), [...document.querySelectorAll("nav button")].find((b) => b.textContent === "${run}").click(), true)`);
+      await page.until("recording && recording !== was && recording.getState().status === 'ready'");
+    }
+    await page.read("(window.was = null, true)");
+    let left;
+    for (let i = 0; i < 20; i++) {
+      await page.send("HeapProfiler.collectGarbage");
+      left = await page.read("String(gone.filter((r) => r.deref()).length)");
+      if (left <= 1) break;
+      await new Promise((done) => setTimeout(done, 100));
+    }
+    // React may still hold what it drew last.
+    assert.ok(left <= 1, `${left} of 4 closed players are still there`);
   });
 });
