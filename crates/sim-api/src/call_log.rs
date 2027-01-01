@@ -189,6 +189,7 @@ mod tests {
 
     #[test]
     fn a_failed_call_names_its_device_owner_and_code_and_nothing_it_was_given() {
+        crate::table::register_table();
         let failed =
             line("type", json!({"device": "q38", "text": "hunter2", "owner": "session:s1"}), Err("typing hunter2 timed out".into()));
         assert_eq!(failed, json!({"method": "type", "device": "q38", "session": "s1", "code": "timeout", "elapsed_ms": 12}));
@@ -198,6 +199,7 @@ mod tests {
 
     #[test]
     fn a_call_that_works_has_no_code_and_one_without_a_device_names_none() {
+        crate::table::register_table();
         assert_eq!(line("devices", json!({}), Ok(json!([]))), json!({"method": "devices", "elapsed_ms": 12}));
         let closed = line("session_close", json!({"session": "s2"}), Ok(json!({})));
         assert_eq!((closed["session"].as_str(), closed.get("code")), (Some("s2"), None));

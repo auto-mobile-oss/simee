@@ -137,6 +137,11 @@ pub struct Counts {
     pub making_ns: u64,
     /// Misses that put no page in the TLB: a device, a fault.
     pub unfilled: u64,
+    /// Lookups of a block: answered by the table in front of the block table, answered by the
+    /// block table, and the sets of translation registers told apart.
+    pub recent_hits: u64,
+    pub found: u64,
+    pub regimes: u64,
 }
 
 impl Counts {
@@ -165,7 +170,8 @@ impl Counts {
         let _ = write!(
             out,
             "; untranslated-state={}; tlb flushes: registers={} tlbi={} asked={}; code flushes: full={} page={} all={}; \
-             making blocks {:.1} s; unfilled misses={}",
+             making blocks {:.1} s; unfilled misses={}; \
+             lookups: recent={} table={} regimes={}",
             self.untranslated_state,
             self.flushed_registers,
             self.flushed_tlbi,
@@ -175,6 +181,9 @@ impl Counts {
             self.code_all,
             self.making_ns as f64 / 1e9,
             self.unfilled,
+            self.recent_hits,
+            self.found,
+            self.regimes,
         );
         out
     }

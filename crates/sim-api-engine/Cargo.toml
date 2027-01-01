@@ -1,0 +1,131 @@
+[package]
+name = "simee-api-engine"
+description = "simee's drivers below the API's method table: the iOS and Android backends, leases, observe and what they use."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["ios", "android", "simulator", "emulator", "automation"]
+categories = ["development-tools::testing", "simulation"]
+include = ["/Cargo.toml", "/LICENSE", "/native", "/src", "/tests"]
+
+[lib]
+doctest = false
+
+[features]
+# The seams the Tear models (`tear/`) drive: the signpost stream's idle limit and watchdog tick, the
+# transcode queue with its job replaced by a function, and `tear_seams` (the Android park functions
+# at a records directory, the lease table's actions). Nothing else turns it on.
+tear = ["sim-api-record/tear", "sim-api-base/tear"]
+# The Linux H.264 encoder for `stream_start` (`simee-encode`'s `openh264`: OpenH264 built from its
+# C++ source, which needs a C++ compiler) and decoder for `video:` camera sources (`simee-camera`'s).
+# Off by default; macOS has VideoToolbox and AVFoundation without it.
+openh264 = ["sim-encode/openh264", "sim-camera/openh264", "sim-api-record/openh264", "sim-api-stream/openh264"]
+# `stream_start` to an `https` endpoint (`simee-rtc`'s `tls`: aws-lc's C), on in `simee` and the desktop.
+tls = ["sim-api-stream/tls"]
+# HEVC, VP9 and AV1 decoders for `video:` camera sources on Linux (`simee-camera`'s, pure Rust).
+# Off by default.
+hevc = ["sim-camera/hevc"]
+vp9 = ["sim-camera/vp9"]
+av1 = ["sim-camera/av1"]
+aac = ["sim-camera/aac"]
+vp8 = ["sim-camera/vp8"]
+opus = ["sim-camera/opus"]
+# HTTPS inspection (`network_inspect`, #182): sim-netshape's `inspect` (aws-lc's C). `simee` and the
+# desktop turn it on (#714); the cross-target clippy from macOS builds without.
+inspect = ["sim-netshape/inspect", "sim-api-record/inspect"]
+# What `simee-api`'s tests use of this crate's test seams: every `cfg(test)` seam here follows it.
+testing = ["sim-core/testing", "sim-api-core/testing", "sim-api-android/testing", "sim-api-base/testing", "sim-prefs-links/testing", "sim-api-camera/testing", "sim-api-tooling/testing", "sim-api-stream/testing", "sim-api-record/testing", "sim-android/synthetic-display", "sim-android/testing", "emu-avd/testing", "emu-sdk/testing"]
+
+[dependencies]
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+emu-proto.workspace = true
+sim-a11y.workspace = true
+sim-body.workspace = true
+sim-core.workspace = true
+# Below this crate: argument parsing, call progress, the transport and the signal shutdown, and the
+# seam a method reaches the table through (`simee-api-core`, #3380).
+sim-api-core.workspace = true
+# The modules that need neither the table, a session nor a platform backend (#2633).
+sim-api-base.workspace = true
+sim-api-android.workspace = true
+# `prefs_*` and the link methods: app preferences and device links, below the table (#3424).
+sim-prefs-links.workspace = true
+# `camera_sources`, `camera_link`, `camera_unlink` and `camera_links` (`simee-api-camera`, #3423).
+sim-api-camera.workspace = true
+# `tooling_*`, `storage`, `reclaim` and `storage_mark`: host tooling and storage, below the table (#3425).
+sim-api-tooling.workspace = true
+# `stream_*`: a device's screen as H.264 over WHIP, below the table (#1656).
+sim-api-stream.workspace = true
+# `record_*` and `recording*`: takes, exports and the transcode queue, below the table (#4336).
+sim-api-record.workspace = true
+sim-plan.workspace = true
+sim-trace.workspace = true
+sim-recording.workspace = true
+sim-apple-tooling.workspace = true
+sim-android.workspace = true
+# `prototype` (#3330): the spec validator, revision store, patch protocol and event buffers.
+sim-prototype.workspace = true
+# `tooling_inventory` (#859): AVD homes, goldens and running emulators; the SDK's installed
+# packages and simee's renderer.
+emu-avd.workspace = true
+emu-sdk.workspace = true
+# `host_test` (#4486): the launcher for Android's runtime on the host (Linux x86_64 runs it; the crate builds everywhere).
+emu-hostart.workspace = true
+# `tooling_cleanup`'s compaction: zero runs of an image punched out (no hypervisor crate).
+emu-sparse.workspace = true
+# `import` reads a bundle's manifest to route it to its platform; iOS export and import.
+sim-bundle.workspace = true
+# `device:` camera sources are read here (`src/camera_device.rs`), not in sim-camera, which emu
+# links: emu reads them from this crate's server as a `feed:`.
+sim-camera.workspace = true
+sim-coresim.workspace = true
+sim-debug.workspace = true
+sim-netshape.workspace = true
+sim-audio.workspace = true
+sim-host.workspace = true
+# Streams (`stream_*`) and recordings: the H.264 encoder.
+sim-encode.workspace = true
+# Recordings (`record_*`): the host's monotonic clock, the recording clock's source.
+sim-hostapp.workspace = true
+sim-hostclock.workspace = true
+# `serve`'s accept loop waits on its listener and its shutdown's own fd at once (`poll`).
+rustix.workspace = true
+# `prototype`'s WebSocket channels made by the host (`src/prototype/host/net.rs`, #2532).
+tungstenite.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The iOS trust store, read and written in process (`src/ios/trust_store.rs`, #2743).
+rusqlite.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# The API's transport on Windows: a named pipe only its owner can open (`src/transport.rs`).
+sim-winpipe = { workspace = true, features = ["pipe"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+sim-winpipe = { workspace = true, features = ["testing"] }
+
+[dev-dependencies]
+# `dex_classes::FIXTURE`, the dex `host_test`'s tests read.
+sim-core = { workspace = true, features = ["testing"] }
+sim-api-core = { workspace = true, features = ["testing"] }
+sim-api-android = { workspace = true, features = ["testing"] }
+sim-api-base = { workspace = true, features = ["testing"] }
+sim-prefs-links = { workspace = true, features = ["testing"] }
+sim-api-camera = { workspace = true, features = ["testing"] }
+sim-api-tooling = { workspace = true, features = ["testing"] }
+sim-api-stream = { workspace = true, features = ["testing"] }
+sim-api-record = { workspace = true, features = ["testing"] }
+sim-android = { workspace = true, features = ["synthetic-display", "testing"] }
+# `network_inspect`'s image path plans a patch over a fixture system image.
+emu-avd = { workspace = true, features = ["testing"] }
+# `tooling_stage` and `tooling_apply` tests build local archives.
+emu-sdk = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true
