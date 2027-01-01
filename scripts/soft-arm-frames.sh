@@ -46,7 +46,7 @@ sh_ 60 "wm size; wm density; getprop ro.hardware.egl; getprop ro.hardware.vulkan
 sh_ 60 "ps -A -T -o PID,TID,NAME" >"$out/frames-ps.txt" 2>&1
 # emu's animations trim sets the scales a little after `boot completed`: wait for it (FRAMES_WAIT_TRIM=1).
 if [ "${FRAMES_WAIT_TRIM:-0}" = 1 ]; then
-  for _ in $(seq 60); do
+  for _ in $(seq 30); do
     [ "$(sh_ 60 "settings get global animator_duration_scale")" = 0 ] && break
     sleep 10
   done

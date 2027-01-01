@@ -45,14 +45,16 @@ impl Trim {
         }
     }
 
-    /// A shell line for the guest once it has booted (the settings have no property), if the trim needs one. Three `settings` calls, no more:
-    /// each takes seconds on this CPU, and the host gives the line a limit.
+    /// A shell line for the guest once it has booted (the settings have no property), if the trim needs one. Three `settings put` calls and one line that says the scales as they are
+    /// (the host prints it): each call takes seconds on this CPU.
     pub const fn guest_command(self) -> Option<&'static str> {
         match self {
             Trim::BootAnimation => None,
             Trim::Animations => Some(
-                "settings put global window_animation_scale 0; settings put global transition_animation_scale 0; \
-                 settings put global animator_duration_scale 0",
+                "settings put global window_animation_scale 0 2>&1; settings put global transition_animation_scale 0 2>&1; \
+                 settings put global animator_duration_scale 0 2>&1; \
+                 echo animation scales: $(settings get global window_animation_scale) $(settings get global transition_animation_scale) \
+                 $(settings get global animator_duration_scale)",
             ),
         }
     }
@@ -61,7 +63,9 @@ impl Trim {
     pub const fn loses(self) -> &'static str {
         match self {
             Trim::BootAnimation => "the boot animation, which no window shows in a `-no-window` boot anyway (the same as `-no-boot-anim`)",
-            Trim::Animations => "window, transition and animator animations (the animation scales are 0, as UI test runs set them): an app that waits for one never sees it",
+            Trim::Animations => {
+                "window, transition and animator animations (the animation scales are 0, as UI test runs set them): an app that waits for one never sees it"
+            }
         }
     }
 }
@@ -144,6 +148,7 @@ mod tests {
         assert_eq!(parse(Some("default,animations")), Ok(vec![Trim::BootAnimation, Trim::Animations]));
         let command = Trim::Animations.guest_command().expect("a command");
         assert_eq!(command.matches("put global").count(), 3, "{command}");
+        assert!(command.contains("echo animation scales:"), "says what they are: {command}");
         assert!(command.contains("animator_duration_scale 0"), "{command}");
         assert!(Trim::BootAnimation.guest_command().is_none());
     }

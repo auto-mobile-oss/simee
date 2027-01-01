@@ -52,12 +52,10 @@ impl AtBoot {
             return;
         }
         let this = self.clone();
-        let spawned = std::thread::Builder::new().name(format!("guest-{}", self.what.replace(' ', "-"))).spawn(move || {
-            match this.run() {
-                Ok(said) if !said.trim().is_empty() => eprintln!("emu: the guest's {}: {}", this.what, said.trim()),
-                Ok(_) => {}
-                Err(e) => eprintln!("emu: warning: the guest's {} wasn't changed: {e}", this.what),
-            }
+        let spawned = std::thread::Builder::new().name(format!("guest-{}", self.what.replace(' ', "-"))).spawn(move || match this.run() {
+            Ok(said) if !said.trim().is_empty() => eprintln!("emu: the guest's {}: {}", this.what, said.trim()),
+            Ok(_) => {}
+            Err(e) => eprintln!("emu: warning: the guest's {} wasn't changed: {e}", this.what),
         });
         if let Err(e) = spawned {
             eprintln!("emu: warning: the guest's {} wasn't changed: {e}", self.what);
