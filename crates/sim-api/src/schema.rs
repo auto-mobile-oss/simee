@@ -351,7 +351,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         }
         "timeout_s" if method == "build_app" => Int,
         // host_app (#4487): the APK, its activity, the steps, and what a run may use and take.
-        "apk" | "activity" | "system_image" if method == "host_app" => Str,
+        "apk" | "activity" | "system_image" | "from_device" if method == "host_app" => Str,
+        "dry_run" if method == "host_app" => Bool,
         "steps" | "grant" if method == "host_app" => Strings,
         // prototype_run (#4061): one object with one key per step.
         "steps" if method == "prototype_run" => Objects,
