@@ -1614,17 +1614,8 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
         // other way, and the guest's auto-rotation follows the accelerometer if it will; the
         // frames turn when the guest reports that it rotated (`crate::instance`'s logcat watch).
         "rotate" => rotate(&info.sensors),
-        "finger" => match (words.get(1).copied(), words.get(2).and_then(|v| v.parse::<u32>().ok())) {
-            (Some("touch"), Some(id)) if id > 0 => {
-                info.fingerprint.touch(id);
-                "OK".into()
-            }
-            (Some("remove"), _) => {
-                info.fingerprint.remove();
-                "OK".into()
-            }
-            _ => "KO: usage: finger touch <fingerid> | finger remove".into(),
-        },
+        // Stock says OK whether or not the guest listens.
+        "finger" => finger(&info.fingerprint, &words[1..]).map_or_else(|usage| format!("KO: {usage}"), |_| "OK".into()),
         // simee extension: `camera list` / `camera link back|front <source id>|emulated|none`.
         "camera" => camera(&words[1..]),
         // simee extension: `clipboard get` / `clipboard set <text>` (words joined by single
@@ -1753,6 +1744,16 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
             net_command(&net, words).or_else(|| crate::stock_console::answer(words)).unwrap_or_else(|| not_dispatched(other))
         }
     }
+}
+
+/// `finger touch <id>` and `finger remove`, without the first word: whether the guest's reader noticed.
+pub fn finger(reader: &emu_vmm::pipe::fingerprint::Fingerprint, words: &[&str]) -> Result<bool, &'static str> {
+    let noticed = match words {
+        ["touch", id, ..] => id.parse().ok().filter(|id| *id > 0).map(|id| reader.touch(id)),
+        ["remove", ..] => Some(reader.remove()),
+        _ => None,
+    };
+    noticed.ok_or("usage: finger touch <fingerid> | finger remove")
 }
 
 /// The stock console's commands (the emulator console documentation's list), which a name that

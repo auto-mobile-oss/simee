@@ -124,3 +124,4 @@ grep -q '^== simee method steps (called directly' "$out/harness.txt" || fail "th
 logs=$(sed -nE 's/^logs: (.*) \(coverage: .*/\1/p' "$out/harness.txt" | tail -1)
 python3 -I "$here/x86-harness-verdict.py" "$ff" "$logs" "$here/x86-harness-expected.tsv" \
   --board "$board" --boot "$boot_s" --result "$out/result.tsv" ${GITHUB_STEP_SUMMARY:+--markdown "$GITHUB_STEP_SUMMARY"}
+[ "$board" != container ] || "$here/container-fingerprint.sh" "$simee" "emulator-$port" "$out"
