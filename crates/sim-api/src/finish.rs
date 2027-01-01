@@ -395,6 +395,7 @@ mod tests {
     /// resolving a device; a finish needs one.
     #[test]
     fn a_body_lists_its_colors_without_a_device() {
+        crate::table::register_table();
         let mut s = deviceless_session("body");
         let r = crate::methods::dispatch(&mut s, "device_finish", &json!({"body": "iPhone-17-Pro"})).expect("listed");
         assert_eq!((r["body"].as_str(), r.get("device")), (Some("iPhone-17-Pro"), None), "{r}");
@@ -410,6 +411,7 @@ mod tests {
     /// device, before any device is read.
     #[test]
     fn an_unknown_body_names_the_nearest_and_how_to_list_them() {
+        crate::table::register_table();
         let mut s = deviceless_session("unknown");
         for p in [json!({"body": "iphone-17-pro"}), json!({"body": "iphone-17-pro", "device": "nope"})] {
             let e = crate::methods::dispatch(&mut s, "device_finish", &p).expect_err("unknown");
@@ -423,6 +425,7 @@ mod tests {
     /// #1567: `bodies` lists every id `body` accepts, narrowed by platform and form factor.
     #[test]
     fn bodies_lists_every_id_body_accepts() {
+        crate::table::register_table();
         let mut s = deviceless_session("bodies");
         let r = crate::methods::dispatch(&mut s, "device_finish", &json!({"bodies": true})).expect("bodies");
         let rows = r["bodies"].as_array().expect("bodies");

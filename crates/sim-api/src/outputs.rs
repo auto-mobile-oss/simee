@@ -1748,6 +1748,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             duration_ms: integer, command: [string], output: string, output_truncated: boolean}"#,
     ),
     (
+        "host_app_push",
+        r#"{device?: string, name?: string, platform?: "android"|"ios", bundle_id?: string, booted?: boolean, installed?: boolean, launched?: boolean, activity?: string,
+            dry_run?: boolean, app?: {platform: "android"|"ios", bundle_id: string, version: string|null},
+            devices?: [{device: string, name: string, state: string, supported: boolean, reason?: string}]}"#,
+    ),
+    (
         "host_app_setup",
         r#"{platform: "android"|"ios", supported: boolean, reason?: string, ready: boolean, dry_run: boolean, needs_confirmation?: boolean, needs_license?: boolean, next?: string,
             items: [object]}"#,
@@ -1988,6 +1994,7 @@ pub fn output_schema_with_refs(method: &str) -> Option<Value> {
 /// check of replies ([`mismatch`]); a client's types leave it out. The method table says which methods can: those
 /// that take a device and need it running.
 pub fn with_unparked(method: &str, schema: Value) -> Value {
+    crate::table::register_table();
     let unparks = sim_core::park::before(method).reaches() && crate::lease::takes_device(method);
     let refused = output_schema(method)
         .is_some_and(|plain| mismatch(&plain, &Value::Null).is_none() && mismatch(&plain, &json!({"unparked": true})).is_some());

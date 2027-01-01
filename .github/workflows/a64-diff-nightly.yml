@@ -12,6 +12,11 @@ on:
     paths:
       - crates/emu-a64*/**
       - .github/workflows/a64-diff-nightly.yml
+  # A pull request that touches them: the short run of a push, a few minutes, beside its other checks.
+  pull_request:
+    paths:
+      - crates/emu-a64*/**
+      - .github/workflows/a64-diff-nightly.yml
   schedule:
     - cron: "41 6 * * *"
   workflow_dispatch:
@@ -28,7 +33,7 @@ permissions:
 
 concurrency:
   group: a64-diff-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: ${{ github.event_name == 'push' }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' && github.event_name != 'workflow_dispatch' }}
 
 env:
   CARGO_TERM_COLOR: never
@@ -56,13 +61,13 @@ jobs:
       - name: Compare
         env:
           # A push compares the same cases every time; the other runs have seeds no run before had.
-          ROUNDS: ${{ github.event_name == 'push' && '500' || inputs.rounds || '10000' }}
+          ROUNDS: ${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && '500' || inputs.rounds || '10000' }}
           FIRST: ${{ inputs.seed }}
           NIGHT: ${{ github.run_number }}
-          SEEDS: ${{ github.event_name == 'push' && '1' || '4' }}
+          SEEDS: ${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && '1' || '4' }}
         run: |
           first=${FIRST:-$((NIGHT * 100))}
-          [[ $GITHUB_EVENT_NAME != push ]] || first=25136
+          [[ $GITHUB_EVENT_NAME != push && $GITHUB_EVENT_NAME != pull_request ]] || first=25136
           rc=0
           for ((seed = first; seed < first + SEEDS; seed++)); do
             echo "A64DIFF_SEED=$seed A64DIFF_ROUNDS=$ROUNDS" | tee -a "$GITHUB_STEP_SUMMARY"

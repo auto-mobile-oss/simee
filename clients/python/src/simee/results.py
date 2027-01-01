@@ -3099,6 +3099,37 @@ class Hold(TypedDict):
     until_unix_ms: Optional[int]
 
 
+class HostAppPushResult(TypedDict, total=False):
+    activity: str
+    app: HostAppPushResultApp
+    booted: bool
+    bundle_id: str
+    device: str
+    devices: List[HostAppPushResultDevicesItem]
+    dry_run: bool
+    installed: bool
+    launched: bool
+    name: str
+    platform: Literal["android", "ios"]
+
+
+class HostAppPushResultApp(TypedDict):
+    bundle_id: str
+    platform: Literal["android", "ios"]
+    version: Optional[str]
+
+
+class _HostAppPushResultDevicesItem(TypedDict):
+    device: str
+    name: str
+    state: str
+    supported: bool
+
+
+class HostAppPushResultDevicesItem(_HostAppPushResultDevicesItem, total=False):
+    reason: str
+
+
 class _HostAppResult(TypedDict):
     backend_used: Literal["native"]
     duration_ms: int

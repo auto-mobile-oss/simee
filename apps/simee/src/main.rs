@@ -18,6 +18,7 @@ mod doctor;
 mod fast_args;
 mod generic_cli;
 mod host_app_cli;
+mod host_app_move_cli;
 mod host_cli;
 mod host_test_cli;
 mod license_cli;
@@ -3814,6 +3815,8 @@ fn is_broken_pipe(error: &anyhow::Error) -> bool {
 }
 
 fn main() -> Result<()> {
+    // A build for tests stands in for the host until a program says it is one (#2633).
+    sim_api::use_real_host();
     sim_api::name_process("simee-cli");
     // Rust ignores SIGPIPE, so a write to a closed pipe is an error (or a `println!` panic): a
     // reader that stops early is not a failure of ours, so end quietly with no panic text.
@@ -6560,6 +6563,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Certs { command } => certs(command, &mut call, out, err)?,
         Cmd::Golden { command } => golden(command, &mut call, out, err)?,
         Cmd::Demo { command } => demo(command, &mut call, out)?,
+        // On a device or about this computer, not a run here: a server that holds the devices answers.
+        Cmd::HostApp(host_app_cli::HostAppArgs { command: Some(command), .. }) => match command {
+            host_app_move_cli::HostAppCmd::Push(a) => host_app_move_cli::push(a, &mut call, out)?,
+            host_app_move_cli::HostAppCmd::Setup(a) => host_app_move_cli::setup(a, &mut call, out, err, &mut ask_a_person)?,
+        },
         Cmd::HostApp(a) => {
             // As for `host-test`: the app's process is in a group of its own.
             sim_api::shutdown::watch(|_| {}).context("watching SIGINT and SIGTERM")?;
