@@ -46,6 +46,31 @@ serving on in every boot; seed off / seed on, slow runner first order off-on, fa
 
 It is faster on both runners in either order, 7 to 34 % on what creates processes and 2 to 7 % on a cold start.
 
+**Serving invalidations under a running thread** (`EMU_ARM_NATIVE_LIVE`, on by default). A broadcast `TLBI` used to
+kick every running stub thread with a signal, stop it, read its registers, serve, and resume it. The poster now wakes
+the vCPU's wait and the vCPU looks up again the ranges the running space has, and makes the mapper's requests under the
+thread; only what it can't (all pages, code, a failed request) stops it. Of 1.19 million invalidations a vCPU made or
+served over an app run, 4,152 concerned the running space and 25 stopped it. Waiting at `DSB` on vCPU 0 (run
+53109327725, fast runners, seconds over the whole boot and app run; native off was 20): live off 50.2 and 47.6, live on
+37.6 and 34.7: 25 to 27 % less. App run, live off / on, runner a (off first), then on / off, runner b:
+
+| | a: off | a: on | b: on | b: off | native off (a, b) |
+|---|---|---|---|---|---|
+| `service check` 50 times, s | 9.28 | 8.82 | 9.21 | 9.64 | 7.80, 7.73 |
+| `settings put` and `get` 10 times, s | 7.50 | 7.23 | 7.04 | 7.69 | 6.13, 6.58 |
+| `cmd package list packages`, s | 0.39 | 0.39 | 0.37 | 0.55 | 0.31, 0.32 |
+| 20 swipes in Settings, s | 20.5 | 20.0 | 19.2 | 21.1 | 16.7, 16.4 |
+| `screencap`, s | 4.57 | 4.59 | 4.50 | 4.75 | 2.97, 2.81 |
+| `sha256sum` 16 MiB, s | 0.46 | 0.41 | 0.43 | 0.79 | 0.40, 0.39 |
+| cold start of an app, median, s | 3.15 | 3.17 | 3.17 | 3.27 | 3.63, 3.79 |
+| `dex2oat` of Settings, s | 29.1 | 27.8 | 27.5 | 29.0 | 60.3, 62.4 |
+| toybox `sh`, 100,000 rounds, s | 0.61 | 0.59 | 0.57 | 0.62 | 12.6, 12.5 |
+
+On in both orders is 0 to 10 % faster on the phases that trap, and within noise elsewhere. Both of these boots had the
+seed of the previous section on. With both changes, native user code starts apps 13 to 16 % faster than native off, runs
+`dex2oat` 2.2 times and the shell 21 times as fast, and is still 13 to 20 % slower for binder, 18 to 22 % for swipes
+and 55 % for `screencap`.
+
 ## What did not help
 
 **Running a thread that traps at once in the translator for a while** (a hybrid, per address space, moved at a trap by
