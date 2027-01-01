@@ -86,6 +86,7 @@ fn manifest() -> Manifest {
         runtime: Some("r".into()),
         screen: Some(Screen { width: 1, height: 1, scale: 1.0, extra: extra() }),
         displays: vec![DeviceDisplay { name: "inner".into(), width: 1, height: 1, extra: extra() }],
+        external: true,
         extra: extra(),
     };
     let pair = MonotonicPair { guest_ns: 1, host_mono_ns: 1, bracket_ns: 1, reads: 1 };

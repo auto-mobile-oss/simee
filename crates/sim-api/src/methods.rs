@@ -1116,8 +1116,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "screen",
-        "device, display?(main|outer|inner|carplay|car|<key>); iOS: set?, panel?",
-        "Screen size in pixels: the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned)",
+        "device, display?(main|outer|inner|carplay|external|car|<key>); iOS: set?, panel?",
+        "Screen size in the pixels touches take, upright (iOS panel: unturned)",
     ),
     (
         "safe_area",
@@ -1132,7 +1132,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "screenshot",
-        "device, path?, display?(main|outer|inner|carplay|car|<key>), crop?, padding?(0), scale?, max_size?, format?(png|jpeg|raw|hash), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?",
+        "device, path?, display?(main|outer|inner|carplay|external|car|<key>), crop?, padding?(0), scale?, max_size?, format?(png|jpeg|raw|hash), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?",
         "PNG to path, else base64 in `png`; display car: Android Auto's head unit, see car_start; <key>: a display `observe` lists (Android). For an agent, a scaled JPEG \
          (max_size 1024, format jpeg) is a small fraction of the full PNG: scale (0-1] or max_size (longest side, 0: full) \
          shrinks it, format jpeg (quality 1-100, default 80) puts the bytes in `jpeg` and adds `format`; format raw (#121) skips the encode: tightly packed 8-bit RGBA rows, top first, in `raw` (a file at `path`), with `pixel_format` rgba8 and `stride` (bytes per row), and over a binary reply the bytes follow the line; format hash answers only `hash`, text that changes when the pixels do, for a caller that polls: compare it with another from the same device, shape and backend; a resized image adds \
@@ -1159,7 +1159,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "wait_idle",
-        "device, quiet_ms?, timeout_ms?(10000), after_input?(true), screenshot?(false), path?; iOS: display?(main|outer|inner|carplay), \
+        "device, quiet_ms?, timeout_ms?(10000), after_input?(true), screenshot?(false), path?; iOS: display?(main|outer|inner|carplay|external), \
          set?; Android: bundle_id?, backend?(auto|native|stock), criterion?(frames|jank)",
         "Wait until the screen is still: no frame has changed it for quiet_ms (200 on Android, 300 through its stock backend and on iOS), at most timeout_ms (fails if it kept changing). \
          iOS follows the display's frame callback and surface seed, reading no pixels while nothing is presented; where the seed \
@@ -1225,7 +1225,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "stream_start",
-        "device, whip_url, token?, allow_plaintext?(false), fps?(30), max_size?(1280), bitrate?(2500000), audio?(false), input?(false), own_encoder?(false); iOS: set?",
+        "device, whip_url, token?, allow_plaintext?(false), fps?(30), max_size?(1280), bitrate?(2500000), audio?(false), input?(false), own_encoder?(false); iOS: set?, display?(main|external)",
         "Stream the screen as H.264 over WebRTC to a WHIP endpoint, with token as its bearer token: https, its certificate checked against the public \
          authorities, or plaintext http to a loopback host (MediaMTX's `http://127.0.0.1:8889/<path>/whip`). allow_plaintext: true takes plaintext http \
          to another host too, for a trusted network and never with a token; redirects are held to the same. The media server must be reachable by UDP; max_size caps the longest side (0: full size), \
@@ -1245,7 +1245,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("streams", "device?; iOS: set?", "This process's streams (or one device's), each as stream_status shows it, without renewing a lease"),
     (
         "record_start",
-        "device, video?, max_duration_s?, lease_s?(120; 0 with max_duration_s), keep?, hold_s?(1-604800), logs?(true), audio?(false); Android: backend?(auto|native|stock); iOS: set?",
+        "device, video?, max_duration_s?, lease_s?(120; 0 with max_duration_s), keep?, hold_s?(1-604800), logs?(true), audio?(false); Android: backend?(auto|native|stock); iOS: set?, display?(main|external)",
         "Record the screen into `recordings/<device>/<id>/` (under the perf store's directory), `video` being {quality?(low|medium|high), fps?(30), max_size?(1280; 0: full size), bitrate?(2500000)}, where quality sets the other three for you (low: 15 fps, 720, 1000000; medium: the defaults; high: 60 fps, full size, 8000000) and one given beside it wins: H.264 in 2 s fMP4 segments (`video/init.mp4`, \
          `seg-N.m4s`, `index.jsonl`) with a manifest kept current while it runs. A recording shares the device's one encode with any stream (and \
          other recordings) in this process: it takes the encoder's fps and max_size unless `video` asks for others, which is refused (stop what \
@@ -1406,7 +1406,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "contrast_check",
-        "device, region?, scale?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, appearance?(current|both), restore?(light|dark), settle_ms?(500), path?, display?(main|outer|inner|carplay); iOS: set?",
+        "device, region?, scale?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, appearance?(current|both), restore?(light|dark), settle_ms?(500), path?, display?(main|outer|inner|carplay|external); iOS: set?",
         "Text and controls below WCAG contrast in a screenshot, from pixels alone: finds text-like regions, estimates each one's foreground and \
          background, and reports those under 4.5:1 (normal text) or 3:1 (large text of about 18 pt, icons and controls) with their box, the \
          two colors and the ratio, and the screenshot with the findings boxed (`png`, or written to path). Text over a photo or a busy \
@@ -4414,6 +4414,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "carplay",
         "device, on, set?",
         "Attach (or detach) the CarPlay display to a booted iPhone (iOS 27 through a CarPlayApp shim); then tap/swipe/screenshot with display=carplay. On iOS 27 `on` fails (CarPlay left off) if CarPlayApp isn't running afterwards, and `off` fails if CarPlayApp survives its kill; `shutdown` runs `off` first while CarPlayApp is running, so the shutdown writes no crash report",
+    ),
+    (
+        "external_display",
+        "device, action?(on|off|status), size?, set?, backend?(auto|native|stock)",
+        "An iPhone's or iPad's external display, as a cable or AirPlay would connect one: `on` at `size` (`1920x1080`, or `3840x2160@2` for 2 pixels a point; default 1920x1080, \
+         720x480 on iOS 26 and earlier, whose guest has no other), `off`, or `status` (the default). An app shows a scene of its own there (the \
+         `windowExternalDisplayNonInteractive` role, on iOS 27 registered with `registerSceneAccessory`); it stays black without one, as a simulator doesn't mirror. \
+         `screenshot`, `screen`, `wait_idle`, `record_start` and `stream_start` take it as display=external; it has no touch input. Every action answers the screen as it is: on, width, height, scale, and \
+         `sizes`, those this runtime takes. CarPlay uses the same screen, so each is refused while the other is on (`carplay` in the answer says it is)",
     ),
 ];
 

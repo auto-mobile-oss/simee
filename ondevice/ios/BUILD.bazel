@@ -19,6 +19,7 @@ filegroup(
     srcs = [
         "//ondevice/ios/CameraPosterInjection:CameraFixture",
         "//ondevice/ios/CarPlayFixture",
+        "//ondevice/ios/ExternalDisplayFixture",
         "//ondevice/ios/FilesFixture",
         "//ondevice/ios/Playground",
         "//ondevice/ios/UserDefaultsProbe",

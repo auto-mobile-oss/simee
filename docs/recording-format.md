@@ -269,6 +269,7 @@ These tables are generated from the types (`cargo xtask docs`), and the same fac
 | `displays[].height` | u32 | yes | The panel's pixels, held naturally |
 | `displays[].name` | string | yes | `inner` or `outer` |
 | `displays[].width` | u32 | yes | The panel's pixels, held naturally |
+| `external` | bool |  | The video is of the device's external display; absent when it is of its own screen |
 | `form_factor` | `phone`, `tablet`, `foldable`, `watch`, `tv`, `auto`, `vision`, or `null` |  | The form factor; `null` when it isn't known |
 | `id` | string | yes | Its simulator UDID, or its adb serial |
 | `name` | string |  | Its name |

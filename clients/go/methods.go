@@ -1894,7 +1894,7 @@ type ScreenParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// Screen calls `screen`: Screen size in pixels: the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned) Platforms: Android, iOS.
+// Screen calls `screen`: Screen size in the pixels touches take, upright (iOS panel: unturned) Platforms: Android, iOS.
 func (c *Client) Screen(ctx context.Context, params ScreenParams) (result ScreenResult, err error) {
 	err = c.do(ctx, "screen", params, params.Extra, true, &result)
 	return result, err
@@ -1975,7 +1975,7 @@ type WaitIdleParams struct {
 	BundleID *string `json:"bundle_id,omitzero"`
 	// One of "frames", "jank".
 	Criterion *string `json:"criterion,omitzero"`
-	// One of "main", "outer", "inner", "carplay".
+	// One of "main", "outer", "inner", "carplay", "external".
 	Display *string `json:"display,omitzero"`
 	Package *string `json:"package,omitzero"`
 	Path    *string `json:"path,omitzero"`
@@ -2067,10 +2067,12 @@ type StreamStartParams struct {
 	AllowPlaintext *bool  `json:"allow_plaintext,omitzero"`
 	Audio          *bool  `json:"audio,omitzero"`
 	Bitrate        *int   `json:"bitrate,omitzero"`
-	FPS            *int   `json:"fps,omitzero"`
-	Input          *bool  `json:"input,omitzero"`
-	MaxSize        *int   `json:"max_size,omitzero"`
-	OwnEncoder     *bool  `json:"own_encoder,omitzero"`
+	// One of "main", "external".
+	Display    *string `json:"display,omitzero"`
+	FPS        *int    `json:"fps,omitzero"`
+	Input      *bool   `json:"input,omitzero"`
+	MaxSize    *int    `json:"max_size,omitzero"`
+	OwnEncoder *bool   `json:"own_encoder,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
 	Set      *string `json:"set,omitzero"`
@@ -2132,7 +2134,9 @@ type RecordStartParams struct {
 	Device string `json:"device"`
 	Audio  *bool  `json:"audio,omitzero"`
 	// One of "auto", "native", "stock".
-	Backend      *string `json:"backend,omitzero"`
+	Backend *string `json:"backend,omitzero"`
+	// One of "main", "external".
+	Display      *string `json:"display,omitzero"`
 	HoldS        *int    `json:"hold_s,omitzero"`
 	Keep         *bool   `json:"keep,omitzero"`
 	LeaseS       *int    `json:"lease_s,omitzero"`
@@ -2466,7 +2470,7 @@ type ContrastCheckParams struct {
 	Device string `json:"device"`
 	// One of "current", "both".
 	Appearance *string `json:"appearance,omitzero"`
-	// One of "main", "outer", "inner", "carplay".
+	// One of "main", "outer", "inner", "carplay", "external".
 	Display *string `json:"display,omitzero"`
 	Path    *string `json:"path,omitzero"`
 	// One of "ios", "android".
@@ -8118,5 +8122,26 @@ type CarplayParams struct {
 // Carplay calls `carplay`: Attach (or detach) the CarPlay display to a booted iPhone (iOS 27 through a CarPlayApp shim); then tap/swipe/screenshot with display=carplay. On iOS 27 `on` fails (CarPlay left off) if CarPlayApp isn't running afterwards, and `off` fails if CarPlayApp survives its kill; `shutdown` runs `off` first while CarPlayApp is running, so the shutdown writes no crash report Platforms: iOS.
 func (c *Client) Carplay(ctx context.Context, params CarplayParams) (result *CarplayResult, err error) {
 	err = c.do(ctx, "carplay", params, params.Extra, true, &result)
+	return result, err
+}
+
+// ExternalDisplayParams is what Client.ExternalDisplay takes.
+type ExternalDisplayParams struct {
+	Device string `json:"device"`
+	// One of "on", "off", "status".
+	Action *string `json:"action,omitzero"`
+	// One of "auto", "native", "stock".
+	Backend *string `json:"backend,omitzero"`
+	// One of "ios", "android".
+	Platform *string `json:"platform,omitzero"`
+	Set      *string `json:"set,omitzero"`
+	Size     any     `json:"size,omitzero"`
+	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
+	Extra map[string]any `json:"-"`
+}
+
+// ExternalDisplay calls `external_display`: An iPhone's or iPad's external display, as a cable or AirPlay would connect one: `on` at `size` (`1920x1080`, or `3840x2160@2` for 2 pixels a point; default 1920x1080, 720x480 on iOS 26 and earlier, whose guest has no other), `off`, or `status` (the default). An app shows a scene of its own there (the `windowExternalDisplayNonInteractive` role, on iOS 27 registered with `registerSceneAccessory`); it stays black without one, as a simulator doesn't mirror. `screenshot`, `screen`, `wait_idle`, `record_start` and `stream_start` take it as display=external; it has no touch input. Every action answers the screen as it is: on, width, height, scale, and `sizes`, those this runtime takes. CarPlay uses the same screen, so each is refused while the other is on (`carplay` in the answer says it is) Platforms: iOS.
+func (c *Client) ExternalDisplay(ctx context.Context, params ExternalDisplayParams) (result ExternalDisplayResult, err error) {
+	err = c.do(ctx, "external_display", params, params.Extra, true, &result)
 	return result, err
 }

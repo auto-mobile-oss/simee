@@ -179,6 +179,7 @@ fn the_dispatcher_writes_the_event_of_a_real_call_and_nothing_for_a_read_or_anot
         avd_dir: None,
         screen: Some((96, 160)),
         set: None,
+        external: false,
     };
     let recordings = root.join("recordings");
     let recording = Recording::new(&HOST, recordings.clone(), Arc::new(OneFrame), target);

@@ -2392,6 +2392,21 @@ class ExportResultCaptures(TypedDict):
     ram: bool
 
 
+class _ExternalDisplayResult(TypedDict):
+    carplay: bool
+    display: str
+    on: bool
+    sizes: List[str]
+
+
+class ExternalDisplayResult(_ExternalDisplayResult, total=False):
+    backend_used: str
+    fallback_reason: str
+    height: int
+    scale: float
+    width: int
+
+
 class _FailuresWatchResult(TypedDict):
     cursor: str
     failures: List[FailuresWatchResultFailuresItem]
@@ -6664,6 +6679,7 @@ class _RecordStartResult(TypedDict):
 class RecordStartResult(_RecordStartResult, total=False):
     bitrate: int
     bitrate_note: str
+    display: str
     hold: Hold
     reason: str
     screen_note: str
@@ -8513,6 +8529,7 @@ class _StreamStartResult(TypedDict):
 
 class StreamStartResult(_StreamStartResult, total=False):
     bitrate_note: str
+    display: str
     input: bool
     input_note: str
     reason: str

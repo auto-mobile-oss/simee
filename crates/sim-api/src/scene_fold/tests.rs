@@ -73,6 +73,7 @@ impl Copy {
             avd_dir: None,
             screen: None,
             set: None,
+            external: false,
         };
         let media = Arc::new(crate::stream::HostMedia);
         let recording = Recording::new(&crate::record::HOST, self.root.join("recordings"), media, target);

@@ -82,25 +82,33 @@ pub enum Display {
     Builtin(Screen),
     /// An iPhone's CarPlay screen.
     CarPlay,
+    /// An iPhone's or iPad's external display, the same screen as a plain one ([`crate::external_display`]).
+    External,
 }
 
 impl Display {
-    /// The `display` parameter's value: `main` (or none, or `active`), `outer`, `inner` or
-    /// `carplay`.
+    /// The `display` parameter's value: `main` (or none, or `active`), `outer`, `inner`,
+    /// `carplay` or `external`.
     pub fn parse(name: Option<&str>) -> Result<Self, String> {
         match name.unwrap_or("main") {
             "main" | "active" => Ok(Self::Active),
             "outer" => Ok(Self::Builtin(Screen::Outer)),
             "inner" => Ok(Self::Builtin(Screen::Inner)),
             "carplay" | "car" => Ok(Self::CarPlay),
-            other => Err(format!("unknown display `{other}` (main, outer, inner or carplay)")),
+            "external" => Ok(Self::External),
+            other => Err(format!("unknown display `{other}` (main, outer, inner, carplay or external)")),
         }
+    }
+
+    /// Whether it is the external (TVOut) screen, CarPlay's or the plain one: looked up per call and never turned.
+    pub fn on_tvout(self) -> bool {
+        matches!(self, Self::CarPlay | Self::External)
     }
 }
 
 /// Whether the device type `device_type_id` has the built-in screen `which` names: `outer` and
 /// `inner` are an iPhone Duo's two, so any other device type is refused them, as Android refuses a
-/// display its device lacks. The main screen and CarPlay's (checked apart) pass.
+/// display its device lacks. The main screen, CarPlay's and the external one (checked apart) pass.
 pub fn check_builtin(which: Display, device_type_id: &str) -> Result<(), String> {
     match which {
         Display::Builtin(screen) if !folds(device_type_id) => {
@@ -1854,7 +1862,9 @@ mod tests {
         assert_eq!(Display::parse(Some("outer")), Ok(Display::Builtin(Screen::Outer)));
         assert_eq!(Display::parse(Some("inner")), Ok(Display::Builtin(Screen::Inner)));
         assert_eq!(Display::parse(Some("carplay")), Ok(Display::CarPlay));
-        assert!(Display::parse(Some("hud")).expect_err("unknown").contains("main, outer, inner or carplay"));
+        assert_eq!(Display::parse(Some("external")), Ok(Display::External));
+        assert!(Display::External.on_tvout() && Display::CarPlay.on_tvout() && !Display::Active.on_tvout());
+        assert!(Display::parse(Some("hud")).expect_err("unknown").contains("main, outer, inner, carplay or external"));
         assert_eq!((Screen::Outer.as_str(), Screen::Inner.as_str()), ("outer", "inner"));
     }
 

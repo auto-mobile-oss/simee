@@ -572,7 +572,7 @@ class Methods:
         return self.call("traces", {k: v for k, v in params.items() if v is not None})
 
     def screen(self, *, device: str, display: Optional[str] = None, panel: Optional[bool] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> _r.ScreenResult:
-        """Screen size in pixels: the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned) Platforms: Android, iOS."""
+        """Screen size in the pixels touches take, upright (iOS panel: unturned) Platforms: Android, iOS."""
         params: Dict[str, Any] = {"device": device, "display": display, "panel": panel, "platform": platform, "set": set}
         params.update(extra)
         return self.call("screen", {k: v for k, v in params.items() if v is not None})
@@ -595,7 +595,7 @@ class Methods:
         params.update(extra)
         return self.call("thumbnail", {k: v for k, v in params.items() if v is not None})
 
-    def wait_idle(self, *, device: str, after_input: Optional[bool] = None, backend: Optional[Literal["auto", "native", "stock"]] = None, bundle_id: Optional[str] = None, criterion: Optional[Literal["frames", "jank"]] = None, display: Optional[Literal["main", "outer", "inner", "carplay"]] = None, package: Optional[str] = None, path: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, quiet_ms: Optional[int] = None, screenshot: Optional[bool] = None, set: Optional[str] = None, timeout_ms: Optional[int] = None, **extra: Any) -> _r.WaitIdleResult:
+    def wait_idle(self, *, device: str, after_input: Optional[bool] = None, backend: Optional[Literal["auto", "native", "stock"]] = None, bundle_id: Optional[str] = None, criterion: Optional[Literal["frames", "jank"]] = None, display: Optional[Literal["main", "outer", "inner", "carplay", "external"]] = None, package: Optional[str] = None, path: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, quiet_ms: Optional[int] = None, screenshot: Optional[bool] = None, set: Optional[str] = None, timeout_ms: Optional[int] = None, **extra: Any) -> _r.WaitIdleResult:
         """Wait until the screen is still: no frame has changed it for quiet_ms (200 on Android, 300 through its stock backend and on iOS), at most timeout_ms (fails if it kept changing). iOS follows the display's frame callback and surface seed, reading no pixels while nothing is presented; where the seed ticks on a still screen (iOS 26.5, 10 times a second) a content hash decides. Android reads a frame count every few ms: native, emu's count of the frames the guest posts (every window, over its console; simee's emu only); stock, the app's own frames rendered (`dumpsys gfxinfo`, one adb shell a read, every 50 ms) for bundle_id or the app in front, so another process's animation (the launcher's, System UI's) isn't seen; auto prefers native. Frames only the system's bars draw (a download's icon in the status bar) don't keep native waiting: from 600 ms on it asks the guest which windows draw, and answers the bars in ignored; a wait that times out names what was drawing. Within 500 ms of an input simee sent the device (tap, swipe, scroll, key, button, type, ...), it also waits for a change after it, the input's first frame, at most until 500 ms after the input, so the old screen isn't answered as still; after_input=false skips that. criterion jank (Android) swaps that for AutoMobile's reading of the app's `dumpsys gfxinfo` (bundle_id or the app in front), zeroed first and read every 17 ms: still when no new missed vsync, slow UI thread or missed deadline has come, and p50 and p90 are under 100 ms and p95 under 200 ms (once 5 frames are drawn and new ones came), for quiet_ms (60 by default); native reads the report through simee's guest agent (Android 11 and later), stock with an adb shell a read; it answers waited_ms, polls, criterion and bundle_id, and ignores after_input. Returns waited_ms and frames (changes seen), first_frame_ms after an input (ms from it to its first frame; null when none came), on Android backend_used, fallback_reason after a fallback and bundle_id on the stock path, and with screenshot the still screen as screenshot returns it (path, else base64 in `png`) Platforms: Android, iOS."""
         params: Dict[str, Any] = {"device": device, "after_input": after_input, "backend": backend, "bundle_id": bundle_id, "criterion": criterion, "display": display, "package": package, "path": path, "platform": platform, "quiet_ms": quiet_ms, "screenshot": screenshot, "set": set, "timeout_ms": timeout_ms}
         params.update(extra)
@@ -619,9 +619,9 @@ class Methods:
         params.update(extra)
         return self.call("signposts", {k: v for k, v in params.items() if v is not None})
 
-    def stream_start(self, *, device: str, whip_url: str, allow_plaintext: Optional[bool] = None, audio: Optional[bool] = None, bitrate: Optional[int] = None, fps: Optional[int] = None, input: Optional[bool] = None, max_size: Optional[int] = None, own_encoder: Optional[bool] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, token: Optional[str] = None, **extra: Any) -> _r.StreamStartResult:
+    def stream_start(self, *, device: str, whip_url: str, allow_plaintext: Optional[bool] = None, audio: Optional[bool] = None, bitrate: Optional[int] = None, display: Optional[Literal["main", "external"]] = None, fps: Optional[int] = None, input: Optional[bool] = None, max_size: Optional[int] = None, own_encoder: Optional[bool] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, token: Optional[str] = None, **extra: Any) -> _r.StreamStartResult:
         """Stream the screen as H.264 over WebRTC to a WHIP endpoint, with token as its bearer token: https, its certificate checked against the public authorities, or plaintext http to a loopback host (MediaMTX's `http://127.0.0.1:8889/<path>/whip`). allow_plaintext: true takes plaintext http to another host too, for a trusted network and never with a token; redirects are held to the same. The media server must be reachable by UDP; max_size caps the longest side (0: full size), bitrate is in bit/s; input offers the `simee-input` data channel, whose touches, keys, text, buttons, rotations, folds and scrolls reach the device (a server that refuses the data channel, as MediaMTX does, gets the stream without it: the result's input is false and input_note says why). One stream per device and URL, living in this process (`simee serve`) on a 30 s lease that stream_status renews: a stream nobody renews is stopped. Streams on one device share one encode: a stream that omits fps and max_size joins the running encoder and takes its values, one that asks for others (or own_encoder: true) gets its own. A joined encoder keeps its bitrate: one asked for isn't used, and bitrate_note says so. Returns stream_id, whip_resource, whep_url (where a viewer plays it: the WHIP URL's `/whip` segment as `/whep`, absent for other paths; stream_status carries it too), lease_ttl_s, shared (joined an encoder already in use), fps and max_size in force (null: full size), bitrate (what the encoder was opened with) and, when not shared, the reason (and, with input, whether it is on). Encoded on macOS by VideoToolbox (iOS and Android devices) and on Linux by OpenH264 in a build with `--features openh264` (Android devices only); audio isn't streamed yet Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"device": device, "whip_url": whip_url, "allow_plaintext": allow_plaintext, "audio": audio, "bitrate": bitrate, "fps": fps, "input": input, "max_size": max_size, "own_encoder": own_encoder, "platform": platform, "set": set, "token": token}
+        params: Dict[str, Any] = {"device": device, "whip_url": whip_url, "allow_plaintext": allow_plaintext, "audio": audio, "bitrate": bitrate, "display": display, "fps": fps, "input": input, "max_size": max_size, "own_encoder": own_encoder, "platform": platform, "set": set, "token": token}
         params.update(extra)
         return self.call("stream_start", {k: v for k, v in params.items() if v is not None})
 
@@ -643,9 +643,9 @@ class Methods:
         params.update(extra)
         return self.call("streams", {k: v for k, v in params.items() if v is not None})
 
-    def record_start(self, *, device: str, audio: Optional[bool] = None, backend: Optional[Literal["auto", "native", "stock"]] = None, hold_s: Optional[int] = None, keep: Optional[bool] = None, lease_s: Optional[int] = None, logs: Optional[bool] = None, max_duration_s: Optional[int] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, video: Optional[Dict[str, Any]] = None, **extra: Any) -> _r.RecordStartResult:
+    def record_start(self, *, device: str, audio: Optional[bool] = None, backend: Optional[Literal["auto", "native", "stock"]] = None, display: Optional[Literal["main", "external"]] = None, hold_s: Optional[int] = None, keep: Optional[bool] = None, lease_s: Optional[int] = None, logs: Optional[bool] = None, max_duration_s: Optional[int] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, video: Optional[Dict[str, Any]] = None, **extra: Any) -> _r.RecordStartResult:
         """Record the screen into `recordings/<device>/<id>/` (under the perf store's directory), `video` being {quality?(low|medium|high), fps?(30), max_size?(1280; 0: full size), bitrate?(2500000)}, where quality sets the other three for you (low: 15 fps, 720, 1000000; medium: the defaults; high: 60 fps, full size, 8000000) and one given beside it wins: H.264 in 2 s fMP4 segments (`video/init.mp4`, `seg-N.m4s`, `index.jsonl`) with a manifest kept current while it runs. A recording shares the device's one encode with any stream (and other recordings) in this process: it takes the encoder's fps and max_size unless `video` asks for others, which is refused (stop what uses it, or record at what is in force); a bitrate asked for doesn't change a running encoder, and bitrate_note says so. Returns once the first init segment is written: id, lease_token, state, shared_encoder, fps and max_size in force and bitrate, what the encoder was opened with. lease_s (default 120; 0: none) is how long it lives without record_status {id, lease_token}, the only call that renews it; max_duration_s ends the recording by itself after that many seconds (`record_stop` then answers what it left, and its warnings say `max_duration`), and with it lease_s defaults to none; keep (default true) pins it against pruning; hold_s takes a hold on it for whoever starts it, as recording_hold does, that lasts so many seconds from the recording's end (`hold` in the answer, for recording_release); logs (default true) reads the device's log sources into `logs/<source>.jsonl` on the recording clock (Android: `adb logcat` stamped on the guest's monotonic clock, mapped through an adb clock pair read at start and checked again at stop; iOS: `log stream --style ndjson`). audio (default false) records the device's audio output into `audio/` (s16le PCM segments placed by the host time of their first sample, gaps left as gaps; the transcode muxes them into the WebM as Opus), beside any audio_capture_start: iOS through a process tap of its own, macOS 14.2 or later, as the audio tools; Android through a hold on emu's audio tee (simee's emu only), each buffer stamped with the host time the sound card plays it. Living in this process (`simee serve`, the desktop, the CLI, `simee mcp`); ended with record_stop, its lease or the process's exit. Encoded on macOS by VideoToolbox (iOS and Android devices) and on Linux by OpenH264 in a build with `--features openh264` (Android devices only). Android has two paths (`backend`, #3436): native is the above (emu's display socket); stock runs `adb shell screenrecord --bit-rate <b> --size <WxH> --time-limit 180`, starts the next file when one ends, and on record_stop pulls them and cuts them with the host's ffmpeg into the same 2 s segments (an error names ffmpeg when the host has none), so every reader reads either. `auto` takes stock on an emulator with no simee display socket (the stock emulator). The stock path has the lease (`lease_s`, `lease_token`; it ends when the lease lapses or the process exits) and the logs track, and no shared encoder or audio (`video.fps` and `audio` are ignored), takes `video.max_size` and `video.bitrate`, and its frame times are the device's own; it answers backend_used and, after a fallback, fallback_reason Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"device": device, "audio": audio, "backend": backend, "hold_s": hold_s, "keep": keep, "lease_s": lease_s, "logs": logs, "max_duration_s": max_duration_s, "platform": platform, "set": set, "video": video}
+        params: Dict[str, Any] = {"device": device, "audio": audio, "backend": backend, "display": display, "hold_s": hold_s, "keep": keep, "lease_s": lease_s, "logs": logs, "max_duration_s": max_duration_s, "platform": platform, "set": set, "video": video}
         params.update(extra)
         return self.call("record_start", {k: v for k, v in params.items() if v is not None})
 
@@ -751,7 +751,7 @@ class Methods:
         params.update(extra)
         return self.call("recording_delete", {k: v for k, v in params.items() if v is not None})
 
-    def contrast_check(self, *, device: str, appearance: Optional[Literal["current", "both"]] = None, display: Optional[Literal["main", "outer", "inner", "carplay"]] = None, path: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, region: Optional[Dict[str, Any]] = None, restore: Optional[Literal["light", "dark"]] = None, scale: Optional[float] = None, set: Optional[str] = None, settle_ms: Optional[int] = None, severity: Optional[float] = None, simulate: Optional[Literal["protanopia", "deuteranopia", "tritanopia", "achromatopsia", "blur"]] = None, **extra: Any) -> _r.ContrastCheckResult:
+    def contrast_check(self, *, device: str, appearance: Optional[Literal["current", "both"]] = None, display: Optional[Literal["main", "outer", "inner", "carplay", "external"]] = None, path: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, region: Optional[Dict[str, Any]] = None, restore: Optional[Literal["light", "dark"]] = None, scale: Optional[float] = None, set: Optional[str] = None, settle_ms: Optional[int] = None, severity: Optional[float] = None, simulate: Optional[Literal["protanopia", "deuteranopia", "tritanopia", "achromatopsia", "blur"]] = None, **extra: Any) -> _r.ContrastCheckResult:
         """Text and controls below WCAG contrast in a screenshot, from pixels alone: finds text-like regions, estimates each one's foreground and background, and reports those under 4.5:1 (normal text) or 3:1 (large text of about 18 pt, icons and controls) with their box, the two colors and the ratio, and the screenshot with the findings boxed (`png`, or written to path). Text over a photo or a busy background has no one background and isn't judged. appearance both (iOS) checks the light and the dark UI (switches, waits settle_ms, checks) and leaves the device in restore (default light); Android can't switch appearance yet. region and the boxes are {x, y, width, height} in the screenshot's pixels; scale is pixels per point (default: the device's, else 1). simulate judges the screen as a viewer with that vision sees it (as screenshot's) and boxes that; under a color mode a finding with `collapsed: true` passes on the unsimulated screen, so it is told apart by color alone (WCAG 1.4.1); blur findings carry no `collapsed` Platforms: Android, iOS."""
         params: Dict[str, Any] = {"device": device, "appearance": appearance, "display": display, "path": path, "platform": platform, "region": region, "restore": restore, "scale": scale, "set": set, "settle_ms": settle_ms, "severity": severity, "simulate": simulate}
         params.update(extra)
@@ -2323,6 +2323,12 @@ class Methods:
         params.update(extra)
         return self.call("carplay", {k: v for k, v in params.items() if v is not None})
 
+    def external_display(self, *, device: str, action: Optional[Literal["on", "off", "status"]] = None, backend: Optional[Literal["auto", "native", "stock"]] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, size: Optional[Any] = None, **extra: Any) -> _r.ExternalDisplayResult:
+        """An iPhone's or iPad's external display, as a cable or AirPlay would connect one: `on` at `size` (`1920x1080`, or `3840x2160@2` for 2 pixels a point; default 1920x1080, 720x480 on iOS 26 and earlier, whose guest has no other), `off`, or `status` (the default). An app shows a scene of its own there (the `windowExternalDisplayNonInteractive` role, on iOS 27 registered with `registerSceneAccessory`); it stays black without one, as a simulator doesn't mirror. `screenshot`, `screen`, `wait_idle`, `record_start` and `stream_start` take it as display=external; it has no touch input. Every action answers the screen as it is: on, width, height, scale, and `sizes`, those this runtime takes. CarPlay uses the same screen, so each is refused while the other is on (`carplay` in the answer says it is) Platforms: iOS."""
+        params: Dict[str, Any] = {"device": device, "action": action, "backend": backend, "platform": platform, "set": set, "size": size}
+        params.update(extra)
+        return self.call("external_display", {k: v for k, v in params.items() if v is not None})
+
 
 METHOD_NAMES = (
     "help",
@@ -2710,6 +2716,7 @@ METHOD_NAMES = (
     "pointer",
     "vision",
     "carplay",
+    "external_display",
 )
 
 UNWRAPPED = (
@@ -2816,15 +2823,15 @@ METHOD_HASHES: Dict[str, int] = {
     "safe_area": 0x1bf7242a0892870f,
     "screenshot": 0x38fbf928828a330d,
     "thumbnail": 0x66804a74b2faba51,
-    "wait_idle": 0x94c487dd8402d3ae,
+    "wait_idle": 0xea6082d9ba134c06,
     "frames": 0x21109f32e04e3948,
     "frame_stats": 0x70f9e968bf03db58,
     "signposts": 0x191df1ab7f6dc5ed,
-    "stream_start": 0x233664da7435813f,
+    "stream_start": 0xdf34c2056ce17854,
     "stream_status": 0x2906635dd46655c4,
     "stream_stop": 0x7b39bc76b3c93c38,
     "streams": 0x5cd8550fe4f2b46c,
-    "record_start": 0xbaeab0ce6d6be808,
+    "record_start": 0x8f5e96e2a54daf83,
     "record_stop": 0x0714c82a88eef8aa,
     "record_status": 0xf7165baf60643bd7,
     "record_mark": 0xc2f05cc7e75205af,
@@ -2842,7 +2849,7 @@ METHOD_HASHES: Dict[str, int] = {
     "recording_hold": 0x875213d4977c8f12,
     "recording_release": 0x9000e84835f279bf,
     "recording_delete": 0xa13f6f7295d8a48c,
-    "contrast_check": 0xcb3a7629bb105430,
+    "contrast_check": 0xa32b6cc74c894bed,
     "screenshot_compare": 0x1a98cfe97339f6e4,
     "screen_compare": 0x3490c19137b3076c,
     "gym_check": 0x3984f2a0f936cf69,
@@ -3104,6 +3111,7 @@ METHOD_HASHES: Dict[str, int] = {
     "pointer": 0x4d32cd4c60e9db6c,
     "vision": 0xa402464240a6bc28,
     "carplay": 0x0f7f5c6cc4ed2a7c,
+    "external_display": 0x24778bc789f7f925,
 }
 
 # Each error code's class and whether the same call can succeed later (docs/api.md "Typed errors").

@@ -114,6 +114,7 @@ pub fn start_global_fake_stream(log: &Path, wedged: bool) -> String {
             avd_dir: None,
             screen: Some((1179, 2556)),
             set: None,
+            external: false,
         })
     };
     let started = streams.call("stream_start", &json!({"whip_url": "http://127.0.0.1:8889/sim/whip"}), &mut { target }).expect("start");

@@ -295,6 +295,12 @@
       "about": "The panel's pixels, held naturally"
     },
     {
+      "path": "device.external",
+      "type": "bool",
+      "required": false,
+      "about": "The video is of the device's external display; absent when it is of its own screen"
+    },
+    {
       "path": "device.form_factor",
       "type": "enum",
       "required": false,

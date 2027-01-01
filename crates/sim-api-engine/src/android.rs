@@ -1879,12 +1879,17 @@ pub fn refuse_early(method: &str, p: &Value) -> Result<(), String> {
             sim_core::duo::Display::Active => {}
             // The head unit's screen answers four methods and decides the rest after the device.
             sim_core::duo::Display::CarPlay => return Ok(()),
+            sim_core::duo::Display::External => return Err(EXTERNAL_IS_IOS.into()),
             sim_core::duo::Display::Builtin(s) => return Err(duo_screen_refusal(s)),
         }
         check(p)
     };
     checked().map_err(|e| crate::params::bundle_id_hint(e, p))
 }
+
+/// `display: external` is the iOS simulators' one (#6423).
+const EXTERNAL_IS_IOS: &str =
+    "display=external is an iPhone's or iPad's; on Android name an added screen by its key (`displays` lists them)";
 
 fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Value, String> {
     let android = s.backend().clone();
@@ -1909,6 +1914,7 @@ fn on_device(s: &mut Session, method: &str, p: &Value, udid: &str, android: Andr
             crate::backend::refuse_on_bypass(method, p, "on display car (the head unit)")?;
             return crate::android_car::display(&d, method, p);
         }
+        sim_core::duo::Display::External => return Err(EXTERNAL_IS_IOS.into()),
         sim_core::duo::Display::Builtin(s) => return Err(duo_screen_refusal(s)),
     }
     let null = |r: Result<(), String>| r.map(|()| Value::Null);

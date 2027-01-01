@@ -123,6 +123,8 @@ struct Upright {
     device: Device,
     device_type_id: String,
     form_factor: Option<FormFactor>,
+    /// The external display, which never turns with the device.
+    fixed: bool,
     /// Told of each turn, one watch a screen. Empty where the runtime can't tell: the turn is then
     /// read at every picture.
     watches: Vec<ScreenWatch>,
@@ -136,6 +138,9 @@ impl Upright {
     /// How far the frames of `display`, `raw` pixels as stored, turn clockwise to show upright.
     /// `at` is the count of turns seen and the screen shown.
     fn turn(&mut self, display: &Display, raw: (u32, u32), (turns, screen): (u32, Screen)) -> Rotation {
+        if self.fixed {
+            return Rotation::Deg0;
+        }
         let key = (turns, screen, raw);
         if let Some((_, turn)) = self.read.filter(|(at, _)| *at == key && !self.watches.is_empty()) {
             return turn;
@@ -182,6 +187,23 @@ impl IosSource {
     /// screens differ in size, so a swap changes the pictures' size, as a turn does.
     pub fn new(device: Device) -> Result<IosSource> {
         let (display, inner) = device.builtin_displays().map_err(|e| Error::Source(e.to_string()))?;
+        Self::of(device, display, inner, false)
+    }
+
+    /// Follows `device`'s external display (#6423), refused while it is off or CarPlay has the screen.
+    pub fn external(device: Device) -> Result<IosSource> {
+        let now = device.external_screen().map_err(|e| Error::Source(e.to_string()))?;
+        if now.carplay {
+            return Err(Error::Source(sim_core::external_display::CARPLAY_HAS_IT.into()));
+        }
+        if !now.on {
+            return Err(Error::Source("the external display is off (`external_display` with action=on turns it on)".into()));
+        }
+        let display = device.external_display().map_err(|e| Error::Source(e.to_string()))?;
+        Self::of(device, display, None, true)
+    }
+
+    fn of(device: Device, display: Display, inner: Option<Display>, fixed: bool) -> Result<IosSource> {
         let signal = Arc::new(Signal::default());
         let watch_all = || {
             std::iter::once(&display)
@@ -225,6 +247,7 @@ impl IosSource {
             device,
             device_type_id: info.device_type_id,
             form_factor: info.form_factor,
+            fixed,
             watches: turn_watches,
             read: None,
             interface: None,

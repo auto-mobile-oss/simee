@@ -129,6 +129,11 @@ fn ios_refuses_by_parameters_what_its_handlers_refuse() {
     assert!(ios("open_url", json!({"url": "https://x", "route": "moon"})).contains("unknown route"));
     assert!(ios("swipe", json!({"x1": 1, "y1": 1, "x2": 2, "y2": 2, "display": "carplay", "edge": "left"})).contains("not CarPlay's"));
     assert!(ios("pinch", json!({"display": "carplay"})).contains("not CarPlay's"));
+    for (method, mut p) in [("tap", json!({"x": 1, "y": 1})), ("swipe", json!({"x1": 1, "y1": 1, "x2": 2, "y2": 2})), ("pinch", json!({}))]
+    {
+        p["display"] = json!("external");
+        assert!(ios(method, p).contains("takes no touches"), "{method}");
+    }
     // A good call is not refused, and a method nothing lists decides after the unpark.
     assert_eq!(refuse(Platform::Ios, "tap", &json!({"x": 1, "y": 2})), Ok(()));
     assert_eq!(refuse(Platform::Ios, "launch", &json!({"bundle_id": "a"})), Ok(()));

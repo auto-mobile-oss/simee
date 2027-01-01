@@ -17666,7 +17666,7 @@
     },
     {
       "deprecated": null,
-      "description": "Screen size in pixels: the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned)",
+      "description": "Screen size in the pixels touches take, upright (iOS panel: unturned)",
       "input_schema": {
         "properties": {
           "device": {
@@ -17674,7 +17674,7 @@
             "type": "string"
           },
           "display": {
-            "description": "main|outer|inner|carplay|car|<key>",
+            "description": "main|outer|inner|carplay|external|car|<key>",
             "type": "string"
           },
           "panel": {
@@ -17714,7 +17714,7 @@
         ],
         "type": "object"
       },
-      "parameters": "device, display?(main|outer|inner|carplay|car|<key>); iOS: set?, panel?",
+      "parameters": "device, display?(main|outer|inner|carplay|external|car|<key>); iOS: set?, panel?",
       "platforms": [
         "Android",
         "iOS"
@@ -17916,7 +17916,7 @@
             "type": "string"
           },
           "display": {
-            "description": "main|outer|inner|carplay|car|<key>",
+            "description": "main|outer|inner|carplay|external|car|<key>",
             "type": "string"
           },
           "format": {
@@ -18070,7 +18070,7 @@
         ],
         "type": "object"
       },
-      "parameters": "device, path?, display?(main|outer|inner|carplay|car|<key>), crop?, padding?(0), scale?, max_size?, format?(png|jpeg|raw|hash), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?",
+      "parameters": "device, path?, display?(main|outer|inner|carplay|external|car|<key>), crop?, padding?(0), scale?, max_size?, format?(png|jpeg|raw|hash), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -18219,7 +18219,8 @@
               "main",
               "outer",
               "inner",
-              "carplay"
+              "carplay",
+              "external"
             ],
             "type": "string"
           },
@@ -18317,7 +18318,7 @@
         ],
         "type": "object"
       },
-      "parameters": "device, quiet_ms?, timeout_ms?(10000), after_input?(true), screenshot?(false), path?; iOS: display?(main|outer|inner|carplay), set?; Android: bundle_id?, backend?(auto|native|stock), criterion?(frames|jank)",
+      "parameters": "device, quiet_ms?, timeout_ms?(10000), after_input?(true), screenshot?(false), path?; iOS: display?(main|outer|inner|carplay|external), set?; Android: bundle_id?, backend?(auto|native|stock), criterion?(frames|jank)",
       "platforms": [
         "Android",
         "iOS"
@@ -18842,6 +18843,14 @@
             "description": "UDID, name or `booted`",
             "type": "string"
           },
+          "display": {
+            "description": "iOS only",
+            "enum": [
+              "main",
+              "external"
+            ],
+            "type": "string"
+          },
           "fps": {
             "default": 30,
             "type": "integer"
@@ -18894,6 +18903,9 @@
           "device": {
             "type": "string"
           },
+          "display": {
+            "type": "string"
+          },
           "fps": {
             "type": "number"
           },
@@ -18943,7 +18955,7 @@
         ],
         "type": "object"
       },
-      "parameters": "device, whip_url, token?, allow_plaintext?(false), fps?(30), max_size?(1280), bitrate?(2500000), audio?(false), input?(false), own_encoder?(false); iOS: set?",
+      "parameters": "device, whip_url, token?, allow_plaintext?(false), fps?(30), max_size?(1280), bitrate?(2500000), audio?(false), input?(false), own_encoder?(false); iOS: set?, display?(main|external)",
       "platforms": [
         "Android",
         "iOS"
@@ -19518,6 +19530,14 @@
             "description": "UDID, name or `booted`",
             "type": "string"
           },
+          "display": {
+            "description": "iOS only",
+            "enum": [
+              "main",
+              "external"
+            ],
+            "type": "string"
+          },
           "hold_s": {
             "description": "seconds",
             "maximum": 604800,
@@ -19573,6 +19593,9 @@
             "type": "string"
           },
           "dir": {
+            "type": "string"
+          },
+          "display": {
             "type": "string"
           },
           "fps": {
@@ -19632,7 +19655,7 @@
         ],
         "type": "object"
       },
-      "parameters": "device, video?, max_duration_s?, lease_s?(120; 0 with max_duration_s), keep?, hold_s?(1-604800), logs?(true), audio?(false); Android: backend?(auto|native|stock); iOS: set?",
+      "parameters": "device, video?, max_duration_s?, lease_s?(120; 0 with max_duration_s), keep?, hold_s?(1-604800), logs?(true), audio?(false); Android: backend?(auto|native|stock); iOS: set?, display?(main|external)",
       "platforms": [
         "Android",
         "iOS"
@@ -21469,7 +21492,8 @@
               "main",
               "outer",
               "inner",
-              "carplay"
+              "carplay",
+              "external"
             ],
             "type": "string"
           },
@@ -21583,7 +21607,7 @@
         ],
         "type": "object"
       },
-      "parameters": "device, region?, scale?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, appearance?(current|both), restore?(light|dark), settle_ms?(500), path?, display?(main|outer|inner|carplay); iOS: set?",
+      "parameters": "device, region?, scale?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, appearance?(current|both), restore?(light|dark), settle_ms?(500), path?, display?(main|outer|inner|carplay|external); iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -56449,6 +56473,98 @@
         ]
       },
       "parameters": "device, on, set?",
+      "platforms": [
+        "iOS"
+      ],
+      "toolsets": [
+        "settings"
+      ]
+    },
+    {
+      "deprecated": null,
+      "description": "An iPhone's or iPad's external display, as a cable or AirPlay would connect one: `on` at `size` (`1920x1080`, or `3840x2160@2` for 2 pixels a point; default 1920x1080, 720x480 on iOS 26 and earlier, whose guest has no other), `off`, or `status` (the default). An app shows a scene of its own there (the `windowExternalDisplayNonInteractive` role, on iOS 27 registered with `registerSceneAccessory`); it stays black without one, as a simulator doesn't mirror. `screenshot`, `screen`, `wait_idle`, `record_start` and `stream_start` take it as display=external; it has no touch input. Every action answers the screen as it is: on, width, height, scale, and `sizes`, those this runtime takes. CarPlay uses the same screen, so each is refused while the other is on (`carplay` in the answer says it is)",
+      "input_schema": {
+        "properties": {
+          "action": {
+            "enum": [
+              "on",
+              "off",
+              "status"
+            ],
+            "type": "string"
+          },
+          "backend": {
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
+          "device": {
+            "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
+          "set": {
+            "type": "string"
+          },
+          "size": {}
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "name": "external_display",
+      "output_schema": {
+        "properties": {
+          "backend_used": {
+            "type": "string"
+          },
+          "carplay": {
+            "type": "boolean"
+          },
+          "display": {
+            "type": "string"
+          },
+          "fallback_reason": {
+            "type": "string"
+          },
+          "height": {
+            "type": "integer"
+          },
+          "on": {
+            "type": "boolean"
+          },
+          "scale": {
+            "type": "number"
+          },
+          "sizes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "width": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "display",
+          "on",
+          "carplay",
+          "sizes"
+        ],
+        "type": "object"
+      },
+      "parameters": "device, action?(on|off|status), size?, set?, backend?(auto|native|stock)",
       "platforms": [
         "iOS"
       ],

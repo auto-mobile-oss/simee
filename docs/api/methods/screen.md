@@ -5,6 +5,6 @@
 - **Platforms:** Android, iOS
 - **Physical devices:** yes
 - **MCP toolsets:** `core`, `observe`
-- **Parameters:** `device, display?(main|outer|inner|carplay|car|<key>); iOS: set?, panel?`
+- **Parameters:** `device, display?(main|outer|inner|carplay|external|car|<key>); iOS: set?, panel?`
 
-Screen size in pixels: the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned)
+Screen size in the pixels touches take, upright (iOS panel: unturned)

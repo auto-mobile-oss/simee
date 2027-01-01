@@ -46,6 +46,7 @@ fn every_declared_method_dispatches_through_run() {
                 sim_api_engine::SOURCE_IOS_SHAKE_RS,
                 sim_api_engine::SOURCE_IOS_SIRI_RS,
                 sim_api_engine::SOURCE_IOS_CTRLPROXY_RS,
+                sim_api_engine::SOURCE_IOS_EXTERNAL_DISPLAY_RS,
                 sim_api_engine::SOURCE_IOS_KEYCHAIN_RS,
                 sim_api_engine::SOURCE_IOS_STOCK_APPS_RS,
                 sim_api_engine::SOURCE_IOS_STOCK_LIFECYCLE_RS,

@@ -250,6 +250,7 @@ mod tests {
             avd_dir: None,
             screen: None,
             set: Some(set.clone()),
+            external: false,
         };
         let err = host_sources(&target).err().unwrap();
         assert!(err.contains(&set), "looked in the device's set: {err}");

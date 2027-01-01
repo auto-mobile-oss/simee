@@ -92,6 +92,7 @@ mod on_a_display {
                     avd_dir: Some(avd.clone()),
                     screen: Some((96, 160)),
                     set: None,
+                    external: false,
                 })
             }
         }
@@ -246,6 +247,7 @@ mod on_a_display {
                 avd_dir: (!ios).then(|| gone.clone()),
                 screen: Some((96, 160)),
                 set: None,
+                external: false,
             })
         };
         let started = rec.call("record_start", &json!({"device": "pixel"}), &mut devices).unwrap();

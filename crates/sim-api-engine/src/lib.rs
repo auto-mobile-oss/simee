@@ -231,6 +231,8 @@ pub const SOURCE_IOS_APP_STATE_RS: &str = include_str!("ios/app_state.rs");
 pub const SOURCE_IOS_CTRLPROXY_RS: &str = include_str!("ios/ctrlproxy.rs");
 /// `ios/keychain.rs`, for a test above the table that reads it.
 #[cfg(any(test, feature = "testing"))]
+pub const SOURCE_IOS_EXTERNAL_DISPLAY_RS: &str = include_str!("ios/external_display.rs");
+#[cfg(any(test, feature = "testing"))]
 pub const SOURCE_IOS_KEYCHAIN_RS: &str = include_str!("ios/keychain.rs");
 /// `ios/push_readiness.rs`, for a test above the table that reads it.
 #[cfg(any(test, feature = "testing"))]
