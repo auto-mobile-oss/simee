@@ -382,8 +382,13 @@ pub fn close_stale_menu(s: &mut State) -> bool {
     true
 }
 
-/// What the Boot button or the selected device's job takes of the toolbar, with its gap.
+/// What the app in front, and the Boot button or the selected device's job, take of the toolbar,
+/// with their gaps.
 fn lead_width(s: &State) -> f32 {
+    crate::device_header::room(s) + job_width(s)
+}
+
+fn job_width(s: &State) -> f32 {
     let booted = s.selected_info().is_some_and(|d| d.state == DeviceState::Booted);
     match s.selected.as_deref().and_then(|u| s.jobs.label(u)) {
         // The mark and the label's characters, about 7 points each.
@@ -770,8 +775,11 @@ pub use sim_core::runtime_label::runtime_label;
 fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32, stage_w: Option<f32>) -> El {
     let mut controls = row().key("controls").gap(8.0).center_y().on_layout(|s: &mut State, r: [f32; 4]| s.panes.toolbar_w = r[2].floor());
     // The device's name and the chevron of its actions menu, or the rename field (#608).
-    controls = controls.child(crate::device_menu::title(s, t));
-    controls = controls.children(crate::device_header::view(s, t));
+    // Beside the app's own name it keeps its room, so the app's name is what gives way.
+    let app = crate::device_header::view(s, t);
+    let title = crate::device_menu::title(s, t);
+    controls = controls.child(if app.is_some() { title.min_w(TITLE_MIN - 8.0) } else { title });
+    controls = controls.children(app);
     let booted = s.selected_info().is_some_and(|d| d.state == DeviceState::Booted);
     let popped = s.selected.as_deref().filter(|u| s.popouts.is_open(u));
     // The selected device's own job only (#558): another device's boot isn't this one's.

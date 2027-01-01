@@ -98,6 +98,7 @@ impl Watch {
             last_frame: None,
             session: None,
             policy: RecoveryPolicy { on_loss: false, max_attempts: 0 },
+            runtime: None,
         };
         let frame = sim_core::thumbnail::android_path(&self.state_dir);
         let frame = taken_since(&frame, run.booted_at_ms).then_some(frame);
