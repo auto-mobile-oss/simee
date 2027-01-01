@@ -89,7 +89,7 @@ because they make a boot faster or keep known faults away.
 | --- | --- |
 | `/init` without its wait | x86_64, API 31 and later: a boot takes about 2 s longer |
 | The GPU driver in the first stage | x86_64, API 33 and later: on a busy host the graphics allocator can crash and the boot never ends (#5423); with kernel 6.12 and later (API 37) a boot takes about 5 s longer, and surfaceflinger restarts once |
-| The fix to the Vulkan driver's extension lists | x86_64, API 35 and 36: an app that starts graphics on two threads at once can crash, Google Maps among them |
+| The fix to the Vulkan driver's extension lists | x86_64 and arm64, API 35 and 36: an app that starts graphics on two threads at once can crash, Google Maps among them |
 | The fixes to vendor files | API 35, and API 34 on XR and Automotive: playing a video can crash its decoder or restart the display; on API 35's x86_64 `default` image a wait for the GPU can hang; on Wear OS 34, 35 and 36 the sensor service restarts as the screen goes off or on |
 | The log's own port | API 31 and later: `logcat`'s stream to the host takes more CPU, most of all while Android starts its apps. Production images (Play Store, TV, Wear OS 36) send no log, so the saved log is empty and emu doesn't notice when a phone's screen turns |
 | Longer timeouts on an emulated CPU | without KVM, Android can stop apps, or its own services, for being slow; API 37.2 keeps its own 3 times |
@@ -156,12 +156,13 @@ The first value doesn't wake the watch: 5 s after each time the screen went off 
 extensions once per process and keeps them without a lock: a list is given its size, then filled when the answer comes. A thread that asks in between
 reads blank entries and is told there is no swapchain. HWUI then aborts (`!hasKHRSwapchainExtension`), or ANGLE fails `eglInitialize` and the app
 dies in libEGL or at `eglChooseConfig`. Google Maps starts graphics on two threads at once and hits this. emu changes two instructions of
-`vulkan.ranchu.so` in memory, so that every call fills the list before it reads it. It does so for the x86_64 drivers of API 35, 36 and 36.1
-(`sim_core::vendor_fix::EXTENSION_LISTS`), not yet for API 34, API 37 or arm64. Measured with a test whose new processes start graphics on two
+`vulkan.ranchu.so` in memory, so that every call fills the list before it reads it. It does so for the drivers of API 35, 36 and 36.1, x86_64 and
+arm64 (`sim_core::vendor_fix::EXTENSION_LISTS` and `EXTENSION_LISTS_ARM64`), Apple silicon Macs included, not yet for API 34 or API 37. Measured with a test whose new processes start graphics on two
 threads at once (API 36 Play Store on KVM, three of GitHub's runners, 2026-12-31, 3,618 processes per arm): 118 were told a short list by the driver as
 shipped and 4 with the change; with the sleeps below, 300 and 2
 ([run 52959245667](https://github.com/auto-mobile-oss/simee/actions/runs/52959245667)). What is left is expected from two threads that find the
-list empty at the same moment, which the driver as shipped has too.
+list empty at the same moment, which the driver as shipped has too. On arm64, the same test on an Apple silicon Mac (API 36 `google_apis` and Play Store and
+API 35 `google_apis`, 2026-12-31): 155 of 1,347 processes were told a short list by the driver as shipped, 2 of 1,343 with the change.
 
 **The graphics driver's waits, for less CPU, off unless you ask (#5470, #6310).** When Android's graphics driver needs an answer from the renderer, it looks for it
 again and again, and sleeps only after 50 million empty looks, so in practice never. In a scroll that took 47% of the guest's CPU. emu leaves the driver as shipped
@@ -1364,7 +1365,7 @@ way on this CPU, API 36 `default` and Google TV, had none either. The fault that
 | --- | --- | --- |
 | WebView | the graphics driver sometimes refuses to give an image its memory (`vkBindImageMemory`) while another thread makes images | [refuses too](https://github.com/auto-mobile-oss/simee/actions/runs/51986219276); a call refused on purpose gives [the same crash](https://github.com/auto-mobile-oss/simee/actions/runs/51961094469) |
 | the Google app, in the garbage collector of Android's runtime (ART) | the collector meets a proxy class that is half made | [4 of 20 rounds](https://github.com/auto-mobile-oss/simee/actions/runs/51986241253) of a test app |
-| Google Maps | two threads that start Vulkan at once can be told a list with extensions missing | [6.7% of processes](https://github.com/auto-mobile-oss/simee/actions/runs/51989359154) of a test that does that, 5.3% on this CPU; emu changes the driver on x86_64 API 35 and 36 ([#6310](https://github.com/auto-mobile-oss/simee/issues/6310)) |
+| Google Maps | two threads that start Vulkan at once can be told a list with extensions missing | [6.7% of processes](https://github.com/auto-mobile-oss/simee/actions/runs/51989359154) of a test that does that, 5.3% on this CPU; emu changes the driver on API 35 and 36 ([#6310](https://github.com/auto-mobile-oss/simee/issues/6310)) |
 
 That those faults are what happened in the three crashes themselves can't be shown any more. The collector's race comes more often here because the
 guest is slower: KVM made [about as slow](https://github.com/auto-mobile-oss/simee/actions/runs/52090432832) has it about as often. The graphics driver's refusals depend on how the
