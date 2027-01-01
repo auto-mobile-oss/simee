@@ -108,6 +108,8 @@ struct Counts {
     checking: Duration,
     spawning: Duration,
     checks: Checks,
+    /// The mapping requests made for faults.
+    faulting: Requests,
 }
 
 /// What invalidations cost, by what asked and by what was done.
@@ -130,6 +132,7 @@ struct Checks {
 /// The mapping requests made of stubs when pages were looked up again.
 #[derive(Default)]
 struct Requests {
+    mapped: u64,
     unmapped: u64,
     protected: u64,
     made: u64,
@@ -168,7 +171,14 @@ impl Stubbed<'_> {
 impl Host for Stubbed<'_> {
     fn map(&mut self, address: u64, len: u64, mapping: Mapping) -> bool {
         self.coherent(len, mapping);
-        self.stub.map(address, len, u64::from(mapping.prot), mapping.offset).is_ok()
+        let began = Instant::now();
+        let done = self.stub.map(address, len, u64::from(mapping.prot), mapping.offset).is_ok();
+        if let Some(requests) = &mut self.requests {
+            requests.made += 1;
+            requests.mapped += len / mirror::PAGE;
+            requests.took += began.elapsed();
+        }
+        done
     }
 
     fn protect(&mut self, address: u64, len: u64, mapping: Mapping) -> bool {
@@ -423,7 +433,7 @@ impl Native {
                     let started = Instant::now();
                     let tables = Tables::of(&self.mem, cpu, self.spaces[at].ttbr, self.windows);
                     let space = &mut self.spaces[at];
-                    let mut host = Stubbed { stub: &mut space.stub, ram: &self.ram.0, requests: None };
+                    let mut host = Stubbed { stub: &mut space.stub, ram: &self.ram.0, requests: Some(&mut self.counts.faulting) };
                     let address = event.address & !(0xff << 56);
                     let fault = space.pages.fault(&mut host, address, &mut |va| tables.translate(va));
                     self.counts.mapping += started.elapsed();
@@ -627,7 +637,7 @@ impl Native {
         let c = &self.counts;
         format!(
             "native user code: vcpu{idx}: {} entries, {} system calls, {} faults mapped, {} the guest's, {} elsewhere, {} interrupts, \
-             {} other stops, {} bursts of translated code ({} instructions); {} stubs made, {} alive, {} ended for failing; {} invalidations ({} of everything); \
+             {} other stops, {} bursts of translated code ({} instructions); {} stubs made, {} alive, {} ended for failing; {} requests to map ({} pages) for faults in {:.2} s; {} invalidations ({} of everything); \
              {:.2} s in all, {:.2} s mapping, {:.2} s looking again, {:.2} s making stubs; stints under {:?} us and longer, \
              by system call / fault / interrupt: {}",
             c.entries,
@@ -642,6 +652,9 @@ impl Native {
             c.stubs,
             self.spaces.len(),
             c.ended,
+            c.faulting.made,
+            c.faulting.mapped,
+            c.faulting.took.as_secs_f64(),
             c.invalidations,
             c.wholes,
             c.ran.as_secs_f64(),
