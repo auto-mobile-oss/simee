@@ -429,6 +429,16 @@ pub(crate) struct GpuPlace {
 /// (`virtio/gpu.rs`, `wake_rings`): all of the guest waits for it.
 const ASG_REWAKE: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// `EMU_ARM_REWAKE_MS`: how often (in milliseconds) every ring is pinged on simee's own arm64 CPU, 0 for never; to measure what
+/// the wake costs a frame (docs/research/arm64-speed/frames.md).
+fn rewake() -> Option<std::time::Duration> {
+    match std::env::var("EMU_ARM_REWAKE_MS").ok().and_then(|v| v.parse::<u64>().ok()) {
+        Some(0) => None,
+        Some(ms) => Some(std::time::Duration::from_millis(ms)),
+        None => Some(ASG_REWAKE),
+    }
+}
+
 /// Whether simee's own arm64 CPU runs the guest (`EMU_ARM_CPU`), with no hypervisor to map into.
 fn own_cpu() -> bool {
     #[cfg(hv)]
@@ -527,7 +537,7 @@ pub(crate) fn attach_gpu(
         let (width, height, display, verbose, pages) = (spec.width, spec.height, spec.display.clone(), spec.verbose, spec.pages);
         Box::new(move |renderer| {
             let window = blob_window(place, pages.are_large(), &renderer);
-            let rewake = own_cpu().then_some(ASG_REWAKE);
+            let rewake = if own_cpu() { rewake() } else { None };
             virtio::gpu::Gpu::new(virtio::gpu::GpuConfig {
                 width,
                 height,

@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# needs: a booted arm64 guest on adb, adb, python3
+# Where a frame's time goes on a guest of simee's own arm64 CPU (docs/research/arm64-speed/frames.md): Settings scrolled
+# under a series of variants in one boot, each with the framework's stage times, the busiest threads of the guest and of
+# emu, and what `screencap` costs. Meant for a throwaway guest: it restarts adbd as root and changes settings.
+#
+#   scripts/soft-arm-frames.sh <serial> <out-dir>
+#
+# Environment: EMU_PID (emu's process, for its threads), FRAMES_VARIANTS (names, space-separated; default: all),
+# FRAMES_SWIPES (swipes a variant, default 6). Writes <out-dir>/frames.txt, lines `variant key value...`:
+# `STAGE` (name median-ms p90-ms max-ms), `THREAD` (cpu seconds, thread) and `HOST` for emu's, `MS` (a time).
+set -uo pipefail
+
+serial=${1:?usage: soft-arm-frames.sh <serial> <out-dir>}
+out=${2:?usage: soft-arm-frames.sh <serial> <out-dir>}
+adb=${ADB:-adb}
+py=$(dirname "$0")/soft-arm-frames.py
+swipes=${FRAMES_SWIPES:-6}
+mkdir -p "$out"
+result=$out/frames.txt
+: >"$result"
+pkg=com.android.settings
+
+say() { echo "$*" | tee -a "$result"; }
+sh_() {
+  local t=$1
+  shift
+  timeout "$t" "$adb" -s "$serial" shell "$@" </dev/null | tr -d '\r'
+}
+now_ms() { date +%s%3N; }
+# Every thread's stat, in the guest and in emu.
+snap() {
+  sh_ 300 'cat /proc/[0-9]*/task/*/stat 2>/dev/null' >"$out/guest-$1.txt"
+  if [ -n "${EMU_PID:-}" ]; then cat "/proc/$EMU_PID"/task/*/stat >"$out/host-$1.txt" 2>/dev/null; fi
+  head -1 /proc/stat >"$out/hostcpu-$1.txt"
+}
+
+timeout 900 "$adb" -s "$serial" wait-for-device || { say "FAIL adb never-answered"; exit 1; }
+timeout 120 "$adb" -s "$serial" root </dev/null >/dev/null 2>&1
+sleep 5
+timeout 600 "$adb" -s "$serial" wait-for-device
+sh_ 60 "settings put system screen_off_timeout 2147483647; svc power stayon true; wm dismiss-keyguard; input keyevent 82"
+sh_ 900 "am wait-for-broadcast-idle" >/dev/null 2>&1
+sleep 60
+sh_ 60 "wm size; wm density; getprop ro.hardware.egl; getprop ro.hardware.vulkan; getprop debug.hwui.renderer; getprop ro.surface_flinger.max_frame_buffer_acquired_buffers; dumpsys display | grep -m3 -iE 'fps|mode'" | sed 's/^/GUEST /' | tee -a "$result"
+sh_ 60 "ps -A -T -o PID,TID,NAME" >"$out/ps.txt" 2>&1
+
+# Back to the starting state, before each variant's own change.
+reset() {
+  sh_ 120 "wm size reset; wm density reset; settings put global window_animation_scale 1; settings put global transition_animation_scale 1; settings put global animator_duration_scale 1; settings put global disable_window_blurs 0; setprop debug.hwui.renderer ''; setprop debug.hwui.show_dirty_regions false" >/dev/null
+}
+# name: what it changes in the guest, then optionally "; host: <commands>". Each is measured after a restart of Settings.
+declare -A guest_of=(
+  [base]=""
+  [noanim]="settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0"
+  [noblur]="settings put global disable_window_blurs 1"
+  [size540]="wm size 540x960; wm density 240"
+  [size360]="wm size 360x640; wm density 160"
+  [skiagl]="setprop debug.hwui.renderer skiagl"
+  [skiavk]="setprop debug.hwui.renderer skiavk"
+)
+order="base noanim noblur size540 size360 skiagl skiavk base"
+variants=${FRAMES_VARIANTS:-$order}
+
+measure() {
+  local v=$1 from
+  reset
+  [ -z "${guest_of[$v]}" ] || sh_ 120 "${guest_of[$v]}" >/dev/null
+  [ -z "${host_of[$v]:-}" ] || eval "${host_of[$v]}"
+  sh_ 300 "am force-stop $pkg; input keyevent HOME; sleep 2; am start -W -a android.settings.SETTINGS" >/dev/null
+  sleep 25
+  sh_ 120 "dumpsys gfxinfo $pkg reset" >/dev/null
+  snap before
+  from=$(now_ms)
+  # One shell for all swipes: a process start is seconds here, and a slow swipe keeps frames coming.
+  sh_ 900 "i=0; while [ \$i -lt $swipes ]; do i=\$((i+1)); input swipe 500 1500 500 500 2500; input swipe 500 500 500 1500 2500; done" >/dev/null
+  say "$v MS swipes-$((swipes * 2)) $(($(now_ms) - from))"
+  snap after
+  sh_ 300 "dumpsys gfxinfo $pkg framestats" >"$out/framestats-$v.txt"
+  sh_ 60 "ps -A -T -o PID,TID,NAME" >"$out/ps-$v.txt" 2>&1
+  python3 -I "$py" stages "$out/framestats-$v.txt" | sed "s/^/$v /" | tee -a "$result"
+  python3 -I "$py" threads "$out/guest-before.txt" "$out/guest-after.txt" 14 "$out/ps-$v.txt" | sed "s/^THREAD/GUEST-THREAD/; s/^/$v /" | tee -a "$result"
+  [ -z "${EMU_PID:-}" ] || python3 -I "$py" threads "$out/host-before.txt" "$out/host-after.txt" 14 | sed "s/^THREAD/HOST-THREAD/; s/^/$v /" | tee -a "$result"
+  echo "$v HOSTCPU $(cat "$out/hostcpu-before.txt") ## $(cat "$out/hostcpu-after.txt")" | tee -a "$result"
+}
+declare -A host_of=()
+for v in $variants; do measure "$v"; done
+reset
+
+# What a screenshot costs, in the guest and through adb.
+for round in 1 2 3; do
+  for mode in "png:screencap -p" "raw:screencap"; do
+    name=${mode%%:*} cmd=${mode#*:}
+    from=$(now_ms)
+    bytes=$(sh_ 900 "s=\$(date +%s%N); $cmd > /data/local/tmp/s.out; e=\$(date +%s%N); echo \$(( (e-s)/1000000 )) \$(stat -c %s /data/local/tmp/s.out)")
+    say "screencap MS $name-guest round $round: ${bytes% *} ms, ${bytes#* } bytes; with adb $(($(now_ms) - from))"
+  done
+done
+say "end"
