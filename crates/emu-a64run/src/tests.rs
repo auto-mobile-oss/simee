@@ -156,7 +156,8 @@ fn compare_in(program: &[u32], mut cpu: CpuState, translator: &mut Translator, w
     let their_step = loop {
         let came = step(&mut their_cpu, &mut mmu, &mut theirs);
         steps += 1;
-        if came != Step::Next || steps == 100_000 {
+        // A program at EL0 goes on through the exceptions it takes.
+        if !(came == Step::Next || user && matches!(came, Step::Exception(_))) || steps == 100_000 {
             break came;
         }
     };
@@ -169,7 +170,7 @@ fn compare_in(program: &[u32], mut cpu: CpuState, translator: &mut Translator, w
     let our_step = loop {
         let came = translator.run(&mut cpu, &mut mmu, &mut ours, None, 100_000 - ran);
         ran += came.instructions;
-        if came.step != Step::Next || ran == 100_000 {
+        if !(came.step == Step::Next || user && matches!(came.step, Step::Exception(_))) || ran == 100_000 {
             break came.step;
         }
         assert!(came.instructions > 0, "{what}: no progress at {:#x}", cpu.pc);
