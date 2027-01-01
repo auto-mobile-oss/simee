@@ -2133,7 +2133,7 @@ dialog, `com.android.chrome:id/modal_dialog_view`, seen on API 36) is still `app
    the API client reads answers with it. A client that parses an `observe` or `a11y_tree` answer
    with serde_json's default limit, or a JSON parser with a similar one, can't read a tree more than
    about 60 levels deep.
-5. The reader pushes on a socket and the API layer (`crates/sim-api/src/observe.rs`, #2121) turns
+5. The reader pushes on a socket and the API layer (`crates/sim-api-engine/src/observe.rs`, #2121) turns
    that into the cursor feed and the [error codes](#errors). A `busy` is told apart by the reader's
    message text, not a code it sends: the client reports the server's start failure as text.
    `not_built` is decided at the reader's start only: a connect or first frame that fails after

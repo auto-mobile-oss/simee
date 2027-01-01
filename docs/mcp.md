@@ -193,7 +193,7 @@ crate:
   is the result as it is (an array for `devices`); for 2025-11-25 and 2025-06-18 it is an object,
   with anything else under `result`, and the output schema says the same. 2025-03-26 has no output
   schemas, so its clients get none.
-- Annotations follow what the method does, from one table in `crates/sim-api/src/catalog.rs` that
+- Annotations follow what the method does, from one table in `crates/sim-api-engine/src/catalog.rs` that
   classifies every method (a test fails for one that isn't listed). Read-only means it changes
   nothing on the device or the host: listings, reads, screenshots. Settings are idempotent;
   `exec`, `launch`, `prototype_launch`, `startup_time`, `push`, `notify`, `intent`, `network_shape`, `network_mock`, `network_breakpoints`, `network_release`, `network_inspect`, `network_replay`, `cert_install`, `console`, `kill`, `background_app` and `crash_app` (an app's unsaved state can go with its process), `ctrlproxy` (installs and runs an XCTest runner that drives the device), `fault`, `integrity`, `manufacturer_profile`, `locale` (an Android language change restarts the framework), `export`, `app_export` and `app_import` (an app's files, signed-in state included, written to a host file or over what is on the device),

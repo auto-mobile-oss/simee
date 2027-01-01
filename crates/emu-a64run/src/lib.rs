@@ -57,8 +57,9 @@ const GENERATION_BITS: u32 = 8;
 /// How many pages have a generation of their own (a page's number modulo this), for a `TLBI` of one address.
 const PAGE_GENERATIONS: usize = 4096;
 
-/// A page's number in a `TLBI`'s address or a guest address: bits 55:12.
-const PAGE_BITS: u64 = 0x000f_ffff_ffff_ffff;
+/// A page's number in a `TLBI`'s address or a guest address: bits 55:12, 44 bits (a `TLBI` names no higher bit, and a
+/// kernel address has them set).
+const PAGE_BITS: u64 = 0x0000_0fff_ffff_ffff;
 
 /// How often a block is made again when code changes as it is made, before giving up.
 const TRIES: usize = 4;
@@ -226,14 +227,7 @@ impl Translator {
     pub fn report(&self) -> String {
         let hz = code::Code::tick_hz() as f64;
         let c = &self.counts;
-        format!(
-            "{}; {}; in seconds: table lookups {:.1}, entering code {:.1}, linking {:.1}",
-            c.report(),
-            self.cache.report(),
-            c.lookup_ticks as f64 / hz,
-            c.enter_ticks as f64 / hz,
-            c.link_ticks as f64 / hz
-        )
+        format!("{}; {}; hashing pages {:.1} s; {}", c.report(), self.cache.report(), c.hash_ticks as f64 / hz, resident())
     }
 
     /// Forgets every translation of an address: the TLB and the jump caches. For an invalidation
@@ -260,6 +254,10 @@ impl Translator {
             }
         }
         self.empty_area_tables();
+        // Each block once: a batch may name several pages of one.
+        let shift = self.max_shift - 12;
+        pages.sort_unstable();
+        pages.dedup_by_key(|page| *page >> shift);
         for page in pages {
             self.forget_page(page);
         }
@@ -534,6 +532,8 @@ impl Translator {
         if epoch != self.seen {
             self.seen = epoch;
             self.empty_jumps();
+            // A region may be written again, with code this thread may have fetched the old of.
+            code::Code::synchronize();
         }
         if self.chunk.is_some_and(|c| c.epoch != epoch) {
             self.chunk = None;
@@ -582,9 +582,7 @@ impl Translator {
         }
         let physical = self.fetch(cpu, pc)?;
         let key = Key { pc, page: physical & !0xfff, mode };
-        let from = code::Code::ticks();
         let looked = self.cache.lookup(&key);
-        self.counts.lookup_ticks += code::Code::ticks() - from;
         let found = match looked {
             Lookup::Hit(found) => {
                 self.counts.found += 1;
@@ -592,7 +590,9 @@ impl Translator {
             }
             Lookup::Stale(all) => {
                 let drops = self.cache.drops();
+                let from = code::Code::ticks();
                 let hash = page_hash(&self.ram, key.page)?;
+                self.counts.hash_ticks += code::Code::ticks() - from;
                 match self.cache.verify(&key, hash, all, drops) {
                     Verified::Yes(found) => {
                         self.counts.verified += 1;
@@ -600,13 +600,13 @@ impl Translator {
                     }
                     Verified::Changed => {
                         self.counts.changed += 1;
-                        self.make(key, physical)?
+                        self.make(key)?
                     }
                     // Code changed while the page was read: the interpreter runs, and this is asked again.
                     Verified::Again => return None,
                 }
             }
-            Lookup::Miss => self.make(key, physical)?,
+            Lookup::Miss => self.make(key)?,
         };
         // The tag is made again: making the block may have emptied what it counts.
         let tag = self.tag(pc, &mode);
@@ -623,9 +623,7 @@ impl Translator {
         if found.at != at {
             return;
         }
-        let from = code::Code::ticks();
         let linked = self.cache.link(site, &key, found);
-        self.counts.link_ticks += code::Code::ticks() - from;
         match linked {
             Linked::Made => self.counts.linked += 1,
             Linked::Later => self.counts.link_later += 1,
@@ -635,18 +633,29 @@ impl Translator {
 
     /// Makes the block for `key`, whose first instruction is at `physical`, and puts it in the
     /// cache. `None`: there is no room now, or what the bytes are keeps changing.
-    fn make(&mut self, key: Key, physical: u64) -> Option<Option<Found>> {
+    fn make(&mut self, key: Key) -> Option<Option<Found>> {
         let pc = key.pc;
         for _ in 0..TRIES {
-            let drops = self.cache.drops();
-            let mut bytes = [0; 4 * emu_a64gen::LIMIT];
-            let room = ((0x1000 - (pc & 0xfff)) as usize).min(bytes.len());
-            let (ram, offset) = self.ram(physical, room as u64)?;
-            if !ram.view.read(offset, &mut bytes[..room]) {
+            let (drops, all) = (self.cache.drops(), self.cache.all());
+            // A page that has blocks known to be of what it holds needs only the block's bytes. Otherwise the
+            // page is read once, and the block and the hash are of that copy.
+            let needs = self.cache.page_needs_hash(key.page);
+            let start = (pc & 0xfff) as usize;
+            let room = (0x1000 - start).min(4 * emu_a64gen::LIMIT);
+            let mut page = [0; 0x1000];
+            let (from, len) = if needs { (0, 0x1000) } else { (start, room) };
+            let (ram, offset) = self.ram(key.page + from as u64, len as u64)?;
+            if !ram.view.read(offset, &mut page[from..from + len]) {
                 return None;
             }
-            let words: Vec<u32> = bytes[..room].as_chunks::<4>().0.iter().map(|&w| u32::from_le_bytes(w)).collect();
             let began = Instant::now();
+            let hash = needs.then(|| {
+                let from = code::Code::ticks();
+                let hash = cache::hash_page(&page);
+                self.counts.hash_ticks += code::Code::ticks() - from;
+                hash
+            });
+            let words: Vec<u32> = page[start..start + room].as_chunks::<4>().0.iter().map(|&w| u32::from_le_bytes(w)).collect();
             let mut at = self.room(self.cache.geometry.least)?;
             let mut made = emu_a64gen::block(pc, &words, key.mode, at as u32, &self.cache.gate);
             if let Some(block) = &made
@@ -669,8 +678,7 @@ impl Translator {
                 at
             });
             self.counts.making_ns += began.elapsed().as_nanos() as u64;
-            let ram = &self.ram;
-            match self.cache.publish(key, at, drops, &|| page_hash(ram, key.page)) {
+            match self.cache.publish(key, at, drops, all, hash) {
                 Ok(Published::Added(found)) => {
                     self.stats.blocks += u64::from(found.is_some());
                     return Some(found);
@@ -679,7 +687,7 @@ impl Translator {
                     self.counts.made_twice += 1;
                     return Some(found);
                 }
-                Err(Refused::Dropped) => self.counts.refused_dropped += 1,
+                Err(Refused::Dropped | Refused::NeedsHash) => self.counts.refused_dropped += 1,
                 Err(Refused::Evicted) => {
                     self.counts.refused_evicted += 1;
                     self.chunk = None;
@@ -703,9 +711,7 @@ impl Translator {
         let reason = loop {
             // Taken anew each time: what ran in between may have borrowed `cpu`.
             self.area.set(area::V, cpu.fp.v.as_mut_ptr().addr() as u64);
-            let from = code::Code::ticks();
             self.cache.enter(&self.cpu, &mut self.synced);
-            self.counts.enter_ticks += code::Code::ticks() - from;
             // SAFETY: the cache starts with the gate, `entry` is a block in the index at the
             // count this translator holds the cache at (`find`), and the TLB's entries are pages
             // of `ram`, which lives as long as this value (`fill`). `V` is the address of `cpu`'s
@@ -867,6 +873,14 @@ fn view(cpu: &CpuState) -> Option<u32> {
 /// Whether the page is not Device memory.
 fn normal(cpu: &CpuState, page: Page) -> bool {
     (cpu.sys.mair >> (8 * u32::from(page.attribute & 7))) & 0xf0 != 0
+}
+
+/// The emulator's resident memory and its peak, from `/proc/self/status` where there is one.
+fn resident() -> String {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let field =
+        |name: &str| status.lines().find_map(|l| l.strip_prefix(name)?.trim().strip_suffix(" kB")?.trim().parse::<u64>().ok()).unwrap_or(0);
+    format!("resident {} MiB, peak {} MiB", field("VmRSS:") / 1024, field("VmHWM:") / 1024)
 }
 
 /// What the page at `physical` holds, if it is RAM.

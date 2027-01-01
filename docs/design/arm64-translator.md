@@ -390,11 +390,12 @@ a branch, or before the first instruction it doesn't translate.
 | Anything else | back to Rust, with the guest's PC and a reason |
 
 The block a lookup found for a PC, and the page a fetch went to, are remembered until a `TLBI` or a change of code, so
-that leaving translated code for the interpreter doesn't walk the guest's tables again. They are kept for each set of
-translation registers (`TCR_EL1`, both `TTBR`s, `SCTLR_EL1`, `MAIR_EL1`) the CPU has had, 256 sets at most: a guest
-that writes a `TTBR` at every kernel entry (KPTI) and again at every return finds what it learned in each space when it
-comes back. The area's TLB and jump caches aren't tagged and are emptied at each such write. The block table's hash is
-a multiply and a fold, not `std`'s.
+that leaving translated code for the interpreter doesn't walk the guest's tables again (65,536 lookups of 16 bytes, 1,024
+fetches). They are kept for each set of translation registers (`TCR_EL1`, both `TTBR`s, `SCTLR_EL1`, `MAIR_EL1`) the CPU
+has had, 511 sets at most: a guest that writes a `TTBR` at every kernel entry (KPTI) and again at every return finds
+what it learned in each space when it comes back. So does each view's jump cache, which is looked at when code of the
+view runs, against the registers it was filled under. The area's TLB isn't tagged and is emptied at each such write.
+The block index is a hash table of seqlocked slots that is read without a lock (40 bytes a slot, sized for the cache).
 
 A link within a page stays right whatever the mappings do: whoever runs the source runs that page. The jump cache
 is emptied at every invalidation. Patching a `b` while another thread runs it is allowed (Arm ARM B2.2.5), so links
@@ -426,15 +427,25 @@ GPU's blobs, unaligned atomics and whatever faults are the interpreter's. A miss
 access is allowed, and the interpreter runs the instruction. Every check comes before the instruction changes
 anything, so the state the interpreter gets is exact.
 
-The TLB and jump caches are emptied by every `TLBI` and by a change of `TCR_EL1`, `TTBR0_EL1`, `TTBR1_EL1`,
-`SCTLR_EL1` or `MAIR_EL1`. Flushing by ASID and address is to come.
+The TLB is emptied by every `TLBI` and by a change of `TCR_EL1`, `TTBR0_EL1`, `TTBR1_EL1`, `SCTLR_EL1` or `MAIR_EL1`.
+Flushing the TLB by ASID and address is to come. What a translator remembers of where addresses lead (its block
+lookups, its fetches' pages, its jump caches) is emptied by a `TLBI` by ASID or of everything, and by a `TLBI` of one
+address only for that page, or for its block when the tables have led a fetch to one of 2 MiB or 1 GiB: a count for
+each page or block goes in the lookup's tag, and the entries of the fetch table and the jump caches are found and
+dropped. A `TLBI` names bits 55:12 of the address (`emu_a64walk::tlb::operand`), so a kernel address, whose bits 63:56
+are set, is compared by its low 44 page bits; what `flush_tlbi` is given, another vCPU's too, is the operations.
 
 ### Changing code
 
 A guest that writes code must run `IC` before the new code runs, so only `IC` matters. `IC IVAU` of a page that has
-blocks drops that page's blocks and empties the jump caches: blocks are linked only within a page, so nothing else
-leads into them. Their code stays in the cache until it is full. `IC IALLU` empties the whole cache. No write is
-watched. `CTR_EL0` must keep `DIC` clear.
+blocks, and `IC IALLU` of any, make them unknown until their page is looked at again: the first block a lookup finds in a
+page after that reads the page and compares its hash (a keyed 128-bit NH hash, a key for each run) with the one of the
+bytes its blocks were made from. The same: the blocks stay and are linked as they were, since blocks are linked only
+within a page; a different one: the page's blocks are dropped and made again. A block for a page with no blocks, or with blocks not known
+to be of what it holds since an `IC`, is made, and the page's hash taken, from one read of the whole page, and a block made
+from bytes of another hash drops the page's other blocks; for other pages the block's bytes are read as before. The jump
+caches are emptied. Their code stays in the cache until its region is evicted. No write is watched. `CTR_EL0` must keep
+`DIC` clear.
 
 Between a store and the `DSB` that completes its `IC`, a vCPU may run the old instruction or the new, and here it can
 run the new one and then the old: the interpreter reads RAM, a block made earlier doesn't. A guest, a test's included,
@@ -448,10 +459,12 @@ between runs (4,096 instructions).
 
 ### vCPUs
 
-Each vCPU has a code cache of its own by default; `EMU_ARM_CACHE=shared` makes them share one (it boots no faster: see
-`docs/research/arm64-speed/code-cache.md`). `EMU_ARM_CACHE_MB` sets a cache's size, 16 to 120, 120 by default: a branch reaches
-128 MiB. Each vCPU has its own `Translator`: area, software TLB, jump caches and
-lookups. A block made by one is run by the others, and a link made by one is followed by all. `cache.rs` has the rules:
+Each vCPU has a code cache of its own by default, of 64 MiB (`EMU_ARM_CACHE_MB`, 16 to 120, clamped with a message: a
+branch reaches 128 MiB), in regions of 4 MiB. Its index is sized for it (about 0.2 MiB of slots for each MiB of code) and
+its memory is given as it is used. `EMU_ARM_CACHE=shared` makes the vCPUs share one cache (it boots no faster: see
+`docs/research/arm64-speed/code-cache.md`, which also says what a shared cache would have to have before it is the
+default). Each vCPU has its own `Translator`: area, software TLB, jump caches and lookups. With a shared cache a block
+made by one is run by the others, and a link made by one is followed by all. `cache.rs` has the rules:
 
 - **Regions and chunks.** The memory is regions of 4 MiB in a ring. A vCPU takes a chunk (256 KiB) of the region being
   filled and puts blocks in it with no lock; the books' lock (one `RwLock`) is taken to add a block to the index, to link,
@@ -474,7 +487,7 @@ lookups. A block made by one is run by the others, and a link made by one is fol
   Until the `DSB` of the `IC` completes a vCPU may run the old, as before.
 - **Sleeping vCPUs** run nothing and hold no pin, so nothing waits for them.
 
-A guest's `IC IALLU` empties the index, not the memory.
+A guest's `IC IALLU` changes what the index keeps, not the memory: see "Changing code".
 
 ### W^X
 

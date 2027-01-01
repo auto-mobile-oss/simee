@@ -25,6 +25,10 @@ pub const SHUTTING_DOWN: &str = "Shutting down…";
 /// The label a restart's shutdown runs under (its boot follows as [`BOOTING`]).
 pub const RESTARTING: &str = "Restarting…";
 
+/// The key of the jobs that are Host App's and no device's: getting its components and running an
+/// app ([`crate::host_app`]). One at a time, as a device's are.
+pub const HOST_APP: &str = "host-app";
+
 /// Whether a job labeled `label` stops its device.
 pub fn stops(label: &str) -> bool {
     label == SHUTTING_DOWN || label == RESTARTING
@@ -129,9 +133,10 @@ fn panicked(panic: &(dyn std::any::Any + Send)) -> String {
 }
 
 /// What the sidebar's window-wide indicator says about the devices other than the one shown:
-/// "1 device booting", "2 devices busy"; `None` when no other device has a job.
+/// "1 device booting", "2 devices busy"; `None` when no other device has a job. Host App's own
+/// job has its own line ([`crate::host_app::strip`]).
 pub fn others_summary(jobs: &Jobs, selected: Option<&str>) -> Option<String> {
-    let labels: Vec<&str> = jobs.others(selected).map(|(_, l)| l).collect();
+    let labels: Vec<&str> = jobs.others(selected).filter(|(u, _)| *u != HOST_APP).map(|(_, l)| l).collect();
     let n = labels.len();
     let devices = if n == 1 { "device" } else { "devices" };
     match n {

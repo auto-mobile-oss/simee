@@ -41,6 +41,9 @@ fi
 done_line='emu: boot completed'
 while kill -0 "$pid" 2>/dev/null && ! grep -aq "$done_line" "$log" && [ $((SECONDS - start)) -lt "$limit" ]; do sleep 5; done
 ran=$((SECONDS - start))
+# What the emulator holds of the host's memory (resident now, and its peak), at `boot completed` and after the apps.
+memory() { echo "soft-arm-android: host memory $1: $(grep -E '^(VmRSS|VmHWM):' "/proc/$pid/status" 2>/dev/null | tr -s ' \t\n' ' ')"; }
+memory "at boot"
 # Symbols are this boot's (the kernel's addresses are random), so they are read before it ends.
 if [ -n "${EMU_ARM_SAMPLE:-}" ] && grep -aq "$done_line" "$log"; then
   # The output of a root shell line in the guest, which takes minutes on this CPU.
@@ -70,6 +73,11 @@ perf_stop() {
   {
     perf report -i "$dir/$1.data" --no-children --sort comm,dso 2>/dev/null | head -60
     perf report -i "$dir/$1.data" --no-children --sort dso,sym 2>/dev/null | head -150
+    # The hot instructions of the translator's loop, by share of the function's samples.
+    for symbol in execute find; do
+      echo "== annotate $symbol"
+      perf annotate -i "$dir/$1.data" --stdio -s "<simee_emu_a64run::Translator>::$symbol" 2>/dev/null | awk '$1 + 0 >= 0.8' | head -60
+    done
   } >"$dir/$1.txt" || true
   rm -f "$dir/$1.data"
 }
@@ -85,6 +93,7 @@ if [ -n "${SOFT_ARM_APPS:-}" ] && grep -aq "$done_line" "$log"; then
     echo "soft-arm-android: the apps run failed or timed out: status $?"
   kill -0 "$pid" 2>/dev/null || echo "soft-arm-android: emu exited during the apps run"
   perf_stop perf-apps
+  memory "after the apps"
 fi
 # SOFT_ARM_PS=1 (with adb): what each process of the guest has used of the CPU since boot, and the guest's split of CPU time
 # (/proc/stat), right after `boot completed`, in $dir/ps.txt: where the guest's work of this boot was done.

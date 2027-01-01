@@ -2,7 +2,7 @@
 //! that vCPUs looking blocks up don't pass a cache line around. Writers hold the cache's lock (the methods that write
 //! take `&self`: what keeps two writers apart is that lock, not the type).
 //!
-//! Open addressing with linear probing, one slot a cache line, fixed in size (its memory is
+//! Open addressing with linear probing, 40 bytes a slot, fixed in size (its memory is
 //! given by the system as it is touched). Each slot has a version that a writer makes odd while it
 //! changes the slot and even again after, and a reader takes what it read only if the version was even
 //! and the same after (a seqlock), so a torn read is never taken. A removal shifts later slots of
@@ -19,7 +19,7 @@ const EMPTY: u64 = 0;
 const PROBES: usize = 64;
 
 /// A key as the table compares it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct Packed {
     pub pc: u64,
     pub place: u64,
@@ -40,7 +40,6 @@ pub(crate) struct Value {
     pub b: u64,
 }
 
-#[repr(align(64))]
 struct Slot {
     version: AtomicU64,
     pc: AtomicU64,
