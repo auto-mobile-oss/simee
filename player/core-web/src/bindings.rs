@@ -421,7 +421,7 @@ impl Timeline {
         self.0.view_mut().fit();
     }
 
-    /// Shows a range with a little room on each side.
+    /// Shows a range, and no more than it.
     pub fn show(&mut self, a: f64, b: f64) {
         self.0.view_mut().show_range(ns(a), ns(b));
     }

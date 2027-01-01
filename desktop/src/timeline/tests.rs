@@ -293,6 +293,7 @@ fn read_pages_every_track_into_the_lanes() {
     assert_eq!((data.input.len(), data.logs.len(), data.log_errors, data.flows.len()), (1, 5, vec![30], 1));
     assert_eq!(data.perf["cpu.pct"], [(0, 12.0)]);
     assert_eq!((data.signposts.items[0].t, data.signposts.items[0].end), (30, 45));
+    assert_eq!(calls[0], json!({"method": "recording", "p": {"id": "r1", "reveal": true}}), "with its attachments");
     assert_eq!(data.attachments[0].record_id.as_deref(), Some("r9"));
     let logs: Vec<_> = calls.iter().filter(|c| c["p"]["track"] == "logs").map(|c| c["p"].clone()).collect();
     assert_eq!(logs.len(), 3, "three pages of two");

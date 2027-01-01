@@ -257,11 +257,10 @@ impl View {
         self.t1 = self.duration;
     }
 
-    /// Show `[a, b]` with a little room each side.
+    /// Show `[a, b]`, in either order: exactly, but for the least span and the recording's ends.
     pub fn show_range(&mut self, a: u64, b: u64) {
         let (a, b) = (a.min(b), a.max(b));
-        let pad = (b - a) / 20;
-        self.set(a.saturating_sub(pad), (b - a).saturating_add(2 * pad));
+        self.set(a, b - a);
     }
 
     /// Pan just enough to bring `t` on screen (a playing cursor the view follows).

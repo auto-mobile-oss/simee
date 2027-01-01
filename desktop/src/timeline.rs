@@ -174,7 +174,7 @@ impl Timeline {
 
 /// Reads a recording's manifest and every track's pages into the lanes' data.
 pub fn read(call: &mut dyn FnMut(&str, &Value) -> Result<Value, String>, states: States, id: &str) -> Result<Tracks, String> {
-    let manifest: Manifest = serde_json::from_value(call("recording", &json!({"id": id}))?).map_err(|e| e.to_string())?;
+    let manifest: Manifest = serde_json::from_value(call("recording", &json!({"id": id, "reveal": true}))?).map_err(|e| e.to_string())?;
     let mut data = Data::default();
     for a in &manifest.attachments {
         data.push_attachment(a);

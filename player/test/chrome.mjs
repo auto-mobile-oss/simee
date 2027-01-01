@@ -83,11 +83,14 @@ export async function launch(flags = [], bin = process.env.CHROME_BIN) {
       ws.send(JSON.stringify({ id: last, method, params, sessionId }));
     });
 
-  /** Opens an address in a tab of its own and waits until `expression` (a promise is awaited) has a value there. */
-  async function read(url, expression, ms = 30_000) {
+  /**
+   * Opens an address in a tab of its own: `read` waits until an expression (a promise is awaited) has a value there, and
+   * `send` calls the debugging protocol. Nothing turns the network log on: it would keep every body in the page's memory.
+   */
+  async function open(url) {
     const { targetId } = await send("Target.createTarget", { url });
     const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
-    try {
+    async function read(expression, ms = 30_000) {
       for (const end = Date.now() + ms; ; await sleep(50)) {
         const late = sleep(Math.max(0, end - Date.now())).then(() => {
           throw new Error(`${url}: no answer after ${ms} ms`);
@@ -96,9 +99,19 @@ export async function launch(flags = [], bin = process.env.CHROME_BIN) {
         if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
         if (r.result.value !== undefined && r.result.value !== null) return r.result.value;
       }
+    }
+    const shut = () => send("Target.closeTarget", { targetId }).catch(() => {});
+    return { read, close: shut, send: (method, params) => send(method, params, sessionId) };
+  }
+
+  /** The value of an expression in a tab that is open only as long. */
+  async function read(url, expression, ms) {
+    const page = await open(url);
+    try {
+      return await page.read(expression, ms);
     } finally {
-      send("Target.closeTarget", { targetId }).catch(() => {});
+      void page.close();
     }
   }
-  return { read, close, stderr: () => stderr, version: (await send("Browser.getVersion")).product };
+  return { open, read, close, stderr: () => stderr, version: (await send("Browser.getVersion")).product };
 }
