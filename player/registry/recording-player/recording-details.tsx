@@ -40,17 +40,17 @@ export function RecordingDetails({ player, className }: { player: Player | null;
     if (scroll.current) scroll.current.scrollTop = 0
   }, [which])
   /** The row that was asked for by its `id`, and the one to go back to. */
-  const asked = React.useRef<{ id: string; from: number } | null>(null)
+  const asked = React.useRef<{ id: string; row: number; from: number } | null>(null)
   React.useEffect(() => {
     if (!player || !selected) return
     const rows = opened.get(player) ?? new Map<string, { row: number; title: string }>()
     opened.set(player, rows)
-    const { id, from } = asked.current ?? {}
+    const wanted = asked.current
     asked.current = null
-    if (id !== undefined && from !== undefined && selected.client?.id !== id) {
-      // Rows that came since have moved it.
-      rows.delete(nameOf(selected.track, id))
-      player.select({ track: selected.track, row: from })
+    if (wanted && selected.row === wanted.row && selected.client?.id !== wanted.id) {
+      // A recording that was read again has another row there.
+      rows.delete(nameOf(selected.track, wanted.id))
+      player.select({ track: selected.track, row: wanted.from })
     } else if (selected.client?.id) {
       rows.set(nameOf(selected.track, selected.client.id), { row: selected.row, title: selected.summary })
     }
@@ -58,7 +58,7 @@ export function RecordingDetails({ player, className }: { player: Player | null;
   const open = (id: string) => {
     const known = player && selected && opened.get(player)?.get(nameOf(selected.track, id))
     if (!known) return
-    asked.current = { id, from: selected.row }
+    asked.current = { id, row: known.row, from: selected.row }
     // The button goes away under the focus.
     scroll.current?.focus({ preventScroll: true })
     player.select({ track: selected.track, row: known.row })
