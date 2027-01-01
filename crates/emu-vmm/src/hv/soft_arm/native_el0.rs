@@ -744,7 +744,7 @@ impl Native {
             "native user code: vcpu{idx}: {} entries, {} system calls, {} faults mapped, {} the guest's, {} elsewhere, {} interrupts, \
              {} other stops, {} bursts of translated code ({} instructions); {} stubs made, {} alive, {} ended for failing; {} requests to map ({} pages) for faults in {:.2} s; {} invalidations ({} of everything, {} made under a running thread, {} stopped it); \
              {:.2} s in all, {:.2} s mapping, {:.2} s looking again, {:.2} s making stubs; stints under {:?} us and longer, \
-             by system call / fault / interrupt: {}",
+             by system call / fault / interrupt: {}; making stubs (all vCPUs, s): {:.2} preparing, {:.2} in fork and exec, {:.2} until the stub answered, {:.2} tracing its threads",
             c.entries,
             c.calls,
             c.faults,
@@ -770,8 +770,16 @@ impl Native {
             c.spawning.as_secs_f64(),
             BOUNDS,
             c.stints.map(|row| row.map(|n| n.to_string()).join("/")).join(" | "),
+            secs(&stub::SPAWN.made),
+            secs(&stub::SPAWN.forked),
+            secs(&stub::SPAWN.ran),
+            secs(&stub::SPAWN.started),
         )
     }
+}
+
+fn secs(nanos: &AtomicU64) -> f64 {
+    nanos.load(Ordering::Relaxed) as f64 / 1e9
 }
 
 fn registers(cpu: &CpuState) -> Regs {
