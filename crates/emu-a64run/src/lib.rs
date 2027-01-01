@@ -18,8 +18,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use emu_a64cpu::{CpuState, Vector, sctlr};
-use emu_a64gen::{Gate, Mode, Reason, area};
-use emu_a64interp::{Env, Mmu, Step, Tlbi, step};
+#[cfg(target_arch = "aarch64")]
+use emu_a64gen::Feature;
+use emu_a64gen::{Features, Gate, Mode, Reason, area};
+use emu_a64interp::{Env, Mmu, Step, Tlbi, fp_trapped, step};
 use emu_a64walk::{Access, Memory, Page, Reach, Walked};
 use emu_hvf::{HostMemory, HostView};
 
@@ -117,7 +119,7 @@ pub struct Translator {
     /// Where the next block goes, and where the first one did.
     next: usize,
     first: usize,
-    exit: u32,
+    gate: Gate,
     /// Where each block is; `None` where the first instruction isn't translated.
     blocks: HashMap<Key, Option<usize>>,
     /// The physical pages `blocks` has something of, and the keys of each.
@@ -131,8 +133,8 @@ pub struct Translator {
     ram: Vec<Ram>,
     /// The registers the TLB's entries came from.
     registers: [u64; 5],
-    lse: bool,
-    crc32: bool,
+    /// The optional instructions this host's CPU runs.
+    host: Features,
     /// EL0 is the caller's to run.
     leaves_at_el0: bool,
     stats: Stats,
@@ -142,33 +144,25 @@ pub struct Translator {
 impl Translator {
     pub fn new() -> Result<Translator, Error> {
         let mut code = Code::new(CACHE)?;
-        let Gate { code: gate, exit } = emu_a64gen::gate();
-        code.put(0, &gate);
-        let first = gate.len().next_multiple_of(16);
+        let gate = emu_a64gen::gate();
+        code.put(0, &gate.code);
+        let first = gate.code.len().next_multiple_of(16);
+        let host = host_features();
         let mut translator = Translator {
             code,
             area: Area::new()?,
             next: first,
             first,
-            exit,
+            gate,
             blocks: HashMap::new(),
             pages: HashMap::new(),
-            recent: vec![
-                Recent {
-                    pc: 0,
-                    mode: Mode { view: 0, memory: false, check_sp: false, lse: false, crc32: false },
-                    generation: 0,
-                    at: None
-                };
-                RECENT
-            ]
-            .into(),
+            recent: vec![Recent { pc: 0, mode: Mode { view: 0, memory: false, check_sp: false, host }, generation: 0, at: None }; RECENT]
+                .into(),
             fetches: vec![Fetch::default(); FETCHES].into(),
             generation: 1,
             ram: Vec::new(),
             registers: [0; 5],
-            lse: has_lse(),
-            crc32: has_crc32(),
+            host,
             leaves_at_el0: false,
             stats: Stats::default(),
             counts: Box::default(),
@@ -336,7 +330,7 @@ impl Translator {
 
     fn mode(&self, cpu: &CpuState, view: u32) -> Mode {
         let check = if view == 0 { sctlr::SA0 } else { sctlr::SA };
-        Mode { view, memory: cpu.sys.sctlr & sctlr::A == 0, check_sp: cpu.sys.sctlr & check != 0, lse: self.lse, crc32: self.crc32 }
+        Mode { view, memory: cpu.sys.sctlr & sctlr::A == 0, check_sp: cpu.sys.sctlr & check != 0, host: self.host }
     }
 
     fn ram(&self, physical: u64, len: u64) -> Option<(&Ram, u64)> {
@@ -390,11 +384,11 @@ impl Translator {
         }
         let words: Vec<u32> = bytes[..room].as_chunks::<4>().0.iter().map(|&w| u32::from_le_bytes(w)).collect();
         let began = Instant::now();
-        let mut made = emu_a64gen::block(pc, &words, key.mode, self.next as u32, self.exit);
+        let mut made = emu_a64gen::block(pc, &words, key.mode, self.next as u32, &self.gate);
         if made.as_ref().is_some_and(|b| self.next + b.code.len() > self.code.words()) {
             self.counts.code_full += 1;
             self.flush_code();
-            made = emu_a64gen::block(pc, &words, key.mode, self.next as u32, self.exit);
+            made = emu_a64gen::block(pc, &words, key.mode, self.next as u32, &self.gate);
         }
         let at = made.map(|block| {
             let at = self.next;
@@ -419,9 +413,12 @@ impl Translator {
         let view = view(cpu).unwrap_or(0);
         let mut entry = entry;
         let reason = loop {
+            // Taken anew each time: what ran in between may have borrowed `cpu`.
+            self.area.set(area::V, cpu.fp.v.as_mut_ptr().addr() as u64);
             // SAFETY: the cache starts with the gate, `entry` is a block `find` made since the
             // cache was last emptied, and the TLB's entries are pages of `ram`, which lives as
-            // long as this value (`fill`).
+            // long as this value (`fill`). `V` is the address of `cpu`'s 32 vector registers,
+            // which nothing else touches while the code runs.
             unsafe { self.code.run(entry, &mut self.area) };
             let Some(reason) = Reason::from_code(self.area.get(area::REASON)) else { break Reason::Interpret };
             if !matches!(reason, Reason::Next | Reason::Link) {
@@ -512,6 +509,9 @@ impl Translator {
         a.set(area::PENDING, u64::from(pending));
         a.set(area::BUDGET, budget);
         a.set(area::PC, cpu.pc);
+        a.set(area::FP, if fp_trapped(cpu) { area::FP_TRAPPED } else { area::FP_ALLOWED });
+        a.set(area::FPCR, cpu.fp.fpcr);
+        a.set(area::FPSR, cpu.fp.fpsr);
     }
 
     fn store(&self, cpu: &mut CpuState) {
@@ -525,6 +525,8 @@ impl Translator {
         cpu.sys.tpidr_el0 = a.get(area::TPIDR_EL0);
         cpu.sys.tpidrro_el0 = a.get(area::TPIDRRO_EL0);
         cpu.sys.tpidr_el1 = a.get(area::TPIDR_EL1);
+        cpu.fp.fpcr = a.get(area::FPCR);
+        cpu.fp.fpsr = a.get(area::FPSR);
         // With SP_EL0 the stack pointer, `set_sp` has written it.
         if cpu.pstate.sp_sel {
             cpu.sp_el0 = a.get(area::SP_EL0);
@@ -624,22 +626,38 @@ impl<E: Env> Env for Watch<'_, E> {
     }
 }
 
+/// The optional instructions this host's CPU runs, of those the CPU offered has.
 #[cfg(target_arch = "aarch64")]
-fn has_lse() -> bool {
-    std::arch::is_aarch64_feature_detected!("lse")
-}
-
-#[cfg(target_arch = "aarch64")]
-fn has_crc32() -> bool {
-    std::arch::is_aarch64_feature_detected!("crc")
+fn host_features() -> Features {
+    use std::arch::is_aarch64_feature_detected as has;
+    let found = [
+        (Feature::Simd, has!("asimd")),
+        (Feature::Fp16, has!("fp16")),
+        (Feature::Crc32, has!("crc")),
+        (Feature::Lse, has!("lse")),
+        (Feature::Aes, has!("aes")),
+        (Feature::Pmull, has!("pmull")),
+        // One flag for SHA-1 and SHA-256, one for SHA-512 and SHA-3, one for SM3 and SM4.
+        (Feature::Sha1, has!("sha2")),
+        (Feature::Sha256, has!("sha2")),
+        (Feature::Sha512, has!("sha3")),
+        (Feature::Sha3, has!("sha3")),
+        (Feature::Sm3, has!("sm4")),
+        (Feature::Sm4, has!("sm4")),
+        (Feature::Rdm, has!("rdm")),
+        (Feature::DotProd, has!("dotprod")),
+        (Feature::Fhm, has!("fhm")),
+        (Feature::Fcma, has!("fcma")),
+        (Feature::Jscvt, has!("jsconv")),
+        (Feature::Frintts, has!("frintts")),
+        (Feature::I8mm, has!("i8mm")),
+        (Feature::Bf16, has!("bf16")),
+        (Feature::Sb, has!("sb")),
+    ];
+    found.into_iter().filter(|&(_, has)| has).fold(Features::NONE, |all, (feature, _)| all.with(feature))
 }
 
 #[cfg(not(target_arch = "aarch64"))]
-fn has_lse() -> bool {
-    false
-}
-
-#[cfg(not(target_arch = "aarch64"))]
-fn has_crc32() -> bool {
-    false
+fn host_features() -> Features {
+    Features::NONE
 }

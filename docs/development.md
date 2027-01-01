@@ -137,6 +137,8 @@ node player/test/browser/measure.mjs <folder>  # how fast it is on one recording
 (cd player/js && npm run example)               # the dashboard with the shadcn parts; after a build; PARTS_UI=radix for Radix
 (cd player && SIMEE_UPDATE_GOLDEN=1 cargo test -p simee-player-core-web --test corpus)   # writes player/test/corpus.json anew
 node player/test/webgpu.mjs                    # can this Chrome draw with WebGPU?
+# The 3D module on that Chrome's software WebGPU, built with what the test needs
+SCENE_CHECKS=$(player/build.sh --checks | tail -n 1) node --test 'player/scene-web/tests/browser/*.test.mjs'
 ```
 
 The unit tests import `player/js/src/*.ts` as it is (Node takes the types off), so its TypeScript stays erasable

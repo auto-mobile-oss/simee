@@ -318,7 +318,8 @@ and fills the mailbox with garbage. The filters' decisions are also tested on ev
 `EMU_ARM_TRANSLATE=1` beside `EMU_ARM_CPU=interpreter`, on an arm64 Linux or macOS host (#6235). `emu-a64gen`
 makes host code from a block of guest code and is pure; `emu-a64run` runs it, keeps the blocks and the TLB, and
 hands everything else to the interpreter one instruction at a time. The interpreter stays the reference: a test
-runs the same program from the same state on both and compares every register and every byte of RAM.
+runs the same program from the same state on both and compares every register and every byte of RAM, and
+`emu-a64diff`'s corpora run on it against the interpreter and the host's CPU (`tests/translator.rs`).
 
 The guest and the host run the same instructions, which decides most of the design and sets it apart from the
 x86-64 one:
@@ -340,9 +341,36 @@ keeps its shadow call stack pointer there). Guest X13 to X17 stay in the area: a
 it into scratch and stores it back. The five are a first guess; counts from the guest's kernel should choose them
 (`emu_a64gen::map`, one table).
 
-Guest V0 to V31 are not held: floating point and Advanced SIMD are the interpreter's. Android's kernel uses them
-little outside context switches and crypto. When they are translated, they are loaded by the first block that
-needs them and stored when Rust next needs them.
+Guest V0 to V31 are the host's V0 to V31, so a floating point or SIMD word is copied as it is; only one that
+also names a general register (`FMOV`, `SCVTF`, `FCVTZS`, `DUP`, `INS`, `UMOV`, `SMOV`) has that field changed.
+
+### Floating point and SIMD
+
+The V registers are not loaded on the way into translated code: most runs of the kernel never touch them. The
+first such instruction of a block checks one word of the area:
+
+| It says | Then |
+|---|---|
+| `CPACR_EL1.FPEN` traps it here | the block leaves, and the interpreter raises the trap |
+| allowed, not loaded | the gate's load routine: keeps the host's `d8` to `d15` and `FPCR`, loads the guest's V0 to V31, `FPCR` and `FPSR` |
+| loaded | go on |
+
+The way out stores V0 to V31 into the vCPU's registers and `FPSR` into the area, and gives the host its `FPCR` and
+`d8` to `d15` back, whenever a block loaded them. So everything outside translated code (the interpreter,
+exceptions, another way of running the vCPU) sees the registers in `CpuState` alone, and Rust's own vector code
+can't disturb them. `CPACR_EL1` is read when a run of translated code starts, and only the interpreter writes it,
+so no block or link has to be dropped when it changes. A host signal handled during translated code runs with
+the guest's `FPCR`.
+
+`FPCR` and `FPSR` are read and written in translated code. A write keeps the bits the CPU offered has; `FPCR` is
+read back from the area, since a host without `FEAT_FP16` has no `FZ16`.
+
+An instruction of an extension is copied only where the host has it (`Mode::host`); elsewhere the interpreter
+runs it, as it does SM3 and SM4 on an Apple CPU. `FJCVTZS` is always the interpreter's: its Z flag for a flushed
+denormal differs between CPUs.
+
+Loads and stores of V registers go through the TLB like the others, `LD1` to `LD4` and `ST1` to `ST4` with the
+instruction's own form from the translated address and its post-index made after it.
 
 ### Blocks
 
@@ -428,7 +456,7 @@ On macOS the cache is one `MAP_JIT` mapping: a thread writes it or runs it (`pth
 
 ### What is the interpreter's still
 
-Floating point and SIMD; exclusives (`LDXR`, `STXR`: a host monitor wouldn't outlive the TLB check); `CASP`;
+`FJCVTZS`, and the extensions the host lacks; exclusives (`LDXR`, `STXR`: a host monitor wouldn't outlive the TLB check); `CASP`;
 `SVC`, `HVC`, `SMC`, `BRK`, `ERET`, `WFI`, `WFE`, `DSB`; every system register but `TPIDR_EL0`, `TPIDRRO_EL0`,
 `TPIDR_EL1`, `SP_EL0`, `DAIF`, `NZCV` and `CurrentEL`; `TLBI`, `IC`, `DC` but `ZVA`; `MSR` to PSTATE but `DAIF`;
 everything while stage 1 is off, and at EL1 on `SP_EL0`.
@@ -449,7 +477,7 @@ Epic simee#6227; each piece is an issue under it (#6228 to #6235). Pure code a g
 8. Native user code: stubs, filter, mappings.
 9. Translator for the kernel's hot code: [built in part](#the-translator). Next: the counts that order what is
    left (what still leaves translated code, and how often), proofs of the generator's arithmetic (TLB check, branch
-   offsets) in `verify/`, floating point and SIMD, links across pages.
+   offsets) in `verify/`, links across pages.
 
 ## Targets
 
