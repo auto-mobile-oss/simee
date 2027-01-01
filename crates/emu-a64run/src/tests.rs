@@ -85,13 +85,21 @@ fn machine_for(program: &[u32], user: bool) -> Machine {
     machine_as(program, user, false)
 }
 
-/// The same, with the page EL0's to write as well when `writable`.
+/// The same, with the data EL0's to write as well when `writable`: the first 2 MiB, which hold
+/// the code, stay read only, since EL1 never runs what EL0 can write.
 fn machine_as(program: &[u32], user: bool, writable: bool) -> Machine {
     let ram = Arc::new(GuestRam::new(BASE, SIZE).unwrap());
     // TTBR0 names a level 1 table (39-bit addresses) with one 1 GiB block over the RAM: Normal
     // memory, inner shareable, accessed, for EL1.
-    let block: u64 = BASE | (1 << 10) | (3 << 8) | 1 | (u64::from(user) * if writable { 1 << 6 } else { 3 << 6 });
-    ram.write(BASE + 8, &block.to_le_bytes()).unwrap();
+    let block = |address: u64, ap: u64| address | (1 << 10) | (3 << 8) | 1 | ((u64::from(user) * ap) << 6);
+    if user && writable {
+        let put = |at: u64, entry: u64| ram.write(at, &entry.to_le_bytes()).unwrap();
+        put(BASE + 8, (BASE + 0x1000) | 3);
+        put(BASE + 0x1000, block(BASE, 3));
+        put(BASE + 0x1008, block(BASE + (2 << 20), 1));
+    } else {
+        ram.write(BASE + 8, &block(BASE, 3).to_le_bytes()).unwrap();
+    }
     for (i, word) in program.iter().enumerate() {
         ram.write(CODE + 4 * i as u64, &word.to_le_bytes()).unwrap();
     }
