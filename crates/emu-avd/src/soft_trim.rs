@@ -17,10 +17,13 @@ pub const ENV: &str = "EMU_ARM_TRIMS";
 pub enum Trim {
     /// SurfaceFlinger doesn't start `bootanim`: its frames cost the guest's graphics stack the whole time the system server starts.
     BootAnimation,
+    /// The guest's animation scales are 0 once it has booted: a scroll's frames finish 20 to 30 % sooner
+    /// (docs/research/arm64-speed/frames.md). Not in [`DEFAULT`]: apps that wait for an animation see none.
+    Animations,
 }
 
 /// Every trim, in the order a boot says them.
-pub const ALL: [Trim; 1] = [Trim::BootAnimation];
+pub const ALL: [Trim; 2] = [Trim::BootAnimation, Trim::Animations];
 
 /// The trims a boot has when `EMU_ARM_TRIMS` says nothing.
 pub const DEFAULT: [Trim; 1] = [Trim::BootAnimation];
@@ -30,6 +33,7 @@ impl Trim {
     pub const fn name(self) -> &'static str {
         match self {
             Trim::BootAnimation => "boot-animation",
+            Trim::Animations => "animations",
         }
     }
 
@@ -37,6 +41,21 @@ impl Trim {
     pub const fn bootconfig(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Trim::BootAnimation => &[("androidboot.debug.sf.nobootanimation", "1")],
+            Trim::Animations => &[],
+        }
+    }
+
+    /// Shell lines for the guest once it has booted (the settings have no property), if the trim needs any: one `settings put` each,
+    /// for the host to run side by side, because each takes from seconds to a minute on this CPU and a line that several take
+    /// is cut off by the host's limit with the first done.
+    pub const fn guest_commands(self) -> &'static [&'static str] {
+        match self {
+            Trim::BootAnimation => &[],
+            Trim::Animations => &[
+                "settings put global window_animation_scale 0",
+                "settings put global transition_animation_scale 0",
+                "settings put global animator_duration_scale 0",
+            ],
         }
     }
 
@@ -44,6 +63,9 @@ impl Trim {
     pub const fn loses(self) -> &'static str {
         match self {
             Trim::BootAnimation => "the boot animation, which no window shows in a `-no-window` boot anyway (the same as `-no-boot-anim`)",
+            Trim::Animations => {
+                "window, transition and animator animations (the animation scales are 0, as UI test runs set them): an app that waits for one never sees it"
+            }
         }
     }
 }
@@ -118,5 +140,15 @@ mod tests {
             assert!(t.bootconfig().iter().all(|(k, _)| k.starts_with("androidboot.")), "{t}");
         }
         assert!(DEFAULT.iter().all(|t| ALL.contains(t)));
+    }
+
+    #[test]
+    fn animations_are_asked_for_and_set_the_three_scales() {
+        assert!(!DEFAULT.contains(&Trim::Animations));
+        assert_eq!(parse(Some("default,animations")), Ok(vec![Trim::BootAnimation, Trim::Animations]));
+        let commands = Trim::Animations.guest_commands();
+        assert_eq!(commands.len(), 3);
+        assert!(commands.iter().all(|c| c.starts_with("settings put global ") && c.ends_with(" 0")), "{commands:?}");
+        assert!(Trim::BootAnimation.guest_commands().is_empty());
     }
 }
