@@ -56,7 +56,8 @@ export interface SceneHost {
 }
 
 const STOPPED = "The 3D view stopped. Load the page again.";
-const VIEWS: readonly CameraView[] = ["front", "three_quarter", "side", "back", "face"];
+/** By their keys, 1 to 5: those of the desktop app's ⌘1, ⌘2, ⌘4 and ⌘5, and face-on at 3. */
+const VIEWS: readonly CameraView[] = ["three_quarter", "front", "face", "side", "back"];
 /** What moves the camera, without a script: that is kept beside it. */
 type Mode = Exclude<CameraMode, { script: CameraScript }>;
 /** What a place has, by the scene's names for it. */

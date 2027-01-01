@@ -272,7 +272,7 @@ test("the camera turns by hand, by keys, by name and by script, and the page sti
     const moves = [];
     one.p.on("camerachange", (e) => moves.push(e.mode));
     one.p.stage.focus();
-    one.p.stage.dispatchEvent(new KeyboardEvent("keydown", { key: "4", bubbles: true, cancelable: true }));
+    one.p.stage.dispatchEvent(new KeyboardEvent("keydown", { key: "5", bubbles: true, cancelable: true }));
     await still();
     return { view: one.p.getState().cameraView, moves: moves.length, touch: getComputedStyle(one.p.stage).touchAction };
   });

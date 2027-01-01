@@ -318,7 +318,8 @@ export interface Player {
   setView(view: ViewSetting): Promise<void>;
   /**
    * For the 3D view. Its viewer turns the device with a drag or W, A, S and D, moves it with Shift, and zooms with a pinch,
-   * Ctrl and the wheel, or + and - on the picture. 1 to 5 are the views in `CameraView`'s order, C follows the device again.
+   * Ctrl and the wheel, or + and - on the picture. 1 to 5 are `three_quarter`, `front`,
+   * `face`, `side` and `back`, C follows the device again.
    * One that is wrong changes nothing, and the `error` event says what is wrong with it.
    */
   setCamera(mode: CameraMode): void;

@@ -215,8 +215,12 @@ test("the camera follows what the page and the viewer ask for", async (t) => {
   assert.deepEqual(camera(), ["auto", null]);
   p.setCamera("back");
   assert.deepEqual([camera(), scene.calls.at(-1)], [["free", "back"], ["look", "back"]]);
-  assert.ok(key(p, "3"));
-  assert.deepEqual(camera(), ["free", "side"]);
+  // As the desktop app's ⌘1, ⌘2, ⌘4 and ⌘5.
+  for (const [i, view] of ["three_quarter", "front", "face", "side", "back"].entries()) {
+    assert.ok(key(p, String(i + 1)));
+    assert.deepEqual([camera(), scene.calls.at(-1)], [["free", view], ["look", view]]);
+  }
+  assert.ok(!key(p, "6"));
   assert.ok(key(p, "a"));
   assert.deepEqual([camera(), scene.calls.at(-1)], [["free", null], ["orbit", -12, 0]]);
   assert.ok(key(p, "D", { shiftKey: true }));
