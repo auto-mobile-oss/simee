@@ -149,6 +149,7 @@ fn every_method_keeps_a_limited_client_to_its_devices() {
                     "boot_many" | "android_test" => json!({"devices": ["ci-1", "desk"]}),
                     "scene_set" | "scene_play" | "scene_record" => json!({"devices": ["ci-1", "desk"]}),
                     "screenshot_compare" | "screen_compare" => json!({"a": "device:desk", "b": "/tmp/b"}),
+                    "host_app" => json!({"from_device": "desk"}),
                     _ => json!({"device": "desk"}),
                 };
                 refused(args);

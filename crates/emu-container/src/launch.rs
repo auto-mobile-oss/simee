@@ -94,6 +94,8 @@ pub struct Spec {
     pub sensors: Option<Hal>,
     /// What the guest's radio needs; without it, it has none.
     pub radio: Option<Hal>,
+    /// What the guest's fingerprint reader needs; without it, it has none.
+    pub fingerprint: Option<Hal>,
     /// What takes the guest's sound and gives its apps some to record; without it, it plays to nobody.
     pub audio: Option<Hal>,
     /// A Vulkan driver (an Android HAL module) in place of the image's SwiftShader.
@@ -215,6 +217,26 @@ const RADIO: GuestHal = GuestHal {
     // Android lets its phone app store messages when it picks a default messaging app, and the image has none: without
     // this, the parts of a long message are never put together.
     init: "on property:sys.boot_completed=1\n    exec_background - shell shell -- /system/bin/appops set com.android.phone WRITE_SMS allow\n",
+};
+
+/// The fingerprint HAL, `native/SimeeFingerprint.java`, built the same way.
+pub static FINGERPRINT_PROGRAM: &[u8] = include_bytes!("../native/SimeeFingerprint.dex");
+
+const FINGERPRINT: GuestHal = GuestHal {
+    name: "fingerprint",
+    class: "SimeeFingerprint",
+    user: "system",
+    manifest: r#"<manifest version="1.0" type="device">
+    <hal format="aidl">
+        <name>android.hardware.biometrics.fingerprint</name>
+        <version>3</version>
+        <fqname>IFingerprint/default</fqname>
+    </hal>
+</manifest>
+"#,
+    features: &["android.hardware.fingerprint"],
+    start: "class hal",
+    init: "",
 };
 
 /// The sound, `native/SimeeAudio.java`, built the same way. Not a HAL but a client of the framework's, as the shell user.
@@ -468,7 +490,7 @@ pub struct Plan {
     pub rootfs: PathBuf,
     /// [`Spec::screen`].
     pub screen: Option<PathBuf>,
-    /// [`Spec::sensors`], [`Spec::radio`] and [`Spec::audio`].
+    /// [`Spec::sensors`], [`Spec::radio`], [`Spec::fingerprint`] and [`Spec::audio`].
     pub hals: Vec<Hal>,
     /// [`Spec::vulkan`].
     pub vulkan: Option<PathBuf>,
@@ -537,7 +559,7 @@ impl Spec {
 
     /// The HALs the guest gets.
     fn hals(&self) -> impl Iterator<Item = (GuestHal, &Hal)> {
-        [(SENSORS, &self.sensors), (RADIO, &self.radio), (AUDIO, &self.audio)]
+        [(SENSORS, &self.sensors), (RADIO, &self.radio), (FINGERPRINT, &self.fingerprint), (AUDIO, &self.audio)]
             .into_iter()
             .filter_map(|(guest, hal)| Some((guest, hal.as_ref()?)))
     }
@@ -1454,6 +1476,7 @@ mod tests {
             screen: None,
             sensors: None,
             radio: None,
+            fingerprint: None,
             audio: None,
             vulkan: None,
             limits: Limits::default(),
@@ -1745,6 +1768,20 @@ mod tests {
         }
         assert!(!script.contains("telephony.data") && !script.contains("simee-sensors"), "{script}");
         assert!(!plan_of(&spec(), &host()).script().contains("telephony"));
+    }
+
+    #[test]
+    fn the_guest_has_a_fingerprint_reader_when_emu_serves_one() {
+        let hal = Hal { socket: "/home/u/avd/simee/fingerprint.sock".into(), program: "/home/u/avd/simee/fingerprint.dex".into() };
+        let script = plan_of(&Spec { fingerprint: Some(hal), ..spec() }, &host()).script();
+        for part in [
+            "SimeeFingerprint /dev/simee-fingerprint\n    class hal\n    user system\n",
+            "<fqname>IFingerprint/default</fqname>",
+            "<feature name=\"android.hardware.fingerprint\" />",
+        ] {
+            assert!(script.contains(part), "{part} in {script}");
+        }
+        assert!(!plan_of(&spec(), &host()).script().contains("ingerprint"));
     }
 
     #[test]
