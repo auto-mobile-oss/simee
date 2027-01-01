@@ -100,8 +100,13 @@ export interface RecordingSource {
 }
 
 export interface PlayerOptions {
-  /** The address of the recording's folder, or an object that reads its files. */
-  src: string | RecordingSource;
+  /**
+   * The address of the recording's folder, an object that reads its files, or a bundle that a person picked or dropped.
+   * In React an object, a `File` too, must stay the same one between renders: another one is another recording.
+   */
+  src: string | Blob | RecordingSource;
+  /** `src` is the address of a bundle: the tar that `recording_export {format: "bundle"}` writes. */
+  bundle?: boolean;
   /** For an address: the page's own `fetch`, with its sign-in. Without it no cookie goes to another origin. */
   fetch?: typeof fetch;
   /** Default `auto`. Where 3D can't be shown the picture is flat, and `viewchange` says why. */

@@ -33,7 +33,7 @@ function useOwn(options: PlayerOptions, make: (o: PlayerOptions) => Player | nul
       own?.dispose();
       setPlayer(null);
     };
-  }, [src]);
+  }, [src, !!options.bundle]);
   useEffect(() => {
     const was = taken.current;
     // One that was closed already, whose successor is still to come.

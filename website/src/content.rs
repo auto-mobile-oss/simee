@@ -83,9 +83,42 @@ pub const FIGURES: [&str; 19] = [
     "automotive.webp",
 ];
 
+/// Where the home page's moving figures' stills live (`website/scripts/motion-assets.sh`).
+pub const MOTION_DIR: &str = "website/assets/motion";
+
+/// The bodies of the turning strip and their names, each a still per view of [`TURN_VIEWS`].
+pub const TURN_BODIES: [(&str, &str); 6] = [
+    ("iphone-17-pro", "iPhone"),
+    ("android-foldable-open", "Android foldable"),
+    ("apple-watch", "Apple Watch"),
+    ("android-tablet", "Android tablet"),
+    ("apple-tv", "Apple TV"),
+    ("carplay", "CarPlay"),
+];
+pub const TURN_VIEWS: [&str; 4] = ["front", "three-quarter", "side", "back"];
+/// The loops' posters: their first frames.
+pub const POSTERS: [&str; 2] = ["poster-fold.webp", "poster-inspect.webp"];
+
+/// The still of `body` at `view`, as served at `/img/{name}`.
+pub fn turn_still(body: &str, view: &str) -> String {
+    format!("turn-{body}-{view}.webp")
+}
+
+/// Every file under [`MOTION_DIR`] the site serves.
+pub fn motion_images() -> impl Iterator<Item = String> {
+    TURN_BODIES
+        .iter()
+        .flat_map(|(body, _)| TURN_VIEWS.iter().map(|view| turn_still(body, view)))
+        .chain(POSTERS.iter().map(|p| (*p).to_owned()))
+}
+
 /// Every image the site serves at `/img/{name}`, as its path in the repository.
 pub fn image_sources() -> impl Iterator<Item = String> {
-    IMAGES.iter().map(|n| format!("docs/{n}")).chain(FIGURES.iter().map(|n| format!("{FIGURES_DIR}/{n}")))
+    IMAGES
+        .iter()
+        .map(|n| format!("docs/{n}"))
+        .chain(FIGURES.iter().map(|n| format!("{FIGURES_DIR}/{n}")))
+        .chain(motion_images().map(|n| format!("{MOTION_DIR}/{n}")))
 }
 
 /// The repository path of the image served at `/img/{name}`.
