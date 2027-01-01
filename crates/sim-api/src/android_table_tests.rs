@@ -10,4 +10,3 @@ mod clipboard;
 mod controls;
 #[cfg(unix)]
 mod ctrlproxy;
-mod locale;

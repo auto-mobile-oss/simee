@@ -3,6 +3,7 @@
 //! device's row in the list. Both draw [`entries`], one definition, so the two never drift apart.
 //!
 //! - **Open In ›**: the main window or a window of its own ([`crate::popout`]; ⌘⇧O still toggles).
+//! - **Open in Host App** (H): its app in front, as a process on this computer ([`crate::host_app`]).
 //! - **Rename** (R): the title (or the row's name) turns into a field in place, every character
 //!   selected. Return commits through the API's `rename`, which checks the name (trimmed, unique,
 //!   no id or reserved word); a refusal keeps the field, with the API's reason under it. Escape
@@ -51,6 +52,8 @@ pub enum Pick {
     /// A new pane beside the focused one ([`crate::split_view::open_in_split`], #1458).
     SplitRight,
     SplitBelow,
+    /// Its app in front, in Host App ([`crate::host_app`], #6472).
+    HostApp,
     Rename,
     Duplicate,
     Boot,
@@ -70,6 +73,7 @@ impl Pick {
             Pick::OwnWindow => "own-window",
             Pick::SplitRight => "split-right",
             Pick::SplitBelow => "split-below",
+            Pick::HostApp => "host-app",
             Pick::Rename => "rename",
             Pick::Duplicate => "duplicate",
             Pick::Boot => "boot",
@@ -88,6 +92,7 @@ impl Pick {
             Pick::OwnWindow => &icons::REVEAL,
             Pick::SplitRight => &icons::SPLIT_RIGHT,
             Pick::SplitBelow => &icons::SPLIT_DOWN,
+            Pick::HostApp => &icons::TERMINAL,
             Pick::Rename => &icons::PEN,
             Pick::Duplicate => &icons::LAYERS,
             Pick::Boot => &icons::PLAY,
@@ -141,17 +146,19 @@ pub enum Entry {
     Separator,
 }
 
-/// What the menu needs to know besides the device: whether it's out in a window of its own, and
-/// the job running on it.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// What the menu needs to know besides the device: whether it's out in a window of its own, the
+/// job running on it, and why its app can't open in Host App.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Facts {
     pub popped: bool,
     pub job: Option<&'static str>,
+    pub host_app: Option<String>,
 }
 
 impl Facts {
     pub fn of(s: &State, udid: &str) -> Facts {
-        Facts { popped: s.popouts.is_open(udid), job: s.jobs.label(udid) }
+        let host_app = s.devices.iter().find(|d| d.udid == udid).and_then(|d| crate::host_app::why(s, d));
+        Facts { popped: s.popouts.is_open(udid), job: s.jobs.label(udid), host_app }
     }
 }
 
@@ -181,6 +188,7 @@ pub fn entries(d: &DeviceInfo, f: Facts) -> Vec<Entry> {
     let right = Item::new(Pick::SplitRight, "Split Right", 'p').why(split_why.clone());
     let below = Item::new(Pick::SplitBelow, "Split Below", 'w').why(split_why);
     out.push(Entry::Submenu { label: "Open In", letter: 'o', items: vec![main, own, right, below] });
+    out.push(Entry::Item(Item::new(Pick::HostApp, crate::host_app::OPEN, 'h').why(f.host_app)));
     out.push(Entry::Separator);
 
     out.push(Entry::Item(Item::new(Pick::Rename, "Rename", 'r').why(busy.clone())));
@@ -361,6 +369,7 @@ pub fn pick(s: &mut State, udid: &str, pick: Pick, tx: &mut Tx) {
         Pick::OwnWindow => s.actions.push(Action::PopOut(udid.to_owned())),
         Pick::SplitRight => crate::split_view::open_in_split(s, udid, crate::split::Edge::Right),
         Pick::SplitBelow => crate::split_view::open_in_split(s, udid, crate::split::Edge::Bottom),
+        Pick::HostApp => crate::host_app::open(s, udid),
         Pick::Rename => start_rename(s, udid, place),
         Pick::Duplicate => duplicate(s, &d),
         // The Boot button's way: past admission, with the window's own booter.
@@ -1195,6 +1204,7 @@ mod tests {
             labels(&ios(DeviceState::Booted), Facts::default()),
             [
                 on("Open In"),
+                on("Open in Host App"),
                 sep(),
                 on("Rename"),
                 off("Duplicate"),
@@ -1213,6 +1223,7 @@ mod tests {
             labels(&ios(DeviceState::Shutdown), Facts::default()),
             [
                 on("Open In"),
+                on("Open in Host App"),
                 sep(),
                 on("Rename"),
                 on("Duplicate"),
@@ -1231,10 +1242,10 @@ mod tests {
         let stopped = labels(&android(DeviceState::Shutdown), Facts::default());
         assert!(stopped.contains(&on("Copy AVD Name")) && stopped.contains(&on("Delete…")) && stopped.contains(&on("Boot")), "{stopped:?}");
         // A booting device can only be shut down, once its boot is done.
-        let booting = labels(&android(DeviceState::Booting), Facts { popped: false, job: Some(crate::jobs::BOOTING) });
+        let booting = labels(&android(DeviceState::Booting), Facts { job: Some(crate::jobs::BOOTING), ..Facts::default() });
         assert!(booting.contains(&off("Shut Down")) && !booting.iter().any(|(l, _)| l == "Boot" || l == "Restart"), "{booting:?}");
         // Rename waits for a running job like the others.
-        let busy = labels(&ios(DeviceState::Shutdown), Facts { popped: false, job: Some("Deleting…") });
+        let busy = labels(&ios(DeviceState::Shutdown), Facts { job: Some("Deleting…"), ..Facts::default() });
         assert!(busy.contains(&off("Rename")) && busy.contains(&off("Duplicate")), "{busy:?}");
         // The reasons name the device.
         let all = entries(&ios(DeviceState::Booted), Facts::default());
@@ -1259,7 +1270,7 @@ mod tests {
         );
         // A device out in its own window can't also be in a pane (#1458).
         assert_eq!(
-            open_in(&ios(DeviceState::Booted), Facts { popped: true, job: None }),
+            open_in(&ios(DeviceState::Booted), Facts { popped: true, ..Facts::default() }),
             [
                 ("Main Window".to_owned(), false, true),
                 ("New Window".to_owned(), true, true),
@@ -1301,6 +1312,7 @@ mod tests {
             drawn(&rt),
             [
                 "Open In",
+                "Open in Host App",
                 "-",
                 "Rename",
                 "Duplicate",

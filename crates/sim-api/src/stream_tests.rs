@@ -14,6 +14,7 @@ const URL: &str = "http://127.0.0.1:8889/sim/whip";
 /// what connects to the simulator service: an Android stream's device is still found.
 #[test]
 fn an_unusable_device_set_still_finds_an_android_device_to_stream() {
+    crate::table::register_table();
     let root = sim_core::scratch::Scratch::short("sa-stream-set");
     let image = root.join("sdk/system-images/android-36/google_apis/arm64-v8a");
     std::fs::create_dir_all(&image).expect("image dir");

@@ -53,13 +53,21 @@ filegroup(
     visibility = ["//crates/sim-api-camera:__pkg__"],
 )
 
-# Files above crates/ that crates/sim-api's tests read.
+# Files above crates/ that crates/sim-api-engine's tests read.
 filegroup(
-    name = "simee_api_repo_files",
+    name = "simee_api_engine_repo_files",
     srcs = [
         "//ondevice/ios/prototype-agent:Viewer/Info.plist",
         "//ondevice/ios/prototype-agent:Viewer/Viewer.entitlements",
         "docs/api.md",
+    ],
+    visibility = ["//crates/sim-api-engine:__pkg__"],
+)
+
+# Files above crates/ that crates/sim-api's tests read.
+filegroup(
+    name = "simee_api_repo_files",
+    srcs = [
         "docs/benchmarks.md",
         "docs/camera.md",
         "docs/cli.md",
