@@ -7,6 +7,7 @@ use crate::session_broker::alerts as policies;
 
 // What the drivers' tests name as `crate::table`, for the ones that run up here.
 #[cfg(test)]
+#[allow(unused_imports)] // On Windows fewer of them run.
 pub(crate) use methods::{call, resolve};
 #[cfg(test)]
 #[allow(unused_imports)]

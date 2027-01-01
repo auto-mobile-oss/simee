@@ -6,6 +6,7 @@ mod add_files_file;
 mod android;
 #[cfg(unix)]
 mod android_files;
+#[cfg(unix)]
 mod android_mem_file;
 #[cfg(unix)]
 mod android_net;
@@ -47,6 +48,7 @@ mod node_text_file;
 mod observe_file;
 mod recommend;
 mod refuse_early;
+#[cfg(unix)]
 mod sdk_events_file;
 mod system_alert_file;
 mod system_alert_policy;
