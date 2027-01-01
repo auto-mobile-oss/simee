@@ -193,6 +193,17 @@ test("the state says what the video shows, how the lanes lie and what the metric
   assert.deepEqual(new Set(p.getState().metrics.map((m) => m.color)), new Set(["d"]));
 });
 
+test("a client's lane has the color it chose, if that is one", async (t) => {
+  const client = (name, color) => ({ name, label: name, file: `client/${name}.jsonl`, count: 0, ...(color === undefined ? {} : { color }) });
+  const own = files("webm");
+  const m = manifest(own);
+  m.tracks.client = [client("agent", "#3366ff"), client("odd", "red;background:url(//h.test)"), client("plain")];
+  own["manifest.json"] = encoded(m);
+  const { p } = await player(t, "webm", { own });
+  const lanes = p.getState().lanes.filter((l) => l.name.startsWith("client:"));
+  assert.deepEqual(lanes.map((l) => [l.name, l.color]), [["client:agent", "#3366ff"], ["client:odd", undefined], ["client:plain", undefined]]);
+});
+
 test("a page can loop, zoom about the playhead and ask for the row at a time", async (t) => {
   const { p } = await player(t, "webm");
   const { durationNs } = p.getState();

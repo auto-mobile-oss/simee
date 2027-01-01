@@ -1,4 +1,4 @@
-// Stand-ins for WebCodecs, whose decoder answers when a test says so, and for a server.
+// Stand-ins for WebCodecs, whose decoder answers when a test says so, for the page's sound, and for a server.
 
 /** Every frame and decoder made, so that a test can count those that weren't closed. */
 export class Codecs {
@@ -94,6 +94,140 @@ export class Codecs {
     const before = [globalThis.VideoDecoder, globalThis.EncodedVideoChunk];
     Object.assign(globalThis, { VideoDecoder: Decoder, EncodedVideoChunk: Chunk });
     return () => Object.assign(globalThis, { VideoDecoder: before[0], EncodedVideoChunk: before[1] });
+  }
+}
+
+/** Web Audio with a clock that a test moves, and an `AudioDecoder` that gives `packet` seconds of ones for each packet. */
+export class Speakers {
+  /** The audio clock, in seconds. */
+  now = 0;
+  latency = 0;
+  /** The browser lets the page play. */
+  allowed = true;
+  /** Every buffer given to the clock: when it starts, from where in it, how long it plays, and when it was stopped. */
+  played = [];
+  /** Those that haven't ended. */
+  sounding = new Set();
+  contexts = [];
+  decoders = [];
+  packet = 0.02;
+  /** The decoder gives nothing, and its queue grows. */
+  slow = false;
+  /** A packet that closes the decoder. */
+  breaks = () => false;
+
+  /** What would be heard between two times of the clock, joined where there is no gap: `[from, to]`. */
+  heard() {
+    const out = [];
+    for (const { from, to } of this.played.filter((p) => p.to > p.from).sort((a, b) => a.from - b.from)) {
+      const last = out.at(-1);
+      if (last && Math.abs(from - last[1]) < 1e-6) last[1] = to;
+      else out.push([from, to]);
+    }
+    return out;
+  }
+
+  install() {
+    const all = this;
+    const param = () => ({ value: 1, calls: [], cancelScheduledValues() {}, setValueAtTime() {}, linearRampToValueAtTime() {}, setTargetAtTime(v) { this.value = v; } });
+    const node = () => ({ connect() {}, disconnect() {}, gain: param() });
+    class Context extends EventTarget {
+      state = "suspended";
+      destination = node();
+      constructor(o) {
+        super();
+        this.sampleRate = o.sampleRate;
+        all.contexts.push(this);
+      }
+      get currentTime() {
+        for (const s of all.sounding) if (s.entry.to <= all.now && all.sounding.delete(s)) queueMicrotask(() => s.onended?.());
+        return all.now;
+      }
+      get outputLatency() {
+        return all.latency;
+      }
+      #to(state) {
+        if (this.state === state || this.state === "closed") return;
+        this.state = state;
+        this.dispatchEvent(new Event("statechange"));
+      }
+      async resume() {
+        if (!all.allowed) return new Promise(() => {});
+        this.#to("running");
+      }
+      async suspend() {
+        this.#to("suspended");
+      }
+      async close() {
+        this.#to("closed");
+      }
+      createGain() {
+        return (this.last = node());
+      }
+      createBuffer(channels, length, sampleRate) {
+        const data = Array.from({ length: channels }, () => new Float32Array(length));
+        return { duration: length / sampleRate, length, sampleRate, numberOfChannels: channels, getChannelData: (c) => data[c] };
+      }
+      createBufferSource() {
+        const source = {
+          connect() {}, disconnect() {},
+          start(when, offset) {
+            if (when < all.now) throw new Error(`late by ${all.now - when}`);
+            this.entry = { from: when, offset, to: when + this.buffer.duration - offset, buffer: this.buffer };
+            all.played.push(this.entry);
+            all.sounding.add(this);
+          },
+          stop(at) {
+            this.entry.to = Math.min(this.entry.to, at);
+          },
+        };
+        return source;
+      }
+    }
+    class Decoder {
+      state = "unconfigured";
+      constructor(o) {
+        this.o = o;
+        all.decoders.push(this);
+      }
+      static async isConfigSupported(config) {
+        return { supported: config.codec !== "none", config };
+      }
+      configure(config) {
+        Object.assign(this, { config, state: "configured" });
+      }
+      decode(chunk) {
+        if (this.state !== "configured") throw new Error(`decode while ${this.state}`);
+        if (all.slow) return void this.decodeQueueSize++;
+        queueMicrotask(() => {
+          if (this.state !== "configured") return;
+          // As Chrome does: the first packet's time, and from there on the samples.
+          this.at ??= chunk.timestamp;
+          if (all.breaks(chunk)) {
+            this.state = "closed";
+            return this.o.error(new Error("a damaged packet"));
+          }
+          const n = Math.round(all.packet * 48000);
+          const timestamp = this.at;
+          this.at += all.packet * 1e6;
+          this.o.output({ timestamp, numberOfFrames: n, numberOfChannels: 2, sampleRate: 48000, copyTo: (to) => to.fill(1), close() {} });
+        });
+      }
+      async flush() {}
+      decodeQueueSize = 0;
+      close() {
+        this.state = "closed";
+      }
+    }
+    class Chunk {
+      constructor(o) {
+        Object.assign(this, o);
+      }
+    }
+    const own = { AudioContext: Context, AudioDecoder: Decoder, EncodedAudioChunk: Chunk };
+    const before = Object.keys(own).map((k) => [k, globalThis[k]]);
+    Object.assign(globalThis, own);
+    return () => Object.assign(globalThis, Object.fromEntries(before));
   }
 }
 
