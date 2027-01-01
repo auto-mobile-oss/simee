@@ -11,6 +11,8 @@ export class Codecs {
   /** How many frames the decoder keeps until it is flushed. */
   keeps = 0;
   codedWidth = 100;
+  /** Given an array, a flush gives nothing and ends when a test calls what it puts there. */
+  flushing = null;
   /** Fails at a chunk for which this is true. */
   breaks = () => false;
 
@@ -79,6 +81,7 @@ export class Codecs {
       }
       async flush() {
         this.#needsKey = true;
+        if (all.flushing) return new Promise((done) => all.flushing.push(done));
         all.release();
         await new Promise((done) => setTimeout(done));
       }
