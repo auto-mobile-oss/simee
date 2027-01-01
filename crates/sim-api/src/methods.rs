@@ -1661,6 +1661,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          One build of a project runs at a time. Runs the project's own build code on this host: not a read. Names no device. Long-running",
     ),
     (
+        "host_app_push",
+        "app, device?, dry_run?; iOS: set?",
+        "Put an app on an emulator or simulator and open it (#6468, docs/host-app.md): from `host_app` to a whole device in one call. `app` is what `host_app` takes: an \
+         .apk or a directory of splits, or a .app built for the simulator. Boots `device` when it is off, installs the app unless that build is there, \
+         and opens it. What can be known with the device off (platform, OS version, CPU libraries) is checked before it boots. An app there with another signature is refused, \
+         never uninstalled. `dry_run` changes nothing and answers for `device`, or for every device of the app's platform: `devices: [{device, name, state, supported, reason?}]`. \
+         Not for physical devices yet. Long-running",
+    ),
+    (
         "host_app_setup",
         "platform(android|ios), dry_run?, confirm?, accept_android_sdk_license?; Android: renderer?(true); iOS: runtime?",
         "Whether this computer can run an app in `host_app`, what is missing for it, and, without `dry_run`, getting that (#6466, docs/host-app.md). \
@@ -4417,6 +4426,8 @@ pub(crate) fn apart(s: &mut Session) -> Option<sim_api_core::Apart> {
 const ALL_PLATFORMS: &[&str] = &[
     // What an app of either platform needs to run with no device (#6466).
     "host_app_setup",
+    // The app of a run on a device of either platform (#6468).
+    "host_app_push",
     // An app's screen with no device: an APK on host ART (`host_app.rs`, #4487), a simulator-built .app on the iOS runtime's libraries (`host_app_ios.rs`).
     "host_app",
     // The host's tools: Android's SDK, AVD homes and goldens (#859), Apple's Xcodes, runtimes and
@@ -7688,6 +7699,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::demo_render::is_method(m) => crate::demo_render::call(s, m, p),
         // Runs an APK's activity on host ART for one call; no device (#4487).
         m if crate::host_app::is_method(m) => crate::host_app::call(p),
+        // An app onto a device, through boot, install and launch (#6468).
+        m if crate::host_app_push::is_method(m) => crate::host_app_push::call(s, p),
         // What `host_app` needs on this host, through the tooling methods; no device (#6466).
         m if crate::host_app::setup::is_method(m) => crate::host_app::setup::call(s, p),
         // Runs a module's tests on host ART or through Gradle; no device (#4486).
@@ -12483,6 +12496,11 @@ pub(crate) mod tests {
         (
             "build_app",
             "names no device and builds the project it is given; build_app_tests.rs drives its parameters on a fake xcrun, gradlew and bazel",
+        ),
+        ("host_app_push", "boots, installs and opens through the table: host_app/push_tests.rs drives its parameters on fake devices"),
+        (
+            "host_app_setup",
+            "names no device and looks at this host's SDK and Xcode: host_app/setup_tests.rs drives its parameters on a fake host",
         ),
         (
             "host_app_setup",

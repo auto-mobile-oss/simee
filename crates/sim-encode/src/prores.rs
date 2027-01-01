@@ -301,8 +301,9 @@ pub fn encode_frame(rgba: &[u16], (width, height): (u32, u32), quality: Quality)
     head.extend(*b"simy");
     head.extend((width as u16).to_be_bytes());
     head.extend((height as u16).to_be_bytes());
-    // 4:4:4, progressive; BT.709 primaries, transfer and matrix; no alpha; no matrices to load.
-    head.extend([0xC0, 0, 1, 1, 1, 0, 0, 0]);
+    // 4:4:4, progressive; BT.709 primaries and matrix, the curve unspecified (ProRes has no code for sRGB's; the
+    // movie's `colr` names it); no alpha; no matrices to load.
+    head.extend([0xC0, 0, 1, 2, 1, 0, 0, 0]);
     let mut frame = Vec::with_capacity(8 + head.len() + pic.len());
     frame.extend(((8 + head.len() + pic.len()) as u32).to_be_bytes());
     frame.extend(*b"icpf");

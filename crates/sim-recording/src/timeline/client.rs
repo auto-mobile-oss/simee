@@ -15,6 +15,7 @@
 
 use std::collections::HashMap;
 
+use serde_json::Value;
 use sim_core::redact;
 
 use super::Track;
@@ -75,17 +76,32 @@ fn said(name: &str, text: Option<&str>) -> Option<String> {
     Some(redact::redact_client_text(name, text?)).filter(|t| !t.is_empty())
 }
 
+/// The role, level and source of a row.
+fn who(row: &ClientRow) -> String {
+    let mut who = String::new();
+    for (name, text) in [("role", &row.role), ("level", &row.level), ("source", &row.source)] {
+        if let Some(text) = said(name, text.as_deref()) {
+            who.push_str(if who.is_empty() { "" } else { " " });
+            who.push_str(&text);
+        }
+    }
+    who
+}
+
+/// The row as JSON, redacted as the lane's texts are.
+pub(crate) fn shown(row: &ClientRow) -> Option<String> {
+    let mut value: Value = serde_json::from_slice(serde_json::to_string(row).ok()?.as_bytes()).ok()?;
+    if row.body.is_some() && redact::is_secret_key(&who(row)) {
+        value["body"] = redact::REDACTED.into();
+    }
+    serde_json::to_string(&redact::redact_shown_client_row(&value)).ok()
+}
+
 /// What a row is called: its title, or what it says and who said it.
 fn title(row: &ClientRow) -> String {
     let text = said("title", row.title.as_deref()).or_else(|| {
         let body = said("body", row.body.as_deref())?;
-        let mut who = String::new();
-        for (name, text) in [("role", &row.role), ("level", &row.level), ("source", &row.source)] {
-            if let Some(text) = said(name, text.as_deref()) {
-                who.push_str(if who.is_empty() { "" } else { " " });
-                who.push_str(&text);
-            }
-        }
+        let who = who(row);
         if who.is_empty() {
             return Some(body);
         }

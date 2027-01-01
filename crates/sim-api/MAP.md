@@ -22,6 +22,8 @@ the JSON-lines unix socket API:
 - `farm_metrics.rs` (the farm on `GET /metrics`, #4281: devices, leases, sessions, warm pool members, the ceiling and the host read at each scrape from state files, the process table and the host's counters, and boot times observed as `boot`, `boot_many` and an unpark end; tests in `farm_metrics_tests.rs`)
 - `finish.rs` (`device_finish` (#1471): the case color the desktop's 3D view draws a device in, saved per device under `<state dir>/finish/` and never changing the device or its frames)
 - `gym_check.rs` (`gym_check`, #2563: a gym task's checks run through existing read methods behind a `Reader`, each answer judged by `sim_core::gym::check`, the reads shared within a call, `db`'s root fallback on Android; tests in `gym_check_tests.rs`)
+- `host_app_push.rs` (`host_app_push`, #6468: an app onto a device of the caller's choice, checked with the device off, booted only if off, then installed and launched; it calls other methods through the table, so it sits above the engine crate)
+- `host_app_push_tests.rs` (`push`'s tests over fake devices)
 - `ios_service.rs` (which iOS methods connect to the simulator service (#409), as lists checked on every host against the method table's order and, on macOS, against a fake service)
 - `metrics.rs` (the metrics endpoint, #4281: a process-wide registry every API call feeds (`simee_calls_total`, `simee_call_seconds`, `simee_admission_refusals_total`) and the loopback-only `GET /metrics` listener `simee serve --metrics` and `simee mcp --metrics` start)
 - `outputs.rs` (what each method returns as a JSON Schema, written in a short type grammar like `METHODS` writes parameters, for the MCP server's output schemas)

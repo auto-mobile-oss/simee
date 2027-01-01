@@ -2873,6 +2873,24 @@ func (c *Client) BuildApp(ctx context.Context, params BuildAppParams) (result Bu
 	return result, err
 }
 
+// HostAppPushParams is what Client.HostAppPush takes.
+type HostAppPushParams struct {
+	App    string  `json:"app"`
+	Device *string `json:"device,omitzero"`
+	DryRun *bool   `json:"dry_run,omitzero"`
+	// One of "ios", "android".
+	Platform *string `json:"platform,omitzero"`
+	Set      *string `json:"set,omitzero"`
+	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
+	Extra map[string]any `json:"-"`
+}
+
+// HostAppPush calls `host_app_push`: Put an app on an emulator or simulator and open it (#6468, docs/host-app.md): from `host_app` to a whole device in one call. `app` is what `host_app` takes: an .apk or a directory of splits, or a .app built for the simulator. Boots `device` when it is off, installs the app unless that build is there, and opens it. What can be known with the device off (platform, OS version, CPU libraries) is checked before it boots. An app there with another signature is refused, never uninstalled. `dry_run` changes nothing and answers for `device`, or for every device of the app's platform: `devices: [{device, name, state, supported, reason?}]`. Not for physical devices yet. Long-running Platforms: Android, iOS.
+func (c *Client) HostAppPush(ctx context.Context, params HostAppPushParams) (result HostAppPushResult, err error) {
+	err = c.do(ctx, "host_app_push", params, params.Extra, true, &result)
+	return result, err
+}
+
 // HostAppSetupParams is what Client.HostAppSetup takes.
 type HostAppSetupParams struct {
 	// One of "android", "ios".

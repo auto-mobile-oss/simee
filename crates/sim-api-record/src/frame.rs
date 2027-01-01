@@ -103,7 +103,7 @@ pub(super) fn decoder() -> DecodeGop {
 }
 
 #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "openh264"))]
-fn decode_openh264(_: &Init, aus: &[Vec<u8>], keep: usize) -> Result<Vec<Frame>, String> {
+fn decode_openh264(init: &Init, aus: &[Vec<u8>], keep: usize) -> Result<Vec<Frame>, String> {
     let mut decoder = sim_encode::Decoder::new().map_err(|e| format!("unsupported: the H.264 decoder: {e}"))?;
     let first_kept = aus.len().saturating_sub(keep);
     let mut out = Vec::with_capacity(keep);
@@ -111,7 +111,7 @@ fn decode_openh264(_: &Init, aus: &[Vec<u8>], keep: usize) -> Result<Vec<Frame>,
         let planes = decoder.decode_planes(au).map_err(|e| format!("decoding sample {n} of the GOP: {e}"))?;
         if n >= first_kept {
             check_frame_size(planes.width, planes.height)?;
-            let frame = sim_core::frame::from_i420_bt709(planes.width, planes.height, &planes.y, &planes.u, &planes.v)
+            let frame = sim_core::frame::from_i420(init.color.matrix, planes.width, planes.height, &planes.y, &planes.u, &planes.v)
                 .ok_or("the decoder's planes are shorter than its picture")?;
             out.push(frame);
         }
@@ -211,10 +211,15 @@ pub(super) fn decode_with_ffmpeg(status: &ffmpeg::Status, init: &Init, aus: &[Ve
         return Err("the init segment's SPS gives no picture size".into());
     }
     let mut command = Command::new(path);
-    command
-        .args(["-hide_banner", "-loglevel", "error", "-f", "h264", "-i", "pipe:0"])
-        .args(passthrough(version))
-        .args(["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]);
+    command.args(["-hide_banner", "-loglevel", "error", "-f", "h264", "-i", "pipe:0"]).args(passthrough(version)).args([
+        "-vf",
+        &init.color.ffmpeg_to_rgba(),
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgba",
+        "pipe:1",
+    ]);
     let (frames, total, _) = run_ffmpeg(command, Some(aus.concat()), (init.width, init.height), keep)?;
     if total < aus.len() {
         return Err(format!("ffmpeg decoded {total} of the GOP's {} samples", aus.len()));
@@ -292,7 +297,13 @@ fn webm_frames(status: &ffmpeg::Status, file: &Path, info: &webm::Info, pts_ns: 
         .args(["-hide_banner", "-nostats", "-loglevel", "info", "-ss", &format!("{}.{:09}", start / 1_000_000_000, start % 1_000_000_000)])
         .arg("-i")
         .arg(file)
-        .args(["-t", &format!("{}.{:09}", span / 1_000_000_000, span % 1_000_000_000), "-an", "-vf", "showinfo"])
+        .args([
+            "-t",
+            &format!("{}.{:09}", span / 1_000_000_000, span % 1_000_000_000),
+            "-an",
+            "-vf",
+            &format!("showinfo,{}", video.color.ffmpeg_to_rgba()),
+        ])
         .args(passthrough(version))
         .args(["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]);
     let keep = held_frames(video.width, video.height, WEBM_WINDOW)?;
@@ -765,7 +776,7 @@ mod tests {
     #[test]
     fn a_missing_ffmpeg_is_unsupported_and_says_what_to_install() {
         let missing = ffmpeg::Status::Missing { why: "ffmpeg isn't installed".into() };
-        let init = Init { sps: vec![], pps: vec![], width: 96, height: 160, timescale: 90_000, length_size: 4 };
+        let init = Init { sps: vec![], pps: vec![], color: Default::default(), width: 96, height: 160, timescale: 90_000, length_size: 4 };
         let err = decode_with_ffmpeg(&missing, &init, &[vec![0]], 1).unwrap_err();
         assert!(err.starts_with("unsupported: ") && err.contains("ffmpeg isn't installed") && err.contains("install ffmpeg"), "{err}");
     }

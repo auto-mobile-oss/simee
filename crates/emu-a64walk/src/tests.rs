@@ -1,6 +1,7 @@
 //! Section numbers are the Arm ARM's (DDI 0487).
 extern crate std;
 
+use super::stale::*;
 use super::tlb::*;
 use super::*;
 use std::collections::BTreeMap;
@@ -386,4 +387,57 @@ fn a_batch_keeps_every_operation_or_drops_everything() {
     batch.push(address(0));
     batch.push(Tlbi::All);
     assert_eq!(batch.items[..batch.len], [Tlbi::All]);
+}
+
+fn spans(stale: &Stale) -> Vec<(u32, u64, u64)> {
+    stale.spans[..stale.len].iter().map(|s| (s.asid, s.first, s.last)).collect()
+}
+
+#[test]
+fn a_range_invalidation_is_one_stale_range_and_the_kernels_half_none() {
+    let mut stale = Stale::new();
+    stale.push(Tlbi::EveryAsid { va: 0xffff_8000_0000_0000 });
+    assert!(stale.is_empty());
+    // A guest's range flush, for its user ASID and its kernel one in turn.
+    for i in 0..512u64 {
+        stale.push(Tlbi::Address { va: 0x4000_0000 + i * 0x1000, asid: 7 });
+        stale.push(Tlbi::Address { va: 0x4000_0000 + i * 0x1000, asid: 6 });
+    }
+    assert_eq!(spans(&stale), [(7, 0x4000_0000, 0x401f_f000), (6, 0x4000_0000, 0x401f_f000)]);
+    stale.push(Tlbi::Asid(7));
+    assert_eq!(spans(&stale)[0], (7, 0, COMPARED));
+    stale.push(Tlbi::All);
+    assert!(stale.all && stale.len == 0 && !stale.is_empty());
+}
+
+#[test]
+fn a_full_stale_set_widens_a_range() {
+    let mut stale = Stale::new();
+    for asid in 0..SPANS as u16 {
+        stale.push(Tlbi::Address { va: 0x1000, asid });
+    }
+    assert_eq!(stale.len, SPANS);
+    // Far from ASID 3's range: it grows to hold both.
+    stale.push(Tlbi::Address { va: 0x9000_0000, asid: 3 });
+    assert_eq!(spans(&stale)[3], (3, 0x1000, 0x9000_0000));
+    // An ASID with no range takes in the first, for every ASID.
+    stale.push(Tlbi::Address { va: 0x5000_0000, asid: 100 });
+    assert_eq!((stale.len, spans(&stale)[0]), (SPANS, (EVERY, 0x1000, 0x5000_0000)));
+
+    let mut merged = Stale::new();
+    merged.merge(&stale);
+    assert_eq!(spans(&merged), spans(&stale));
+    let mut all = Stale::new();
+    all.push(Tlbi::All);
+    merged.merge(&all);
+    assert!(merged.all);
+}
+
+#[test]
+fn a_range_concerns_its_asid_and_every_space_with_global_pages() {
+    let span = Span { asid: 7, first: 0, last: 0 };
+    assert!(concerns(span, 7, false));
+    assert!(!concerns(span, 8, false));
+    assert!(concerns(span, 8, true));
+    assert!(concerns(Span { asid: EVERY, ..span }, 8, false));
 }

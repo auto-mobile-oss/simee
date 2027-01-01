@@ -62,6 +62,7 @@ use sim_api_engine::forward;
 pub use sim_api_engine::frames;
 use sim_api_engine::highlight;
 use sim_api_engine::host_app;
+mod host_app_push;
 use sim_api_engine::host_test;
 use sim_api_engine::idle;
 use sim_api_engine::inspect;

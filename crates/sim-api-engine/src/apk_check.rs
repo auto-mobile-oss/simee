@@ -36,6 +36,11 @@ fn read(path: &Path) -> Result<Apk, String> {
     core::read(&path.display().to_string(), &mut file, meta.len()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// What the files `p` names hold.
+pub fn apks(p: &Value) -> Result<Vec<Apk>, String> {
+    files(p)?.iter().map(|f| read(f)).collect()
+}
+
 /// The device's side: its properties in one shell, and the installed copy's signer.
 fn facts(adb: &Adb, apks: &[Apk]) -> Result<DeviceFacts, String> {
     let (_, text) = adb.shell_output(core::DEVICE_COMMAND, adb.deadlines.query)?;
@@ -54,8 +59,7 @@ fn facts(adb: &Adb, apks: &[Apk]) -> Result<DeviceFacts, String> {
 
 /// The method: `adb` is the named device's, `None` for the files alone.
 pub fn call(p: &Value, adb: Option<&Adb>) -> Result<Value, String> {
-    let files = files(p)?;
-    let apks = files.iter().map(|f| read(f)).collect::<Result<Vec<_>, _>>()?;
+    let apks = apks(p)?;
     let facts = adb.map(|adb| facts(adb, &apks)).transpose()?;
     Ok(answer(&apks, facts.as_ref(), &core::check(&apks, facts.as_ref())))
 }
