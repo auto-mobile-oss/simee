@@ -421,6 +421,7 @@ cat > /dev/null
             line
         });
         let out = run(&Request {
+            frames: None,
             host: Host {
                 runtime: &runtime,
                 framework: &framework(),

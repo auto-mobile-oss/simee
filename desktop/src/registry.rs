@@ -298,6 +298,7 @@ pub static VIEWS: &[(ViewSlot, ViewFn)] = &[
     (ViewSlot::StageOverlay, |s, _| crate::overlays::readout(s).into_iter().collect()),
     (ViewSlot::StageNote, |s, c| crate::view::narrow_note(s, c.t).into_iter().collect()),
     (ViewSlot::StageNote, |s, c| crate::view::scripted_note(s, c.t).into_iter().collect()),
+    (ViewSlot::StageNote, |s, c| crate::host_app::strip(s, c.t).into_iter().collect()),
     (ViewSlot::StageNote, |s, c| crate::view::status_line(s, c.t).into_iter().collect()),
     // The Link control's picker of phones or glasses (#1451).
     (ViewSlot::WindowMenu, |s, c| crate::link_control::picker(s, c.t).into_iter().collect()),
@@ -306,6 +307,8 @@ pub static VIEWS: &[(ViewSlot, ViewFn)] = &[
     (ViewSlot::WindowOverlay, |s, c| crate::device_menu::rename_error(s, c.t).into_iter().collect()),
     (ViewSlot::WindowOverlay, |s, c| crate::device_menu::menu(s, c.t).into_iter().collect()),
     (ViewSlot::WindowOverlay, |s, c| crate::device_menu::sheet(s, c.t).into_iter().collect()),
+    // Host App's sheets: what it needs, a run's result, the devices to send an app to (#6472).
+    (ViewSlot::WindowOverlay, |s, c| crate::host_app::sheet(s, c.t).into_iter().collect()),
     // The New device sheet (#602) over the window, and the list a picker opened over it.
     (ViewSlot::WindowOverlay, |s, c| crate::new_device::sheet(s, c.t)),
     // A pane's menu, and what follows the pointer while a device or a pane is dragged (#1457, #1458).
