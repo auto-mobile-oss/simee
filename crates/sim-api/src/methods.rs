@@ -1262,7 +1262,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "record_stop",
         "id | device; Android: backend?(auto|native|stock); iOS: set?",
-        "Stop a recording started in this process: seals its last segment and completes the manifest, which it returns (stopping a stopped \
+        "Stop a recording started in this process: seals its last segment and completes the manifest, which it returns redacted, as `recording` does (stopping a stopped \
          recording returns it again). With device instead of id it stops the device's newest running recording (the one record_mark \
          {device} marks; older ones are stopped by id), and with none running it answers {already: true} (a ring is disarmed with record_ring {device, seconds: 0}). Android (#3436): a recording stops on the path that made it, so `backend` only checks it: a stock recording gets SIGINT to \
          its `screenrecord` (which finalizes the file), the pull and the cut into segments, and the answer says backend_used",
@@ -1307,8 +1307,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "recording",
-        "id, keep?, label?",
-        "A recording's whole manifest (readable while it is written), with files_cursor as record_status has it; keep pins it against pruning (true) or unpins it (false); label names it (an empty label clears the name)",
+        "id, keep?, label?, reveal?",
+        "A recording's manifest (readable while it is written), with files_cursor as record_status has it. It is redacted, as in a `bundle`: no attachments \
+         (recording_files lists their files), no tracks of a newer simee, tokens and passwords out of client tracks' labels, home directories as `~`; \
+         reveal: true answers it as recorded, which a read-only client can't ask for and everyone else confirms. keep pins it against pruning (true) or unpins it (false); label names it (an empty label clears the name)",
     ),
     (
         "recording_events",
@@ -1340,7 +1342,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          letters, digits, `_`, `-`) and its range on the recording clock, `t0_ns` and `t1_ns` (default: the record's `[t0, t1]` through the recording's clock snapshots, else the whole \
          recording). A record's file is hard-linked when the perf store and the recording share a filesystem, so the store's retention can't take it away; the same record attached twice \
          is one attachment. Works on a running recording too, and the perf store's own data is never changed. Records the perf store commits while a recording of the same device is \
-         running (Perfetto traces, xctrace, `ui_updates`, heap dumps, memgraphs, budget breaches) are attached the same way, without a call. A `path` copy stops at 256 MiB and 10000 files and directories and is refused past them, and isn't offered over MCP (a record is). A range's end past the recording is cut to it, and a start past it is refused. Answers {id, attached, attachments}",
+         running (Perfetto traces, xctrace, `ui_updates`, heap dumps, memgraphs, budget breaches) are attached the same way, without a call. A `path` copy stops at 256 MiB and 10000 files and directories and is refused past them, and isn't offered over MCP (a record is). A range's end past the recording is cut to it, and a start past it is refused. Answers {id, attached, attachment_count}: what this call attached, and how many the recording has",
     ),
     crate::record::CLIENT_TRACK_METHODS[1],
     (
@@ -1350,8 +1352,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          network flows as HAR 1.2: one entry per flow with its start dated from the recording clock's wall time, sizes and timings; a flow line holds no bodies, \
          so none is written. range is {from_ns?, to_ns?} on the recording clock: the flows that overlap it are kept, those cut by it marked `_simee.clipped`. \
          `perfetto` is the whole timeline as a Perfetto trace for ui.perfetto.dev: a track per lane (input, device, app and marker events as slices and instants; network \
-         flows as slices of the method and URL; log lines per second as a counter with an instant per error; perf samples as counters with their unit; the intervals of a signposts collection stopped while it recorded, a track per process; each client track, spans and calls as slices to their end and other rows as instants; attachments and the \
-         video's segments and keyframes as slices) on a clock snapshot that ties the recording clock to the host's; range keeps what overlaps it. \
+         flows as slices of the method and URL; log lines per second as a counter with an instant per error; perf samples as counters with their unit; the intervals of a signposts collection stopped while it recorded, a track per process; each client track, spans and calls as slices to their end and other rows as instants; with reveal the attachments, and the \
+         video's segments and keyframes, as slices) on a clock snapshot that ties the recording clock to the host's; range keeps what overlaps it. \
          `automobile_plan` is the input events (tap, swipe, type, key, button) and app launches as an AutoMobile test plan in YAML, one step each in time order (tapAt, swipeAt, sendKeys, pressButton, launchApp; \
          iOS coordinates in points); a gap of 500 ms or more is a `# wait` comment, as AutoMobile has no sleep step; typed text and keys are placeholders (`${TYPED_TEXT_n}`, `${KEY_n}`) unless reveal, \
          so a plan with a `redacted_text` warning doesn't run as is; a recording with no such event is refused. `webm` is the video (and audio) the transcode kept, as a WebM: no range copies the file byte for byte, a range is a stream copy by the host's ffmpeg at low priority (never a re-encode) from the keyframe at or before range's start, so the answer's start_ns says where it begins on the recording clock, and duration_ns how long it runs; a recording whose video is still H.264 segments (or whose transcode failed) answers `unsupported: transcode pending` with its state; the video is never redacted: reveal and redact do nothing to it and warnings has video_unredacted. \

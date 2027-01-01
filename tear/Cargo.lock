@@ -2606,6 +2606,7 @@ dependencies = [
  "sha2",
  "simee-a11y",
  "simee-emu-proto",
+ "simee-emu-sparse",
  "simee-png",
  "simee-trace",
  "toml_edit",
