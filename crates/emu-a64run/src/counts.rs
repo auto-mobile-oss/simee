@@ -129,6 +129,11 @@ pub struct Counts {
     pub flushed_registers: u64,
     pub flushed_tlbi: u64,
     pub flushed_asked: u64,
+    /// `TLBI`s by address that dropped only the pages they name, and the TLB's fills: into an empty
+    /// slot, and over another page's.
+    pub tlbi_address: u64,
+    pub filled_empty: u64,
+    pub filled_over: u64,
     /// Times the code cache was emptied: full, `IC IVAU` of a page with blocks, `IC IALLU`.
     pub code_full: u64,
     pub code_page: u64,
@@ -164,12 +169,15 @@ impl Counts {
         }
         let _ = write!(
             out,
-            "; untranslated-state={}; tlb flushes: registers={} tlbi={} asked={}; code flushes: full={} page={} all={}; \
+            "; untranslated-state={}; tlb flushes: registers={} tlbi={} asked={} (by address, kept the rest: {}); fills: empty={} over={}; code flushes: full={} page={} all={}; \
              making blocks {:.1} s; unfilled misses={}",
             self.untranslated_state,
             self.flushed_registers,
             self.flushed_tlbi,
             self.flushed_asked,
+            self.tlbi_address,
+            self.filled_empty,
+            self.filled_over,
             self.code_full,
             self.code_page,
             self.code_all,

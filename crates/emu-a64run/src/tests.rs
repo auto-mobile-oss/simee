@@ -473,6 +473,76 @@ fn el0_that_the_caller_runs_is_not_translated() {
     assert_eq!((ran.instructions, translator.stats().translated), (1, 0), "{:?}", translator.stats());
 }
 
+/// Rewrites the tables of `machine` to map the RAM with 4 KiB pages (or, with `block`, leaves its 1 GiB
+/// block): level 1 to level 2 to two level 3 tables, at 4 KiB from the base.
+fn small_pages(machine: &Machine) {
+    let table = |address: u64, entries: &[(u64, u64)]| {
+        for &(index, descriptor) in entries {
+            machine.ram.write(address + 8 * index, &descriptor.to_le_bytes()).unwrap();
+        }
+    };
+    table(BASE, &[(1, (BASE + 0x1000) | 3)]);
+    table(BASE + 0x1000, &[(0, (BASE + 0x2000) | 3), (1, (BASE + 0x3000) | 3)]);
+    for (at, first) in [(BASE + 0x2000, BASE), (BASE + 0x3000, BASE + 0x20_0000)] {
+        let entries: Vec<(u64, u64)> = (0..512).map(|i| (i, (first + (i << 12)) | (1 << 10) | (3 << 8) | 3)).collect();
+        table(at, &entries);
+    }
+}
+
+#[test]
+fn a_tlbi_by_address_drops_that_page_and_no_others() {
+    // ldr x1, [x2]; ldr x3, [x4]; hvc
+    let mut ours = machine(&[0xf940_0041, 0xf940_0083, HVC]);
+    small_pages(&ours);
+    let mut translator = Translator::new().unwrap();
+    translator.map(BASE, Arc::new(RamRange::new(ours.ram.clone(), BASE, SIZE as usize).unwrap()));
+    let (a, b) = (MIDDLE, MIDDLE + 0x3000);
+    let mut cpu = cpu(&mut Random(7));
+    (cpu.x[2], cpu.x[4]) = (a, b);
+    let mut mmu = Box::new(Mmu::new());
+    loop {
+        if translator.run(&mut cpu, &mut mmu, &mut ours, None, 100).step != Step::Next {
+            break;
+        }
+    }
+    let held = |translator: &Translator, va: u64| translator.area.get(area::tlb(1, false) + 16 * area::page_index(va)) == va;
+    assert!(held(&translator, a) && held(&translator, b), "{}", translator.report());
+    let mut batch = Batch::new();
+    batch.push(Tlbi::Address { va: a, asid: 0 });
+    translator.flush_batch(&batch);
+    assert!(!held(&translator, a) && held(&translator, b));
+    // An operation on an ASID that isn't the TLB's drops nothing; the TLB's own drops everything.
+    let mut batch = Batch::new();
+    batch.push(Tlbi::Asid(5));
+    translator.flush_batch(&batch);
+    assert!(held(&translator, b));
+    translator.flush_batch(&{
+        let mut all = Batch::new();
+        all.push(Tlbi::Asid(0));
+        all
+    });
+    assert!(!held(&translator, b));
+}
+
+#[test]
+fn a_tlbi_of_a_page_in_a_block_drops_the_blocks_pages() {
+    // ldr x1, [x2]; ldr x3, [x4]; hvc, with the 1 GiB block: the pages are both in it.
+    let mut ours = machine(&[0xf940_0041, 0xf940_0083, HVC]);
+    let mut translator = Translator::new().unwrap();
+    translator.map(BASE, Arc::new(RamRange::new(ours.ram.clone(), BASE, SIZE as usize).unwrap()));
+    let (a, b) = (MIDDLE, MIDDLE + 0x3000);
+    let mut cpu = cpu(&mut Random(7));
+    (cpu.x[2], cpu.x[4]) = (a, b);
+    let mut mmu = Box::new(Mmu::new());
+    while translator.run(&mut cpu, &mut mmu, &mut ours, None, 100).step == Step::Next {}
+    let held = |translator: &Translator, va: u64| translator.area.get(area::tlb(1, false) + 16 * area::page_index(va)) == va;
+    assert!(held(&translator, a) && held(&translator, b));
+    let mut batch = Batch::new();
+    batch.push(Tlbi::Address { va: a, asid: 0 });
+    translator.flush_batch(&batch);
+    assert!(!held(&translator, a) && !held(&translator, b));
+}
+
 /// Addresses that an empty TLB slot or jump cache entry could be taken for.
 #[test]
 fn an_address_nothing_has_matches_nothing() {

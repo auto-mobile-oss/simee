@@ -22,6 +22,7 @@ use emu_a64cpu::{CpuState, Vector, sctlr};
 use emu_a64gen::Feature;
 use emu_a64gen::{Features, Gate, Mode, Reason, area};
 use emu_a64interp::{Env, Mmu, Step, Tlbi, fp_trapped, step};
+use emu_a64walk::tlb::Batch;
 use emu_a64walk::{Access, Memory, Page, Reach, Walked};
 use emu_hvf::{HostMemory, HostView};
 
@@ -44,6 +45,13 @@ const CACHE: usize = 64 << 20;
 /// How many lookups of a block, and of a fetch's page, are remembered.
 const RECENT: usize = 4096;
 const FETCHES: usize = 64;
+/// Bits of the set of pages fetched from.
+const FETCHED: usize = 1 << 16;
+
+fn fetched_bit(va: u64) -> (usize, u64) {
+    let hash = ((va >> 12) ^ (va >> 28)) as usize % FETCHED;
+    (hash / 64, 1 << (hash % 64))
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -131,8 +139,15 @@ pub struct Translator {
     /// long as a jump cache entry would.
     generation: u64,
     ram: Vec<Ram>,
-    /// The registers the TLB's entries came from.
+    /// The registers the TLB's entries came from, and the ASID they name.
     registers: [u64; 5],
+    asid: u16,
+    /// The largest block (`shift`) a TLB entry was cut from since the TLB was last emptied, for
+    /// the lower and the upper half: a `TLBI` by address drops every entry its block holds.
+    block_shift: [u32; 2],
+    /// Which virtual pages a fetch was made from since the jump caches were last emptied (a hash
+    /// of the page, so a set bit may be another's): the pages whose invalidation must empty them.
+    fetched: Box<[u64]>,
     /// The optional instructions this host's CPU runs.
     host: Features,
     /// EL0 is the caller's to run.
@@ -162,6 +177,9 @@ impl Translator {
             generation: 1,
             ram: Vec::new(),
             registers: [0; 5],
+            asid: 0,
+            block_shift: [12; 2],
+            fetched: vec![0; FETCHED / 64].into(),
             host,
             leaves_at_el0: false,
             stats: Stats::default(),
@@ -200,8 +218,50 @@ impl Translator {
         self.empty_tlb();
     }
 
+    /// Forgets what the operations another vCPU broadcast drop, and no more.
+    pub fn flush_batch(&mut self, batch: &Batch) {
+        self.counts.flushed_asked += 1;
+        for &what in batch.items.iter().take(batch.len) {
+            self.invalidate(what);
+        }
+    }
+
+    /// Forgets what one `TLBI` drops. The entries belong to the current ASID and the global pages,
+    /// so an operation on another ASID's own entries drops none of them.
+    fn invalidate(&mut self, what: Tlbi) {
+        let va = match what {
+            Tlbi::All => return self.empty_tlb(),
+            Tlbi::Asid(asid) if asid == self.asid => return self.empty_tlb(),
+            Tlbi::Asid(_) => return,
+            Tlbi::Address { va, .. } | Tlbi::EveryAsid { va } => va,
+        };
+        let shift = self.block_shift[usize::from(va & (1 << 55) != 0)];
+        // A table of 256 pages: a block of 1 MiB or more holds entries in all its slots.
+        if shift >= 20 {
+            return self.empty_tlb();
+        }
+        self.counts.tlbi_address += 1;
+        let first = (va >> shift) << shift;
+        let mut code = false;
+        for page in 0..1u64 << (shift - 12) {
+            let at = first.wrapping_add(page << 12);
+            let (word, bit) = fetched_bit(at);
+            code |= self.fetched[word] & bit != 0;
+            for view in 0..area::VIEWS {
+                for write in [false, true] {
+                    let slot = area::tlb(view, write) + 16 * area::page_index(at);
+                    self.area.set(slot, area::empty_page(area::page_index(at)));
+                }
+            }
+        }
+        if code {
+            self.empty_jumps();
+        }
+    }
+
     fn empty_jumps(&mut self) {
         self.generation += 1;
+        self.fetched.fill(0);
         for view in 0..area::VIEWS {
             for entry in 0..area::JUMPS {
                 self.area.set(area::jump_cache(view) + 16 * entry, area::empty_jump(entry));
@@ -210,6 +270,7 @@ impl Translator {
     }
 
     fn empty_tlb(&mut self) {
+        self.block_shift = [12; 2];
         self.empty_jumps();
         for view in 0..area::VIEWS {
             for write in [false, true] {
@@ -303,12 +364,12 @@ impl Translator {
 
     /// One instruction on the interpreter, and whether it reached outside the CPU and the RAM.
     fn interpret<E: Env>(&mut self, cpu: &mut CpuState, mmu: &mut Mmu, env: &mut E) -> (Step, bool) {
-        let mut watch = Watch { env, ram: &self.ram, outside: false, tlb: false, code: Vec::new() };
+        let mut watch = Watch { env, ram: &self.ram, outside: false, tlb: Vec::new(), code: Vec::new() };
         let came = step(cpu, mmu, &mut watch);
         let Watch { outside, tlb, code, .. } = watch;
-        if tlb {
+        for what in tlb {
             self.counts.flushed_tlbi += 1;
-            self.empty_tlb();
+            self.invalidate(what);
         }
         for address in code {
             self.code_changed(address);
@@ -323,6 +384,7 @@ impl Translator {
         let registers = [s.tcr, s.ttbr0, s.ttbr1, s.sctlr, s.mair];
         if registers != self.registers {
             self.registers = registers;
+            self.asid = cpu.translation().asid;
             self.counts.flushed_registers += 1;
             self.empty_tlb();
         }
@@ -347,6 +409,8 @@ impl Translator {
     /// The physical address a fetch from `va` goes to.
     fn fetch(&mut self, cpu: &CpuState, va: u64) -> Option<u64> {
         let (page, user) = (va >> 12, cpu.pstate.el == 0);
+        let (word, bit) = fetched_bit(va);
+        self.fetched[word] |= bit;
         let slot = page as usize % FETCHES;
         let known = self.fetches[slot];
         if known.generation == self.generation && known.page == page && known.user == user {
@@ -473,10 +537,14 @@ impl Translator {
         let mut translation = cpu.translation();
         translation.privileged_access_never = view == 2;
         let access = Access { reach, unprivileged: view == 0 };
+        let shift;
         let physical = match cpu.sys.sctlr & sctlr::M {
             0 => return,
             _ => match emu_a64walk::walk(&mut Tables(&self.ram), &translation, va, access) {
-                Walked::Mapped(page) if normal(cpu, page) => emu_a64walk::physical(page, va),
+                Walked::Mapped(page) if normal(cpu, page) => {
+                    shift = page.shift;
+                    emu_a64walk::physical(page, va)
+                }
                 _ => {
                     self.counts.unfilled += 1;
                     return;
@@ -489,7 +557,14 @@ impl Translator {
         };
         let host = ram.host.wrapping_add(offset);
         let page = va & !0xfff;
+        let half = usize::from(va & (1 << 55) != 0);
+        self.block_shift[half] = self.block_shift[half].max(shift);
         let slot = area::tlb(view, write) + 16 * area::page_index(va);
+        if self.area.get(slot) == area::empty_page(area::page_index(va)) {
+            self.counts.filled_empty += 1;
+        } else {
+            self.counts.filled_over += 1;
+        }
         self.area.set(slot, page);
         self.area.set(slot + 8, host.wrapping_sub(page));
     }
@@ -580,7 +655,7 @@ struct Watch<'a, E> {
     env: &'a mut E,
     ram: &'a [Ram],
     outside: bool,
-    tlb: bool,
+    tlb: Vec<Tlbi>,
     code: Vec<Option<u64>>,
 }
 
@@ -616,7 +691,7 @@ impl<E: Env> Env for Watch<'_, E> {
     }
 
     fn tlbi(&mut self, what: Tlbi, broadcast: bool) {
-        self.tlb = true;
+        self.tlb.push(what);
         self.env.tlbi(what, broadcast);
     }
 
