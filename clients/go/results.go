@@ -2785,6 +2785,7 @@ type FoldResult struct {
 	AngleSource *string  `json:"angle_source,omitzero"`
 	// Nil is null or absent: both mean no value.
 	Band          *string `json:"band,omitzero"`
+	Continuous    *bool   `json:"continuous,omitzero"`
 	DeviceState   *string `json:"device_state,omitzero"`
 	Display       *string `json:"display,omitzero"`
 	DisplaySource *string `json:"display_source,omitzero"`
@@ -2792,6 +2793,7 @@ type FoldResult struct {
 	Duration *float64 `json:"duration,omitzero"`
 	Folded   *bool    `json:"folded,omitzero"`
 	Height   *float64 `json:"height,omitzero"`
+	HeldS    *int64   `json:"held_s,omitzero"`
 	Motion   *string  `json:"motion,omitzero"`
 	// Nil is null or absent: both mean no value.
 	Orientation *string  `json:"orientation,omitzero"`
@@ -2803,6 +2805,68 @@ type FoldResult struct {
 	SpringboardPosture *string  `json:"springboard_posture,omitzero"`
 	Target             *float64 `json:"target,omitzero"`
 	Width              *float64 `json:"width,omitzero"`
+}
+
+// FoldStressResult is part of a result.
+type FoldStressResult struct {
+	Again      *FoldStressResultAgain   `json:"again,omitzero"`
+	App        string                   `json:"app"`
+	Canceled   *bool                    `json:"canceled,omitzero"`
+	Checks     int64                    `json:"checks"`
+	Cycles     int64                    `json:"cycles"`
+	DurationMs int64                    `json:"duration_ms"`
+	Failure    *FoldStressResultFailure `json:"failure,omitzero"`
+	Hinge      float64                  `json:"hinge"`
+	Passed     bool                     `json:"passed"`
+	Screens    FoldStressResultScreens  `json:"screens"`
+	Seed       int64                    `json:"seed"`
+	Steps      int64                    `json:"steps"`
+}
+
+// FoldStressResultAgain is part of a result.
+type FoldStressResultAgain struct {
+	BundleID string `json:"bundle_id"`
+	Cycles   int64  `json:"cycles"`
+	Seed     int64  `json:"seed"`
+}
+
+// FoldStressResultFailure is part of a result.
+type FoldStressResultFailure struct {
+	Angle      float64                            `json:"angle"`
+	Crash      map[string]any                     `json:"crash"`
+	Cycle      int64                              `json:"cycle"`
+	Evidence   map[string]any                     `json:"evidence"`
+	Finding    string                             `json:"finding"`
+	ID         FoldStressResultFailureID          `json:"id"`
+	Kind       FoldStressResultFailureKind        `json:"kind"`
+	Moves      []FoldStressResultFailureMovesItem `json:"moves"`
+	Screenshot *string                            `json:"screenshot"`
+	Step       int64                              `json:"step"`
+}
+
+// FoldStressResultFailureMovesItem is part of a result.
+type FoldStressResultFailureMovesItem struct {
+	Ms   int64   `json:"ms"`
+	Rest bool    `json:"rest"`
+	To   float64 `json:"to"`
+}
+
+// FoldStressResultScreens is part of a result.
+type FoldStressResultScreens struct {
+	Closed *FoldStressResultScreensClosed `json:"closed"`
+	Open   FoldStressResultScreensOpen    `json:"open"`
+}
+
+// FoldStressResultScreensClosed is part of a result.
+type FoldStressResultScreensClosed struct {
+	Height int64 `json:"height"`
+	Width  int64 `json:"width"`
+}
+
+// FoldStressResultScreensOpen is part of a result.
+type FoldStressResultScreensOpen struct {
+	Height int64 `json:"height"`
+	Width  int64 `json:"width"`
 }
 
 // ForegroundResult is part of a result.

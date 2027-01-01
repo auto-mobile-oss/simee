@@ -4883,11 +4883,12 @@ fn fold_continuous(s: &mut Session, p: &Value) -> Result<Value, String> {
     if crate::duo::has_turn(&udid) {
         crate::duo::forget_turn(&udid);
     }
+    let held = crate::duo::held_s(&udid);
     let degrees = INPUT.run(&udid.clone(), move |input| {
         input.on_set(set, open);
         sim_coresim::autoreleasepool(|| input.hinge(&udid, angle))
     })??;
-    Ok(crate::duo::continuous_answer(angle, degrees))
+    Ok(crate::duo::continuous_answer(angle, degrees, held))
 }
 
 /// Ends what the device's input worker keeps for the boot before the device stops, is erased or

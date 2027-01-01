@@ -413,6 +413,7 @@ pub const ORDERED: &[&str] = &[
     "notification",
     "navigate_to",
     "explore",
+    "fold_stress",
     "share_sheet",
     "global_action",
     "clipboard_set",

@@ -497,8 +497,18 @@ pub fn relay(device: &Device) -> Result<sim_coresim::HingeRelay, String> {
 
 /// `fold {continuous: true}`'s answer: the whole degrees sent (`angle`), the angle asked for
 /// (`target`) and the posture `angle` names.
-pub fn continuous_answer(target: f64, degrees: u32) -> Value {
-    json!({"angle": degrees, "target": target, "posture": duo::posture(f64::from(degrees)), "continuous": true})
+/// With `held_s` while a sweep before it still holds the pose, so the angle has no effect.
+pub fn continuous_answer(target: f64, degrees: u32, held_s: Option<u64>) -> Value {
+    let mut out = json!({"angle": degrees, "target": target, "posture": duo::posture(f64::from(degrees)), "continuous": true});
+    if let Some(s) = held_s {
+        out["held_s"] = json!(s);
+    }
+    out
+}
+
+/// How long the last `fold` by the display tool still holds the pose of `udid` against the relay.
+pub fn held_s(udid: &str) -> Option<u64> {
+    duo::held_s(&std::fs::read_to_string(poses_path()).unwrap_or_default(), udid, unix_now())
 }
 
 /// The running SpringBoard of a device: its pid and start time, what a kept pose is for.
@@ -939,10 +949,11 @@ mod tests {
 
     #[test]
     fn a_continuous_answer_names_the_degrees_sent_and_their_posture() {
-        let a = continuous_answer(29.6, 30);
+        let a = continuous_answer(29.6, 30, None);
         assert_eq!(a, json!({"angle": 30, "target": 29.6, "posture": "half-opened", "continuous": true}));
-        assert_eq!(continuous_answer(-5.0, 0)["posture"], "closed");
-        assert_eq!(continuous_answer(500.0, 180)["posture"], "opened");
+        assert_eq!(continuous_answer(-5.0, 0, None)["posture"], "closed");
+        assert_eq!(continuous_answer(-5.0, 0, Some(4))["held_s"], 4);
+        assert_eq!(continuous_answer(500.0, 180, None)["posture"], "opened");
     }
 
     #[test]

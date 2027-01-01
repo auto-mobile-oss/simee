@@ -186,6 +186,7 @@ pub mod focus_identity;
 pub mod focus_nav;
 pub mod focus_walk;
 pub mod fold;
+pub mod fold_stress;
 pub mod foreground;
 pub mod form_factor;
 pub mod frame;

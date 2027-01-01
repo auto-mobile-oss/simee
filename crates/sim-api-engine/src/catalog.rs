@@ -60,7 +60,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         "observe_stop" => Set,
         // Node and global actions (#2115): input, as `tap` is; the node under a pixel is a read.
         // A notification tapped, answered or dismissed; a find is a read (`call_effect`, #2471).
-        "act" | "global_action" | "set_ui_state" | "navigate_to" | "explore" | "notification" | "share_sheet" => Act,
+        "act" | "global_action" | "set_ui_state" | "navigate_to" | "explore" | "fold_stress" | "notification" | "share_sheet" => Act,
         "nav_graph" => Act,
         "hit_test" | "wait_for" => Read,
         // What is in front (#2447): reads; on iOS the first call starts observe's helper, as observe does.
@@ -881,7 +881,8 @@ pub fn group(method: &str) -> Option<Group> {
         | "repair_input" | "siri" => Input,
         // Wake and unlock (#2450): the wake key or Home, then a dismissal and the PIN.
         "wake_and_unlock" => Input,
-        "act" | "global_action" | "set_ui_state" | "nav_graph" | "navigate_to" | "explore" | "notification" | "share_sheet" => Input,
+        "act" | "global_action" | "set_ui_state" | "nav_graph" | "navigate_to" | "explore" | "fold_stress" | "notification"
+        | "share_sheet" => Input,
         "keyboard" | "ime_action" | "focus_navigate" | "screen_reader_nav" | "system_alert" => Input,
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Input,
         "open_url" | "install" | "apk_check" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push"
