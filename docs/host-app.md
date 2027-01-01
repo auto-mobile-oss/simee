@@ -229,8 +229,9 @@ glibc: `emu-elfload`, one crate for both, and `docs/research/elfload-x86-64.md` 
 
 - **A function simee has no answer for ends the run**, and `error` names it and the library. It is never a stand-in that
   returns 0. Functions are added as apps need them.
-- Of Android's own libraries, the C, math, dynamic linking and log ones have functions so far. Graphics, media, zlib and the
-  NDK's bitmap, asset and window functions have none yet.
+- Of Android's own libraries, the C, math, dynamic linking, log and zlib ones have functions so far, and so do the NDK's bitmap,
+  asset, window, AAudio and OpenSL ES ones and, with simee's Android renderer installed, EGL and OpenGL ES. Vulkan and the NDK's
+  media codecs (`AMediaCodec`, `AMediaExtractor`) have none yet.
 - An APK without libraries for the host's ABI runs without them. They are listed as `library`.
 
 ### OpenGL ES
