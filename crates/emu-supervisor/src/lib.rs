@@ -9,8 +9,8 @@
 //! - `mount`: init's `/proc` (the launcher's stays), `/sys`, `bpf`, and a loop device's filesystem,
 //!   which is the directory its APEX was unpacked to under [`APEX_ROOT`]
 //! - the loop devices' `ioctl`s ([`loops`])
-//! - `bpf`: maps, programs and pins kept here ([`table`]). **No program ever runs**, so Android's
-//!   firewall rules and data usage counters do nothing in a container
+//! - `bpf`: maps, programs and pins kept here ([`table`]). No program ever runs: the kernel's nftables
+//!   applies Android's per-app firewall rules ([`rules`]) and counts its data usage ([`usage`])
 //! - raised limits, priorities and socket buffers, as far as the user's own go
 //! - buffers from a DMA-BUF heap, as shared memory
 //! - timers that would wake a sleeping host, as ones that don't
@@ -23,8 +23,11 @@ pub mod attr;
 pub mod errno;
 pub mod filter;
 pub mod loops;
+pub mod nft;
+pub mod rules;
 pub mod status;
 pub mod table;
+pub mod usage;
 
 #[cfg(target_os = "linux")]
 mod caller;
@@ -36,6 +39,8 @@ mod serve;
 mod start;
 #[cfg(target_os = "linux")]
 mod sys;
+#[cfg(target_os = "linux")]
+mod traffic;
 
 #[cfg(target_os = "linux")]
 pub use start::{hand_over, receive, send, start, supervise};

@@ -1,5 +1,5 @@
 //! BPF maps and programs kept in memory: what Android's loader, `netd` and the system server see of
-//! the kernel's `bpf()`. Programs are accepted and never run, so nothing counts traffic or blocks it.
+//! the kernel's `bpf()`. Programs are accepted and never run: `traffic` does what two of them would.
 
 use std::collections::BTreeMap;
 use std::ops::Bound;
@@ -108,6 +108,26 @@ impl Table {
 
     pub fn get(&self, id: u32) -> Result<&Object> {
         (id as usize).checked_sub(1).and_then(|i| self.objects.get(i)).ok_or(Errno::BADF)
+    }
+
+    /// The first map made with this name and these sizes. The kernel keeps 15 bytes of a name.
+    pub fn named(&self, name: &str, key: u32, value: u32) -> Option<u32> {
+        let want = name.as_bytes();
+        let want = &want[..want.len().min(15)];
+        let at = self.objects.iter().position(|o| {
+            matches!(o, Object::Map { spec, name, .. }
+                if spec.key == key && spec.value == value && name.split(|b| *b == 0).next() == Some(want))
+        })?;
+        Some(at as u32 + 1)
+    }
+
+    /// Every entry of a map that was written.
+    pub fn entries(&self, id: u32) -> impl Iterator<Item = (&[u8], &[u8])> {
+        let entries = match self.get(id) {
+            Ok(Object::Map { entries, .. }) => Some(entries),
+            _ => None,
+        };
+        entries.into_iter().flatten().map(|(k, v)| (&k[..], &v[..]))
     }
 
     /// How long the map's keys are, and its values as a caller passes them.
