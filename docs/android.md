@@ -1238,7 +1238,7 @@ so the overlay also carries simee's own: Mesa 26.2.8's `libvulkan_lvp.so` (LLVM 
 statically; exports only the three `vk_icd*` entry points; glibc 2.35 or newer; built with X11,
 which gfxstream's native swapchain needs, but the host's `libX11`, `libxcb*` and `libxshmfence` are
 loaded at the first X11 call, not linked), released from
-simee's Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa)) as `lavapipe-26.2.8-14`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
+simee's Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa)) as `lavapipe-26.2.8-15`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
 size and SHA-256 for `linux-x86_64` and `linux-arm64`; macOS has none (it has MoltenVK) and installs
 the renderer alone. The install puts `lib64/vulkan/libvulkan_lvp.so` and `lvp_icd.json` over
 Google's copies in `renderer-fork/<renderer tag>/` and the archive's `licenses/` beside `lib64`
@@ -1690,7 +1690,8 @@ A value crosses when it changes; the HAL repeats a continuous sensor's at the ra
 **Calls and messages.** The image's radio has no modem, so the container adds a radio HAL of simee's
 (`crates/emu-container/native/SimeeRadio.java`, version 3 of the AIDL interfaces), which speaks AT commands over a Unix socket with
 the modem emu gives a virtual machine. Android registers for voice, and calls and text messages go both ways. It has no mobile
-data: the network is the container's Ethernet, which `gsm data off` cuts all the same.
+data: the network is the container's Ethernet, which `gsm data off` cuts all the same. The same program keeps Android's `apexd` running:
+a second one couldn't tell which modules are mounted, as a container has no loop devices, and the framework couldn't start again after a crash.
 
 **Fingerprints.** The image has no reader, so the container adds a fingerprint HAL of simee's
 (`crates/emu-container/native/SimeeFingerprint.java`, version 3 of the AIDL interface), which hears from emu, over a Unix socket, of

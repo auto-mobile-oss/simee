@@ -52,7 +52,7 @@ under "Changes from upstream", with simee's own unit tests:
 `scripts/ios/prototype-agent-build.sh` and `prototype-effects-metallib.sh` do: one Swift module for
 this host's architecture and the iOS 17 simulator, `-warnings-as-errors`, ad-hoc signed, at
 `ondevice/out/ios/prototype-agent/AutoMobilePrototypeAgent.dylib`. `prototype_launch`
-(`crates/sim-api/src/ios/prototype.rs`) inserts it with `DYLD_INSERT_LIBRARIES` and hands it
+(`crates/sim-api-engine/src/ios/prototype.rs`) inserts it with `DYLD_INSERT_LIBRARIES` and hands it
 `AUTOMOBILE_PROTOTYPE_PORT` and `AUTOMOBILE_PROTOTYPE_TOKEN`, as AutoMobile's
 `prototypeAgentInjection.ts` does through `SIMCTL_CHILD_` variables.
 
