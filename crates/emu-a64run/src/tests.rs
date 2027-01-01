@@ -412,6 +412,48 @@ fn a_block_looked_up_before_is_not_run_once_the_tables_no_longer_lead_to_it() {
     assert!(matches!(step, Step::Exception(_)), "{step:?}");
 }
 
+/// A second address space over `machine`'s RAM: stage 1 maps the page at `CODE` to the one after
+/// it, and nothing else. Its root is at `BASE + 0x2000`.
+fn second_space(ram: &GuestRam) {
+    let page = CODE & !0xfff;
+    let write = |at: u64, value: u64| ram.write(at, &value.to_le_bytes()).unwrap();
+    // Level 1 entry 1 (1 GiB) to a level 2 table, its entry 0 (2 MiB) to a level 3 table.
+    write(BASE + 0x2000 + 8, (BASE + 0x3000) | 3);
+    write(BASE + 0x3000, (BASE + 0x4000) | 3);
+    let index = ((page - 0x4000_0000) >> 12) * 8;
+    write(BASE + 0x4000 + index, (page + 0x1000) | (1 << 10) | (3 << 8) | 3);
+}
+
+#[test]
+fn what_is_learned_in_an_address_space_is_still_known_when_the_guest_comes_back() {
+    // `mov x0, #1; hvc` at CODE, `mov x0, #2; hvc` a page on, which the second space maps at CODE.
+    let mut ours = machine(&[0xd280_0020, HVC]);
+    for (i, word) in [0xd280_0040, HVC].into_iter().enumerate() {
+        ours.ram.write(CODE + 0x1000 + 4 * i as u64, &u32::to_le_bytes(word)).unwrap();
+    }
+    second_space(&ours.ram);
+    let mut translator = Translator::new().unwrap();
+    translator.map(BASE, Arc::new(RamRange::new(ours.ram.clone(), BASE, SIZE as usize).unwrap()));
+    let mut mmu = Box::new(Mmu::new());
+    let mut run = |translator: &mut Translator, table: u64| {
+        let mut cpu = cpu(&mut Random(8));
+        cpu.sys.ttbr0 = table;
+        let step = loop {
+            let came = translator.run(&mut cpu, &mut mmu, &mut ours, None, 100).step;
+            if came != Step::Next {
+                break came;
+            }
+        };
+        assert!(matches!(step, Step::Hypercall(_)), "{step:?}");
+        cpu.x[0]
+    };
+    let seen: Vec<u64> = [BASE, BASE + 0x2000, BASE, BASE + 0x2000, BASE].into_iter().map(|table| run(&mut translator, table)).collect();
+    assert_eq!(seen, [1, 2, 1, 2, 1], "{}", translator.report());
+    // One block for each space, made once, and two sets of registers told apart.
+    assert_eq!((translator.stats().blocks, translator.counts.regimes), (2, 2), "{}", translator.report());
+    assert!(translator.counts.recent_hits >= 3, "{}", translator.report());
+}
+
 #[test]
 fn system_registers_in_the_area_and_dc_zva_agree() {
     let program = [

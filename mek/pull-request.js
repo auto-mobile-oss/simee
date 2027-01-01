@@ -170,6 +170,7 @@ const MAC_CRATES = [
   "simee-api-base",
   "simee-api-camera",
   "simee-api-core",
+  "simee-api-engine",
   "simee-api-record",
   "simee-api-stream",
   "simee-api-tooling",

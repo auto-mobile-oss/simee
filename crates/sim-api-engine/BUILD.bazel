@@ -1,0 +1,51 @@
+# Written by scripts/bazel-gen.py from Cargo's metadata; run it after a dependency or feature change.
+load("//bazel:crate.bzl", "simee_library")
+
+exports_files(["Cargo.toml"])
+
+simee_library(
+    name = "simee-api-engine",
+    crate_name = "sim_api_engine",
+    crate_features = ["aac", "av1", "hevc", "inspect", "openh264", "opus", "testing", "tls", "vp8", "vp9"],
+    deps = [
+        "//crates/emu-avd:simee-emu-avd",
+        "//crates/emu-hostart:simee-emu-hostart",
+        "//crates/emu-proto:simee-emu-proto",
+        "//crates/emu-sdk:simee-emu-sdk",
+        "//crates/emu-sparse:simee-emu-sparse",
+        "//crates/sim-a11y:simee-a11y",
+        "//crates/sim-android:simee-android",
+        "//crates/sim-api-android:simee-api-android",
+        "//crates/sim-api-base:simee-api-base",
+        "//crates/sim-api-camera:simee-api-camera",
+        "//crates/sim-api-core:simee-api-core",
+        "//crates/sim-api-record:simee-api-record",
+        "//crates/sim-api-stream:simee-api-stream",
+        "//crates/sim-api-tooling:simee-api-tooling",
+        "//crates/sim-apple-tooling:simee-apple-tooling",
+        "//crates/sim-audio:simee-audio",
+        "//crates/sim-body:simee-body",
+        "//crates/sim-bundle:simee-bundle",
+        "//crates/sim-camera:simee-camera",
+        "//crates/sim-core:simee-core",
+        "//crates/sim-coresim:simee-coresim",
+        "//crates/sim-debug:simee-debug",
+        "//crates/sim-encode:simee-encode",
+        "//crates/sim-host:simee-host",
+        "//crates/sim-hostapp:simee-hostapp",
+        "//crates/sim-hostclock:simee-hostclock",
+        "//crates/sim-netshape:simee-netshape",
+        "//crates/sim-plan:simee-plan",
+        "//crates/sim-prefs-links:simee-prefs-links",
+        "//crates/sim-prototype:simee-prototype",
+        "//crates/sim-recording:simee-recording",
+        "//crates/sim-trace:simee-trace",
+    ],
+    test_data = [
+        "//:simee_api_engine_repo_files",
+        "//crates/sim-a11y:testdata",
+        "//crates/sim-android:testdata",
+        "//crates/sim-core:testdata",
+        "//crates/sim-trace:testdata",
+    ],
+)
