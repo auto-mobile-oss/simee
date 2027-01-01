@@ -201,7 +201,69 @@ test("a client's lane has the color it chose, if that is one", async (t) => {
   own["manifest.json"] = encoded(m);
   const { p } = await player(t, "webm", { own });
   const lanes = p.getState().lanes.filter((l) => l.name.startsWith("client:"));
-  assert.deepEqual(lanes.map((l) => [l.name, l.color]), [["client:agent", "#3366ff"], ["client:odd", undefined], ["client:plain", undefined]]);
+  assert.deepEqual(lanes.map((l) => [l.name, l.color]), [["client:agent", "#3366ff"], ["client:odd", null], ["client:plain", null]]);
+  assert.ok(p.getState().lanes.filter((l) => !l.name.startsWith("client:")).every((l) => l.color === null));
+  assert.equal(p.getState().error, null);
+});
+
+test("choosing a row hands the page the row itself: a client's with its fields and no secret, and the others' too", async (t) => {
+  const { p } = await player(t, "webm");
+  const given = [];
+  p.on("select", (e) => given.push(e));
+  const choose = async (track, row) => {
+    const before = given.length;
+    p.select({ track, row });
+    await until(() => given.length > before);
+    return given.at(-1);
+  };
+  const run = await choose("client:agent", 1);
+  assert.deepEqual([run.track, run.row, run.count, run.tNs, run.endNs, run.kind, run.client.title, run.client.ok], ["client:agent", 1, 8, 1.5e8, 2.05e9, "span", "Save the settings", false]);
+  assert.match(run.summary, /^Save the settings · failed/);
+  assert.deepEqual(p.getState().selected, run);
+  await until(() => p.getState().tNs === 1.5e8);
+  const all = [];
+  for (let row = 0; row < run.count; row++) all.push(await choose("client:agent", row));
+  const text = JSON.stringify(all);
+  assert.ok(text.includes("[redacted]") && !text.includes("not-marked"), text);
+  const log = await choose("logs", 0);
+  assert.deepEqual([log.track, log.client, typeof log.json.msg], ["logs", null, "string"]);
+  assert.equal((await choose("input", 0)).kind, "tap");
+  p.select(null);
+  assert.equal(given.at(-1), null);
+});
+
+test("when rows were read the page hears it, and a client's new rows and lane are there with a live recording", async (t) => {
+  const real = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (f, ms, ...a) => real(f, ms >= 9000 ? 400 : ms, ...a));
+  const own = files("segments");
+  const whole = manifest(own);
+  const line = (row) => new TextEncoder().encode(`${row.map((r) => JSON.stringify(r)).join("\n")}\n`);
+  const track = (name, color) => ({ name, label: name.toUpperCase(), file: `client/${name}.jsonl`, count: 0, color });
+  const told = (...client) => encoded({ ...whole, state: "recording", tracks: { ...whole.tracks, client } });
+  const first = [{ t: 1e8, kind: "call", id: "1", open: true, title: "tap" }];
+  own["manifest.json"] = told(track("agent", "#3366ff"));
+  own["client/agent.jsonl"] = line(first);
+  let held;
+  const { p } = await player(t, "segments", { own, answer: async (file) => void (file === "device_state.jsonl" && held && (await held)) });
+  p.hideLanes(["client:later"]);
+  p.select({ track: "client:agent", row: 0 });
+  await until(() => p.getState().selected);
+  assert.deepEqual([p.getState().selected.endNs, p.getState().selected.client.open], [p.getState().durationNs, true]);
+  let ticks = 0;
+  p.onTick(() => ticks++);
+  await sleep(50);
+  const before = ticks;
+  const events = [];
+  p.on("select", (e) => events.push(e));
+  // A row that is before the chosen one by the client's own time, and its end.
+  own["client/agent.jsonl"] = line([...first, { t: 2e8, at: 5e7, kind: "point", title: "earlier" }, { t: 3e8, kind: "end", id: "1", ok: true }]);
+  own["client/steps.jsonl"] = own["client/later.jsonl"] = line([{ t: 2e8, kind: "span", d: 1e8, title: "step" }]);
+  own["manifest.json"] = told(track("agent", "#3366ff"), track("steps", "#22aa66"), track("later"));
+  await until(() => p.getState().lanes.some((l) => l.name === "client:steps" && l.count === 1 && l.place));
+  await until(() => ticks > before);
+  const { selected, lanes } = p.getState();
+  assert.deepEqual([selected.row, selected.count, selected.endNs, selected.client.ok, selected.client.open], [1, 2, 3e8, true, undefined]);
+  assert.deepEqual([events, lanes.find((l) => l.name === "client:later").place], [[], null]);
 });
 
 test("a page can loop, zoom about the playhead and ask for the row at a time", async (t) => {

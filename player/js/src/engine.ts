@@ -12,7 +12,7 @@ import { Flat, openScene } from "./scene.js";
 import { Sound } from "./sound.js";
 import { Stage } from "./stage.js";
 import type {
-  CameraMode, Display, ErrorCode, Hover, LaneInfo, Ns, Player, PlayerEvents, PlayerOptions, PlayerState, PlayerStats,
+  CameraMode, ClientRow, Display, ErrorCode, Hover, LaneInfo, Ns, Player, PlayerEvents, PlayerOptions, PlayerState, PlayerStats,
   SelectedRow, Theme, Tick, Track, VideoPart, View,
 } from "./types.js";
 
@@ -99,6 +99,8 @@ class Engine implements Player {
   /** Since when playing waits for bytes. */
   #waiting: number | null = null;
   #told = { tNs: -1, playing: false, at: 0 };
+  /** Rows were read since the last tick: the device may have been held otherwise than it said. */
+  #reread = false;
   /** A time dragged to, sought in the next frame. */
   #scrub: Ns | null = null;
   /** Where the drag began, and whether playing goes on after it. */
@@ -263,6 +265,8 @@ class Engine implements Player {
       failed.push(asPlayerError(e, "format"));
     }
     this.#learn();
+    this.#chosenAgain();
+    this.#reread = true;
     this.#wake();
     const changed = failed.find((e) => e.code === "changed");
     if (changed && !this.#reopening) void this.#reopen(changed);
@@ -550,7 +554,11 @@ class Engine implements Player {
       this.#events.emit("timeupdate", { tNs, playing });
       // A listener may have closed the player.
       if (this.#disposed) return;
+    } else if (this.#reread) {
+      this.#tickers.tell(this.#tick());
+      if (this.#disposed) return;
     }
+    this.#reread = false;
     const s = this.#state.selected;
     this.#lanes.frame(s && { lane: s.track, row: s.row });
     if (r.playing) this.#wake();
@@ -693,14 +701,15 @@ class Engine implements Player {
     if (this.#disposed || !r) return;
     const places = this.#lanes.lay();
     const placed = new Map(places.map((l): [string, LanePlace] => [l.name, l]));
-    const all = JSON.parse(r.lanes()) as { name: string; label: string; color?: string | null; count: number }[];
+    const all = JSON.parse(r.lanes()) as { name: string; label: string; color: string | null; client: number | null; count: number }[];
+    // The recording's own text, which a page puts into its styles: a color and nothing else.
+    for (const lane of all) if (!/^#[0-9a-f]{6}$/i.test(lane.color ?? "")) lane.color = null;
+    this.#lanes.clients = all.filter((l) => l.client !== null).map((l) => l.color);
     // The core's lanes are those with rows.
-    if (this.#info?.video) all.unshift({ name: "video", label: "Video", count: this.#state.video.length });
+    if (this.#info?.video) all.unshift({ name: "video", label: "Video", color: null, client: null, count: this.#state.video.length });
     const lanes = all.map(({ name, label, color, count }): LaneInfo => {
       const at = placed.get(name);
-      // The recording's own text, which a page puts into its styles: a color and nothing else.
-      const own = color && /^#[0-9a-f]{6}$/i.test(color) ? { color } : {};
-      return { name: name as LaneInfo["name"], label: visible(label), ...own, count, place: at ? { y: at.y, height: at.height } : null };
+      return { name: name as LaneInfo["name"], label: visible(label), color, count, place: at ? { y: at.y, height: at.height } : null };
     });
     const [first, second] = places;
     this.#set({ lanes, ruler: this.#lanes.ruler, laneGap: second ? second.y - first.y - first.height : 0 });
@@ -806,12 +815,12 @@ class Engine implements Player {
     void this.#ready.then(() => {
       const r = this.#recording;
       if (this.#disposed || !r) return;
-      const json = r.row(row.track, row.row);
-      if (json === undefined) return;
-      const { tNs, endNs, summary, row: own } = JSON.parse(json) as { tNs: Ns; endNs: Ns | null; summary: string | null; row: Record<string, unknown> };
+      const selected = this.#row(r, row.track, row.row);
+      if (!selected) return;
+      const { tNs } = selected;
       this.pause();
-      this.#set({ selected: { ...row, count: r.count(row.track), tNs, endNs, summary: visible(summary ?? ""), json: own } });
-      this.#events.emit("select", { ...row, tNs });
+      this.#set({ selected });
+      this.#events.emit("select", selected);
       this.#elsewhere();
       this.#seek(tNs, stepped).catch(() => {});
     }).catch((e: unknown) => {
@@ -819,6 +828,28 @@ class Engine implements Player {
       // Why the recording couldn't be opened is told already.
       else if (!this.#ended) this.#tell(asPlayerError(e, "missing"));
     });
+  }
+
+  #row(r: InstanceType<CoreModule["Recording"]>, track: Track, row: number): SelectedRow | null {
+    const text = r.row(track, row);
+    if (text === undefined) return null;
+    const { tNs, endNs, summary, row: json } = JSON.parse(text) as { tNs: Ns; endNs: Ns | null; summary: string | null; row: Record<string, unknown> };
+    const kind = json.kind ?? json.type;
+    return {
+      track, row, count: r.count(track), tNs, endNs, summary: visible(summary ?? ""), kind: typeof kind === "string" ? visible(kind) : null, json,
+      // The core module has read it as one.
+      client: track.startsWith("client:") ? (json as unknown as ClientRow) : null,
+    };
+  }
+
+  /** The chosen row as it is after the rows were read again: it may have ended since, and one that came later may be before it. */
+  #chosenAgain() {
+    const [r, was] = [this.#recording, this.#state.selected];
+    if (!r || !was || !this.#state.lanes.some((l) => l.name === was.track)) return;
+    const is = (now: SelectedRow | null) => now?.tNs === was.tNs && (["t", "kind", "id", "title", "body"] as const).every((key) => now.json[key] === was.json[key]);
+    let now = this.#row(r, was.track, was.row);
+    for (let row = r.rowAt(was.track, was.tNs) ?? -1; !is(now) && row >= 0 && r.time(was.track, row) === was.tNs; row--) now = this.#row(r, was.track, row);
+    if (now && is(now) && JSON.stringify(now) !== JSON.stringify(was)) this.#set({ selected: now });
   }
 
   // ----- keys

@@ -12,7 +12,7 @@ const FONT_PX = 11;
 
 type Recording = InstanceType<CoreModule["Recording"]>;
 type Timeline = InstanceType<CoreModule["Timeline"]>;
-export interface RoleInfo { role: string; track?: string; tone?: string; metric?: string }
+export interface RoleInfo { role: string; track?: string; client?: number; tone?: string; metric?: string }
 export interface LanePlace { name: string; label: string; y: number; height: number }
 interface Hit { lane: string; tNs: Ns; text: string; row: number | null }
 interface Ink { color: string; alpha: number }
@@ -33,13 +33,13 @@ export interface LanesHost {
 
 export interface SelectedPlace { lane: string; row: number }
 
-const LANE_CHARTS: Record<string, number> = { input: 0, device: 1, app: 2, network: 0, signposts: 3, marker: 4, attachments: 1 };
+const LANE_CHARTS: Record<string, number> = { input: 0, device: 1, app: 2, network: 0, signposts: 3, marker: 4, attachments: 1, client: 2 };
 
-/** What each role of a drawing is painted with, by its number. */
-export function inks(roles: RoleInfo[], metrics: string[], t: Theme): Ink[] {
+/** What each role of a drawing is painted with, by its number. `clients`: the clients' own colors, by theirs. */
+export function inks(roles: RoleInfo[], metrics: string[], t: Theme, clients: (string | null)[] = []): Ink[] {
   const chart = (i: number) => t.charts[i % t.charts.length] ?? t.primary;
-  const marked = ({ track, tone }: RoleInfo) => {
-    if (tone === "plain") return chart(LANE_CHARTS[track ?? ""] ?? 0);
+  const marked = ({ track, client, tone }: RoleInfo) => {
+    if (tone === "plain") return clients[client ?? -1] ?? chart(LANE_CHARTS[track ?? ""] ?? 0);
     if (tone === "ok") return chart(1);
     return tone === "redirect" ? chart(3) : t.destructive;
   };
@@ -160,6 +160,7 @@ export class Lanes {
   #width = 0;
   #theme: Theme | null = null;
   #inks: Ink[] = [];
+  #clients: (string | null)[] = [];
   #parts: VideoPart[] = [];
   #stale = true;
   #pointer: { x: number; y: number } | null = null;
@@ -220,6 +221,13 @@ export class Lanes {
     this.changed();
   }
 
+  /** The clients' own colors, by their numbers; null for the theme's. Each is `#rrggbb`. */
+  set clients(colors: (string | null)[]) {
+    if (colors.join() === this.#clients.join()) return;
+    this.#clients = colors;
+    if (this.#theme) this.theme(this.#theme);
+  }
+
   /** Takes where the lanes are now, and gives it. */
   lay(): LanePlace[] {
     const m = this.#model;
@@ -234,7 +242,7 @@ export class Lanes {
 
   theme(t: Theme) {
     this.#theme = t;
-    if (this.#model) this.#inks = inks(this.#model.roles, this.#model.metrics, t);
+    if (this.#model) this.#inks = inks(this.#model.roles, this.#model.metrics, t, this.#clients);
     this.changed();
   }
 

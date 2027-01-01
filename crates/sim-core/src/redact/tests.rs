@@ -705,3 +705,25 @@ fn a_client_rows_text_is_redacted_as_it_is_shown() {
     let id = redact_client_text("id", "to\u{1}ken=tok-8");
     assert!(id.starts_with("[redacted:") && id == redact_client_text("parent", "to\u{1}ken=tok-8"), "{id}");
 }
+
+#[test]
+fn a_shown_client_row_hides_what_shows_on_one_line() {
+    let row = json!({
+        "kind": "call", "id": "a", "title": "tap", "body": "two\nlines \u{1f469}\u{200d}\u{1f4bb}",
+        "args": {"pass\u{200b}word": "hunter2", "list": ["pass\u{0}word=hunter2", "password:\nhunter2"], "n": 5},
+        "data": {"to\u{202e}ken=hunter2": 1},
+    });
+    let out = redact_shown_client_row(&row);
+    assert!(!out.to_string().contains("hunter2"), "{out}");
+    assert_eq!((&out["body"], &out["title"], &out["id"], &out["args"]["n"]), (&row["body"], &row["title"], &row["id"], &row["args"]["n"]));
+    assert_eq!(redact_shown_client_row(&out), out);
+    // It hides what the reader of the file hides, and the same `id` has the same mark.
+    let row = json!({
+        "id": "token=hunter2", "error": "401 for https://a:hunter2@h.test", "result": r#"{"api_key":"hunter2"}"#,
+        "data": {"path": "/Users/hunter2/x", "input_tokens": 512, "has_password": true, "passcode": 1234},
+    });
+    let (out, file) = (redact_shown_client_row(&row), redact_client_row(&row));
+    assert!(!out.to_string().contains("hunter2") && !out.to_string().contains("1234"), "{out}");
+    assert_eq!((&out["id"], &out["error"], &out["result"]), (&file["id"], &file["error"], &file["result"]));
+    assert_eq!((&out["data"]["input_tokens"], &out["data"]["has_password"]), (&json!(512), &json!(true)));
+}
