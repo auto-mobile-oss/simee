@@ -5,12 +5,13 @@
 # under settings that might change the cost, several rounds, the configs in a different order each
 # round so none always runs first on a warmer machine.
 #
-#   scripts/bench/lavapipe-arm-draw.sh LAVAPIPE_DIR BENCH_DIR OUT_DIR [ROUNDS]
+#   [LVP_NEW=DIR] [CONFIGS=a,b] scripts/bench/lavapipe-arm-draw.sh LAVAPIPE_DIR BENCH_DIR OUT_DIR [ROUNDS]
 #
 # LAVAPIPE_DIR is an unpacked lavapipe release (lib64/vulkan/lvp_icd.json), BENCH_DIR the fork's
 # simee/bench, OUT_DIR gets results.jsonl (one line per run: wall, user and system seconds, the
 # frame time quadbench measured, and whether the picture is the baseline's byte for byte) and
-# summary.md. Needs cc, libvulkan-dev, glslangValidator, python3. A shared runner's numbers are
+# summary.md. LVP_NEW, a second unpacked lavapipe, is what the configs that name `new` draw with, in the
+# same job and the same rounds as the others (a build under test against the release). Needs cc, libvulkan-dev, glslangValidator, python3. A shared runner's numbers are
 # not publishable (docs/research/bench-protocol.md): they go in docs/research/arm64-speed/.
 set -euo pipefail
 lvp=$(cd "$1" && pwd) src=$(cd "$2" && pwd) out=$3 rounds=${4:-3}
@@ -35,6 +36,12 @@ sv mask mask.frag
 sv stretch stretch.frag
 sv blur-vert blur.vert
 sv blur blur.frag
+# The same fragment shaders with `noperspective` inputs, which Skia's declare (as simee/bench/run.sh makes them).
+for s in image glyph mask stretch; do
+  sed -E 's/^(layout\(location = [0-9]+\)) in /\1 noperspective in /' "$src/$s.frag" >"$out/$s-np.frag"
+  grep -q noperspective "$out/$s-np.frag"
+  glslangValidator -V -o "$out/$s-np.spv" "$out/$s-np.frag" >/dev/null
+done
 cp "$out/image-vert.spv" "$out/mask-vert.spv"
 cp "$out/image-vert.spv" "$out/stretch-vert.spv"
 
@@ -54,10 +61,19 @@ workloads=(
   "mask|mask-vert|mask|--scaled --mask --instances 150 --frames 40 --warmup 4"
   "stretch|stretch-vert|stretch|--scaled --stretch --instances 150 --frames 40 --warmup 4"
   "blur|blur-vert|blur|--scaled --blur --instances 150 --frames 40 --warmup 4"
+  "image-stencil|image-vert|image|--scaled --instances 150 --frames 40 --warmup 4 --stencil"
+  "glyph-stencil|glyph-vert|glyph|--scaled --mask --nearest --instances 4000 --frames 60 --warmup 5 --stencil"
+  "solid-stencil|solid-vert|solid|--scaled --instances 150 --frames 60 --warmup 5 --stencil"
+  "round-stencil|round-vert|round|--scaled --instances 150 --frames 60 --warmup 5 --stencil"
+  "image-np|image-vert|image-np|--scaled --instances 150 --frames 40 --warmup 4"
+  "mask-np|mask-vert|mask-np|--scaled --mask --instances 150 --frames 40 --warmup 4"
+  "stretch-np|stretch-vert|stretch-np|--scaled --stretch --instances 150 --frames 40 --warmup 4"
+  "image-android|image-vert|image-np|--scaled --instances 150 --frames 40 --warmup 4 --stencil"
+  "stretch-android|stretch-vert|stretch-np|--scaled --stretch --instances 150 --frames 40 --warmup 4 --stencil"
 )
 sizes=("1080 2400" "540 960")
 # name | environment (space-separated, may be empty) | spinners: busy processes standing in for
-# the guest's vCPU threads while the frame is drawn
+# the guest's vCPU threads while the frame is drawn | lavapipe (`new` for LVP_NEW, else LAVAPIPE_DIR)
 configs=(
   "default||0"
   "threads1|LP_NUM_THREADS=1|0"
@@ -70,9 +86,16 @@ configs=(
   "vec256|LP_NATIVE_VECTOR_WIDTH=256|0"
   "no-shade|LP_PERF=no_shade|0"
   "no-linear|LP_PERF=no_rast_linear,no_solid|0"
+  "new||0|new"
+  "new-no-linear|LP_PERF=no_rast_linear,no_solid|0|new"
 )
 # CONFIGS (comma separated names) keeps only those configs, and always `default`, whose picture the
 # others are compared with.
+if [[ -z ${LVP_NEW:-} ]]; then
+  kept=()
+  for c in "${configs[@]}"; do [[ $c == *\|new ]] || kept+=("$c"); done
+  configs=("${kept[@]}")
+fi
 if [[ -n ${CONFIGS:-} ]]; then
   kept=()
   for c in "${configs[@]}"; do
@@ -84,7 +107,9 @@ fi
 
 run_one() { # config-index round workload-entry width height
   local cfg=${configs[$1]} round=$2 w=$3 width=$4 height=$5
-  IFS='|' read -r cname cenv spin <<<"$cfg"
+  IFS='|' read -r cname cenv spin icd <<<"$cfg"
+  local dir=$lvp
+  [[ ${icd:-} != new ]] || dir=${LVP_NEW:?config $cname needs LVP_NEW}
   IFS='|' read -r wname vert frag args <<<"$w"
   local spids=() i
   for ((i = 0; i < spin; i++)); do
@@ -93,7 +118,7 @@ run_one() { # config-index round workload-entry width height
   done
   local tf="$out/time.txt" rc=0 line
   # shellcheck disable=SC2086,SC2046
-  line=$(env VK_DRIVER_FILES="$lvp/lib64/vulkan/lvp_icd.json" VK_ICD_FILENAMES="$lvp/lib64/vulkan/lvp_icd.json" \
+  line=$(env VK_DRIVER_FILES="$dir/lib64/vulkan/lvp_icd.json" VK_ICD_FILENAMES="$dir/lib64/vulkan/lvp_icd.json" \
     ${cenv:+$cenv} /usr/bin/time -f '%e %U %S' -o "$tf" \
     "$out/quadbench" "$out/$vert.spv" "$out/$frag.spv" --width "$width" --height "$height" $args --no-check \
     --dump "$out/$wname-$width-$cname.rgba") || rc=$?

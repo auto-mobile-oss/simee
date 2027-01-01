@@ -22,6 +22,12 @@ on:
         description: The auto-mobile-oss/mesa release to measure (empty for the pinned one)
         default: ""
         type: string
+      new_run:
+        description: >-
+          A run of auto-mobile-oss/mesa's lavapipe workflow whose linux-arm64 build to draw with as well (the `new`
+          configs), for a change under test against lavapipe_tag; used in this run only, pinned nowhere (empty for none)
+        default: ""
+        type: string
       configs:
         description: Configs to run, comma separated (empty for all; default is always run)
         default: ""
@@ -68,6 +74,7 @@ jobs:
       ROUNDS: ${{ github.event.inputs.rounds || '4' }}
       TAG_INPUT: ${{ github.event.inputs.lavapipe_tag }}
       CONFIGS: ${{ github.event.inputs.configs }}
+      NEW_RUN: ${{ github.event.inputs.new_run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -96,7 +103,21 @@ jobs:
             --pattern "$tag-linux-arm64.tar.gz" --pattern SHA256SUMS
           (cd "$RUNNER_TEMP/dl" && grep -F -e " $tag-linux-arm64.tar.gz" SHA256SUMS | sha256sum --check)
           tar -xzf "$RUNNER_TEMP/dl/$tag-linux-arm64.tar.gz" -C "$RUNNER_TEMP/lvp" --strip-components=1
+      - name: The build under test
+        if: env.NEW_RUN != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$NEW_RUN" in '' | *[!0-9]*) echo "new_run must be a run id"; exit 2 ;; esac
+          gh api "repos/auto-mobile-oss/mesa/actions/runs/$NEW_RUN" --jq '"new: mesa run \(.id) \(.workflowName) \(.event) \(.conclusion) head \(.head_sha)"' | tee -a host.txt
+          mkdir -p "$RUNNER_TEMP/new-dl" "$RUNNER_TEMP/lvp-new"
+          gh run download "$NEW_RUN" --repo auto-mobile-oss/mesa --name lavapipe-linux-arm64 --dir "$RUNNER_TEMP/new-dl"
+          (cd "$RUNNER_TEMP/new-dl" && sha256sum --check ./*-linux-arm64.tar.gz.sha256)
+          tar -xzf "$RUNNER_TEMP"/new-dl/*-linux-arm64.tar.gz -C "$RUNNER_TEMP/lvp-new" --strip-components=1
+          echo "new: $(jq -c '{version, commit}' "$RUNNER_TEMP/lvp-new/BUILD-INFO.json)" | tee -a host.txt
       - name: Drawing
+        env:
+          LVP_NEW: ${{ env.NEW_RUN != '' && format('{0}/lvp-new', runner.temp) || '' }}
         run: scripts/bench/lavapipe-arm-draw.sh "$RUNNER_TEMP/lvp" mesa/simee/bench "$RUNNER_TEMP/out" "$ROUNDS"
       - name: Summary
         if: always()
