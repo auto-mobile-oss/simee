@@ -24,6 +24,7 @@ pub mod content_seed;
 pub mod crash_drain;
 pub mod ctrlproxy;
 pub mod device_baseline;
+pub mod device_diagnose;
 pub mod device_ime;
 pub mod device_path;
 pub mod device_resources;

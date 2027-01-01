@@ -1167,6 +1167,17 @@ impl Device {
         Some(unsafe { send(&*info, sel!(isTerminalStatus)) })
     }
 
+    /// What the boot waits for (`simctl bootstatus`'s number) and how long it has been going. `None` when the
+    /// service doesn't say.
+    pub fn boot_progress(&self) -> Option<(u32, std::time::Duration)> {
+        let info = rt::object_prop(&self.obj, sel!(bootStatus)).ok()?;
+        // SAFETY: `status` takes no arguments and returns an unsigned int.
+        let status: u32 = unsafe { rt::send_scalar(&info, sel!(status)) }?;
+        // SAFETY: `bootElapsedTime` takes no arguments and returns a double.
+        let elapsed: f64 = unsafe { rt::send_scalar(&info, sel!(bootElapsedTime)) }?;
+        Some((status, std::time::Duration::try_from_secs_f64(elapsed).ok()?))
+    }
+
     /// The device type's main screen size in pixels and its scale factor.
     pub fn device_type(&self) -> Result<DeviceTypeInfo> {
         Ok(device_type_info(&*rt::object_prop(&self.obj, sel!(deviceType))?))

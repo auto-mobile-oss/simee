@@ -1455,6 +1455,21 @@ and the stage show the work and a second action on the device waits for it. The 
 `title-menu`, `title-menu-open-in`, `title-rename`, `title-rename-error`, `row-menu` and
 `confirm-delete` show them (`-light` for the light theme where it matters).
 
+## Open an app in Host App, and send it back (#6472)
+
+**Open in Host App** runs the app in front of a device as one process on this computer, without the
+device ([host-app.md](host-app.md), experimental). It is beside the app's name in the stage header,
+in the device's actions menu and in the menu bar's Device menu. When the app can't open here, it is
+dimmed and its tooltip says why, in the API's words, cut after 200 characters.
+
+If the computer lacks something, a sheet lists each component with its size, source and license. A
+license has its own switch, which starts off: nothing under it is downloaded until you turn it on.
+
+The result shows the app's picture, the elements on screen and how many answers were stand-ins.
+**Send to Device…** lists the devices the app can go to, running ones first; a device that is shut
+down is booted, then the app is installed and opened there. Each step shows its progress and
+**Cancel**. App data isn't moved yet (#6469).
+
 ## Panes and settings
 
 The device list (left) and the panel (right) each have a drag handle on their inner edge:

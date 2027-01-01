@@ -1236,6 +1236,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("ca_debug_state", "[{id: integer, option: string, label: string, on: any}]"),
     ("reset_keychain", "null"),
     (
+        "device_diagnose",
+        r#"{device: string, name: string, state: string, status: "ok"|"warn"|"fail",
+            findings: [{id: string, status: "ok"|"info"|"warn"|"fail", finding: string, evidence: any,
+                fix: {kind: "command", command: string} | {kind: "method", method: string, params: object} | {kind: "doc", doc: string}|null}]}"#,
+    ),
+    (
         "keychain_items",
         r#"{bundle_id: string, groups: [string], items?: [{class: string, group: string|null, account?: string, service?: string,
             server?: string, label?: string, tag?: string, port?: integer, accessible: string|null, synchronizable: boolean,
@@ -1850,6 +1856,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             process_exit?: {code: integer|null, signal?: string}, output_tail?: string, output_unavailable?: "adopted", last_adb_state?: string,
             last_frame?: string, session?: {session: string, state: "recovering"|"active"|"awaiting_device"|"released", last_heartbeat_ms: integer,
             has_received_heartbeat: boolean, heartbeat_timeout_ms: integer}, replacement_device?: string,
+            runtime?: {identifier: string, root?: string, root_there?: boolean},
             recovery: {policy: {on_loss: boolean, max_attempts: integer}, attempts: [{attempt: integer, outcome: "failed"|"succeeded"}],
             outcome?: "recovered"|"exhausted"|"not_attempted"}}], note?: string}"#,
     ),

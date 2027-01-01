@@ -80,6 +80,8 @@ pub mod host_config;
 pub mod host_ready;
 pub mod host_service;
 pub mod living_world;
+#[cfg(not(target_family = "wasm"))]
+pub mod sim_runs;
 pub mod stock_keys;
 pub mod stock_store;
 // Not on wasm (the website builds sim-core there; the browser has no OS entropy to give).

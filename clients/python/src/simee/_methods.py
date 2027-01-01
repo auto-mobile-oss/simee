@@ -967,9 +967,9 @@ class Methods:
         params.update(extra)
         return self.call("session_watch", {k: v for k, v in params.items() if v is not None})
 
-    def device_incidents(self, *, device: Optional[str] = None, limit: Optional[int] = None, platform: Optional[Literal["ios", "android"]] = None, **extra: Any) -> _r.DeviceIncidentsResult:
-        """The devices this host lost, newest first (#2469): one incident for each emulator simee booted that went away without simee stopping it (a crash, an out-of-memory kill, a stop from outside simee), kept across restarts, the newest 50. Each has id, observed_at_ms, device, detection (watched_process_exit: the process that booted it saw it exit; discovery_miss: it was found gone by a later listing), process_exit {code, signal} when the exit was seen, output_tail (the end of its log), last_frame (a host PNG of the last thumbnail kept during that run, absent when none was) and session when a broker session held it. `shutdown` leaves none, and an emulator simee didn't boot isn't followed. Needs no device Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"device": device, "limit": limit, "platform": platform}
+    def device_incidents(self, *, device: Optional[str] = None, limit: Optional[int] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> _r.DeviceIncidentsResult:
+        """The devices this host lost, newest first (#2469): one incident for each emulator or simulator simee booted that went away without simee stopping it (a crash, an out-of-memory kill, a stop from outside simee), kept across restarts, the newest 50. Each has id, observed_at_ms, device, detection (watched_process_exit: the process that booted it saw it exit; discovery_miss: it was found gone by a later listing), process_exit {code, signal} when the exit was seen, output_tail (the end of its log), last_frame (a host PNG of the last thumbnail kept during that run, absent when none was) and session when a broker session held it. `shutdown` leaves none, and a device simee didn't boot isn't followed. A simulator's has `runtime` {identifier, root, root_there}: whether its runtime's folder was still there (#6422). Needs no device Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "limit": limit, "platform": platform, "set": set}
         params.update(extra)
         return self.call("device_incidents", {k: v for k, v in params.items() if v is not None})
 
@@ -1470,6 +1470,12 @@ class Methods:
         params: Dict[str, Any] = {"device": device, "platform": platform, "set": set}
         params.update(extra)
         return self.call("reset_keychain", {k: v for k, v in params.items() if v is not None})
+
+    def device_diagnose(self, *, device: str, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> _r.DeviceDiagnoseResult:
+        """Why this simulator is slow, hangs as it boots or went away (#6422): `status`, the worst of its findings (ok, warn or fail), and `findings`, each {id, status (ok|info|warn|fail), finding, evidence, fix}, as `doctor` gives a host's. It looks at the runtime (installed, usable, its image still mounted), daemons that keep crashing (`daemon_crash_loop`: 3 times or more in the last 5 minutes by the device's own log, with the rate and whether simee knows the problem on this runtime build; apps don't count, `failures_watch` has those), the boot (the stage it reached and what it waits for; over 3 minutes is a failure), the host's verdict (`host`) and whether the device went away by itself in the last day (`shut_itself_down`, from `device_incidents`). It only reads: a fix is a command or a method to call. Simulators only: an emulator's losses are in `device_incidents`, its host's checks in `doctor` Platforms: iOS."""
+        params: Dict[str, Any] = {"device": device, "platform": platform, "set": set}
+        params.update(extra)
+        return self.call("device_diagnose", {k: v for k, v in params.items() if v is not None})
 
     def keychain_items(self, *, bundle_id: str, device: str, account: Optional[str] = None, action: Optional[Literal["list", "delete"]] = None, all: Optional[bool] = None, backend: Optional[Literal["auto", "native", "stock"]] = None, class_: Optional[Literal["generic_password", "internet_password", "certificate", "key"]] = None, group: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, server: Optional[str] = None, service: Optional[str] = None, set: Optional[str] = None, **extra: Any) -> _r.KeychainItemsResult:
         """One app's keychain items on a booted iOS simulator (#2518), with no code in the app. list (the default) answers {bundle_id, groups, items}: the keychain access groups the app's entitlements name (keychain-access-groups, its application identifier, its app groups) and every item in them: class, group, account, service, server, label, tag, port, accessible (when_unlocked, after_first_unlock and so on), synchronizable, created and modified. No item's secret is read or answered. class, account, service, server and group pick items: each one given must match exactly. delete needs one of them, or all: true for every item of the app, and answers {bundle_id, groups, deleted}, the items it deleted: none when nothing matched. An item in a group other apps share is deleted for them too. An account or tag that isn't UTF-8 reads as 0x and hex. An app whose entitlements name no group has no keychain (SecItemAdd answers -34018): a note says so. Items stay when an app is uninstalled. simee builds a small program with the app's own groups, once per set of groups (about a second; it needs Xcode), and runs it in the device, where securityd serves it those groups only. native starts it through CoreSimulator, stock with `simctl spawn` (`simctl keychain` itself can only empty the whole keychain: `reset_keychain`). Android: `keystore` Platforms: iOS."""
@@ -2568,6 +2574,7 @@ METHOD_NAMES = (
     "ca_debug",
     "ca_debug_state",
     "reset_keychain",
+    "device_diagnose",
     "keychain_items",
     "memory_warning",
     "notify",
@@ -2878,7 +2885,7 @@ METHOD_HASHES: Dict[str, int] = {
     "session_token": 0xd9dbd06176ac3338,
     "session_status": 0x82ce4fd1adbc96a1,
     "session_watch": 0x2a5fe8c462866909,
-    "device_incidents": 0xde5d2fcc3995a62f,
+    "device_incidents": 0xcd92463cf927c3c3,
     "sessions": 0xa5d756f02b0288cb,
     "a11y_tree": 0xefb22a6e1cf02ea2,
     "a11y_element": 0x84278e2e3b50e93e,
@@ -2962,6 +2969,7 @@ METHOD_HASHES: Dict[str, int] = {
     "ca_debug": 0x3580fd3b9e286213,
     "ca_debug_state": 0x9f5f425f249a32f1,
     "reset_keychain": 0x30ec74125053969d,
+    "device_diagnose": 0x73f79d033c626b6f,
     "keychain_items": 0x38eb5c89dc9e936e,
     "memory_warning": 0xf07612cd8c499aba,
     "notify": 0xe6f4c34ef1f59328,

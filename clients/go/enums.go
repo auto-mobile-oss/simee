@@ -1030,6 +1030,91 @@ func (v DemoRenderResultState) IsKnown() bool {
 	return false
 }
 
+// DeviceDiagnoseResultFindingsItemFix2Kind is part of a result.
+type DeviceDiagnoseResultFindingsItemFix2Kind string
+
+const (
+	DeviceDiagnoseResultFindingsItemFix2KindMethod DeviceDiagnoseResultFindingsItemFix2Kind = "method"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v DeviceDiagnoseResultFindingsItemFix2Kind) IsKnown() bool {
+	switch v {
+	case DeviceDiagnoseResultFindingsItemFix2KindMethod:
+		return true
+	}
+	return false
+}
+
+// DeviceDiagnoseResultFindingsItemFix3Kind is part of a result.
+type DeviceDiagnoseResultFindingsItemFix3Kind string
+
+const (
+	DeviceDiagnoseResultFindingsItemFix3KindDoc DeviceDiagnoseResultFindingsItemFix3Kind = "doc"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v DeviceDiagnoseResultFindingsItemFix3Kind) IsKnown() bool {
+	switch v {
+	case DeviceDiagnoseResultFindingsItemFix3KindDoc:
+		return true
+	}
+	return false
+}
+
+// DeviceDiagnoseResultFindingsItemFixKind is part of a result.
+type DeviceDiagnoseResultFindingsItemFixKind string
+
+const (
+	DeviceDiagnoseResultFindingsItemFixKindCommand DeviceDiagnoseResultFindingsItemFixKind = "command"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v DeviceDiagnoseResultFindingsItemFixKind) IsKnown() bool {
+	switch v {
+	case DeviceDiagnoseResultFindingsItemFixKindCommand:
+		return true
+	}
+	return false
+}
+
+// DeviceDiagnoseResultFindingsItemStatus is part of a result.
+type DeviceDiagnoseResultFindingsItemStatus string
+
+const (
+	DeviceDiagnoseResultFindingsItemStatusOk   DeviceDiagnoseResultFindingsItemStatus = "ok"
+	DeviceDiagnoseResultFindingsItemStatusInfo DeviceDiagnoseResultFindingsItemStatus = "info"
+	DeviceDiagnoseResultFindingsItemStatusWarn DeviceDiagnoseResultFindingsItemStatus = "warn"
+	DeviceDiagnoseResultFindingsItemStatusFail DeviceDiagnoseResultFindingsItemStatus = "fail"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v DeviceDiagnoseResultFindingsItemStatus) IsKnown() bool {
+	switch v {
+	case DeviceDiagnoseResultFindingsItemStatusOk, DeviceDiagnoseResultFindingsItemStatusInfo, DeviceDiagnoseResultFindingsItemStatusWarn, DeviceDiagnoseResultFindingsItemStatusFail:
+		return true
+	}
+	return false
+}
+
+// DeviceDiagnoseResultStatus is part of a result.
+type DeviceDiagnoseResultStatus string
+
+const (
+	DeviceDiagnoseResultStatusOk   DeviceDiagnoseResultStatus = "ok"
+	DeviceDiagnoseResultStatusWarn DeviceDiagnoseResultStatus = "warn"
+	DeviceDiagnoseResultStatusFail DeviceDiagnoseResultStatus = "fail"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v DeviceDiagnoseResultStatus) IsKnown() bool {
+	switch v {
+	case DeviceDiagnoseResultStatusOk, DeviceDiagnoseResultStatusWarn, DeviceDiagnoseResultStatusFail:
+		return true
+	}
+	return false
+}
+
 // DeviceIncidentsResultIncidentsItemDetection is part of a result.
 type DeviceIncidentsResultIncidentsItemDetection string
 
