@@ -3124,6 +3124,7 @@ type HostAppResult struct {
 	DurationMs      int64                      `json:"duration_ms"`
 	Error           *string                    `json:"error,omitzero"`
 	Exact           bool                       `json:"exact"`
+	Frames          *HostAppResultFrames       `json:"frames,omitzero"`
 	Network         *bool                      `json:"network,omitzero"`
 	Ok              bool                       `json:"ok"`
 	Output          string                     `json:"output"`
@@ -3131,6 +3132,7 @@ type HostAppResult struct {
 	Package         *string                    `json:"package,omitzero"`
 	PID             int64                      `json:"pid"`
 	Platform        Platform                   `json:"platform"`
+	Recording       *HostAppResultRecording    `json:"recording,omitzero"`
 	Refused         *HostAppResultRefused      `json:"refused,omitzero"`
 	Runtime         HostAppResultRuntime       `json:"runtime"`
 	Sandboxed       bool                       `json:"sandboxed"`
@@ -3141,6 +3143,25 @@ type HostAppResult struct {
 	Steps           []HostAppResultStepsItem   `json:"steps"`
 	StoodIn         []HostAppResultStoodInItem `json:"stood_in"`
 	TimeoutS        int64                      `json:"timeout_s"`
+}
+
+// HostAppResultFrames is part of a result.
+type HostAppResultFrames struct {
+	CPUCopies int64  `json:"cpu_copies"`
+	Device    string `json:"device"`
+	Drawn     int64  `json:"drawn"`
+	Dropped   int64  `json:"dropped"`
+	Skipped   int64  `json:"skipped"`
+}
+
+// HostAppResultRecording is part of a result.
+type HostAppResultRecording struct {
+	Dir *string `json:"dir,omitzero"`
+	// Nil is null or absent: both mean no value.
+	DurationS *float64 `json:"duration_s,omitzero"`
+	Error     *string  `json:"error,omitzero"`
+	FPS       *int64   `json:"fps,omitzero"`
+	ID        *string  `json:"id,omitzero"`
 }
 
 // HostAppResultRefused is part of a result.

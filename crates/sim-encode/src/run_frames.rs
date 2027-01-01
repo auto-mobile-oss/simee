@@ -26,6 +26,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -127,6 +128,8 @@ pub struct RunCounts {
     pub frames: u64,
     /// Frames the app didn't draw because every slot was still simee's.
     pub dropped: u64,
+    /// Frames the app drew that no encoder took: the next one came first.
+    pub skipped: u64,
     /// Copies the processor made of whole pictures, over all frames, the app's included.
     pub copies: u64,
 }
@@ -145,6 +148,7 @@ struct Shared {
 struct State {
     table: Table,
     frames: u64,
+    skipped: u64,
     /// The newest frame, while somebody watches.
     newest: Option<RunFrame>,
     watchers: Vec<Want>,
@@ -194,12 +198,17 @@ struct Held {
     seq: u64,
     size: (u32, u32),
     at: Instant,
+    /// Whether an encoder took it.
+    taken: AtomicBool,
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
         // First, for the app may use the slot as soon as it is told.
-        self.shared.lock().table.out[self.slot] = None;
+        let mut state = self.shared.lock();
+        state.table.out[self.slot] = None;
+        state.skipped += u64::from(!self.taken.load(Ordering::Relaxed));
+        drop(state);
         self.shared.tell(&format!("release {}\n", self.seq));
     }
 }
@@ -286,7 +295,7 @@ impl RunFrames {
 
     pub fn counts(&self) -> RunCounts {
         let state = self.shared.lock();
-        RunCounts { frames: state.frames, dropped: state.table.dropped, copies: state.table.copies }
+        RunCounts { frames: state.frames, dropped: state.table.dropped, skipped: state.skipped, copies: state.table.copies }
     }
 }
 
@@ -323,7 +332,14 @@ fn read(shared: &Arc<Shared>, link: UnixStream) {
             }
             state.frames += 1;
             let at = now.checked_sub(said.age.min(MAX_AGE)).unwrap_or(now);
-            let frame = RunFrame(Arc::new(Held { shared: shared.clone(), slot: said.slot, seq: said.seq, size: said.size, at }));
+            let frame = RunFrame(Arc::new(Held {
+                shared: shared.clone(),
+                slot: said.slot,
+                seq: said.seq,
+                size: said.size,
+                at,
+                taken: AtomicBool::new(false),
+            }));
             // One that was on its way when the last watcher left goes straight back.
             if state.watchers.is_empty() { Some(frame) } else { state.newest.replace(frame) }
         };
@@ -462,6 +478,7 @@ impl RunSource {
         self.unreported += self.told.map_or(0, |t| frame.seq() - t);
         self.told = Some(frame.seq());
         self.taken_at = Some(frame.at());
+        frame.0.taken.store(true, Ordering::Relaxed);
         Some(frame)
     }
 }

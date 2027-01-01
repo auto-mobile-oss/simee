@@ -303,11 +303,12 @@ take for as long as the run lasts. Both work for Android and iOS apps, on macOS 
 - The app draws into memory simee shared with it before the sandbox closed. An iOS app's pictures reach the encoder with no copy by a CPU, an
   Android app's with one (out of its renderer's buffer). Linux's encoder adds the conversion to I420.
 - Nobody watching, or nothing changed: nothing is drawn.
-- The app never waits for the encoder. A frame with no free buffer is dropped, and the answer's `frames` has `drawn`, `dropped` and `cpu_copies`.
+- The app never waits for the encoder. A frame with no free buffer is dropped, and one that the next overtook before the encoder had time
+  is skipped. The answer's `frames` has `drawn`, `dropped`, `skipped` and `cpu_copies`.
 - While somebody watches, an Android app's frames come 60 a second with the time drawing takes counted in, as a phone's do.
 - An Android app's pictures are drawn on one CPU core. A phone's whole screen (1080 x 2400) takes longer than a 60th of a second for most lists,
   so a recording is 1280 pixels tall unless `video` says otherwise (`max_size: 0` is the full size, with more frames dropped). An iOS app's are drawn by
-  the GPU and recorded at full size.
+  the GPU, and recorded 1920 tall: the encoder takes about 17 ms for a picture of full size.
 - A run ends with its call, and so does its recording (#5838 is about one that stays).
 
 ## Later starts

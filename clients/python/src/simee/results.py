@@ -3149,11 +3149,29 @@ class HostAppResult(_HostAppResult, total=False):
     activity: str
     bundle_id: str
     error: str
+    frames: HostAppResultFrames
     network: bool
     package: str
+    recording: HostAppResultRecording
     refused: HostAppResultRefused
     stack: str
     start_ms: int
+
+
+class HostAppResultFrames(TypedDict):
+    cpu_copies: int
+    device: str
+    drawn: int
+    dropped: int
+    skipped: int
+
+
+class HostAppResultRecording(TypedDict, total=False):
+    dir: str
+    duration_s: Optional[float]  # None or absent: no value
+    error: str
+    fps: int
+    id: str
 
 
 class _HostAppResultRefused(TypedDict):

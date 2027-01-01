@@ -101,7 +101,22 @@ fn a_frame_is_read_where_the_app_drew_it() {
     // No copy lies between: what the app writes now is what simee reads.
     app.fill(slot, [200, 100, 50]);
     assert_eq!(frame.bytes()[..4], [50, 100, 200, 255]);
-    assert_eq!(frames.counts(), RunCounts { frames: 1, dropped: 0, copies: 1 }, "the app's own copy is the only one");
+    assert_eq!(frames.counts(), RunCounts { frames: 1, copies: 1, ..RunCounts::default() }, "the app's own copy is the only one");
+}
+
+#[test]
+fn a_frame_the_next_one_overtook_is_counted() {
+    let (frames, mut app) = start();
+    let mut source = RunSource::new(frames.clone(), None, 60);
+    assert_eq!(app.hear(), "watch 8192 60");
+    app.draw([1, 1, 1]).expect("a slot");
+    app.draw([2, 2, 2]).expect("a slot");
+    while frames.counts().frames < 2 {
+        std::thread::yield_now();
+    }
+    assert!(source.wait(soon()).expect("a frame").is_some());
+    source.picture().expect("the ring is fine").expect("a picture");
+    assert_eq!((source.newest_taken().bytes()[0], frames.counts().skipped), (2, 1));
 }
 
 #[test]

@@ -39,11 +39,12 @@ impl Asked {
 }
 
 /// How a run is recorded when the call doesn't say: 60 a second in the size its platform draws that often. Android's
-/// pictures are drawn on a CPU, where a whole phone screen takes more than a frame's time (docs/host-app.md).
+/// pictures are drawn on a CPU, where a whole phone screen takes more than a frame's time, and the hardware encoder takes as long
+/// for a whole iPhone's (docs/host-app.md).
 fn usual_video(platform: Platform) -> Value {
     match platform {
         Platform::Android => json!({"fps": 60, "max_size": 1280, "bitrate": 6_000_000}),
-        _ => json!({"quality": "high"}),
+        _ => json!({"fps": 60, "max_size": 1920, "bitrate": 8_000_000}),
     }
 }
 
@@ -101,7 +102,7 @@ pub(crate) fn with_frames(
     });
     let mut answer = answer?;
     let counts = frames.counts();
-    answer["frames"] = json!({"device": shown.device(), "drawn": counts.frames, "dropped": counts.dropped, "cpu_copies": counts.copies});
+    answer["frames"] = json!({"device": shown.device(), "drawn": counts.frames, "dropped": counts.dropped, "skipped": counts.skipped, "cpu_copies": counts.copies});
     if let Some(recording) = recording {
         answer["recording"] = recording.unwrap_or_else(|why: String| json!({"error": why}));
     }

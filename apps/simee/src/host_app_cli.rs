@@ -272,7 +272,8 @@ pub fn write_report(r: &Value, out: &mut dyn Write) -> std::io::Result<()> {
         write_stood_in(s, out)?;
     }
     if let (Some(drawn), Some(dropped)) = (r["frames"]["drawn"].as_u64(), r["frames"]["dropped"].as_u64()) {
-        writeln!(out, "{drawn} frames, {dropped} dropped")?;
+        let skipped = r["frames"]["skipped"].as_u64().unwrap_or(0);
+        writeln!(out, "{drawn} frames, {dropped} dropped, {skipped} skipped by the encoder")?;
     }
     if let Some(id) = r["recording"]["id"].as_str() {
         writeln!(out, "recording {id}")?;

@@ -196,7 +196,15 @@ class Screen(private val frames: Frames? = null) {
       for (s in under) s.draw(c)
       val own = Surfaces.ofWindow(w.root)
       if (own != null) c.drawBitmap(own, null, Rect(at[0], at[1], at[0] + w.view.width, at[1] + w.view.height), null)
-      else recordings[w.root]?.let { c.save(); c.translate(at[0].toFloat(), at[1].toFloat()); c.drawRenderNode(it); c.restore() }
+      else recordings[w.root]?.let {
+        c.save()
+        c.translate(at[0].toFloat(), at[1].toFloat())
+        // The window's hole over a surface is cut out of the window alone.
+        if (under.isNotEmpty()) c.saveLayer(0f, 0f, w.view.width.toFloat(), w.view.height.toFloat(), null)
+        c.drawRenderNode(it)
+        if (under.isNotEmpty()) c.restore()
+        c.restore()
+      }
       for (s in over) s.draw(c)
     }
   }

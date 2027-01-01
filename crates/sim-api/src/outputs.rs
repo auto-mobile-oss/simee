@@ -1764,7 +1764,9 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             screenshot?: object, error?: string, stood_in?: [{kind: "service"|"native"|"library"|"outside", name: string, from?: string, harmless?: string}]}],
             stood_in: [{kind: "service"|"native"|"library"|"outside", name: string, from?: string, harmless?: string}], exact: boolean, sandboxed: boolean, network?: boolean,
             refused?: {kind: string, name: string, from?: string}, error?: string, stack?: string, screen: {width: integer, height: integer, dpi?: integer, scale?: number},
-            runtime: {release: string, api?: integer, build?: string}, pid: integer, duration_ms: integer, timeout_s: integer, output: string, output_truncated: boolean, backend_used: "native"}"#,
+            runtime: {release: string, api?: integer, build?: string}, pid: integer, duration_ms: integer, timeout_s: integer, output: string, output_truncated: boolean,
+            frames?: {device: string, drawn: integer, dropped: integer, skipped: integer, cpu_copies: integer},
+            recording?: {id?: string, dir?: string, fps?: integer, duration_s?: number|null, error?: string}, backend_used: "native"}"#,
     ),
     (
         "android_test",
