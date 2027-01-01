@@ -530,6 +530,13 @@ hasn't been isolated. To do it again: `limactl start --vm-type=vz --nested-virt`
 `linux-generic-hwe-24.04`, and run `emu` there. simee publishes no arm64 Linux `adb` yet
 ([#2238](https://github.com/auto-mobile-oss/simee/issues/2238)), so install the distro's.
 
+Two settings that help some x86_64 KVM guests were tried on arm64 in the same kind of VM (2027-01-01, API 36, a Settings scroll) and
+left out ([#6505](https://github.com/auto-mobile-oss/simee/issues/6505)). Turning KVM's halt polling off made no difference in 30
+paired rounds: a gain of about 10% in the first 14 was gone in the next 16, on a quieter Mac. 2 MiB pages behind the graphics buffers
+made no clear difference in three boots each and took about 4% more memory. Guest RAM already gets 2 MiB pages. Of some 7,800 exits a
+second in that scroll, 29% were halted vCPUs, 27% interrupts between vCPUs, 22% host interrupts and 22% device registers. An exit
+costs far more in a nested VM than on a plain host, so what fewer of them would save has to be measured on a plain one.
+
 `scripts/kvm-android.sh` (the "KVM arm64 Android" workflow, run by hand or when it changes) boots an
 API 36 `default` arm64 image under `emu` on KVM inside an emulated arm64 machine (QEMU TCG), waits for
 emu's `boot completed` line and takes a console screenshot; it needs no `adb`. Three of three runs passed
@@ -546,7 +553,7 @@ correct, not that it is fast. GitHub's hosted arm64 runners don't expose `/dev/k
 logs `kvm: HYP mode not available`), so CI runs the emulated smoke test on x86_64. On an arm64
 KVM host, run it natively with `scripts/kvm-smoke.sh --native`, or dispatch the `kvm-arm64`
 workflow on a self-hosted runner. Not yet verified: a bare-metal host, images other than API 36
-phone, `adb`-driven use, goldens, guest clock and debugging
+phone, `adb`-driven use, guest clock and debugging
 ([#2571](https://github.com/auto-mobile-oss/simee/issues/2571)), GICv2 hosts, and numbers against stock
 on the same host ([benchmarks](benchmarks-pending.md)). Hosts with 16 or 64 KiB pages are untested too:
 KVM maps a blob only when its address, offset and length are whole host pages, and `emu` fails
