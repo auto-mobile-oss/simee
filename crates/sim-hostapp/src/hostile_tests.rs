@@ -291,6 +291,7 @@ fn through_the_cache(dir: &Path, version: &str, changes: &[(&str, &str)]) -> (Ve
         steps: &[],
         network: false,
         dns: None,
+        fed: None,
         sandbox: true,
         work: &work,
         shader_cache: &shaders,

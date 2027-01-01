@@ -2,7 +2,7 @@
 //! silicon Mac, on the installed iOS runtime's own libraries, with no simulator booted. `sim-hostapp` starts and ends it; this
 //! is the call's checks and its answer, in the shape Android's has.
 //!
-//! With `keep` the app stays (#5838, `host_app/runs.rs`), and [`Kept`] is what it needs of this platform.
+//! With `keep` the app stays (#5838, `host_app/runs.rs`), and `Kept` is what it needs of this platform.
 //!
 //! `sandbox: false` runs it unconfined, as this user, with the network unless `network: false`; `force` lifts only the check of the iOS
 //! version.

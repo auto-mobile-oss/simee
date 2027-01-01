@@ -497,7 +497,8 @@ while read -r line; do echo "did $line" >> "$R"; done
             steps: &[],
             grant: &[],
             animations: true,
-            online: Some(&dir),
+            // A Mac starts nothing with a library that isn't there, which this shaper is.
+            online: cfg!(target_os = "linux").then_some(&dir),
             shape: None,
             dns: None,
             strict: None,
@@ -508,7 +509,8 @@ while read -r line; do echo "did $line" >> "$R"; done
         })
         .expect("runs");
         assert_eq!(out.ending, Ending::Completed, "{}", String::from_utf8_lossy(&out.output));
-        assert_eq!(out.results, format!("shaped by {}\ndid {line}\n", work.join(PROFILE).display()));
+        let shaped = if cfg!(target_os = "linux") { work.join(PROFILE).display().to_string() } else { String::new() };
+        assert_eq!(out.results, format!("shaped by {shaped}\ndid {line}\n"));
     }
 }
 

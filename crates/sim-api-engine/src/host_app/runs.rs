@@ -1,13 +1,13 @@
 //! Runs of `host_app` that stay (#5838): with `keep` the app goes on after the call that started it, later calls with its
 //! `run` do more steps in the same process, `host_app_runs` lists them and `host_app_stop` ends one. Both platforms share
-//! this file: what differs is an [`App`] (`host_app.rs`, `host_app_ios.rs`).
+//! this file: what differs is an `App` (`host_app.rs`, `host_app_ios.rs`).
 //!
 //! A run belongs to the process that started it, a server, and is named for it, so that a name an earlier server gave is
 //! never another app's. It ends when it is stopped, when no call was about it for its `idle_s`, when its app ends, and with
 //! the server: [`stop_all`] waits until no process is left. Of a server that was killed the app ends by itself, as the pipe
 //! its steps come through closes ([`emu_hostart::feed`]), and one that doesn't is ended by the next start ([`left`]).
 //!
-//! A thread of its own minds each run's process. A call that is about a run holds its [`Run`], and the run's folder lives as
+//! A thread of its own minds each run's process. A call that is about a run holds its `Run`, and the run's folder lives as
 //! long as anything does; one call at a time has its turn with the app.
 
 use std::cell::Cell;
