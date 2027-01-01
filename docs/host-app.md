@@ -30,14 +30,32 @@ first run also builds a small C library, which needs a C compiler (`xcode-select
 `host_app_setup` says whether this computer can run an app at all, what is missing, and gets it (#6466):
 
 ```bash
-simee call host_app_setup '{"platform": "android", "dry_run": true}'   # what is missing, and how large; changes nothing
-simee call host_app_setup '{"platform": "android", "confirm": true}'   # gets it
-simee call host_app_setup '{"platform": "ios", "runtime": "26.5", "dry_run": true}'
+simee host-app setup --dry-run                                         # what is missing, and how large; changes nothing
+simee host-app setup                                                   # asks, then gets it
+simee host-app setup --platform ios --runtime 26.5
+simee call host_app_setup '{"platform": "android", "dry_run": true}'   # the same over the API; `confirm: true` is the yes
 ```
 
 `ready: true` means that an app can start. Each of `items` has a `status`. `needs_license` names a license to read: nothing
 under it is downloaded until a call says `accept_android_sdk_license: true`. `needs_action` is for you to do, such as
-installing a C compiler or Xcode. Without the optional `renderer` an app has no OpenGL ES, and without the `boot-image` it starts slower.
+installing a C compiler or Xcode. Without the optional `simee-renderer` an app has no OpenGL ES, and without the `boot-image` it starts slower.
+
+## From host_app to a device
+
+`host_app_push` puts the app on an emulator or simulator and opens it there (#6468). It boots the device when it is off:
+
+```bash
+simee host-app push app-debug.apk --dry-run          # which devices can take it, and why not
+simee host-app push app-debug.apk --to "Pixel 9"     # boots it if needed, installs, opens
+simee host-app push Build/App.app --to "iPhone 17"
+simee call host_app_push '{"app": "/path/app-debug.apk", "device": "Pixel 9"}'
+```
+
+- `app` is an `.apk`, a directory of splits or a `.app` built for the simulator.
+- The platform, the OS version and the CPU libraries are checked before anything boots.
+- The same build already there isn't installed again (`installed: false`).
+- An app there with another signature is refused: replacing it would delete its data. Nothing is uninstalled.
+- The app's data doesn't come along yet (#6469), and physical devices aren't supported yet.
 
 ## Boot image
 
