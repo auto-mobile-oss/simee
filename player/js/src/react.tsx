@@ -19,7 +19,7 @@ function useOwn(options: PlayerOptions, make: (o: PlayerOptions) => Player | nul
   useEffect(() => {
     latest.current = { options, make };
   });
-  const { src, view, camera, theme, muted, volume } = options;
+  const { src, bundle, view, camera, theme, muted, volume } = options;
   // What the player was given so far: a change may come in the same commit as the player.
   const taken = useRef<{ player: Player | null; view: unknown; camera: unknown; theme: unknown; muted: unknown; volume: unknown }>(null);
   useEffect(() => {
@@ -31,7 +31,7 @@ function useOwn(options: PlayerOptions, make: (o: PlayerOptions) => Player | nul
       own?.dispose();
       setPlayer(null);
     };
-  }, [src]);
+  }, [src, bundle]);
   useEffect(() => {
     const was = taken.current;
     // One that was closed already, whose successor is still to come.

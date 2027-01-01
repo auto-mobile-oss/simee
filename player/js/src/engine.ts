@@ -4,13 +4,14 @@
 import { type Picture, type Shown, type Sought, Video } from "./decode.js";
 import { asPlayerError, PlayerError, visible } from "./errors.js";
 import { Events, Listeners } from "./events.js";
-import { Files, folderSource } from "./files.js";
+import { Files } from "./files.js";
 import { type LanePlace, Lanes } from "./lanes.js";
 import { type CoreModule, loadCore, stops } from "./modules.js";
 import { afterPaint, readTheme, watchTheme } from "./page.js";
 import { Flat, openScene } from "./scene.js";
 import { Sound } from "./sound.js";
 import { Stage } from "./stage.js";
+import { sourceOf } from "./tar.js";
 import type {
   CameraMode, Display, ErrorCode, Hover, LaneInfo, Ns, Player, PlayerEvents, PlayerOptions, PlayerState, PlayerStats,
   SelectedRow, Theme, Tick, Track, VideoPart, View,
@@ -57,6 +58,8 @@ export function createPlayer(o: PlayerOptions): Player {
 class Engine implements Player {
   readonly #events = new Events();
   readonly #files: Files;
+  /** A bundle made while the recording ran stays as it is. */
+  readonly #grows: boolean;
   readonly #stage: Stage;
   readonly #lanes: Lanes;
   readonly #sound: Sound;
@@ -123,7 +126,8 @@ class Engine implements Player {
   constructor(o: PlayerOptions) {
     this.#wanted = o.view ?? "3d";
     this.#theme = o.theme ?? null;
-    this.#files = new Files(typeof o.src === "string" ? folderSource(o.src, o.fetch) : o.src);
+    this.#files = new Files(sourceOf(o));
+    this.#grows = typeof o.src === "string" ? !o.bundle : "read" in o.src;
     this.#state = {
       status: "loading", error: null, title: "", live: false, durationNs: 0, tNs: 0, playing: false, buffering: false, rate: 1,
       view: "2d", flat: null, camera: cameraName(o.camera ?? "auto"), displays: [], lanes: [], ruler: 0, laneGap: 0, video: [], metrics: [], span: { t0: 0, t1: 0, whole: true },
@@ -228,7 +232,7 @@ class Engine implements Player {
       this.#rangeChanged();
     }
     this.#lanes.parts = video;
-    this.#set({ title: visible(info.label ?? info.device), live: info.live, durationNs: r.durationNs, displays, video });
+    this.#set({ title: visible(info.label ?? info.device), live: info.live && this.#grows, durationNs: r.durationNs, displays, video });
     this.#spanChanged();
     this.#lanesChanged();
   }
@@ -449,7 +453,7 @@ class Engine implements Player {
 
   /** A running recording's manifest is behind its video, which says itself how far it goes. */
   async #reach() {
-    if (!this.#state.live) return;
+    if (!this.#info?.live) return;
     const last = await this.#video?.last();
     if (this.#disposed || !last) return;
     this.#recording!.reach(last);

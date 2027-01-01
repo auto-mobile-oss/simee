@@ -9,7 +9,7 @@ const KEEP_BYTES = 64 << 20;
 /** The largest file read whole, as the core module's largest segment. */
 const MAX_WHOLE_BYTES = 64 << 20;
 /** The largest file from a host that sends all of it whatever is asked: it has to stay in memory. */
-const MAX_UNRANGED_BYTES = 512 << 20;
+export const MAX_UNRANGED_BYTES = 512 << 20;
 /** More than the largest track. */
 const REST_BYTES = 1 << 30;
 /** Waits before asking again. */
