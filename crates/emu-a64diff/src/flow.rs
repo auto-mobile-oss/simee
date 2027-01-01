@@ -28,10 +28,19 @@ fn imm19(words: i64) -> u32 {
     ((words as u32) & 0x7_ffff) << 5
 }
 
-/// One word of a program of `len` words, for slot `at`.
-pub(crate) fn word(random: &mut Random, at: usize, len: usize) -> Vec<u32> {
-    let target = |random: &mut Random| random.below((len - TAIL) as u64) as i64;
-    let to = target(random);
+/// One word of a program of `len` words, for slot `at`. No branch goes to a slot `avoid` names: a
+/// program whose words must run in one piece says which those are.
+pub(crate) fn word(random: &mut Random, at: usize, len: usize, avoid: &dyn Fn(usize) -> bool) -> Vec<u32> {
+    let mut to = random.below((len - TAIL) as u64) as i64;
+    for _ in 0..16 {
+        if !avoid(to as usize) {
+            break;
+        }
+        to = random.below((len - TAIL) as u64) as i64;
+    }
+    if avoid(to as usize) {
+        return vec![NOP];
+    }
     let rel = to - at as i64;
     let regs = [0u32, 2, 3, 4];
     let reg = |random: &mut Random| regs[random.below(4) as usize];
@@ -145,7 +154,7 @@ pub fn program(random: &mut Random, len: usize) -> Vec<u32> {
     while words.len() < len - TAIL {
         let at = words.len();
         let room = len - TAIL - at;
-        let emitted = word(random, at, len);
+        let emitted = word(random, at, len, &|_| false);
         // A pair (`ADR`, then the branch) that doesn't fit before the tail becomes a `NOP`.
         if emitted.len() > room {
             words.push(NOP);
