@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Speakers } from "../fakes.mjs";
-import { core, encoded, files, manifest, player, sleep, until } from "../page.mjs";
+import { codecs, core, encoded, files, manifest, player, sleep, until } from "../page.mjs";
 
 function speakers(t) {
   const all = new Speakers();
@@ -124,6 +124,24 @@ test("a pause, another speed, a seek and a closed player end the sound without a
     frames.mock.restore();
     p.dispose();
   }
+});
+
+test("a video that fails while it plays ends the sound without an animation frame", async (t) => {
+  const all = speakers(t);
+  const { p } = await player(t, "webm");
+  // None comes once the video is broken, as in a page that the browser has put aside.
+  let broken = false;
+  t.mock.method(globalThis, "requestAnimationFrame", (f) => setTimeout(() => broken || f(performance.now()), 16));
+  let silent;
+  p.on("error", () => (silent = all.now + 0.06));
+  p.play();
+  await until(() => all.played.length > 5);
+  t.after(() => (codecs.breaks = () => false));
+  codecs.breaks = () => (broken = true);
+  await until(() => silent);
+  await sleep(100);
+  const end = Math.max(...all.played.map((x) => x.to));
+  assert.ok(end < silent, `${end - silent} s more`);
 });
 
 test("volume and mute can be set on a player that is closed or has failed", async (t) => {

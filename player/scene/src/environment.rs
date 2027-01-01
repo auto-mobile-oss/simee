@@ -263,7 +263,12 @@ pub fn set_log(out: Option<Box<dyn Write + Send>>, failed: fn(&std::io::Error)) 
 /// Writes the line(s) `line` makes of the frame's index, when a log is open, and counts a frame
 /// when `frame` says the line is one; a write that fails closes the log (and says so once) rather
 /// than failing every frame.
+///
+/// Nothing opens a log in a browser, so there the lines and the JSON writer behind them stay out of the module.
 fn log(frame: bool, line: impl FnOnce(u64) -> String) {
+    if cfg!(target_family = "wasm") {
+        return;
+    }
     let mut guard = LOG.lock().unwrap_or_else(|e| e.into_inner());
     let Some(l) = guard.as_mut() else { return };
     let mut text = line(l.frame);

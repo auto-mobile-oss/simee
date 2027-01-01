@@ -18,7 +18,7 @@
 
 use std::sync::Arc;
 
-use crate::body::{Display, Face, Mesh, Role};
+use crate::body::{Display, Face, Mesh, Part, Role};
 use crate::hinge::rigid_inverse;
 
 use super::camera::{self, Mat4};
@@ -41,7 +41,8 @@ pub enum Target {
 pub struct Solid {
     pub target: Target,
     mesh: Arc<Mesh>,
-    /// Each panel's model, world to local.
+    /// Each panel's model, and its way back from the world.
+    models: [Mat4; 2],
     inverse: [Mat4; 2],
     /// The screen shown: its display, and its edges in the body's frame as `Screen::rect`
     /// (left, right, bottom, top), and the face it is on.
@@ -54,7 +55,7 @@ pub struct Solid {
 
 impl Solid {
     pub fn new(target: Target, mesh: Arc<Mesh>, models: [Mat4; 2], live: Display, rect: [f32; 4], face: Face, quarters: u32) -> Solid {
-        Solid { target, mesh, inverse: models.map(|m| rigid_inverse(&m)), live, rect, face, quarters }
+        Solid { target, mesh, models, inverse: models.map(|m| rigid_inverse(&m)), live, rect, face, quarters }
     }
 
     /// `ray` in the frame of `panel`'s parts.
@@ -63,11 +64,28 @@ impl Solid {
         Ray { origin: camera::apply(m, ray.origin), dir: camera::turn(m, ray.dir) }
     }
 
+    /// Whether `part`, whose box is `bounds`, stands on `ray` nearer than `t`.
+    fn meets(&self, ray: &Ray, part: &Part, bounds: &[[f32; 3]; 2], t: f32) -> bool {
+        let local = self.local(ray, part.panel);
+        crosses_box(&local, bounds, t)
+            && self.mesh.part_indices(part).as_chunks::<3>().0.iter().any(|tri| {
+                let v = tri.map(|i| self.mesh.positions[i as usize]);
+                triangle(&local, v).is_some_and(|(hit, _)| hit < t)
+            })
+    }
+
     /// The upright frame's UV of the screen-face UV `uv` (the mesh's, mirrored for a back face
     /// already).
     fn frame(&self, uv: [f32; 2]) -> [f32; 2] {
         super::frame::frame_uv(uv, self.quarters)
     }
+}
+
+/// A part that may stand before a screen, and its box.
+struct Cover<'a> {
+    solid: &'a Solid,
+    part: &'a Part,
+    bounds: [[f32; 3]; 2],
 }
 
 /// A ray in some frame; `dir` is a unit vector.
@@ -96,7 +114,8 @@ pub struct Hit {
 
 /// One frame's scene to cast pointer rays into.
 pub struct Pick {
-    /// Clip space back to the world.
+    /// The world to clip space, and back.
+    view_proj: Mat4,
     inverse: Mat4,
     /// The slot, in the points the pointer is in.
     size: (f32, f32),
@@ -107,7 +126,7 @@ impl Pick {
     /// The scene seen through `view_proj` in a slot of `size` points; none when the matrix
     /// can't be undone.
     pub fn new(view_proj: &Mat4, size: (f32, f32), solids: Vec<Solid>) -> Option<Pick> {
-        Some(Pick { inverse: camera::invert(view_proj)?, size, solids })
+        Some(Pick { view_proj: *view_proj, inverse: camera::invert(view_proj)?, size, solids })
     }
 
     /// The ray through slot point `[x, y]` (points from the slot's top-left).
@@ -151,21 +170,77 @@ impl Pick {
         Some(Hit { target: solid.target, uv: solid.frame(uv), face: Surface { solid: si, panel, z } })
     }
 
+    /// The slot points at which `target`'s screen shows places `uvs` of its upright frame: the way back from
+    /// [`Pick::at`]. None beside the screen, and where the place is turned away or hidden.
+    pub fn places(&self, target: Target, uvs: &[[f32; 2]]) -> Vec<Option<[f32; 2]>> {
+        let Some(solid) = self.solids.iter().find(|s| s.target == target) else { return vec![None; uvs.len()] };
+        let screens = solid.mesh.parts.iter().filter(|part| part.role == Role::Screen(solid.live));
+        let screens: Vec<(&Part, Vec<Cover>)> = screens.map(|part| (part, self.covers(solid, part))).collect();
+        uvs.iter().map(|uv| self.place(solid, &screens, *uv)).collect()
+    }
+
+    fn place(&self, solid: &Solid, screens: &[(&Part, Vec<Cover>)], uv: [f32; 2]) -> Option<[f32; 2]> {
+        let mesh = &*solid.mesh;
+        // The roll undone is the rest of a whole turn.
+        let [u, v] = super::frame::frame_uv(uv, 4 - solid.quarters % 4);
+        let (on, normal, covers) = screens.iter().find_map(|(part, covers)| {
+            mesh.part_indices(part).as_chunks::<3>().0.iter().find_map(|tri| {
+                let [a, b, c] = tri.map(|i| i as usize);
+                let [ua, ub, uc] = [a, b, c].map(|i| mesh.uvs[i]);
+                let (e1, e2, e) = ([ub[0] - ua[0], ub[1] - ua[1]], [uc[0] - ua[0], uc[1] - ua[1]], [u - ua[0], v - ua[1]]);
+                let det = e1[0] * e2[1] - e1[1] * e2[0];
+                let (s, t) = ((e[0] * e2[1] - e[1] * e2[0]) / det, (e1[0] * e[1] - e1[1] * e[0]) / det);
+                // Not so either for a triangle without an area, whose weights aren't numbers.
+                (s >= 0.0 && t >= 0.0 && s + t <= 1.0).then(|| {
+                    let [pa, pb, pc] = [a, b, c].map(|i| mesh.positions[i]);
+                    let p = std::array::from_fn(|k| (1.0 - s - t) * pa[k] + s * pb[k] + t * pc[k]);
+                    let model = &solid.models[part.panel.min(1)];
+                    (camera::apply(model, p), camera::turn(model, mesh.normals[a]), covers)
+                })
+            })
+        })?;
+        let [x, y, _] = camera::apply(&self.view_proj, on);
+        let p = [(x + 1.0) / 2.0 * self.size.0, (1.0 - y) / 2.0 * self.size.1];
+        let ray = self.ray(p);
+        // The face's own side only, and not edge on.
+        if -dot(normal, ray.dir) < FACING {
+            return None;
+        }
+        let reach = dot(sub(on, ray.origin), ray.dir) - HIDES;
+        (!covers.iter().any(|c| c.solid.meets(&ray, c.part, &c.bounds, reach))).then_some(p)
+    }
+
+    /// The parts that may hide some of `screen`, a part of `solid`, from some side.
+    fn covers<'a>(&'a self, solid: &'a Solid, screen: &Part) -> Vec<Cover<'a>> {
+        let first = solid.mesh.part_indices(screen).first().map_or(0, |i| *i as usize);
+        let (Some(on), Some(normal)) = (solid.mesh.positions.get(first), solid.mesh.normals.get(first)) else { return Vec::new() };
+        let plane = dot(*on, *normal);
+        let mut all = Vec::new();
+        for s in &self.solids {
+            let same = std::ptr::eq(s, solid);
+            // A foldable is there once for each of its displays.
+            if !same && Arc::ptr_eq(&s.mesh, &solid.mesh) && s.models == solid.models {
+                continue;
+            }
+            for part in s.mesh.parts.iter().filter(|part| part.role != Role::Cutout) {
+                let bounds = bounds(s.mesh.part_positions(part));
+                // On the screen's own panel only what stands out past the glass: nothing of most phones.
+                let out = |k: usize| (bounds[0][k] * normal[k]).max(bounds[1][k] * normal[k]);
+                if !same || part.panel.min(1) != screen.panel.min(1) || out(0) + out(1) + out(2) > plane + HIDES {
+                    all.push(Cover { solid: s, part, bounds });
+                }
+            }
+        }
+        all
+    }
+
     /// Whether any part of any body but a live screen (and the cutouts drawn on it) stands on
     /// `ray` nearer than `t`.
     fn hidden(&self, ray: &Ray, t: f32) -> bool {
         self.solids.iter().any(|solid| {
             let mesh = &*solid.mesh;
-            mesh.parts.iter().filter(|part| part.role != Role::Screen(solid.live) && part.role != Role::Cutout).any(|part| {
-                let local = solid.local(ray, part.panel);
-                if !crosses_box(&local, mesh.part_positions(part), t) {
-                    return false;
-                }
-                mesh.part_indices(part).as_chunks::<3>().0.iter().any(|tri| {
-                    let v = tri.map(|i| mesh.positions[i as usize]);
-                    triangle(&local, v).is_some_and(|(hit, _)| hit < t)
-                })
-            })
+            let mut parts = mesh.parts.iter().filter(|part| part.role != Role::Screen(solid.live) && part.role != Role::Cutout);
+            parts.any(|part| solid.meets(ray, part, &bounds(mesh.part_positions(part)), t))
         })
     }
 
@@ -214,9 +289,8 @@ fn triangle(ray: &Ray, v: [[f32; 3]; 3]) -> Option<(f32, [f32; 2])> {
     (t > 0.0).then_some((t, [u, w]))
 }
 
-/// Whether `ray` could meet the box of `points` within `reach`: the slab test, a part's quick
-/// out before its triangles.
-fn crosses_box(ray: &Ray, points: &[[f32; 3]], reach: f32) -> bool {
+/// The least and the greatest corner of the box of `points`.
+fn bounds(points: &[[f32; 3]]) -> [[f32; 3]; 2] {
     let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
     for p in points {
         for k in 0..3 {
@@ -224,6 +298,12 @@ fn crosses_box(ray: &Ray, points: &[[f32; 3]], reach: f32) -> bool {
             hi[k] = hi[k].max(p[k]);
         }
     }
+    [lo, hi]
+}
+
+/// Whether `ray` could meet the box from `lo` to `hi` within `reach`: the slab test, a part's quick
+/// out before its triangles.
+fn crosses_box(ray: &Ray, [lo, hi]: &[[f32; 3]; 2], reach: f32) -> bool {
     let (mut near, mut far) = (0.0f32, reach);
     for k in 0..3 {
         if ray.dir[k].abs() < 1e-9 {
@@ -266,7 +346,6 @@ pub fn pixel([u, v]: [f32; 2], (w, h): (u32, u32)) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::body::Part;
     use crate::scene::camera::{Camera, Framing, IDENTITY};
 
     const SLOT: (f32, f32) = (600.0, 800.0);
@@ -353,6 +432,74 @@ mod tests {
             let (x, y) = (RECT[0] + 0.25 * 100.0, RECT[3] - 0.1 * 200.0);
             let hit = pick.at(drawn(&vp, x, y)).expect("on the screen");
             assert!(near(hit.uv, crate::scene::frame::frame_uv([0.25, 0.1], quarters), 1e-4), "{quarters}: {:?}", hit.uv);
+        }
+    }
+
+    /// Every way a body may be rolled and seen, `place` leads to where `at` finds the place again.
+    #[test]
+    fn a_place_on_the_screen_is_found_in_the_slot_and_back() {
+        for (quarters, yaw, pitch) in [(0, 0.0, 0.0), (1, 30.0, 20.0), (2, -45.0, 10.0), (3, 60.0, -30.0)] {
+            let (pick, _) = scene(screen_mesh(), Face::Front, quarters, yaw, pitch);
+            for uv in [[0.05, 0.04], [0.5, 0.5], [0.3, 0.9], [0.95, 0.2]] {
+                let p = pick.places(Target::Device, &[uv])[0].unwrap_or_else(|| panic!("{quarters} {yaw}/{pitch}: {uv:?} is in sight"));
+                assert!(near(pick.at(p).expect("on the screen").uv, uv, 1e-3), "{quarters} {yaw}/{pitch}: {uv:?}");
+            }
+            assert_eq!(pick.places(Target::Device, &[[1.1, 0.5]])[0], None, "beside it");
+            assert_eq!(pick.places(Target::Companion, &[[0.5, 0.5]])[0], None, "there is no such screen");
+        }
+        let (pick, _) = scene(screen_mesh(), Face::Front, 0, 180.0, 0.0);
+        assert_eq!(pick.places(Target::Device, &[[0.5, 0.5]])[0], None, "turned away");
+        let mut mesh = screen_mesh();
+        quad(&mut mesh, Role::Shell, [0.0, 50.0, -100.0, 100.0], 6.0, 1.0);
+        let (pick, _) = scene(mesh, Face::Front, 0, 0.0, 0.0);
+        assert!(pick.places(Target::Device, &[[0.2, 0.5]])[0].is_some());
+        assert_eq!(pick.places(Target::Device, &[[0.8, 0.5]])[0], None, "under another part");
+    }
+
+    /// On real bodies from many sides, folded too: what `at` finds is in sight where `at` found it, and the other way round.
+    #[test]
+    fn places_and_points_agree_on_a_folded_body() {
+        use crate::body::{self, Detail};
+        use crate::scene::frame;
+        for (id, display, px) in [
+            ("iPhone-Duo", Display::Inner, (480, 336)),
+            ("iPhone-Duo", Display::Outer, (328, 480)),
+            ("pixel_fold", Display::Inner, (480, 400)),
+            ("iPhone-17", Display::Main, (300, 650)),
+        ] {
+            let body = body::get(id).expect("a body");
+            let mesh = body::cached_mesh_at(&body, Detail::Low);
+            let live = frame::place_on(&body, display, px).expect("its screen");
+            let screen = body.screen(display).expect("its screen");
+            let (mut seen, mut unseen) = (0, 0);
+            for hinge in [60.0, 110.0, 180.0] {
+                for yaw in [-150.0f32, -60.0, -20.0, 0.0, 50.0, 100.0, 180.0] {
+                    let camera = Camera { yaw: yaw.to_radians(), pitch: 0.3, ..Camera::default() };
+                    let subject = frame::Subject { body: &body, mesh: &mesh, placement: live, hinge };
+                    let shot = frame::solve_staged(&subject, &camera, camera::Turn::default(), SLOT, 0.6);
+                    let solid = Solid::new(Target::Device, mesh.clone(), shot.models, display, screen.rect(), screen.face, live.quarters);
+                    let pick = Pick::new(&shot.view_proj, SLOT, vec![solid]).expect("a pick");
+                    let uvs: Vec<[f32; 2]> = (0..200).map(|i| [(i % 20) as f32 / 20.0 + 0.021, (i / 20) as f32 / 10.0 + 0.043]).collect();
+                    for (uv, p) in uvs.iter().zip(pick.places(Target::Device, &uvs)) {
+                        let what = format!("{id} {display:?} {hinge} {yaw} {uv:?}");
+                        match p {
+                            Some(p) => assert!(pick.at(p).is_some_and(|hit| near(hit.uv, *uv, 5e-3)), "{what}: {p:?}"),
+                            None => unseen += 1,
+                        }
+                    }
+                    for i in 0..300 {
+                        let p = [(i % 20) as f32 * 30.0 + 7.0, (i / 20) as f32 * 53.0 + 11.0];
+                        let Some(hit) = pick.at(p) else { continue };
+                        seen += 1;
+                        // A place at the very rim of a part may fall on either side of it.
+                        let back = [[0.0, 0.0], [2e-3, 0.0], [-2e-3, 0.0], [0.0, 2e-3], [0.0, -2e-3]]
+                            .map(|d| [hit.uv[0] + d[0], hit.uv[1] + d[1]]);
+                        let found = pick.places(Target::Device, &back);
+                        assert!(found.into_iter().flatten().any(|q| near(q, p, 4.0)), "{id} {display:?} {hinge} {yaw}: {p:?} {hit:?}");
+                    }
+                }
+            }
+            assert!(seen > 100 && unseen > 100, "{id} {display:?}: {seen} in sight, {unseen} not");
         }
     }
 

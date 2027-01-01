@@ -133,6 +133,7 @@ node --test 'player/test/*.test.mjs'           # needs no package and no build
 node --test 'player/test/built/*.test.mjs'     # after a build
 export CHROME_BIN=$(scripts/chrome-fetch.sh)   # the pinned Chrome
 node --test 'player/test/browser/*.test.mjs'   # the player in it, on the committed recordings; after a build
+# PLAYER_SHOTS=<folder> keeps the pictures that scene.test.mjs compares
 node player/test/browser/measure.mjs <folder>  # how fast it is on one recording
 (cd player/js && npm run example)               # the dashboard with the shadcn parts; after a build; PARTS_UI=radix for Radix
 (cd player && SIMEE_UPDATE_GOLDEN=1 cargo test -p simee-player-core-web --test corpus)   # writes player/test/corpus.json anew

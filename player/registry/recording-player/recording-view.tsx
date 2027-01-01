@@ -19,7 +19,7 @@ import { MenuRadioItem } from "./recording-ui"
 import { usePlayerValue } from "./use-recording"
 
 /** Asking for 3D again can only help with these. */
-const PASSING: FlatReason[] = ["device-lost", "gpu-error"]
+const PASSING: FlatReason[] = ["software", "device-lost", "gpu-error"]
 
 /** Flat or 3D, and what moves the camera. What can't be had is off, and the menu says why. */
 export function RecordingView({ player, disabled }: { player: Player | null; disabled?: boolean }) {

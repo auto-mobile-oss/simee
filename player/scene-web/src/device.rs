@@ -70,7 +70,7 @@ impl Device {
     /// else one made for its kind and its screen. None for a device simee has no body for.
     pub fn body(&self) -> Option<Arc<Body>> {
         // An iOS recording's id is its own, so there the name is what tells the type, unless someone changed it.
-        let names = [self.id.clone(), self.name.clone(), self.name.replace(' ', "-"), self.name.replace(' ', "_").to_lowercase()];
+        let names = [self.id.clone(), self.name.clone(), self.name.replace(' ', "-"), self.name.replace(' ', "_").to_ascii_lowercase()];
         let row = |name: &String| body::get(name).or_else(|| body::all().iter().find(|b| b.name == *name).cloned());
         if let Some(known) = names.iter().filter(|n| !n.is_empty()).filter_map(row).find(|b| self.fits(b)) {
             return Some(known);

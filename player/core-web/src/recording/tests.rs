@@ -445,3 +445,44 @@ fn what_a_recording_says_of_its_device() {
     let (r, _) = live();
     assert_eq!((&parsed(&r.info())["subPlatform"], &parsed(&r.info())["screen"]), (&Value::Null, &Value::Null));
 }
+
+#[test]
+fn touches_lie_on_the_picture_of_the_display_in_use() {
+    let read = |edit: &dyn Fn(&mut Value), rows: &[Value]| {
+        let mut r = Recording::new(&manifest(edit)).unwrap();
+        let text: String = rows.iter().map(|row| format!("{row}\n")).collect();
+        let i = number(&r, "events.jsonl");
+        r.feed(i, 0, text.as_bytes()).unwrap();
+        r.end(i).unwrap();
+        r.finish().unwrap();
+        r
+    };
+    let tap = |t: u64, x: u32, y: u32| json!({"t": t, "track": "input", "type": "tap", "src": "api", "args": {"x": x, "y": y}});
+    // The video is a tenth of the screens' size, and the outer one is turned in it.
+    let folds = |m: &mut Value| {
+        m["device"]["displays"] =
+            json!([{"name": "outer", "width": 1000, "height": 2000}, {"name": "inner", "width": 3000, "height": 2000}]);
+        let picture = |t, d, w, h| json!({"t_ns": t, "display": d, "width": w, "height": h});
+        m["video"] = json!({"state": "webm", "codec": "vp9", "width": 300, "height": 200,
+            "pictures": [picture(0, "outer", 200, 100), picture(2_000_000_000u64, "inner", 300, 200)]});
+    };
+    let swipe = json!({"t": 3_000_000_000u64, "track": "input", "type": "swipe", "src": "api",
+        "args": {"x1": 0, "y1": 1000, "x2": 3000, "y2": 1000, "duration_ms": 1000}});
+    let r = read(&folds, &[tap(1_000_000_000, 500, 500), tap(2_000_000_000, 1500, 500), swipe]);
+    assert!(r.touches(999_999_999).is_empty());
+    let near = |a: &[f64], b: &[f64]| assert!(a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-6), "{a:?} for {b:?}");
+    near(&r.touches(1_000_000_000), &[0.25, 0.5, 0.02, 0.04, 1.0, 0.0]);
+    near(&r.touches(2_000_000_000), &[0.5, 0.25, 0.02, 0.03, 1.0, 0.0]);
+    let half = r.touches(3_500_000_000);
+    near(&half[..2], &[0.5, 0.5]);
+    assert_eq!((half[5] as usize * 2, half[6]), (half.len() - 6, 0.0), "a trail from where it began");
+    assert!(r.touches(4_460_000_000).is_empty(), "it has faded");
+
+    // One screen, whose recording says nothing of its pictures.
+    let plain = |m: &mut Value| {
+        m["device"]["screen"] = json!({"width": 1080, "height": 1920, "scale": 3.0});
+        m["video"] = json!({"state": "webm", "codec": "vp9", "width": 108, "height": 192});
+    };
+    near(&read(&plain, &[tap(5, 540, 480)]).touches(5)[..2], &[0.5, 0.25]);
+    assert!(read(&|_| {}, &[tap(5, 540, 480)]).touches(5).is_empty(), "nothing says how large its screen is");
+}

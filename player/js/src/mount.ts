@@ -27,8 +27,8 @@ function said(s: PlayerState): string {
     const label = s.lanes.find((l) => l.name === track)?.label ?? track;
     return summary ? `${label}: ${summary}` : `${label}: ${row + 1} of ${count}`;
   }
-  if (s.sound.message && !s.muted) return `No sound: ${s.sound.message}`;
-  return s.flat ? `Flat view. ${s.flat.message}` : "";
+  const flat = s.flat ? `Flat view. ${s.flat.message}` : "";
+  return s.sound.message && !s.muted ? `${flat} No sound: ${s.sound.message}`.trim() : flat;
 }
 
 /** Puts a player into `host`, which gives it its width and, when it has one, its height. */

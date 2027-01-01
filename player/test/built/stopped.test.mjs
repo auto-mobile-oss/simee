@@ -12,6 +12,10 @@ test("a core module that stopped fails its players once, and no new one uses it"
   t.mock.method(globalThis, "setTimeout", (f, ms, ...a) => real(f, ms >= 9000 ? 50 : ms, ...a));
   const running = await player(t, "segments", { own: live });
   const { p, events } = await player(t, "webm");
+  // A graphics card that never answers: 3D is on its way until the module stops.
+  Object.defineProperty(navigator, "gpu", { configurable: true, value: { requestAdapter: () => new Promise(() => {}) } });
+  let settled = false;
+  void p.setView("3d").then(() => (settled = true));
 
   t.mock.method(core.Video.prototype, "frameAt", () => {
     throw new WebAssembly.RuntimeError("unreachable");
@@ -21,6 +25,8 @@ test("a core module that stopped fails its players once, and no new one uses it"
   });
   await assert.rejects(p.seek(1e9));
   await until(() => p.getState().status === "failed" && running.p.getState().status === "failed");
+  await until(() => settled);
+  await p.setView("3d");
   await assert.rejects(p.seek(2e9));
   p.play();
   await sleep(300);

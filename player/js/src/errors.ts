@@ -3,6 +3,11 @@ import type { ErrorCode } from "./types.js";
 /** `changed`: a file isn't the one it was. The engine reads the manifest again and never reports it. */
 type Code = ErrorCode | "changed";
 
+/**
+ * Why the player aborts anything. Not the default reason: Chrome keeps that DOMException, and with it the closed player.
+ */
+export const CLOSED = "closed";
+
 export class PlayerError extends Error {
   readonly code: Code;
 

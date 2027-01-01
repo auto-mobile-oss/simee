@@ -242,6 +242,22 @@ impl View {
     /// (1, 1) its bottom right. None beside the screens, on their backs and where another part hides them. A picture
     /// written since changes nothing until it is drawn.
     pub fn pick(&self, at: [f32; 2]) -> Option<(Display, [f32; 2])> {
+        let (pick, glasses) = self.picker()?;
+        let hit = pick.at(at)?;
+        let display = if hit.target == Target::Device { glasses.live.display } else { glasses.other?.display };
+        Some((display, hit.uv))
+    }
+
+    /// The way back: the pixels of the last drawing at which `display` shows these places of its upright picture; none
+    /// for those that aren't in sight.
+    pub fn places(&self, display: Display, uvs: &[[f32; 2]]) -> Vec<Option<[f32; 2]>> {
+        let Some((pick, glasses)) = self.picker() else { return vec![None; uvs.len()] };
+        let target = if glasses.live.display == display { Target::Device } else { Target::Companion };
+        pick.places(target, uvs)
+    }
+
+    /// The screens as the last drawing has them.
+    fn picker(&self) -> Option<(Pick, &Glasses)> {
         let (look, glasses, size) = self.drawn.as_ref()?;
         let size = *size;
         let (job, flat) = self.job(look, glasses, size)?;
@@ -255,9 +271,7 @@ impl View {
         let live = glasses.live;
         let second = glasses.other.and_then(|o| solid(Target::Companion, o.display, o.quarters));
         let solids = [solid(Target::Device, live.display, live.quarters), second].into_iter().flatten().collect();
-        let hit = Pick::new(&solved.view_proj, (size.0 as f32, size.1 as f32), solids)?.at(at)?;
-        let display = if hit.target == Target::Device { live.display } else { glasses.other?.display };
-        Some((display, hit.uv))
+        Some((Pick::new(&solved.view_proj, (size.0 as f32, size.1 as f32), solids)?, glasses))
     }
 
     /// What its textures and buffers take on the GPU, bytes, reckoned from their sizes.

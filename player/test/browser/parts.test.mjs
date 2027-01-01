@@ -10,6 +10,7 @@ import { build } from "../../example/build.mjs";
 import { FLAVORS } from "../../example/packages.mjs";
 import { launch } from "../chrome.mjs";
 import { serve } from "../server.mjs";
+import { SOFTWARE } from "../webgpu.mjs";
 
 const CSP = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self'; img-src data:; base-uri 'none'; form-action 'none'";
 /** Everything a page may complain about; `bad` must stay empty. */
@@ -39,7 +40,8 @@ before(async () => {
     await build(path.join(dir, flavor), flavor);
     servers[flavor] = await serve(path.join(dir, flavor), { headers: { "Content-Security-Policy": CSP }, answer: (name) => special[name]?.() });
   }
-  chrome = await launch(process.env.CHROME_FLAGS?.split(" "));
+  // Software graphics on every machine: then the picture is flat, and 3D only when it is asked for.
+  chrome = await launch(process.env.CHROME_FLAGS?.split(" ").filter(Boolean) ?? SOFTWARE);
 }, { timeout: 240_000 });
 after(async () => {
   await chrome?.close();
@@ -323,15 +325,38 @@ test("the timeline's tools: zoom, fit, lanes and the range", async () => {
   });
 });
 
-test("3D and the camera are off while the picture is flat, and the menu says why", async () => {
+/** The view menu's choices: their words, whether they are off, and which is chosen. */
+const views = (page) => page.read("[...document.querySelectorAll('[role=menuitemradio]')].map((i) => [i.textContent, i.ariaDisabled === 'true', i.ariaChecked])");
+const why = (page) => page.read("document.getElementById(document.querySelector('[role=menu]').getAttribute('aria-describedby'))?.textContent ?? 'nothing'");
+
+test("without WebGPU 3D and the camera are off, and the menu says why", async () => {
   await inPage("?run=fold-duo", async (page) => {
     await page.until("recording.getState().flat");
     await page.click(label("View, 2D"));
     await page.until("document.querySelector('[role=menu]')");
-    const items = await page.read("[...document.querySelectorAll('[role=menuitemradio]')].map((i) => [i.textContent, i.ariaDisabled === 'true', i.ariaChecked])");
-    assert.deepEqual(items, [["Flat video", false, "true"], ["3D device", true, "false"], ["Follow the device", true, "true"], ["Move by hand", true, "false"]]);
-    const { message } = (await page.state()).flat;
-    assert.equal(await page.read("document.getElementById(document.querySelector('[role=menu]').getAttribute('aria-describedby')).textContent"), message);
+    assert.deepEqual(await views(page), [["Flat video", false, "true"], ["3D device", true, "false"], ["Follow the device", true, "true"], ["Move by hand", true, "false"]]);
+    assert.equal(await why(page), (await page.state()).flat.message);
+  }, { first: 'Object.defineProperty(navigator, "gpu", { value: undefined })' });
+});
+
+test("with software graphics the picture is flat until 3D is asked for, and the camera goes with it", { timeout: 120_000 }, async () => {
+  await inPage("?run=fold-duo", async (page) => {
+    const choose = (name) => page.read(`[...document.querySelectorAll('[role=menuitemradio]')].find((i) => i.textContent === "${name}").click() ?? true`);
+    await page.until("recording.getState().flat?.reason === 'software'");
+    await page.click(label("View, 2D"));
+    await page.until("document.querySelector('[role=menu]')");
+    assert.deepEqual(await views(page), [["Flat video", false, "true"], ["3D device", false, "false"], ["Follow the device", true, "true"], ["Move by hand", true, "false"]]);
+    assert.equal(await why(page), (await page.state()).flat.message);
+    await choose("3D device");
+    await page.until("recording.getState().view === '3d'", 60_000);
+    await page.until(`document.querySelector('${label("View, 3D")}')`);
+    assert.deepEqual(await views(page), [["Flat video", false, "false"], ["3D device", false, "true"], ["Follow the device", false, "true"], ["Move by hand", false, "false"]]);
+    assert.equal(await why(page), "nothing");
+    await choose("Move by hand");
+    await page.until("recording.getState().camera === 'free'");
+    await choose("Flat video");
+    await page.until(`document.querySelector('${label("View, 2D")}')`);
+    assert.equal((await page.state()).flat, null);
   });
 });
 
@@ -377,9 +402,10 @@ test("the sound's controls come with sound only; the mouse and the keys mute and
     await page.until("document.querySelector('[role=dialog]')?.textContent.includes('change the volume')");
     await page.press("Escape");
     await page.until("!document.querySelector('[role=dialog]')");
+    // The closed dialog gives the focus back a moment later, which would close a menu opened before that.
+    await page.until(`document.activeElement === document.querySelector('${label("Keyboard shortcuts")}')`);
     await page.click(label("Speed, 1×"));
-    await page.until("document.querySelector('[role=menu]')");
-    assert.equal(await page.read("document.getElementById(document.querySelector('[role=menu]').getAttribute('aria-describedby')).textContent"), "There is sound at 1× only");
+    assert.equal(await page.read("document.getElementById(document.querySelector('[role=menu]')?.getAttribute('aria-describedby'))?.textContent ?? null"), "There is sound at 1× only");
   });
   // Without room for the slider, the button's own arrows are left.
   await inPage("?run=audio-pcm", async (page) => {

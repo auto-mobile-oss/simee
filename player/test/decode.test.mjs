@@ -69,7 +69,7 @@ class Index {
 async function open(t, { index = new Index(), read } = {}) {
   const codecs = new Codecs();
   t.after(codecs.install());
-  const [seen, errors, reads, jumps] = [[], [], [], []];
+  const [seen, errors, reads, jumps, rests] = [[], [], [], [], []];
   const files = {
     read: async (file, start, end, signal) => {
       reads.push(file);
@@ -79,6 +79,7 @@ async function open(t, { index = new Index(), read } = {}) {
   };
   const video = await Video.open({
     files, index, picture: () => null, onError: (e) => errors.push(e),
+    onRest: () => rests.push(video.behind),
     onFrame: (s, sought) => {
       assert.equal(s.frame.closed, false);
       seen.push(Math.round(s.tNs / FRAME_NS));
@@ -86,7 +87,7 @@ async function open(t, { index = new Index(), read } = {}) {
     },
   });
   t.after(() => video.dispose());
-  return { video, codecs, seen, errors, reads, index, jumps };
+  return { video, codecs, seen, errors, reads, index, jumps, rests };
 }
 
 const at = (n) => Math.round(n * FRAME_NS);
@@ -101,6 +102,17 @@ test("a seek shows the frame of its time, from its keyframe, and closes the rest
   await video.seek(at(33));
   assert.equal(video.decoded, 13, "one before starts from its keyframe");
   assert.equal(codecs.openFrames, 1);
+});
+
+test("a seek says when it is over, also when the frame on screen is the one", async (t) => {
+  const { video, seen, rests } = await open(t);
+  const first = video.seek(at(37));
+  assert.equal(video.behind, true);
+  await first;
+  await settle();
+  await video.seek(at(37) + 5e6);
+  await settle();
+  assert.deepEqual([seen, rests], [[37], [false, false]]);
 });
 
 test("seeks made while one is at work become one, to the newest", async (t) => {
@@ -286,6 +298,24 @@ test("the clock is held while bytes are on their way", async (t) => {
   await settle();
   assert.notEqual(video.tick(at(25), { rate: 1, now: 0, gap: false }), "buffering");
   assert.deepEqual(errors, []);
+});
+
+test("a clock that ran past what is known, behind a slow decoder, goes on once that decoder gives its frames", async (t) => {
+  const { video, codecs, seen, errors } = await open(t, { index: new Index(200) });
+  await video.seek(0);
+  codecs.auto = false;
+  video.play();
+  video.tick(0, { rate: 1, now: 0, gap: false });
+  await settle();
+  assert.equal(video.tick(at(150), { rate: 1, now: 5000, gap: false }), "buffering");
+  codecs.auto = true;
+  codecs.release();
+  let ticked;
+  for (let i = 0; i < 20 && ticked !== "ok"; i++) {
+    await settle();
+    ticked = video.tick(at(150), { rate: 1, now: 5016 + 16 * i, gap: false });
+  }
+  assert.deepEqual([ticked, seen.at(-1), errors], ["ok", 150, []]);
 });
 
 test("the clock is held while a seek, or a loop, waits for its picture", async (t) => {

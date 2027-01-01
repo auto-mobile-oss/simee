@@ -41,7 +41,9 @@ export async function launch(flags = [], bin = process.env.CHROME_BIN) {
     for (const signal of ["SIGTERM", "SIGKILL"]) {
       if (exited) break;
       child.kill(signal);
-      await Promise.race([gone, sleep(3000)]);
+      let timer;
+      await Promise.race([gone, new Promise((done) => (timer = setTimeout(done, 3000)))]);
+      clearTimeout(timer);
     }
     await fs.rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   };
@@ -91,13 +93,21 @@ export async function launch(flags = [], bin = process.env.CHROME_BIN) {
     const { targetId } = await send("Target.createTarget", { url });
     const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
     async function read(expression, ms = 30_000) {
-      for (const end = Date.now() + ms; ; await sleep(50)) {
-        const late = sleep(Math.max(0, end - Date.now())).then(() => {
-          throw new Error(`${url}: no answer after ${ms} ms`);
-        });
-        const r = await Promise.race([send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId), late]);
-        if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
-        if (r.result.value !== undefined && r.result.value !== null) return r.result.value;
+      let timer;
+      const late = new Promise((_, fail) => {
+        timer = setTimeout(() => fail(new Error(`${url}: no answer after ${ms} ms`)), ms);
+      });
+      try {
+        for (;;) {
+          const answer = send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId);
+          const r = await Promise.race([answer, late]);
+          if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+          if (r.result.value !== undefined && r.result.value !== null) return r.result.value;
+          await Promise.race([sleep(50), late]);
+        }
+      } finally {
+        // A timer that is left running keeps Node alive after the last test.
+        clearTimeout(timer);
       }
     }
     const shut = () => send("Target.closeTarget", { targetId }).catch(() => {});

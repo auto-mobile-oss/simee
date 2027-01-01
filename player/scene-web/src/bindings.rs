@@ -30,6 +30,11 @@ export interface SceneError extends Error { name: "SceneError"; reason: FlatReas
 export type SceneDisplay = "inner" | "outer";
 /** Degrees; `zoom` in stops; the pans in canvas heights. */
 export interface SceneCamera { yaw: number; pitch: number; zoom: number; panX: number; panY: number }
+/** A camera by `scene_set`'s fields: degrees, stops, canvas heights and millimeters. */
+export interface ScenePlace {
+  view?: string; yaw?: number; pitch?: number; zoom?: number; pan_x?: number; pan_y?: number; lens_mm?: number;
+  focus?: "screen" | "device"; focus_mm?: number; f_number?: number; duration_ms?: number;
+}
 /** `scene_record`'s script: `{steps: [{view, yaw, pitch, zoom, pan_x, hinge, at_ms, duration_ms, ease, …}]}` or the steps
  *  alone. Its time 0 is the recording's start. */
 export type SceneScript = { name?: string; device?: string; steps: Record<string, unknown>[] } | Record<string, unknown>[];
@@ -111,6 +116,12 @@ extern "C" {
 /// borrowed while JavaScript threw through it back to nobody: every read is caught, and none converts.
 fn field(of: &JsValue, key: &str) -> Result<JsValue, JsValue> {
     Reflect::get(of, &key.into())
+}
+
+/// A page's object as JSON.
+fn json(of: &JsValue) -> Result<serde_json::Value, JsValue> {
+    let text = JSON::stringify(of)?.as_string().unwrap_or_default();
+    serde_json::from_str(&text).map_err(|e| wrong(&format!("no JSON: {e}")))
 }
 
 fn number(of: &JsValue, key: &str) -> Result<f64, JsValue> {
@@ -284,8 +295,7 @@ impl Stand {
             all.push((canvas.clone(), number));
         });
         // A processor that stands in for a graphics card draws the small parts too slowly.
-        let software = shared.adapter.get_info().device_type == wgpu::DeviceType::Cpu;
-        let detail = if software { Detail::Low } else { Detail::High };
+        let detail = if shared.software { Detail::Low } else { Detail::High };
         let view = View::new(shared.device.clone(), shared.queue.clone(), body, detail);
         let listener = shared.listen(on_flat.clone());
         Ok(Stand { shared, listener, view: Some(view), canvas: canvas.clone(), number, surface, config })
@@ -364,7 +374,7 @@ impl Scene {
         })
     }
 
-    /// Goes on with another device, after the old one was lost: the camera and the color stay, and every glass is dark
+    /// Goes on after `rest`, or with another device after the old one was lost: the camera and the color stay, and every glass is dark
     /// until it gets its picture again (`pictureOf` says none). Throws a `SceneError`, and the scene then draws nothing
     /// until a call with a working device.
     #[wasm_bindgen(js_name = useGpu)]
@@ -378,6 +388,13 @@ impl Scene {
         self.pace.forget();
         self.last = None;
         Ok(())
+    }
+
+    /// Gives back what the scene has on the GPU, for a page that doesn't show it now. The camera and the color stay, and
+    /// `useGpu` goes on with them; until then the scene draws nothing. Of the device it keeps a handle.
+    pub fn rest(&mut self) {
+        self.stand.close();
+        self.last = None;
     }
 
     pub(crate) fn view(&self) -> Result<&View, JsValue> {
@@ -465,7 +482,14 @@ impl Scene {
             .ok_or_else(|| wrong("the scene is closed"))?
             .write(on, size, |queue, texture| {
                 let wgpu::ExternalImageSource::VideoFrame(frame) = &source else { return copy(queue, texture, source, at) };
-                let refused = if shared.by_canvas.get() {
+                // A decoder's frame may lie on the graphics card. A device that draws in software then takes the copy and
+                // fails at it later, when nobody can try another way.
+                let decoded = || {
+                    let format = field(frame, "format").ok().and_then(|f| f.as_string());
+                    // RGBA, RGBX, BGRA or BGRX is a page's own.
+                    !format.is_some_and(|f| f.starts_with(['R', 'B']))
+                };
+                let refused = if shared.by_canvas.get() || (shared.software && decoded()) {
                     None
                 } else {
                     match copy(queue, texture, wgpu::ExternalImageSource::VideoFrame(Clone::clone(frame)), at) {
@@ -610,6 +634,15 @@ impl Scene {
         Ok(hit.map_or(JsValue::UNDEFINED, |(d, [u, v])| object(&[("display", device::name(d).into()), ("u", u.into()), ("v", v.into())])))
     }
 
+    /// The way back from `pick`: `uvs` is `u` and `v` of one place after another on `display`'s picture, and the answer `x`
+    /// and `y` for each, on the canvas as `pick` takes them; NaN for one that isn't in sight in the last drawing.
+    pub fn places(&self, #[wasm_bindgen(unchecked_param_type = "SceneDisplay")] display: &str, uvs: &[f32]) -> Result<Vec<f32>, JsValue> {
+        let on = self.display(display)?;
+        let scale = self.last.map_or(1.0, |d| d.scale) as f32;
+        let places = self.view()?.places(on, uvs.as_chunks().0);
+        Ok(places.into_iter().flat_map(|p| p.map_or([f32::NAN; 2], |p| p.map(|c| c / scale))).collect())
+    }
+
     // ----- the camera
 
     /// `auto`, `free`, or a script. A script's hinge steps set off from the recording's angle, which `hingeAt` gives:
@@ -628,9 +661,8 @@ impl Scene {
             Some("free") => self.viewer.free(now_s),
             Some(other) => return Err(wrong(&format!("the camera is `auto`, `free` or a script, not `{other}`"))),
             None => {
-                let json = JSON::stringify(mode)?.as_string().unwrap_or_default();
-                let script = serde_json::from_str(&json).map_err(|e| wrong(&format!("script: {e}")))?;
-                let body = self.view()?.body().clone();
+                let script = json(mode)?;
+                let body = self.body.clone();
                 let hinge_at: Option<Function> = hinge_at.map(|f| f.unchecked_into());
                 let recorded = |ms: u64| {
                     let angle = hinge_at.as_ref()?.call1(&JsValue::NULL, &(ms as f64 * 1e6).into()).ok()?.as_f64()?;
@@ -644,6 +676,19 @@ impl Scene {
             }
         }
         Ok(Vec::new())
+    }
+
+    /// Turns to a camera by its fields, as `scene_set` names them. `zoom` and the pans are what `camera` says once it is
+    /// there; what is left out stays. Throws an `Error` that says what is wrong.
+    pub fn place(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "ScenePlace")] to: &JsValue,
+        #[wasm_bindgen(js_name = nowMs)] now_ms: f64,
+    ) -> Result<(), JsValue> {
+        let now_s = seconds(now_ms)?;
+        self.viewer.set(&json(to)?, now_s).map_err(|e| wrong(&format!("the camera: {e}")))?;
+        self.touched = true;
+        Ok(())
     }
 
     /// Less motion: see `prefers-reduced-motion`.

@@ -1,5 +1,7 @@
 import { mountPlayer } from "./mount.js";
-import type { Player } from "./types.js";
+import type { Player, ViewSetting } from "./types.js";
+
+const viewOf = (name: string | null): ViewSetting => (name === "2d" || name === "3d" ? name : "auto");
 
 /** `<simee-player>`: `player` is null while the element has no `src` or isn't in a page. */
 export interface SimeePlayerElement extends HTMLElement {
@@ -40,14 +42,13 @@ export function defineSimeePlayer(tag = "simee-player"): void {
         // Out of the page it opens once it is back in.
         if (this.isConnected) this.#open();
       } else if (name === "muted") this.#player?.setMuted(now !== null);
-      else void this.#player?.setView(now === "2d" ? "2d" : "3d");
+      else void this.#player?.setView(viewOf(now));
     }
 
     #open() {
       const src = this.getAttribute("src");
       if (!src || this.#player) return;
-      const view = this.getAttribute("view") === "2d" ? "2d" : "3d";
-      this.#player = mountPlayer(this, { src, bundle: this.hasAttribute("bundle"), view, muted: this.hasAttribute("muted") });
+      this.#player = mountPlayer(this, { src, bundle: this.hasAttribute("bundle"), view: viewOf(this.getAttribute("view")), muted: this.hasAttribute("muted") });
     }
 
     #close() {
