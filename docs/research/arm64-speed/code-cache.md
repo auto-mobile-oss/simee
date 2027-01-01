@@ -28,6 +28,59 @@ jump caches aren't tagged and are still emptied at each write. The block table's
 Lookups in one vCPU: 300 million answered by `recent`, 170 million by the block table, about 1,000 sets of registers.
 `Translator::find`'s share of the host's samples: 14.1% then 12.6% of a shorter run.
 
-## 2. One cache for all vCPUs, evicted by region (`work/arm64-cache-lookup`)
+## 2. What is in this branch, and what each part did
 
-Design: `docs/design/arm64-translator.md` "vCPUs"; rules in `crates/emu-a64run/src/cache.rs`. Results: below, as runs finish.
+All boots: API 36 `default`, 4 vCPUs, translator on, native 0, `dist` build, seconds to `boot completed`, the base build (main at
+`3fc2097c6`, later `61bd5d510`, whose `emu` is unchanged by others' merges) and this branch booted one after the other on a runner, both orders.
+Shared runners vary between 150 and 380 s from one to the next, so only the two boots of a runner compare.
+
+| Run | Build | Order A (base, new) | Order B (new, base) |
+|---|---|---|---|
+| 53095049600 | lookups tagged by regime, cheap hash | 285, 240 | 235, 275 |
+| 53100514159 | + one shared cache | 150, 225 (shared) | 346, 280 (shared) |
+| 53100514159 | + private caches, regions | 150, 146 | 280, 285 |
+| 53103011876 | + IC IALLU keeps a page's blocks, compact lookups | 275, 325 (shared); 285, 255 (private) | 380, 310 (shared); 236, 255 (private) |
+| 53110695995 | shared, lock-free index | 280, 280 | 161, 155 |
+| 53113016707 | private (default), IC IALLU, lock-free index | 286, 255 | 250, 280 |
+
+Private caches with everything else: **11% faster boots in both orders** on the same runner (255 against 286 s, 250 against 280 s).
+Shared: no better than the base.
+
+### Why a shared cache does not pay here (measured)
+
+- **The same work is not made four times.** Blocks made in a boot (millions, a vCPU's and all vCPUs'): base, each vCPU 11.0 and 4 vCPUs together 44;
+  private with this branch 5.8 and 23; shared 5.0 and 20. Sharing saved 13% of the blocks over private, not 75%. The cache is evicted as a ring of
+  regions 64 times over in a boot, and each rotation makes the working set again (about 320,000 blocks, the size of a 120 MiB cache at 375 bytes a
+  block). A shared cache of that size is the same size to each vCPU as a private one, so it is rotated four times as often. A branch reaches only
+  128 MiB, so the cache can't grow to hold it: see "What is left".
+- **Contention costs more than it saves.** With the index behind a `RwLock`: a table lookup 290 ns against 32 ns private (46 s of a 366 s boot in one vCPU,
+  against 4.5 s), entering code 22 s against 6.7 s, linking 7.4 s against 2.6 s. A seqlocked index read without a lock brought a lookup to 35 ns.
+  What is left of shared's extra cost is the write lock that publishing and linking take, and 2 million branches put back at each boot's evictions.
+- **Not a memory win that matters here**: private caches are touched as used; 4 x 120 MiB is not reached.
+
+### Block making is not where a boot's time goes
+
+`making blocks` is 11 to 15 s of a 255 to 340 s boot in each vCPU. Of the host samples, `Translator::find` held 14.1% (base), and
+`Cache::lookup` with `find` hold 8 to 10% with this branch. The rest of the Rust side is the way in and out of translated code, counted by reason for one
+vCPU of a private boot (run 53113016707): next block 266 million, link 14, budget 17, interpreter 32, TLB miss on a read 164, on a write 29.
+"Next" is not linked: the end of a 32-instruction block, and a jump cache that was emptied. The misses are the software TLB's. Both are other lanes'.
+
+### IC IALLU
+
+190 in a boot per vCPU emptied the cache (32 million blocks made, 3,200 evictions with one shared cache). Now a page is kept when its hash
+is the one from its first block's making (`verified` 102,000 a vCPU, `changed` 350), and the same for `IC IVAU`.
+
+### Not done, and why
+
+- **Interpret first, translate when hot** (tiers): blocks made are 5.8 million a vCPU and `making` is 4% of a boot; the most it could give is
+  that 4% less what interpreting costs. Not built.
+- **Translations on disk for the kernel and boot image**: the most it could save is `making blocks`, 11 s of 255 s a vCPU (4%) with private caches,
+  less once the file is read and every page's hash checked. Not built.
+- **Superblocks and traces**: they lengthen blocks, which are already 375 bytes on average; the cache is too small for the working set. No.
+
+### What is left, ranked
+
+1. Exits for the next block (266 million a vCPU): link blocks that end at the limit, keep the jump cache across a `TTBR` write (codegen and TLB lanes): up to 5 to 8%.
+2. Selective invalidation of the lookups by `TLBI` kind (the table was 143 million lookups a vCPU, now 4.7 s): 1 to 2%.
+3. A cache larger than a branch reaches (veneers or indirect exits), which would let a shared cache hold the working set: unknown, 3 to 5%.
+4. Smaller blocks (the TLB check in line is most of 375 bytes): codegen lane, and it helps every item above.
