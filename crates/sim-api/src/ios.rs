@@ -8638,6 +8638,10 @@ mod tests {
                 _ => {}
             }
             takes_only(method, &mut p);
+            // Not in `every_param`: elsewhere `app` is another name for an app's id.
+            if *method == "host_app_push" {
+                p["app"] = json!("/nonexistent/simee-409.app");
+            }
             let result = crate::methods::call(&mut s, method, &p);
             let seen = seen.lock().expect("seen").clone();
             opened.push((*method, seen, result.err().unwrap_or_default()));
