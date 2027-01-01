@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use emu_a64cpu::{CpuState, Exception, id, sctlr};
 use emu_a64interp::Tlbi;
 use emu_a64walk::stale::{Stale, concerns};
+use emu_a64walk::tlb::COMPARED;
 use emu_a64walk::{Access, Memory, Reach, Translation, Walked};
 use emu_arm64stub::layout;
 use emu_arm64stub::regs::{Regs, el0_pstate};
@@ -283,6 +284,7 @@ impl Native {
         let at = match self.spaces.iter().position(|s| s.ttbr == ttbr && s.asid == asid) {
             Some(at) => at,
             None => {
+                self.sweep(cpu);
                 if self.spaces.len() >= self.keep
                     && let Some((oldest, _)) = self.spaces.iter().enumerate().min_by_key(|(_, s)| s.used)
                 {
@@ -298,6 +300,22 @@ impl Native {
         };
         self.spaces[at].used = self.turn;
         Ok(at)
+    }
+
+    /// Ends the stubs whose whole ASID was invalidated and that have nothing left when looked up:
+    /// those of processes that exited or ran another program, which never run again to find that
+    /// out. Done when a stub is made, which is seldom.
+    fn sweep(&mut self, cpu: &CpuState) {
+        let mut at = 0;
+        while at < self.spaces.len() {
+            let stale = &self.spaces[at].stale;
+            let whole = stale.spans.iter().take(stale.len).any(|span| span.first == 0 && span.last == COMPARED);
+            if whole && (!self.bring_up_to_date(at, cpu) || self.spaces[at].pages.is_empty()) {
+                self.spaces.swap_remove(at);
+            } else {
+                at += 1;
+            }
+        }
     }
 
     /// Runs the guest's user code from the CPU's registers until something needs the interpreter or

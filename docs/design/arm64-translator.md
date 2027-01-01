@@ -187,7 +187,8 @@ runs the guest's EL0 in stubs (`hv/soft_arm/native_el0.rs`). It is off by defaul
   the address range and ASID on each stub it concerns (`emu-a64walk`'s `stale`, proved): neighboring pages are one
   range, so a guest's page by page range flush stays one, a full set widens a range, and the kernel's half is left
   out. An address invalidation reaches other ASIDs' stubs only if they hold a global page. A stub that never runs
-  again is never looked through. A local `TLBI VMALLE1`, with which Linux starts its ASIDs over, ends every stub.
+  again is never looked through; when a stub is made, those whose whole ASID was invalidated are brought up to date and
+  the empty ones ended, so an exited process's stub does not linger. A local `TLBI VMALLE1`, with which Linux starts its ASIDs over, ends every stub.
 - **Faults and calls.** A system call, a fault the tables explain and any other stop put the thread's registers back
   into the CPU, and the interpreter runs the instruction there: the guest's exception is the architecture's, with no
   second path that builds it.

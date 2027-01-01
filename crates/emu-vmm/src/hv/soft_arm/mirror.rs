@@ -105,7 +105,6 @@ pub(super) struct Pages {
 }
 
 impl Pages {
-    #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
         self.held.is_empty()
     }
