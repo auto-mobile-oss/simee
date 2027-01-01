@@ -43,6 +43,9 @@ env:
 jobs:
   compare:
     name: ${{ matrix.os }}
+    # A branch that matches the push filter and has a pull request would run twice: the push's
+    # run is the one, and the pull request's covers the other branches.
+    if: github.event_name != 'pull_request' || !startsWith(github.head_ref, 'work/a64-') && !startsWith(github.head_ref, 'work/6231-')
     strategy:
       fail-fast: false
       matrix:

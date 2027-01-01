@@ -92,6 +92,9 @@ pub struct Run {
     pub outcome: Outcome,
     /// Where the registers were when it ended: after the last word that ran.
     pub state: State,
+    /// The PC and X30 it ended on, for an executor that knows them (a CPU that runs a program
+    /// follows its branches; the host's runs words one at a time).
+    pub end: Option<(u64, u64)>,
 }
 
 /// Something that runs A64 words.
@@ -218,7 +221,7 @@ impl Flow for Interpreter {
         after.fpcr = cpu.fp.fpcr;
         after.fpsr = cpu.fp.fpsr;
         after.nzcv = u64::from(cpu.pstate.nzcv) << 28;
-        Run { outcome, state: after }
+        Run { outcome, state: after, end: Some((cpu.pc, cpu.x[30])) }
     }
 }
 
@@ -263,6 +266,14 @@ pub fn differences(first: (&str, &Run, &Image), second: (&str, &Run, &Image), al
     // After an abort both leave the registers as they were; what matters is that they agree.
     let (s, t) = (&a.state, &b.state);
     let partial = allowed.partial_loads && matches!((a.outcome, b.outcome), (Outcome::Fault { .. }, Outcome::Fault { .. }));
+    if let (Some((pc, lr)), Some((pc2, lr2))) = (a.end, b.end) {
+        if pc != pc2 {
+            let _ = writeln!(out, "  pc: {} {pc:x}, {} {pc2:x}", first.0, second.0);
+        }
+        if lr != lr2 {
+            let _ = writeln!(out, "  x30: {} {lr:x}, {} {lr2:x}", first.0, second.0);
+        }
+    }
     for n in 0..8 {
         if s.x[n] != t.x[n] && !(partial && n != 1) {
             let _ = writeln!(out, "  x{n}: {} {:x}, {} {:x}", first.0, s.x[n], second.0, t.x[n]);

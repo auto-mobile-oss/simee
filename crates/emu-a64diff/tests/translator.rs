@@ -61,14 +61,22 @@ struct Translated {
     mmu: Box<Mmu>,
     /// The page permissions the tables say.
     access: Vec<Access>,
+    /// What a program's run answers with: the first, which makes the blocks, links them and
+    /// fills the TLB, or the second, on what the first left.
+    second: bool,
 }
 
 impl Translated {
+    /// One whose runs of a program are the first, from an empty cache and TLB.
+    fn first() -> Translated {
+        Translated { second: false, ..Translated::new() }
+    }
+
     fn new() -> Translated {
         let ram = Arc::new(GuestRam::new(0, RAM).expect("guest RAM"));
         let mut translator = Translator::new().expect("a translator");
         translator.map(0, Arc::new(RamRange::new(ram.clone(), 0, RAM as usize).expect("all of it")));
-        Translated { translator, machine: Machine(ram), mmu: Box::new(Mmu::new()), access: Vec::new() }
+        Translated { translator, machine: Machine(ram), mmu: Box::new(Mmu::new()), access: Vec::new(), second: true }
     }
 
     /// The tables `Guest::paged` answers with, in memory.
@@ -140,13 +148,13 @@ impl Translated {
         after.fpcr = cpu.fp.fpcr;
         after.fpsr = cpu.fp.fpsr;
         after.nzcv = u64::from(cpu.pstate.nzcv) << 28;
-        (Run { outcome, state: after }, memory)
+        (Run { outcome, state: after, end: Some((cpu.pc, cpu.x[30])) }, memory)
     }
 }
 
 impl Executor for Translated {
     fn name(&self) -> String {
-        "translator".into()
+        if self.second { "translator".into() } else { "translator, first run".into() }
     }
 
     fn run(&mut self, words: &[u32], state: &State, image: &mut Image) -> Run {
@@ -163,9 +171,13 @@ impl Flow for Translated {
         for (i, word) in words.iter().enumerate() {
             self.machine.0.write(CODE + 4 * i as u64, &word.to_le_bytes()).expect("in RAM");
         }
-        self.translator.code_changed(Some(CODE));
-        self.once(steps, state, image);
-        let (run, memory) = self.once(steps, state, image);
+        // Whatever the last program left: the first run of this one makes its blocks, links them
+        // and misses in the TLB.
+        self.translator.code_changed(None);
+        let (mut run, mut memory) = self.once(steps, state, image);
+        if self.second {
+            (run, memory) = self.once(steps, state, image);
+        }
         image.bytes = memory;
         run
     }
@@ -178,16 +190,35 @@ fn translated_most(report: &Report, translated: &Translated) {
     assert!(stats.translated > stats.interpreted, "{stats:?}");
 }
 
+/// What a program test has to have reached, or it says little: translated code, blocks made,
+/// TLB misses, and the interpreter taking what the translator leaves it.
+fn reached(translated: &Translated, what: &str) {
+    let stats = translated.translator.stats();
+    println!("{what}: {stats:?}\n{}", translated.translator.report());
+    assert!(stats.translated > stats.interpreted, "{stats:?}");
+    assert!(stats.misses > 100, "{what}: {} TLB misses, too few programs fill one: {stats:?}", stats.misses);
+    assert!(stats.left > 100, "{what}: {} exits for an instruction the translator doesn't, too few: {stats:?}", stats.left);
+    assert!(stats.blocks > 1000, "{what}: {} blocks: {stats:?}", stats.blocks);
+}
+
 /// Programs of branches of every kind, forward and back, run for as many steps as a random budget:
-/// blocks that end, link, loop and are cut in the middle by the budget.
+/// blocks that end, link, loop and are cut in the middle by the budget. The first run of each
+/// program, from an empty cache and TLB, is the one that makes and links the blocks.
 #[test]
-fn branching_programs_are_what_the_interpreter_does() {
-    let (seed, rounds) = run_of("translator, branching programs", 300);
+fn branching_programs_are_what_the_interpreter_does_on_their_first_run() {
+    let (seed, rounds) = run_of("translator, branching programs, first run", 300);
+    let mut translated = Translated::first();
+    flow::compare_flows(&mut Interpreter::new(), &mut translated, seed, rounds.min(20_000)).assert_clean(seed, rounds);
+    reached(&translated, "first run");
+}
+
+/// The same, each program's second run: what is left of the first, linked and filled.
+#[test]
+fn branching_programs_are_what_the_interpreter_does_when_warm() {
+    let (seed, rounds) = run_of("translator, branching programs, second run", 300);
     let mut translated = Translated::new();
     flow::compare_flows(&mut Interpreter::new(), &mut translated, seed, rounds.min(20_000)).assert_clean(seed, rounds);
-    let stats = translated.translator.stats();
-    println!("{stats:?}");
-    assert!(stats.translated > stats.interpreted, "{stats:?}");
+    reached(&translated, "second run");
 }
 
 #[test]
