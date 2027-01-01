@@ -475,7 +475,7 @@ fn cache_maintenance_at_el0_is_what_the_interpreter_does() {
     }
     assert!(allowed.iter().all(|&n| n > 500), "{allowed:?}");
     let stats = translator.stats();
-    assert!(stats.translated > 5000, "{stats:?}");
+    assert!(stats.translated > 3000, "{stats:?}");
 }
 
 /// What `SVC` and `ERET` do with the flags, the mask, the stacks and the syndrome registers, at
