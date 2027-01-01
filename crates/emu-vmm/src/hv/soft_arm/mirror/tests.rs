@@ -49,7 +49,7 @@ impl Host for Fake {
 type Tables = HashMap<u64, Translated>;
 
 fn page(offset: u64, prot: u8) -> Translated {
-    Translated::Page(Mapping { offset, prot, shift: 12 })
+    Translated::Page(Mapping { offset, prot, shift: 12, global: false })
 }
 
 fn of(tables: &Tables) -> impl FnMut(u64) -> Translated {
@@ -100,7 +100,7 @@ fn an_invalidation_leaves_only_what_the_tables_still_have() {
     tables.insert(AT + 2 * PAGE, page(0x200_000, READ | WRITE));
     tables.insert(AT + 3 * PAGE, page(3 * PAGE, READ));
     for i in 1..4 {
-        held.invalidated_at(&mut stub, AT + i * PAGE + 8, &mut of(&tables)).expect("done");
+        held.invalidated_in(&mut stub, AT + i * PAGE + 8, AT + i * PAGE + 8, &mut of(&tables)).expect("done");
     }
     assert_eq!(stub.pages.get(&(AT + PAGE)), None);
     // Other memory is not put there before guest code asks for it.
@@ -125,13 +125,13 @@ fn an_invalidation_leaves_only_what_the_tables_still_have() {
 
 #[test]
 fn an_invalidation_of_a_blocks_address_takes_the_whole_block() {
-    let block = |offset| Translated::Page(Mapping { offset, prot: READ, shift: 21 });
+    let block = |offset| Translated::Page(Mapping { offset, prot: READ, shift: 21, global: false });
     let at = 0x80_0000;
     let tables: Tables = [at, at + 0x1f_f000].map(|a| (a, block(a - at))).into();
     let (mut stub, mut held) = (Fake::default(), Pages::default());
     assert_eq!(held.fault(&mut stub, at, &mut of(&tables)), Fault::Mapped);
     assert_eq!(held.fault(&mut stub, at + 0x1f_f000, &mut of(&tables)), Fault::Mapped);
-    held.invalidated_at(&mut stub, at + 0x10_0000, &mut of(&Tables::new())).expect("done");
+    held.invalidated_in(&mut stub, at + 0x10_0000, at + 0x10_0000, &mut of(&Tables::new())).expect("done");
     assert!(stub.pages.is_empty());
 }
 
@@ -141,7 +141,7 @@ fn code_that_may_now_run_is_mapped_anew() {
     let (mut stub, mut held) = (Fake::default(), Pages::default());
     assert_eq!(held.fault(&mut stub, AT, &mut of(&tables)), Fault::Mapped);
     tables.insert(AT, page(0, READ | EXEC));
-    held.invalidated_at(&mut stub, AT, &mut of(&tables)).expect("done");
+    held.invalidated_in(&mut stub, AT, AT, &mut of(&tables)).expect("done");
     assert!(stub.pages.is_empty());
     assert_eq!(held.fault(&mut stub, AT, &mut of(&tables)), Fault::Mapped);
     held.forget_code(&mut stub).expect("done");
@@ -158,4 +158,32 @@ fn a_full_stub_starts_over_and_one_that_cant_unmap_is_broken() {
     agrees(&stub, &held, &tables);
     stub.refuses_unmap = true;
     assert_eq!(held.invalidated(&mut stub, &mut of(&Tables::new())), Err(Broken));
+}
+
+#[test]
+fn an_invalidation_of_a_range_looks_up_the_pages_in_it_alone() {
+    let mut tables: Tables = (0..48).map(|i| (AT + i * PAGE, page(i * PAGE, READ))).collect();
+    let (mut stub, mut held) = (Fake::default(), Pages::default());
+    for i in [0, 16, 32] {
+        assert_eq!(held.fault(&mut stub, AT + i * PAGE, &mut of(&tables)), Fault::Mapped);
+    }
+    tables.clear();
+    let mut looked = Vec::new();
+    let mut translate = |at| {
+        looked.push(at);
+        Translated::Nothing
+    };
+    held.invalidated_in(&mut stub, AT + 4 * PAGE, AT + 20 * PAGE, &mut translate).expect("done");
+    assert_eq!(looked, (4..=20).map(|i| AT + i * PAGE).collect::<Vec<_>>());
+    assert_eq!((held.len(), stub.pages.len()), (31, 31));
+    assert!(!held.holds_global());
+}
+
+#[test]
+fn a_global_page_is_told_apart() {
+    let global = Translated::Page(Mapping { offset: 0, prot: READ, shift: 12, global: true });
+    let tables: Tables = [(AT, global)].into();
+    let (mut stub, mut held) = (Fake::default(), Pages::default());
+    assert_eq!(held.fault(&mut stub, AT, &mut of(&tables)), Fault::Mapped);
+    assert!(held.holds_global());
 }

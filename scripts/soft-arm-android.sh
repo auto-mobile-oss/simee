@@ -86,9 +86,9 @@ wait "$pid" 2>/dev/null || true
 echo "soft-arm-android: ran $ran s"
 perf_stop perf
 # Of each vCPU's running counts, the last.
-grep -aE "starting service '(zygote|surfaceflinger|bootanim)'|software CPU: |native user code: |translator: |map blob|$done_line" "$log" |
+grep -aE "starting service '(zygote|surfaceflinger|bootanim)'|software CPU: |native user code: |native invalidations: |translator: |map blob|$done_line" "$log" |
   awk '/software CPU: vcpu[0-9]+: interrupts/ { next }
-    match($0, /(software CPU|native user code|translator): vcpu[0-9]+:/) { last[substr($0, RSTART, RLENGTH)] = $0; next }
+    match($0, /(software CPU|native user code|native invalidations|translator): vcpu[0-9]+:/) { last[substr($0, RSTART, RLENGTH)] = $0; next }
     { print }
     END { for (of in last) print last[of] }' | cut -c1-900
 # When each phase of the boot came, by the guest's clock.
