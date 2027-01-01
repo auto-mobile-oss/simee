@@ -340,7 +340,8 @@ impl Drop for Watching {
 pub struct RunSource {
     frames: Arc<RunFrames>,
     watching: Watching,
-    current: Option<Current>,
+    /// The frame the encoder is reading.
+    current: Option<RunFrame>,
     /// The newest frame `wait` or `picture` has told of.
     told: Option<u64>,
     taken_at: Option<Instant>,
@@ -391,12 +392,12 @@ impl RunSource {
 
     #[cfg(test)]
     fn newest_taken(&self) -> RunFrame {
-        self.current.as_ref().expect("a picture was taken").frame().clone()
+        self.current.as_ref().expect("a picture was taken").clone()
     }
 
     /// The newest frame, if it isn't the current one.
     fn newer(&mut self) -> Option<RunFrame> {
-        let have = self.current.as_ref().map_or(0, |c| c.frame().seq());
+        let have = self.current.as_ref().map_or(0, RunFrame::seq);
         let frame = self.watching.0.lock().newest.clone().filter(|f| f.seq() > have)?;
         self.unreported += self.told.map_or(0, |t| frame.seq() - t);
         self.told = Some(frame.seq());
@@ -405,52 +406,30 @@ impl RunSource {
     }
 }
 
-/// What the encoder is reading: the frame, and on a Mac the surface over it.
-#[cfg(target_os = "macos")]
-struct Current {
-    frame: RunFrame,
-    buffer: Arc<sim_coresim::videotoolbox::PixelBuffer>,
-}
-
-#[cfg(target_os = "macos")]
-impl Current {
-    fn frame(&self) -> &RunFrame {
-        &self.frame
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-type Current = RunFrame;
-
-#[cfg(not(target_os = "macos"))]
-impl RunFrame {
-    fn frame(&self) -> &RunFrame {
-        self
-    }
-}
-
 /// A slot as VideoToolbox takes it, made once for each size.
 #[cfg(target_os = "macos")]
 struct Wrapped {
     size: (u32, u32),
     surface: sim_coresim::MemorySurface<SharedMap>,
-    buffer: Arc<sim_coresim::videotoolbox::PixelBuffer>,
+    buffer: sim_coresim::videotoolbox::PixelBuffer,
 }
 
 #[cfg(target_os = "macos")]
 impl RunSource {
-    fn wrap(&mut self, frame: &RunFrame) -> Result<Arc<sim_coresim::videotoolbox::PixelBuffer>> {
+    /// Has the slot's surface show `frame`.
+    fn wrap(&mut self, frame: &RunFrame) -> Result<()> {
         let failed = |e: sim_coresim::Error| Error::Source(format!("a run's frame as a surface: {e}"));
         let (slot, size) = (&mut self.surfaces[frame.0.slot], frame.size());
         if slot.as_ref().is_none_or(|w| w.size != size) {
             let memory = frame.0.shared.memory.clone();
             let surface = sim_coresim::MemorySurface::new(memory, frame.offset(), size, stride(size.0)).map_err(failed)?;
             let buffer = sim_coresim::videotoolbox::PixelBuffer::wrap_surface(surface.surface()).map_err(failed)?;
-            *slot = Some(Wrapped { size, surface, buffer: Arc::new(buffer) });
+            *slot = Some(Wrapped { size, surface, buffer });
         }
-        let wrapped = slot.as_ref().ok_or_else(|| Error::Source("no surface".into()))?;
-        wrapped.surface.changed();
-        Ok(wrapped.buffer.clone())
+        if let Some(wrapped) = slot {
+            wrapped.surface.changed();
+        }
+        Ok(())
     }
 }
 
@@ -464,11 +443,11 @@ impl Source for RunSource {
 
     fn picture(&mut self) -> Result<Option<&Self::Picture>> {
         if let Some(frame) = self.newer() {
-            let buffer = self.wrap(&frame)?;
+            self.wrap(&frame)?;
             // The last one's slot goes back here: the encoder is done with a picture by the next call.
-            self.current = Some(Current { frame, buffer });
+            self.current = Some(frame);
         }
-        Ok(self.current.as_ref().map(|c| &*c.buffer))
+        Ok(self.current.as_ref().and_then(|f| self.surfaces[f.0.slot].as_ref()).map(|w| &w.buffer))
     }
 
     fn take_captured(&mut self) -> Option<Instant> {

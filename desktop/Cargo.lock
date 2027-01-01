@@ -3368,6 +3368,7 @@ dependencies = [
  "simee-android",
  "simee-core",
  "simee-coresim",
+ "simee-emu-hvf",
 ]
 
 [[package]]
