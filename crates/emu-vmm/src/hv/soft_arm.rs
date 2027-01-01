@@ -292,8 +292,9 @@ impl Hypervisor {
             }
         };
         let mut translators: Vec<Option<Translator>> = Vec::with_capacity(count);
-        // One code cache for all the vCPUs, unless `EMU_ARM_CACHE=private` asks for one each.
-        let shared = std::env::var("EMU_ARM_CACHE").map_or(true, |v| v != "private");
+        // A code cache for each vCPU, unless `EMU_ARM_CACHE=shared` asks for one for all of them (it boots
+        // no faster: docs/research/arm64-speed/code-cache.md).
+        let shared = std::env::var("EMU_ARM_CACHE").is_ok_and(|v| v == "shared");
         for _ in 0..count {
             let sibling = translators.first().and_then(Option::as_ref).filter(|_| shared).map(Translator::sibling);
             translators.push(if translate { Some(self.translator(self.native.is_some(), sibling)?) } else { None });

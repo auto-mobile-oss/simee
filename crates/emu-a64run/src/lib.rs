@@ -600,6 +600,14 @@ impl Translator {
             unsafe { self.cache.code.run(entry, &mut self.area) };
             self.cache.leave(&self.cpu);
             let Some(reason) = Reason::from_code(self.area.get(area::REASON)) else { break Reason::Interpret };
+            self.counts.exits[match reason {
+                Reason::Next => 0,
+                Reason::Link => 1,
+                Reason::Budget => 2,
+                Reason::Interpret => 3,
+                Reason::Miss { write: false, .. } => 4,
+                Reason::Miss { write: true, .. } => 5,
+            }] += 1;
             if !matches!(reason, Reason::Next | Reason::Link) {
                 break reason;
             }

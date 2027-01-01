@@ -448,8 +448,9 @@ between runs (4,096 instructions).
 
 ### vCPUs
 
-The vCPUs share one code cache (`EMU_ARM_CACHE=private` gives each its own, as before; `EMU_ARM_CACHE_MB` sets its size,
-16 to 120, 120 by default: a branch reaches 128 MiB). Each has its own `Translator`: area, software TLB, jump caches and
+Each vCPU has a code cache of its own by default; `EMU_ARM_CACHE=shared` makes them share one (it boots no faster: see
+`docs/research/arm64-speed/code-cache.md`). `EMU_ARM_CACHE_MB` sets a cache's size, 16 to 120, 120 by default: a branch reaches
+128 MiB. Each vCPU has its own `Translator`: area, software TLB, jump caches and
 lookups. A block made by one is run by the others, and a link made by one is followed by all. `cache.rs` has the rules:
 
 - **Regions and chunks.** The memory is regions of 4 MiB in a ring. A vCPU takes a chunk (256 KiB) of the region being

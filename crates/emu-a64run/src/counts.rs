@@ -153,6 +153,8 @@ pub struct Counts {
     pub linked: u64,
     pub link_later: u64,
     /// Blocks found after an `IC IALLU` whose page was as it was, and whose page was not.
+    /// Times translated code came out, by reason: next block (not linked), link, budget, the interpreter's, a TLB miss on a read, on a write.
+    pub exits: [u64; 6],
     pub lookup_ticks: u64,
     pub enter_ticks: u64,
     pub link_ticks: u64,
@@ -188,7 +190,7 @@ impl Counts {
             "; untranslated-state={}; tlb flushes: registers={} tlbi={} asked={}; code flushes: full={} page={} all={}; \
              making blocks {:.1} s; unfilled misses={}; \
              lookups: recent={} table={} regimes={}; \
-             no chunk={} made twice={} refused dropped={} evicted={} full={}; links made={} later={}; after IC IALLU: verified={} changed={}",
+             no chunk={} made twice={} refused dropped={} evicted={} full={}; links made={} later={}; after IC IALLU: verified={} changed={}; exits next={} link={} budget={} interpret={} read miss={} write miss={}",
             self.untranslated_state,
             self.flushed_registers,
             self.flushed_tlbi,
@@ -210,6 +212,12 @@ impl Counts {
             self.link_later,
             self.verified,
             self.changed,
+            self.exits[0],
+            self.exits[1],
+            self.exits[2],
+            self.exits[3],
+            self.exits[4],
+            self.exits[5],
         );
         out
     }
