@@ -80,7 +80,10 @@ jobs:
       - name: Provision API 36
         run: |
           target/release/emu -provision 36 -tag default -abi ${{ matrix.abi }}
-          target/release/emu -create-avd host -sysdir system-images/android-36/default/${{ matrix.abi }} -no-golden
+          # One AVD an arm, so that each boot is the first of its own.
+          for avd in host plain; do
+            target/release/emu -create-avd "$avd" -sysdir system-images/android-36/default/${{ matrix.abi }} -no-golden
+          done
       - name: The probe alone
         run: HOST_GPU_PROBE_ONLY=1 scripts/ci/host-gpu-standin.sh target/release/emu "$ANDROID_HOME/platform-tools/adb" host host-gpu
       - name: Boot to a drawn launcher
@@ -93,7 +96,7 @@ jobs:
         if: matrix.name == 'x86_64' || inputs.arm_boot
         run: |
           eval "$(echo '${{ matrix.env }}' | jq -r 'to_entries[] | "export \(.key)=\(.value)"')"
-          HOST_GPU_MODE=lavapipe scripts/ci/host-gpu-standin.sh target/release/emu "$ANDROID_HOME/platform-tools/adb" host host-gpu ${{ matrix.boot }}
+          HOST_GPU_MODE=lavapipe scripts/ci/host-gpu-standin.sh target/release/emu "$ANDROID_HOME/platform-tools/adb" plain host-gpu ${{ matrix.boot }}
       - name: Summary
         if: always()
         run: |
