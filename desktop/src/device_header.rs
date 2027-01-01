@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rune::tok::{Theme, type_};
-use rune::{El, Tx, col, text};
+use rune::{El, Tx, col, row, text};
 use serde_json::{Value, json};
 
 use crate::State;
@@ -102,9 +102,22 @@ pub struct Watch {
     inbox: Arc<Mutex<Vec<Landed>>>,
 }
 
+impl Watch {
+    /// The bundle id in front of `device` (`None`: no app is known), once a read of it has landed;
+    /// `None` before.
+    pub fn front(&self, device: &str) -> Option<Option<String>> {
+        let read = self.device.as_deref() == Some(device) && !self.busy && self.header.last_ms.is_some();
+        read.then(|| self.header.app().map(|a| a.bundle_id.clone()))
+    }
+}
+
 /// Every poll: lands the answer, reads the selected device's foreground when it's due. Returns
 /// whether something on screen changed.
 pub fn poll(s: &mut State, tx: &mut Tx, now_ms: u64) -> bool {
+    // A headless scene shows what it set: no device is read, and none is let go.
+    if s.offline {
+        return false;
+    }
     let mut changed = false;
     for Landed(device, answer) in std::mem::take(&mut *s.foreground.inbox.lock().unwrap_or_else(|e| e.into_inner())) {
         s.foreground.busy = false;
@@ -117,7 +130,7 @@ pub fn poll(s: &mut State, tx: &mut Tx, now_ms: u64) -> bool {
             }
         }
     }
-    let selected = s.selected.clone().filter(|_| !s.offline);
+    let selected = s.selected.clone();
     if s.foreground.device != selected {
         s.foreground.device = selected;
         s.foreground.header.reset();
@@ -142,18 +155,18 @@ pub fn poll(s: &mut State, tx: &mut Tx, now_ms: u64) -> bool {
     changed
 }
 
-/// The app under the device's name: its name and bundle id; nothing with no app known.
+/// The app under the device's name: its name and bundle id, and Open in Host App beside them
+/// ([`crate::host_app`]); nothing with no app known.
 pub fn view(s: &State, t: Theme) -> Option<El> {
     let app = s.foreground.header.app()?;
-    Some(
-        col()
-            .key("device-header")
-            .label(format!("Foreground app: {} ({})", app.name, app.bundle_id))
-            .shrink()
-            .min_w(0.0)
-            .child(text(app.name.clone()).key("device-header-app").font(type_::LABEL).color(t.text).truncate())
-            .child(text(app.bundle_id.clone()).key("device-header-bundle").font(type_::LABEL).color(t.text_secondary).truncate()),
-    )
+    let app = col()
+        .key("device-header")
+        .label(format!("Foreground app: {} ({})", app.name, app.bundle_id))
+        .shrink()
+        .min_w(0.0)
+        .child(text(app.name.clone()).key("device-header-app").font(type_::LABEL).color(t.text).truncate())
+        .child(text(app.bundle_id.clone()).key("device-header-bundle").font(type_::LABEL).color(t.text_secondary).truncate());
+    Some(row().shrink().min_w(0.0).gap(6.0).center_y().child(app).children(crate::host_app::header_button(s, t)))
 }
 
 // ----- scenes -----------------------------------------------------------------------------------
