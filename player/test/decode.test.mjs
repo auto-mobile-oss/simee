@@ -467,6 +467,29 @@ test("playing goes on after the end, a flush and a video that grew", async (t) =
   assert.ok(codecs.openFrames <= 8);
 });
 
+for (const [what, to, go] of [
+  ["a loop back to the start", 0, (video) => video.tick(0, { rate: 1, now: 0, gap: false })],
+  ["a seek", 12, (video) => video.seek(at(12)).catch(() => {})],
+]) {
+  test(`${what} gets its picture while the flush at the end is still under way`, async (t) => {
+    const { video, codecs, seen, errors } = await open(t, { index: new Index(25) });
+    await video.seek(0);
+    await video.seek(at(22));
+    Object.assign(codecs, { auto: false, flushing: [] });
+    video.play();
+    await settle(20);
+    assert.equal(codecs.flushing.length, 1, "the last frames are fed, and the decoder is told that no more come");
+    go(video);
+    await settle(20);
+    // A slow page hears of the flush only now, with the new frames fed.
+    codecs.flushing.shift()();
+    await settle();
+    codecs.release();
+    await settle();
+    assert.deepEqual([seen, errors], [[0, 22, to], []]);
+  });
+}
+
 test("a damaged frame is an error, and a seek elsewhere works", async (t) => {
   const { video, codecs, errors, seen } = await open(t);
   codecs.breaks = (chunk) => chunk.data[0] === 34;
