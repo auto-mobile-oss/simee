@@ -104,6 +104,19 @@ spinning takes what the vCPUs need. App runs, `5bc1ebcad`-based code, 4 vCPUs on
 - With 2 vCPUs on the same 4 CPUs (run 53116400202, 0 against 20,000, both orders, two runners) 20,000 was better than 0
   everywhere: cold start 5.54 and 4.61 s against 5.95 and 5.50 s, `service check` 16.3 and 16.1 s against 19.0 and 17.6 s.
 
+- The default itself, run 53125970968 (the commit of this PR's default before the review fixes of #6541, 4 vCPUs on 4
+  CPUs, default against `EMU_ARM_NATIVE_SPIN=20000`, each first on one of two slow runners; a third runner booted native
+  off and then the default). Default first / second, against 20,000 second / first:
+
+| | default (200) | 20,000 | native off |
+|---|---|---|---|
+| cold start of an app, median, s | 4.52 / 4.78 | 7.57 / 5.85 | 5.62 |
+| `service check` 50 times, s | 16.6 / 15.9 | 19.0 / 17.6 | 12.9 |
+| `settings put` and `get` 10 times, s | 11.9 / 12.2 | 14.8 / 14.9 | 10.9 |
+| 20 swipes, s | 27.0 / 27.8 | 33.7 / 34.0 | 23.2 |
+| `screencap`, s | 8.2 / 8.3 | 9.6 / 8.9 | 5.15 |
+| `dex2oat` of Settings, s | 38.6 / 40.7 | 55.0 / 56.1 | 93.9 |
+
 So the default is 200 when the guest has as many vCPUs as the host has CPUs, and 20,000 otherwise
 (`native_options::default_spin`). One or two runs of each value: the threshold rests on 2 and 4 vCPUs on 4 CPUs.
 
