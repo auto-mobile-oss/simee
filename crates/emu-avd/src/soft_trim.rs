@@ -41,7 +41,7 @@ impl Trim {
     pub const fn bootconfig(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Trim::BootAnimation => &[("androidboot.debug.sf.nobootanimation", "1")],
-            _ => &[],
+            Trim::KptiOff => &[],
         }
     }
 
