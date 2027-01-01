@@ -225,7 +225,6 @@ jobs:
             ok=booted
             # shellcheck disable=SC2086
             env $BOOT_ENV EMU_ARM_NATIVE=$native EMU_ARM_TRANSLATE=$translate SOFT_ARM_DIR=$boot SOFT_ARM_PERF=1 \
-              # shellcheck disable=SC2086
               scripts/soft-arm-android.sh "$emu" "soft$n" "$SECONDS_A_BOOT" -cores "$CORES" $BOOT_ARGS | tee out.txt || { ok=FAILED status=1; }
             ran=$(sed -n 's/^soft-arm-android: ran \([0-9]*\) s$/\1/p' out.txt)
             echo "boot $n: translate=${entry%+*} native=$native cores=$CORES: $ok after $ran s" | tee -a results.txt
