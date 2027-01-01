@@ -90,6 +90,43 @@ test("the same recording exported again plays on from the new tar; a host that n
   assert.equal(p.getState().error.code, "fetch");
 });
 
+test("a bundle may be exported again any number of times, if not all in a minute", async (t) => {
+  const { p, own, replace } = await replaceable(t);
+  const { durationNs } = p.getState();
+  const real = performance.now;
+  let later = 0;
+  performance.now = () => real.call(performance) + later;
+  t.after(() => (performance.now = real));
+  for (let i = 1; i <= 8; i++) {
+    replace(own);
+    await p.seek(i % 2 ? durationNs * 0.9 : 0);
+    assert.equal(p.getState().error, null, `export ${i}`);
+    later += 21_000;
+  }
+});
+
+test("the selected row is found again in a bundle that was exported again, or isn't selected any more", async (t) => {
+  for (const gone of [false, true]) {
+    const { p, own, replace } = await replaceable(t);
+    const told = [];
+    p.on("select", (e) => told.push(e && e.row));
+    p.select({ track: "input", row: 1 });
+    await until(() => p.getState().selected);
+    const { selected } = p.getState();
+    await p.seek(0);
+    const lines = new TextDecoder().decode(own["events.jsonl"]).trim().split("\n");
+    const input = lines.filter((l) => JSON.parse(l).track === "input");
+    const left = lines.filter((l) => l !== input[gone ? 1 : 0]);
+    const m = manifest(own);
+    m.tracks.events.count = left.length;
+    replace({ ...own, "manifest.json": encoded(m), "events.jsonl": new TextEncoder().encode(`${left.join("\n")}\n`) });
+    await p.seek(p.getState().durationNs * 0.9);
+    await until(() => counts(p).input === input.length - 1);
+    assert.deepEqual(p.getState().selected, gone ? null : { ...selected, row: 0, count: input.length - 1 });
+    assert.deepEqual(told, [1, gone ? null : 0]);
+  }
+});
+
 test("a bundle exported again with fewer events shows those alone", async (t) => {
   const { p, events, own, replace } = await replaceable(t);
   const lines = new TextDecoder().decode(own["events.jsonl"]).trim().split("\n").slice(2);

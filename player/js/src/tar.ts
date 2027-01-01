@@ -16,8 +16,10 @@ const PIECE_BYTES = 1 << 20;
 /** The reader's own `Files` keeps the recording's: here it is the headers, and what was just read. */
 const KEEP_BYTES = 16 << 20;
 const MAX_ENTRIES = 100_000;
-/** A longer index than this is of more segments than that. */
-const MAX_INDEX_BYTES = 32 << 20;
+/** Over a day of segments of 2 s. */
+const MAX_INDEX_BYTES = 8 << 20;
+/** An index with more of them is no index. */
+const MAX_BAD_LINES = 4;
 /** A jump goes as far as the index is right, and another begins after a segment that was lost. */
 const MAX_JUMPS = 20;
 /** What `Files` calls the tar in its errors. */
@@ -92,6 +94,8 @@ class Bundle {
   #top: string | undefined;
   /** Why no more files will be found. */
   #over: PlayerError | null = null;
+  /** What each folder's index says, read once. */
+  readonly #sizes = new Map<string, [number, number][]>();
   #jumping: Promise<void> | null = null;
   #jumps = 0;
   /** Where the first jump began. */
@@ -171,34 +175,32 @@ class Bundle {
 
   /** Goes on behind segment `seq` of `folder`, whose header was read: behind all that the index has, if it is right. */
   async #jump(folder: string, seq: number, total: number): Promise<void> {
-    const index = this.#found.get(`${folder}/index.jsonl`);
-    if (!index || index.size > MAX_INDEX_BYTES) return;
     const from = this.#at;
-    const { bytes } = await this.#bytes(index.start, index.start + index.size);
+    let known = this.#sizes.get(folder);
+    if (!known) {
+      const index = this.#found.get(`${folder}/index.jsonl`);
+      if (!index || index.size > MAX_INDEX_BYTES) return;
+      known = sizes(folder, (await this.#bytes(index.start, index.start + index.size)).bytes);
+      this.#sizes.set(folder, known);
+    }
     const all: Guess[] = [];
     let at = from;
-    for (const [n, size] of sizes(folder, bytes)) {
+    for (const [n, size] of known) {
       if (n <= seq) continue;
       all.push({ path: segment(folder, n), at, size });
       at = after(at, size);
     }
     if (all.length === 0 || this.#entries + all.length > MAX_ENTRIES) return;
-    // Whether the first `n` of them are where they should be: then the next one is too, or what follows the last.
-    const right = async (n: number) => {
-      const place = all[n]?.at ?? at;
-      if (place + BLOCK_BYTES > total) return false;
-      const h = (await this.#bytes(place, place + BLOCK_BYTES)).bytes;
-      return n < all.length ? this.#holds(all[n], h) : isHeader(h) || isEnd(h);
-    };
-    let [low, high] = [0, all.length];
-    if (await right(high)) low = high;
-    else {
-      // As far as the first one that is missing.
-      while (high - low > 1) {
-        const middle = (low + high) >> 1;
-        if (await right(middle)) low = middle;
-        else high = middle;
-      }
+    // Whether one of them is where it should be: then those before it are, or there is another file in the place of one,
+    // which shows when that is read. Zeros or some header behind the last say nothing: silence is zeros.
+    const right = async ({ path, at, size }: Guess) =>
+      at + BLOCK_BYTES + size <= total && this.#holds({ path, at, size }, (await this.#bytes(at, at + BLOCK_BYTES)).bytes);
+    let low = (await right(all[all.length - 1])) ? all.length : 0;
+    // Else as far as the first one that is missing.
+    for (let high = all.length - 1; low < high; ) {
+      const middle = (low + high + 1) >> 1;
+      if (await right(all[middle - 1])) low = middle;
+      else high = middle - 1;
     }
     // Meanwhile an earlier jump may have turned out wrong.
     if (low === 0 || this.#at !== from) return;
@@ -269,18 +271,24 @@ class Bundle {
 const after = (at: number, size: number) => at + BLOCK_BYTES + Math.ceil(size / BLOCK_BYTES) * BLOCK_BYTES;
 const segment = (folder: string, seq: number) => `${folder}/seg-${String(seq).padStart(6, "0")}.${folder === "video" ? "m4s" : "pcm"}`;
 
-/** The segments that an index has lines for, by their number: how long each is. */
+/** The segments that an index has lines for, by their number: how long each is. It ends where it isn't an index. */
 function sizes(folder: string, index: Uint8Array): [number, number][] {
   const all = new Map<number, number>();
-  for (const line of new TextDecoder().decode(index).split("\n")) {
+  const text = new TextDecoder().decode(index);
+  let bad = 0;
+  for (let at = 0, lines = 0; at < text.length && bad < MAX_BAD_LINES && lines < MAX_ENTRIES; lines++) {
+    const end = (text.indexOf("\n", at) + 1 || text.length + 1) - 1;
     try {
-      const { seq, bytes, samples } = JSON.parse(line) as { seq: unknown; bytes: unknown; samples: number };
+      const { seq, bytes, samples } = JSON.parse(text.slice(at, end)) as { seq: unknown; bytes: unknown; samples: number };
       // PCM: 16 bits for each of two channels.
       const size = folder === "video" ? bytes : samples * 4;
       if (Number.isSafeInteger(seq) && Number.isSafeInteger(size) && (size as number) >= 0) all.set(seq as number, size as number);
+      else bad++;
     } catch {
       // The last line of a recording that was cut off.
+      bad++;
     }
+    at = end + 1;
   }
   return [...all].sort(([a], [b]) => a - b);
 }

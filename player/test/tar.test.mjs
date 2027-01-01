@@ -266,6 +266,42 @@ test("an index that isn't right costs requests, and never a wrong or a missing f
   }
 });
 
+test("zeros or a header where the segments should end hide nothing", async () => {
+  const size = 384_000;
+  const lines = (n, of) => `${Array.from({ length: n }, (_, seq) => JSON.stringify(of(seq))).join("\n")}\n`;
+  const video = lines(10, (seq) => ({ seq, bytes: 200_000 + seq }));
+  const sound = lines(10, (seq) => ({ seq, samples: size / 4 }));
+  for (const level of [0, 7]) {
+    // Segment 4 was lost: where the video should end there is sound, which is zeros when it is silent.
+    const segments = Array.from({ length: 10 }, (_, i) => [`r/${seg(i)}`, fill(200_000 + i, i)]).filter((_, i) => i !== 4);
+    const pcm = Array.from({ length: 10 }, (_, i) => [`r/${seg(i, "audio")}`, new Uint8Array(size).fill(level)]);
+    const { files } = open(tar([["r/manifest.json", "{}"], ["r/video/index.jsonl", video], ...segments, ["r/audio/index.jsonl", sound], ...pcm, ["r/t", "trace"]]));
+    equal(await whole(files, "audio/index.jsonl"), Buffer.from(sound));
+    equal(await whole(files, "t"), Buffer.from("trace"));
+    equal(await whole(files, seg(9)), fill(200_009, 9));
+    await refuses(whole(files, seg(4)), "missing");
+  }
+  // The one segment that the index has more isn't there, and its end would be at the end of the tar.
+  const few = `${JSON.stringify({ seq: 0, bytes: 3 })}\n${JSON.stringify({ seq: 1, bytes: 512 })}\n`;
+  const { files } = open(tar([["r/video/index.jsonl", few], [`r/${seg(0)}`, "abc"], ["r/t", fill(512)]]));
+  equal(await whole(files, "t"), fill(512));
+});
+
+test("an index that is none costs little time, however many segments there are", async () => {
+  for (const line of ["null\n", "\n", "x\n", "[", '{"seq":1,"bytes":1}\n']) {
+    for (const [bytes, most] of [[2 << 20, 400], [32 << 20, 400]]) {
+      const index = Buffer.alloc(bytes, line);
+      const files = blob(tar([["r/video/index.jsonl", index], ...Array.from({ length: 30 }, (_, i) => [`r/${seg(i)}`, "abc"]), ["r/z", "z"]]));
+      let [worst, last] = [0, performance.now()];
+      const beat = setInterval(() => ([worst, last] = [Math.max(worst, performance.now() - last), performance.now()]), 2);
+      equal(await whole(files, "z"), Buffer.from("z"));
+      await new Promise((done) => setTimeout(done, 10));
+      clearInterval(beat);
+      assert.ok(worst < most, `${JSON.stringify(line)}, ${bytes >> 20} MiB: nothing else ran for ${worst | 0} ms`);
+    }
+  }
+});
+
 test("large files without an index are passed with small reads", async () => {
   const { files, log } = open(tar([...Array.from({ length: 40 }, (_, i) => [`r/${i}`, fill(200_000, i)]), ["r/z", "z"]]));
   await whole(files, "z");
