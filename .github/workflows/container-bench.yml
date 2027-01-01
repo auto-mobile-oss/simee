@@ -189,4 +189,5 @@ jobs:
             results/**/container.log
             results/**/logcat-*.txt
             results/**/stack-*.txt
+            results/**/getprop-*.txt
           if-no-files-found: ignore

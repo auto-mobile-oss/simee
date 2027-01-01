@@ -92,6 +92,7 @@ boot() {
   timeout 30 adb -s "$serial" logcat -d -b events 2>/dev/null | tr -d '\r' | sed -n 's/.*\(boot_progress_[a-z_]*\): \([0-9]*\).*/PHASE '"$name"' \1 \2/p' >>"$result"
   timeout 30 adb -s "$serial" shell getprop 2>/dev/null | tr -d '\r' | sed -n 's/^\[ro.boottime.\(.*\)\]: \[\(.*\)\]/BOOTTIME '"$name"' \1 \2/p' >>"$result"
   [ -z "${STACKS:-}" ] || [ "$name" != warm-1 ] || timeout 30 adb -s "$serial" shell 'su 0 sh -c "cat /data/anr/anr_*" 2>/dev/null' >"$out/stack-anr.txt" 2>&1
+  [ "$name" != warm-1 ] || timeout 30 adb -s "$serial" shell getprop >"$out/getprop-$name.txt" 2>&1
   [ "$name" != warm-1 ] || timeout 60 adb -s "$serial" logcat -d -b all -v threadtime >"$out/logcat-$name.txt" 2>&1
   say "BOOT $name launched_ms $launched boot_completed_ms $booted home_ms ${shown:-never}"
 }
@@ -133,7 +134,7 @@ mem boot
 sleep "$settle"
 from=$(cpu_usec)
 t0=$(now_ms)
-sleep 60
+sleep "${WINDOW:-60}"
 used=$(($(cpu_usec) - from))
 span=$(($(now_ms) - t0))
 say "CPU settled container_cores $(awk -v u="$used" -v s="$span" 'BEGIN { printf "%.3f", u / (s * 1000) }') over_ms $span after $settle s"

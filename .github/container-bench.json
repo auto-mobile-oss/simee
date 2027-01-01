@@ -3,18 +3,18 @@
     {
       "name": "arm-a",
       "os": "ubuntu-24.04-arm",
-      "order": "new new:-prop,debug.sf.prime_shader_cache.clipped_dimmed_image_layers=0,-prop,debug.sf.prime_shader_cache.clipped_layers=0,-prop,debug.sf.prime_shader_cache.edge_extension_shader=0,-prop,debug.sf.prime_shader_cache.hole_punch=0,-prop,debug.sf.prime_shader_cache.image_dimmed_layers=0,-prop,debug.sf.prime_shader_cache.image_layers=0,-prop,debug.sf.prime_shader_cache.pip_image_layers=0,-prop,debug.sf.prime_shader_cache.shadow_layers=0,-prop,debug.sf.prime_shader_cache.solid_dimmed_layers=0,-prop,debug.sf.prime_shader_cache.solid_layers=0,-prop,debug.sf.prime_shader_cache.transparent_image_dimmed_layers=0"
+      "order": "new@SETTLE=2,WINDOW=2 new:-prop,debug.sf.prime_shader_cache.solid_layers=0,-prop,debug.sf.prime_shader_cache.image_layers=0@SETTLE=2,WINDOW=2 new:-prop,debug.renderengine.backend=skiagl@SETTLE=2,WINDOW=2 new:-prop,debug.renderengine.backend=skiavk@SETTLE=2,WINDOW=2"
     },
     {
       "name": "arm-b",
       "os": "ubuntu-24.04-arm",
-      "order": "new:-prop,debug.sf.prime_shader_cache.clipped_dimmed_image_layers=0,-prop,debug.sf.prime_shader_cache.clipped_layers=0,-prop,debug.sf.prime_shader_cache.edge_extension_shader=0,-prop,debug.sf.prime_shader_cache.hole_punch=0,-prop,debug.sf.prime_shader_cache.image_dimmed_layers=0,-prop,debug.sf.prime_shader_cache.image_layers=0,-prop,debug.sf.prime_shader_cache.pip_image_layers=0,-prop,debug.sf.prime_shader_cache.shadow_layers=0,-prop,debug.sf.prime_shader_cache.solid_dimmed_layers=0,-prop,debug.sf.prime_shader_cache.solid_layers=0,-prop,debug.sf.prime_shader_cache.transparent_image_dimmed_layers=0 new"
+      "order": "new:-prop,debug.renderengine.backend=skiavk@SETTLE=2,WINDOW=2 new:-prop,debug.renderengine.backend=skiagl@SETTLE=2,WINDOW=2 new:-prop,debug.sf.prime_shader_cache.solid_layers=0,-prop,debug.sf.prime_shader_cache.image_layers=0@SETTLE=2,WINDOW=2 new@SETTLE=2,WINDOW=2"
     }
   ],
   "base": "",
   "new_args": "",
   "base_args": "",
-  "boots": "3",
+  "boots": "2",
   "apps": "0",
-  "note": "every shader priming group off, third try"
+  "note": "getprop, renderengine backends"
 }
