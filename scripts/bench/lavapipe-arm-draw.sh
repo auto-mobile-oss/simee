@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+# What Android's kind of drawing costs on lavapipe alone, with no guest (docs/research/arm64-speed/lavapipe.md):
+# the fork's quadbench (auto-mobile-oss/mesa simee/bench: composition of layers, solid fills, rounded
+# rectangles, Skia-like images, glyphs, masks, the stretch effect, blur) at 1080x2400 and 540x960,
+# under settings that might change the cost, several rounds, the configs in a different order each
+# round so none always runs first on a warmer machine.
+#
+#   scripts/bench/lavapipe-arm-draw.sh LAVAPIPE_DIR BENCH_DIR OUT_DIR [ROUNDS]
+#
+# LAVAPIPE_DIR is an unpacked lavapipe release (lib64/vulkan/lvp_icd.json), BENCH_DIR the fork's
+# simee/bench, OUT_DIR gets results.jsonl (one line per run: wall, user and system seconds, the
+# frame time quadbench measured, and whether the picture is the baseline's byte for byte) and
+# summary.md. Needs cc, libvulkan-dev, glslangValidator, python3. A shared runner's numbers are
+# not publishable (docs/research/bench-protocol.md): they go in docs/research/arm64-speed/.
+set -euo pipefail
+lvp=$(cd "$1" && pwd) src=$(cd "$2" && pwd) out=$3 rounds=${4:-3}
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+cc -O2 -std=c11 -o "$out/quadbench" "$src/quadbench.c" -lvulkan -lm
+sv() { glslangValidator -V -o "$out/$1.spv" "$src/$2" >/dev/null; }
+sv compositor-vert compositor.vert
+sv compositor compositor.frag
+sv texture texture.frag
+for s in solid round image glyph; do
+  sv "$s-vert" "$s.vert"
+  sv "$s" "$s.frag"
+done
+sv mask mask.frag
+sv stretch stretch.frag
+sv blur-vert blur.vert
+sv blur blur.frag
+cp "$out/image-vert.spv" "$out/mask-vert.spv"
+cp "$out/image-vert.spv" "$out/stretch-vert.spv"
+
+# name | vertex shader | fragment shader | quadbench arguments (after --width and --height)
+workloads=(
+  "compositor|compositor-vert|compositor|--frames 40 --warmup 4"
+  "texture|compositor-vert|texture|--frames 100 --warmup 5"
+  "solid|solid-vert|solid|--scaled --instances 150 --frames 60 --warmup 5"
+  "round|round-vert|round|--scaled --instances 150 --frames 60 --warmup 5"
+  "image|image-vert|image|--scaled --instances 150 --frames 40 --warmup 4"
+  "glyph|glyph-vert|glyph|--scaled --mask --nearest --instances 4000 --frames 60 --warmup 5"
+  "mask|mask-vert|mask|--scaled --mask --instances 150 --frames 40 --warmup 4"
+  "stretch|stretch-vert|stretch|--scaled --stretch --instances 150 --frames 40 --warmup 4"
+  "blur|blur-vert|blur|--scaled --blur --instances 150 --frames 40 --warmup 4"
+)
+sizes=("1080 2400" "540 960")
+# name | environment (space-separated, may be empty) | spinners: busy processes standing in for
+# the guest's vCPU threads while the frame is drawn
+configs=(
+  "default||0"
+  "threads1|LP_NUM_THREADS=1|0"
+  "threads2|LP_NUM_THREADS=2|0"
+  "threads3|LP_NUM_THREADS=3|0"
+  "busy4-default||4"
+  "busy4-threads1|LP_NUM_THREADS=1|4"
+  "busy4-threads2|LP_NUM_THREADS=2|4"
+  "busy4-threads3|LP_NUM_THREADS=3|4"
+  "vec256|LP_NATIVE_VECTOR_WIDTH=256|0"
+  "no-shade|LP_PERF=no_shade|0"
+  "no-linear|LP_PERF=no_rast_linear,no_solid|0"
+)
+: >"$out/results.jsonl"
+
+run_one() { # config-index round workload-entry width height
+  local cfg=${configs[$1]} round=$2 w=$3 width=$4 height=$5
+  IFS='|' read -r cname cenv spin <<<"$cfg"
+  IFS='|' read -r wname vert frag args <<<"$w"
+  local spids=() i
+  for ((i = 0; i < spin; i++)); do
+    (while :; do :; done) &
+    spids+=($!)
+  done
+  local tf="$out/time.txt" rc=0 line
+  # shellcheck disable=SC2086,SC2046
+  line=$(env VK_DRIVER_FILES="$lvp/lib64/vulkan/lvp_icd.json" VK_ICD_FILENAMES="$lvp/lib64/vulkan/lvp_icd.json" \
+    ${cenv:+$cenv} /usr/bin/time -f '%e %U %S' -o "$tf" \
+    "$out/quadbench" "$out/$vert.spv" "$out/$frag.spv" --width "$width" --height "$height" $args --no-check \
+    --dump "$out/$wname-$width-$cname.rgba") || rc=$?
+  for i in "${spids[@]}"; do kill "$i" 2>/dev/null || true; done
+  wait 2>/dev/null || true
+  [[ $line == \{* ]] || {
+    echo "quadbench failed ($rc): $cname $wname $width" >&2
+    return 0
+  }
+  read -r wall user sys <"$tf"
+  local ms same=null
+  ms=$(sed -E 's/.*"ms_p50": ([0-9.]+).*/\1/' <<<"$line")
+  if [[ $cname != default && -f "$out/$wname-$width-default.rgba" ]]; then
+    if cmp -s "$out/$wname-$width-$cname.rgba" "$out/$wname-$width-default.rgba"; then same=true; else same=false; fi
+  fi
+  rm -f "$out/$wname-$width-$cname.rgba.tmp"
+  [[ $cname == default ]] || rm -f "$out/$wname-$width-$cname.rgba"
+  printf '{"config": "%s", "workload": "%s", "width": %s, "height": %s, "round": %s, "ms_p50": %s, "wall": %s, "user": %s, "sys": %s, "same_as_default": %s}\n' \
+    "$cname" "$wname" "$width" "$height" "$round" "$ms" "$wall" "$user" "$sys" "$same" | tee -a "$out/results.jsonl"
+}
+
+n=${#configs[@]}
+for ((r = 1; r <= rounds; r++)); do
+  for sz in "${sizes[@]}"; do
+    read -r width height <<<"$sz"
+    for w in "${workloads[@]}"; do
+      # Round 1 runs the default config first (its picture is what the others are compared with), round 2 last.
+      order=()
+      for ((c = 0; c < n; c++)); do order+=("$c"); done
+      if ((r % 2 == 0)); then
+        order=()
+        for ((c = n - 1; c >= 0; c--)); do order+=("$c"); done
+      fi
+      for c in "${order[@]}"; do
+        run_one "$c" "$r" "$w" "$width" "$height"
+      done
+    done
+  done
+done
+
+# The first frame, which pays for the shaders' compilation, with no cache, then with one the first run filled.
+: >"$out/cold.jsonl"
+for sz in "${sizes[@]}"; do
+  read -r width height <<<"$sz"
+  for w in "${workloads[@]}"; do
+    IFS='|' read -r wname vert frag args <<<"$w"
+    once=$(sed -E 's/--frames [0-9]+ --warmup [0-9]+//' <<<"$args")
+    cache=$out/cache-$wname-$width
+    rm -rf "$cache"
+    mkdir -p "$cache"
+    for pass in cold warm; do
+      t0=$(date +%s.%N)
+      # shellcheck disable=SC2086
+      env VK_DRIVER_FILES="$lvp/lib64/vulkan/lvp_icd.json" VK_ICD_FILENAMES="$lvp/lib64/vulkan/lvp_icd.json" \
+        MESA_SHADER_CACHE_DIR="$cache" "$out/quadbench" "$out/$vert.spv" "$out/$frag.spv" --width "$width" --height "$height" \
+        $once --frames 1 --warmup 0 --no-check >/dev/null || true
+      t1=$(date +%s.%N)
+      printf '{"workload": "%s", "width": %s, "pass": "%s", "process_s": %.3f, "cache_files": %s}\n' \
+        "$wname" "$width" "$pass" "$(awk -v a="$t0" -v b="$t1" 'BEGIN{print b-a}')" "$(find "$cache" -type f | wc -l)" | tee -a "$out/cold.jsonl"
+    done
+  done
+done
+
+python3 -I - "$out" <<'PY'
+import json, statistics, sys
+out = sys.argv[1]
+rows = [json.loads(l) for l in open(out + "/results.jsonl")]
+cold = [json.loads(l) for l in open(out + "/cold.jsonl")]
+med = {}
+for r in rows:
+    med.setdefault((r["width"], r["workload"], r["config"]), []).append(r)
+def m(k, f):
+    return statistics.median(x[f] for x in med[k])
+lines = []
+for width in sorted({r["width"] for r in rows}, reverse=True):
+    lines += [f"### {width} wide: frame ms (p50 over frames, median over rounds), CPU seconds per run (user+sys), against `default`", ""]
+    cfgs = []
+    for r in rows:
+        if r["config"] not in cfgs:
+            cfgs.append(r["config"])
+    wls = []
+    for r in rows:
+        if r["workload"] not in wls:
+            wls.append(r["workload"])
+    lines += ["| config | " + " | ".join(wls) + " |", "|---|" + "---|" * len(wls)]
+    for c in cfgs:
+        cells = []
+        for w in wls:
+            k = (width, w, c)
+            d = (width, w, "default")
+            if k not in med or d not in med:
+                cells.append("")
+                continue
+            ms = m(k, "ms_p50")
+            cpu = m(k, "user") + m(k, "sys")
+            same = all(x["same_as_default"] is not False for x in med[k])
+            cells.append(f"{ms:.1f} ({ms / m(d, 'ms_p50'):.2f}x), {cpu:.1f} s{'' if same else ' DIFFERS'}")
+        lines.append(f"| {c} | " + " | ".join(cells) + " |")
+    lines.append("")
+lines += ["### First run of the process: no shader cache, then the cache the first run filled", "", "| workload | width | cold s | warm s | cache files |", "|---|---|---|---|---|"]
+for a in [c for c in cold if c["pass"] == "cold"]:
+    b = next(c for c in cold if c["pass"] == "warm" and c["workload"] == a["workload"] and c["width"] == a["width"])
+    lines.append(f"| {a['workload']} | {a['width']} | {a['process_s']:.2f} | {b['process_s']:.2f} | {b['cache_files']} |")
+open(out + "/summary.md", "w").write("\n".join(lines) + "\n")
+print("\n".join(lines))
+PY
