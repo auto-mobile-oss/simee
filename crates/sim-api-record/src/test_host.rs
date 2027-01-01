@@ -17,6 +17,10 @@ impl Host for TestHost {
         Err("no devices under test".into())
     }
 
+    fn screen(&self, _: &Target) -> Option<Screen> {
+        Some(Screen { width: 96, height: 160, scale: 2.0, extra: Default::default() })
+    }
+
     fn frame_sampler(&self) -> Box<FrameSampler> {
         Box::new(|_, _, _, _, _| {})
     }

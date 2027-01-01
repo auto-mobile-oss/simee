@@ -21,6 +21,8 @@
 - `export_mp4_tests.rs` (`recording_export` format `mp4` against segments simee's own muxer wrote (the video of a real device, a WebM and sound are checked with ffmpeg on a device; docs/development.md))
 - `export_plan_tests.rs` (`recording_export {format: "automobile_plan"}` (#1070) on a fixture recording)
 - `export_tests.rs` (`recording_export` on fixture recordings: the `har` format's file, its redaction, its range and the refusals (an unknown format, `redact: false`, a recording without flows))
+- `export_touches.rs` (`touches` of `mp4` and `webm`, #6420: the marks of `sim_recording::recording::touch` as transparent frames sent to the host's ffmpeg, which composes them over the video; the filter)
+- `export_touches_tests.rs` (which frames are sent and what is on them, compared with the marks; exports with the host's ffmpeg, or SKIP)
 - `export_webm.rs` (`recording_export` format `webm` (#1067, design: docs/design/record-playback.md, section 6): the recording's video (and audio) as the WebM the transcode kept (#1048), trimmed to `range`)
 - `feed.rs` (`record_feed`'s sending queue)
 - `files.rs` (`recording_files`, `recording_hold` and `recording_release`, and the sealing of a stopped recording's files on a thread of its own, #6298)

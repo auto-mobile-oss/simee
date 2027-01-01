@@ -277,6 +277,12 @@ impl Layout {
         Layout { fit: Some(if two_screens { largest } else { first }), pictures }
     }
 
+    /// The pictures as [`fit_filter`] places them, at the segments' times.
+    pub(crate) fn placed(&self) -> Vec<Picture> {
+        let place = |p: &Picture| Picture { rect: Some(rect_in((p.width, p.height), self.fit)), ..p.clone() };
+        self.pictures.iter().map(place).collect()
+    }
+
     /// The pictures in the finished `webm` of a recording whose first frame is at `offset_ns`: each with its
     /// place, from the time of its first frame there. A WebM's times are whole milliseconds, so that time is
     /// up to half a one from the segments'.
@@ -393,13 +399,8 @@ pub(crate) fn args(plan: &Plan<'_>, pass: u32) -> Vec<String> {
         a.extend([audio.rate.to_string(), "-ac".into(), pcm::CHANNELS.to_string(), "-i".into(), audio.pcm.display().to_string()]);
     }
     let (crf, cpu) = if plan.preset == Preset::Fast { ("38", "5") } else { ("36", "2") };
-    a.extend(["-map", "0:v:0", "-c:v", ffmpeg::VIDEO_ENCODER, "-b:v", "0", "-crf", crf].map(String::from));
-    a.extend(["-deadline", "good", "-cpu-used", cpu, "-row-mt", "1", "-tune-content", "screen"].map(String::from));
-    a.extend(["-g", "60", "-auto-alt-ref", "0", plan.sync, "vfr"].map(String::from));
-    // The encoder's time base is otherwise one over the input's average frame rate, a few frames a
-    // second for a mostly still iOS take (#1875): every frame, the hold's clone too, moved onto a
-    // grid that coarse. A WebM keeps milliseconds, so the encoder does too.
-    a.extend(["-enc_time_base:v", "1/1000"].map(String::from));
+    a.extend(["-map", "0:v:0"].map(String::from));
+    a.extend(vp9(crf, cpu, plan.sync));
     // In every pass: a second pass reads the first's statistics frame by frame.
     let filters: Vec<String> = plan.fit.map(fit_filter).into_iter().chain(plan.hold.map(Hold::filter)).collect();
     if !filters.is_empty() {
@@ -421,6 +422,18 @@ pub(crate) fn args(plan: &Plan<'_>, pass: u32) -> Vec<String> {
         None => a.push("-an".into()),
     }
     a.extend(["-f".into(), "webm".into(), plan.out.display().to_string()]);
+    a
+}
+
+/// The video encoder's options.
+pub(crate) fn vp9(crf: &str, cpu: &str, sync: &str) -> Vec<String> {
+    let mut a: Vec<String> = ["-c:v", ffmpeg::VIDEO_ENCODER, "-b:v", "0", "-crf", crf].map(String::from).into();
+    a.extend(["-deadline", "good", "-cpu-used", cpu, "-row-mt", "1", "-tune-content", "screen"].map(String::from));
+    a.extend(["-g", "60", "-auto-alt-ref", "0", sync, "vfr"].map(String::from));
+    // The encoder's time base is otherwise one over the input's average frame rate, a few frames a
+    // second for a mostly still iOS take (#1875): every frame, the hold's clone too, moved onto a
+    // grid that coarse. A WebM keeps milliseconds, so the encoder does too.
+    a.extend(["-enc_time_base:v", "1/1000"].map(String::from));
     a
 }
 

@@ -301,6 +301,18 @@ pub struct ExportArgs {
     /// Secrets as recorded, not redacted (a person's call).
     #[arg(long)]
     reveal: bool,
+    /// Draw the taps, swipes and drags into the video (mp4 and webm; needs ffmpeg).
+    #[arg(long)]
+    touches: bool,
+    /// A touch ring's diameter, as a fraction of the picture's width (default 0.08).
+    #[arg(long, requires = "touches")]
+    touch_size: Option<f64>,
+    /// The touches' color, #rrggbb (default white).
+    #[arg(long, requires = "touches")]
+    touch_color: Option<String>,
+    /// How long a touch fades once the finger is up, in milliseconds (default 450).
+    #[arg(long, requires = "touches")]
+    touch_fade_ms: Option<u64>,
     #[arg(long)]
     json: bool,
 }
@@ -803,7 +815,7 @@ fn import_track(args: ImportTrackArgs, api: &mut dyn Api, out: &mut dyn Write) -
 
 /// `simee recording export`: the file is written by the server, so its path is made absolute.
 fn export(args: ExportArgs, api: &mut dyn Api, out: &mut dyn Write) -> Result<()> {
-    let ExportArgs { id, format, out: path, from_ns, to_ns, reveal, json } = args;
+    let ExportArgs { id, format, out: path, from_ns, to_ns, reveal, touches, touch_size, touch_color, touch_fade_ms, json } = args;
     let path = if path.is_absolute() { path } else { std::env::current_dir()?.join(path) };
     let mut params = json!({"id": id, "format": format, "path": path.to_string_lossy()});
     if from_ns.is_some() || to_ns.is_some() {
@@ -813,6 +825,17 @@ fn export(args: ExportArgs, api: &mut dyn Api, out: &mut dyn Write) -> Result<()
     }
     if reveal {
         params["reveal"] = json!(true);
+    }
+    if touches {
+        let style: serde_json::Map<String, Value> = [
+            ("size", touch_size.map(|s| json!(s))),
+            ("color", touch_color.map(|c| json!(c))),
+            ("fade_ms", touch_fade_ms.map(|f| json!(f))),
+        ]
+        .into_iter()
+        .filter_map(|(k, v)| Some((k.to_owned(), v?)))
+        .collect();
+        params["touches"] = if style.is_empty() { json!(true) } else { Value::Object(style) };
     }
     let r = api.call("recording_export", params)?;
     if json {
@@ -1301,11 +1324,36 @@ mod tests {
             from_ns: Some(5),
             to_ns: None,
             reveal: false,
+            touches: false,
+            touch_size: None,
+            touch_color: None,
+            touch_fade_ms: None,
             json: false,
         };
         recording(RecordingCmd::Export(args), &mut api, &mut out).unwrap();
         assert_eq!(api.calls[0].2, json!({"id": "rec-1", "format": "har", "path": file.to_string_lossy(), "range": {"from_ns": 5}}));
         assert_eq!(String::from_utf8(out).unwrap(), format!("{} (321 bytes, redacted)\n", file.display()));
+    }
+
+    #[test]
+    fn export_asks_for_touches_as_a_switch_or_with_their_look() {
+        #[derive(clap::Parser)]
+        struct Wrap {
+            #[command(flatten)]
+            args: ExportArgs,
+        }
+        let sent = |flags: &[&str]| {
+            let argv = [&["x", "rec-1", "--format", "mp4", "-o", "/o.mp4"], flags].concat();
+            let args = <Wrap as clap::Parser>::try_parse_from(argv).map_err(|e| e.to_string())?.args;
+            let mut api = Fake::default();
+            recording(RecordingCmd::Export(args), &mut api, &mut Vec::new()).unwrap();
+            Ok::<Value, String>(api.calls[0].2["touches"].clone())
+        };
+        assert_eq!(sent(&[]), Ok(Value::Null));
+        assert_eq!(sent(&["--touches"]), Ok(json!(true)));
+        let look = ["--touches", "--touch-size", "0.1", "--touch-color", "#ff0000", "--touch-fade-ms", "300"];
+        assert_eq!(sent(&look), Ok(json!({"size": 0.1, "color": "#ff0000", "fade_ms": 300})));
+        assert!(sent(&["--touch-size", "0.1"]).is_err(), "a look of nothing");
     }
 
     #[test]

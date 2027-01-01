@@ -51,6 +51,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // devtools (#3862): the panel (every other `panel` is a switch), the Console's filter.
         "panel" | "target" | "find" if method == "devtools" => Str,
         "touches" if method == "record_calls" => Bool,
+        // recording_export (#6420): true, or how they look.
+        "touches" if method == "recording_export" => Doc,
         // plan_run and record_calls (#5476): the folder of a recording's screens, and whether to check or write it.
         "screens" if matches!(method, "plan_run" | "record_calls") => Str,
         "screens_mode" if method == "plan_run" => Str,
@@ -1290,8 +1292,8 @@ fn property(method: &str, param: &Param) -> Value {
         Some(Ty::Doc) if param.name == "dnd" => json!({"type": ["string", "boolean"]}),
         Some(Ty::Doc) if param.name == "frame" => json!({"type": ["string", "object"]}),
         Some(Ty::Doc) if param.name == "bounds" => json!({"type": ["object", "array"]}),
-        // `wait_settled` (#4465): a switch, or the wait's settings.
-        Some(Ty::Doc) if param.name == "wait_settled" => json!({"type": ["boolean", "object"]}),
+        // `wait_settled` (#4465): a switch, or the wait's settings; `touches` (#6420) likewise.
+        Some(Ty::Doc) if matches!(param.name.as_str(), "wait_settled" | "touches") => json!({"type": ["boolean", "object"]}),
         // observe's and watch's display: an id from the frame's displays, `active` or `all` (#4476).
         Some(Ty::Doc) if param.name == "display" => json!({"type": ["integer", "string"], "examples": [0, "active", "all"]}),
         // An example a client can copy: a budget as a list of rule lines.

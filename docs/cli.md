@@ -413,6 +413,7 @@ simee recording events <id> --track events|logs|network|perf|signposts|client [-
                                                   # a page of rows, one JSON object a line, then `more: --cursor C`; redacted unless --reveal
 simee recording frame <id> <t_ns> [-o out.png] [--display outer|inner] [--max-size N]   # the screen at or before that time (nanoseconds on the recording clock)
 simee recording export <id> --format har|perfetto|automobile_plan|webm|mp4|bundle [-o out] [--from-ns N] [--to-ns N] [--reveal]
+                       [--touches [--touch-size F] [--touch-color '#rrggbb'] [--touch-fade-ms N]]   # taps and swipes drawn into an mp4 or webm
                                                   # the flows as HAR, the timeline as a Perfetto trace for ui.perfetto.dev, the input as an AutoMobile plan, the video as a WebM (a range is a keyframe-aligned copy; never redacted) or as one H.264 MP4 any player opens, or a bundle: a tar of the manifest, the tracks and the video, attachments only with --reveal; redacted unless --reveal; a recording still running is refused
 simee recording files <id> [--since CURSOR] [--wait-ms N] [--json]   # what can be copied now, while it records or after, then the cursor to go on from, or that it is all
 simee recording hold <id> [--ttl S] [--label L] [--renew HOLD]   # keep it from being pruned or deleted while you copy it (default 1 hour)

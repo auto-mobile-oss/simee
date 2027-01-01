@@ -312,6 +312,7 @@ pub mod prototype_template;
 #[cfg(not(target_family = "wasm"))]
 pub mod push_readiness;
 pub mod r8;
+pub mod raw_mkv;
 pub mod redact;
 pub mod redir;
 pub mod relaunch;

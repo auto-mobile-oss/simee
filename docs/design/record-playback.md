@@ -661,7 +661,7 @@ then a CLI subcommand, and an MCP tool with no code in `sim-mcp`. New parameter 
 | `recording_events` | same | `id`, `track` (`events\|logs\|network\|perf\|signposts\|client`), `source?`, `from_ns?`, `to_ns?`, `q?`, `limit?`, `cursor?`, `reveal?` | rows in time order with `next_cursor` | `Read`; `Danger` with `reveal` |
 | `recording_frame` | same | `id`, `t_ns`, `max_size?`, `path?` | the screen at that time as `screenshot` returns it (path, else base64 `png`; MCP withholds `path` and returns an image block, as for `screenshot`), with `t_ns` of the frame actually shown | `Read` |
 | `recording_attach` | same | `id`, `record_id?` or `path?`, `kind`, `t0_ns?`, `t1_ns?`, `name?` | what it attached, and how many there are | `Set` |
-| `recording_export` | same | `id`, `format` (`bundle\|webm\|mp4\|perfetto\|har\|automobile_plan`), `path`, `range?`, `redact?` (true), `reveal?` | `{path, bytes, redacted, warnings}` | `Danger` (writes a host path, like `export`); with `reveal`, as `network_har` |
+| `recording_export` | same | `id`, `format` (`bundle\|webm\|mp4\|perfetto\|har\|automobile_plan`), `path`, `range?`, `redact?` (true), `reveal?`, `touches?` | `{path, bytes, redacted, warnings}` | `Danger` (writes a host path, like `export`); with `reveal`, as `network_har` |
 | `recording_delete` | same | `id` | `{deleted}` | `Destroy` |
 
 - **Leases.** `record_start` takes a lease like `stream_start` (default 120 s) and answers with a
@@ -804,6 +804,19 @@ vector layer on the host (the desktop's own clicks and drags, recorded as raw `t
 with or without them. `PlaybackSession::touches` holds the `Style` (`size` as a fraction of the
 frame's width, `color`, `fade_ms`) or `None` for none. Not yet: a take script's step that sets the
 style, and the scene's screen reading it (the scene has no recording source yet).
+
+A touch's coordinates are the screen's pixels, and the video is usually smaller, so the manifest's
+`device.screen` (or `device.displays`) is what places it: `touch::Screens::place`. A scaled recording
+made before simee noted `device.screen` (#6420) says nothing of its screen's size, and its touches
+aren't drawn.
+
+`recording_export {touches}` (#6420) draws the same strokes into an `mp4` or a `webm`. The host's
+ffmpeg decodes, composes and encodes; simee sends it transparent frames with the marks on them, 60 a
+second while there is a mark and none while there isn't, each with its own time (raw RGBA in Matroska).
+The recording's frames keep their times and their colors: ffmpeg's `streamselect` repeats the frame that
+stands at each of the marks' times, and `overlay` draws on it. The cost is an encode, so the copy
+without `touches` stays the default. `screenrecord`'s recordings (the stock path) fit a turned screen
+into the size they began with, and a touch after the turn is drawn where it would be without it.
 
 ### One shared cursor
 

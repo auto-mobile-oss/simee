@@ -5,11 +5,12 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use sim_api_core::transport::Stream;
 use sim_api_record::{FrameSampler, Host, Peer};
 use sim_core::backend::Declared;
 use sim_core::platform::Platform;
+use sim_recording::recording::Screen;
 use sim_trace::frames::SeriesSink;
 
 use crate::methods::Session;
@@ -48,6 +49,26 @@ pub(crate) fn session_for(p: &Value) -> Session {
 impl Host for ApiHost {
     fn lookup(&self, p: &Value, screen: bool) -> Result<Target, String> {
         crate::stream::lookup(&mut session_for(p), p, screen)
+    }
+
+    fn screen(&self, target: &Target) -> Option<Screen> {
+        if cfg!(test) {
+            return None;
+        }
+        // `""` is the default set, and not whichever this process has.
+        let p = json!({"device": target.udid, "platform": target.platform.as_str(), "set": target.set.as_deref().unwrap_or_default()});
+        let mut s = session_for(&p);
+        let screen = crate::call_method(&mut s, "screen", &p).ok()?;
+        let side = |k: &str| screen[k].as_f64().filter(|n| *n >= 1.0).map(|n| n as u32);
+        let scale = match target.platform {
+            Platform::Ios => crate::ios::screen_scale(&mut s.ios, &p)?,
+            Platform::Android => match s.android.backend().device(&target.udid).and_then(|d| d.profile()) {
+                Ok(profile) => profile.density.scale(),
+                // A physical device has no profile.
+                Err(_) => crate::call_method(&mut s, "display_density", &p).ok()?["dpi"].as_f64().filter(|d| *d > 0.0)? / 160.0,
+            },
+        };
+        Some(Screen { width: side("width")?, height: side("height")?, scale, extra: Default::default() })
     }
 
     fn frame_sampler(&self) -> Box<FrameSampler> {

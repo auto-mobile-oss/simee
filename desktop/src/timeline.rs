@@ -665,6 +665,7 @@ pub fn scene(s: &mut State) {
         .map(|n| FrameRef { t_ns: n * 100_000_000, keyframe: n % 20 == 0, loc: Loc::Webm { pts_ns: n * 100_000_000 } })
         .collect();
     let opened = crate::player::Opened {
+        screens: sim_recording::recording::touch::Screens::default(),
         title: "Checkout crash".into(),
         kind: s.selected_info().and_then(|d| d.kind()),
         duration_ns: duration,

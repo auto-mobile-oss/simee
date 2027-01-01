@@ -615,6 +615,7 @@ impl Recorders {
         (_ffmpeg, screen): (PathBuf, Box<dyn Screen>),
         screen_note: Option<String>,
     ) -> Result<Value, String> {
+        let screen_size = self.ask_screen(target);
         self.recover_dead(&target.udid);
         self.make_room()?;
         // Reads AVDs, all of them for a phone: before the clock starts, which the video's first frame is put at.
@@ -699,6 +700,7 @@ impl Recorders {
                 Err(e) => take.warn(format!("error: logs: {e}")),
             }
         }
+        self.note_screen(&target.udid, &id, &screen_size);
         let token = take.token.clone();
         self.stock().insert(id.clone(), take);
         let mut started = json!({

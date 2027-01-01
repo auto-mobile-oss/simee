@@ -279,6 +279,7 @@
 - `prototype_template.rs` (the template apps a prototype is stamped from, #4050 and #4684: the table of names, the capabilities a spec takes one for, APK names and stamp points; which one a spec needs; where its APK is looked for)
 - `push_readiness.rs` (`push_readiness`, #5631: whether a real push can reach an app, as checks that pass, fail with what to do, or are unknown with the reason, from an Android device's dumps or an iOS simulator's host, entitlements and stored registration; `gcm.rs` reads Play services' push connection and counts the tokens the Firebase SDK stored, never reading one out)
 - `r8.rs` (R8 `mapping.txt`: names both ways, retrace through residual line ranges and inlined frames)
+- `raw_mkv.rs` (uncompressed RGBA frames with their own times as a Matroska stream, for the host's ffmpeg's standard input, #6420)
 - `redact.rs` (secret redaction: the MCP audit log's rules, shared with a recording's export; event and log rows, a `RULES` version)
 - `redir.rs` (the stock console's `redir add|del|list`, #3149: stock's parsing (C `strtol` ports), port checks, replies and list lines)
 - `relaunch.rs` (which of a running emulator's own flags a reboot simee makes carries over (never a `-qemu` tail), its advertised `cmdline` parsed, and the refusal when `emu -dry-run` rejects the relaunch line; #1265)

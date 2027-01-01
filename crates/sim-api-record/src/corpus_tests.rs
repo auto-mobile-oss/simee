@@ -28,14 +28,14 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
-struct Entry {
-    name: String,
-    dir: PathBuf,
-    m: Manifest,
+pub(super) struct Entry {
+    pub(super) name: String,
+    pub(super) dir: PathBuf,
+    pub(super) m: Manifest,
 }
 
 /// A store with the whole corpus in it.
-fn corpus() -> (Rig, Vec<Entry>) {
+pub(super) fn corpus() -> (Rig, Vec<Entry>) {
     let rig = Rig::new();
     let mut all = Vec::new();
     for e in std::fs::read_dir(CORPUS).unwrap() {

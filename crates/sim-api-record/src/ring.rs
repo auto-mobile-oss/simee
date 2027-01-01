@@ -43,7 +43,9 @@ use sim_recording::recording::{
 use super::device_state::{RingStates, Saved};
 use super::logs::{self, LogSource, Tap};
 use super::segments::{Cutter, name_pictures, write_saved};
-use super::{BITRATE_FLOOR, CANCEL_POLL, CLOCK_SOURCE, MAX_LABEL, Newest, Options, Recorders, TAKE_QUEUE, encoder_config, take};
+use super::{
+    BITRATE_FLOOR, CANCEL_POLL, CLOCK_SOURCE, MAX_LABEL, Newest, Options, Recorders, SCREEN_WAIT, Screen, TAKE_QUEUE, encoder_config, take,
+};
 use crate::params::{opt_bool, str_param};
 use crate::stream::{Lookup, hub_opener, opt_int};
 use crate::transcode::Preset;
@@ -112,6 +114,8 @@ pub(super) struct DeviceRing {
     /// Set under `logs`'s lock when the worker has ended and stopped the sources: a source started
     /// after that (an arm or resize racing the worker's end) is stopped at once, never kept.
     logs_closed: AtomicBool,
+    /// The device's screen as the ring began, `None` where it couldn't be read (#6420).
+    screen: Mutex<Option<Screen>>,
     /// How the device is held (#6295), while the ring's worker runs.
     pub(super) device_state: Mutex<Option<RingStates>>,
 }
@@ -574,8 +578,10 @@ impl Recorders {
             log_notes: Mutex::default(),
             guest: Mutex::default(),
             logs_closed: AtomicBool::new(false),
+            screen: Mutex::default(),
             device_state: Mutex::default(),
         });
+        let screen = self.ask_screen(&target);
         self.rings().insert(target.udid.clone(), ring.clone());
         let (ready_tx, ready_rx) = sync_channel(1);
         let worker = ring.clone();
@@ -603,6 +609,7 @@ impl Recorders {
             self.rings().remove(&target.udid);
             return Err(e);
         }
+        *lock(&ring.screen) = screen.recv_timeout(SCREEN_WAIT).ok().flatten();
         self.watch_rotations(&target);
         match self.device_state_ring(&target, ring.origin_mono_ns) {
             Ok(states) => ring.start_device_state(states),
@@ -675,7 +682,7 @@ impl Recorders {
             form_factor: None,
             sub_platform: None,
             runtime: None,
-            screen: None,
+            screen: lock(&ring.screen).clone(),
             displays: states.as_ref().map(|s| s.displays.clone()).unwrap_or_default(),
             ..Default::default()
         };
@@ -844,6 +851,7 @@ impl Recorders {
             log_notes: Mutex::default(),
             guest: Mutex::default(),
             logs_closed: AtomicBool::new(false),
+            screen: Mutex::default(),
             device_state: Mutex::default(),
         };
         self.rings().insert(device.into(), Arc::new(ring));

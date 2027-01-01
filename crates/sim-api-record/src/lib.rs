@@ -49,6 +49,9 @@ mod export_mp4_tests;
 mod export_plan_tests;
 #[cfg(test)]
 mod export_tests;
+mod export_touches;
+#[cfg(test)]
+mod export_touches_tests;
 mod export_webm;
 mod feed;
 mod files;
@@ -90,7 +93,7 @@ mod worker;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -103,7 +106,7 @@ use sim_encode::hub::{Hubs, SubscriberConfig, Want};
 use sim_recording::recording::Clock as RecordingClock;
 use sim_recording::recording::feed::gap_warning;
 use sim_recording::recording::queue::{self, Limits};
-use sim_recording::recording::{Device, Origin, OriginKind, RecordingStore, valid_id};
+use sim_recording::recording::{Device, Origin, OriginKind, RecordingStore, Screen, valid_id};
 
 use sim_api_core::{params, procgroup, progress, shutdown, transport};
 use sim_api_stream as stream;
@@ -260,6 +263,9 @@ const MAX_LEASE_S: u64 = 86_400;
 /// How long `record_start` waits for the encoder's first IDR (as `stream_start` waits for its first frame).
 const START_TIMEOUT: Duration = Duration::from_secs(40);
 const CANCEL_POLL: Duration = Duration::from_millis(25);
+
+/// How long a start waits for the device to say its screen's size, which it was asked before the encoder started.
+const SCREEN_WAIT: Duration = Duration::from_secs(2);
 /// Units a take's queue holds before the shared encoder starts dropping them for it: four seconds at 30 fps.
 const TAKE_QUEUE: usize = 128;
 /// While a recorder is subscribed the shared encoder is never retargeted below this (bit/s).
@@ -997,8 +1003,26 @@ impl Recorders {
         )
     }
 
+    /// Reads the size of `target`'s screen on a thread of its own, beside the start that needs no answer of it:
+    /// a touch's coordinates are in it, and the video is usually smaller (#6420).
+    fn ask_screen(&self, target: &Target) -> Receiver<Option<Screen>> {
+        let (tx, rx) = sync_channel(1);
+        let (host, target) = (self.host, target.clone());
+        let _ = std::thread::Builder::new().name("simee-record-screen".into()).spawn(move || tx.send(host.screen(&target)));
+        rx
+    }
+
+    /// Writes what [`Recorders::ask_screen`] read to the manifest. A device that doesn't answer costs the start
+    /// [`SCREEN_WAIT`] and the recording its note.
+    fn note_screen(&self, device: &str, id: &str, asked: &Receiver<Option<Screen>>) {
+        if let Ok(Some(screen)) = asked.recv_timeout(SCREEN_WAIT) {
+            let _ = self.store.update(device, id, |m| m.device.screen = Some(screen));
+        }
+    }
+
     /// `record_start` on the shared encoder: the native path (and iOS's only one).
     fn start_native(&self, options: &Options, target: &Target, screen_note: Option<String>) -> Result<Value, String> {
+        let screen = self.ask_screen(target);
         // Started before anything is written, so a host without the tap refuses the take whole (the
         // same `Unavailable` the audio tools give); dropped on a later refusal, which ends it.
         let audio = if options.audio {
@@ -1115,6 +1139,7 @@ impl Recorders {
             self.takes().remove(&id);
             return Err(discard(e));
         }
+        self.note_screen(&target.udid, &id, &screen);
         take.set_lease_until(options.lease.map(|l| self.clock.now() + l));
         take.set_ends_at(options.max_duration.map(|d| self.clock.now() + d));
         self.watch_rotations(target);
