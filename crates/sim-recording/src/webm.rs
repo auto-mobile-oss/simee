@@ -44,7 +44,7 @@ const ID_DEFAULT_DURATION: u32 = 0x23_E383;
 const ID_VIDEO: u32 = 0xE0;
 const ID_PIXEL_WIDTH: u32 = 0xB0;
 const ID_PIXEL_HEIGHT: u32 = 0xBA;
-const ID_COLOUR: u32 = 0x55B0;
+const ID_COLOR: u32 = 0x55B0;
 const ID_MATRIX: u32 = 0x55B1;
 const ID_RANGE: u32 = 0x55B9;
 const ID_TRANSFER: u32 = 0x55BA;
@@ -126,7 +126,7 @@ impl From<io::Error> for Error {
 
 type Result<T> = std::result::Result<T, Error>;
 
-/// A track's `Colour`: what it leaves out is unspecified (2), and its range 2 is the full one.
+/// A track's color element: what it leaves out is unspecified (2), and its range 2 is the full one.
 fn read_color(data: &[u8]) -> Result<Color> {
     let (mut codes, mut full) = ([2u8; 3], false);
     for (id, d) in children(data)? {
@@ -152,7 +152,7 @@ pub struct VideoTrack {
     pub height: u32,
     /// The track's `DefaultDuration`: one frame, when the muxer wrote it.
     pub default_duration_ns: Option<u64>,
-    /// What the track's `Colour` says; [`Color::SCREEN`] without one (a transcode of a Mac's recording from
+    /// What the track's color element says; [`Color::SCREEN`] without one (a transcode of a Mac's recording from
     /// before #6476).
     pub color: Color,
 }
@@ -736,7 +736,7 @@ impl<R: Read + Seek> Parser<R> {
                 let (mut width, mut height, mut color) = (0, 0, Color::SCREEN);
                 for (id, d) in video.unwrap_or_default() {
                     match id {
-                        ID_COLOUR => color = read_color(d)?,
+                        ID_COLOR => color = read_color(d)?,
                         ID_PIXEL_WIDTH => width = dim(uint(d)?)?,
                         ID_PIXEL_HEIGHT => height = dim(uint(d)?)?,
                         _ => {}
@@ -1003,13 +1003,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_tracks_colour_is_read_and_what_it_leaves_out_is_a_screens() {
-        let colour = |kids: &[Vec<u8>]| read_color(&cat(kids)).unwrap();
-        assert_eq!(colour(&[]), Color::SCREEN);
-        let bt601 = colour(&[uint_el(ID_MATRIX, 6), uint_el(ID_RANGE, 1)]);
+    fn a_tracks_color_is_read_and_what_it_leaves_out_is_a_screens() {
+        let color = |kids: &[Vec<u8>]| read_color(&cat(kids)).unwrap();
+        assert_eq!(color(&[]), Color::SCREEN);
+        let bt601 = color(&[uint_el(ID_MATRIX, 6), uint_el(ID_RANGE, 1)]);
         assert_eq!(bt601, Color { matrix: sim_core::color::Matrix::Bt601, ..Color::SCREEN });
-        assert_eq!(colour(&[uint_el(ID_MATRIX, 1), uint_el(ID_RANGE, 2)]).range, sim_core::color::Range::Full);
-        assert_eq!(colour(&[uint_el(ID_MATRIX, 70_000)]), Color::SCREEN);
+        assert_eq!(color(&[uint_el(ID_MATRIX, 1), uint_el(ID_RANGE, 2)]).range, sim_core::color::Range::Full);
+        assert_eq!(color(&[uint_el(ID_MATRIX, 70_000)]), Color::SCREEN);
     }
 
     fn info_el(duration_ms: f64) -> Vec<u8> {

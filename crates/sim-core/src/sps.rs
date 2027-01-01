@@ -42,7 +42,7 @@ pub fn relabeled_sps(sps: &[u8], color: Color) -> Option<Vec<u8>> {
         put(out, 1, 1); // video_signal_type_present_flag
         put(out, 5, 3); // video_format: unspecified
         put(out, u8::from(color.range == Range::Full), 1);
-        put(out, 1, 1); // colour_description_present_flag
+        put(out, 1, 1); // color_description_present_flag
         color.codes().into_iter().for_each(|c| put(out, c, 8));
     };
     match signal.at {
@@ -119,7 +119,7 @@ fn sps_before_vui(r: &mut Bits) -> Option<(u32, u32)> {
     if [100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135].contains(&profile) {
         chroma = r.golomb()?;
         if chroma == 3 {
-            r.bits(1)?; // separate_colour_plane_flag
+            r.bits(1)?; // separate_color_plane_flag
         }
         r.golomb()?; // bit_depth_luma_minus8
         r.golomb()?; // bit_depth_chroma_minus8

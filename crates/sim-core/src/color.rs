@@ -1,6 +1,6 @@
 //! How a video's pixels are to be read as colors: [`Color`], the four things a stream or a container says (the
 //! primaries, the transfer curve, the matrix, the range), one type for every encoder, container and reader
-//! (#6476). The numbers are ITU-T H.273's, which H.264, MP4's `colr` and WebM's `Colour` share.
+//! (#6476). The numbers are ITU-T H.273's, which H.264, MP4's `colr` and WebM's color element share.
 //!
 //! simee's own video is [`Color::SCREEN`]. What is not kept: a wide-color screen (Display P3) is neither labeled nor
 //! carried, and 4:2:0 softens thin colored text (docs/recording-format.md "Colors").

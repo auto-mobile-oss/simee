@@ -450,7 +450,7 @@ VP9, and Opus when there is sound. The picture's size is the file's.
 
 Every video simee writes is BT.709: its primaries and matrix, sRGB's transfer curve, limited range (black is 16, white
 235). In ITU-T H.273's numbers that is primaries 1, transfer 13, matrix 1. The H.264 SPS, the MP4's `colr` box (`nclx`), the
-WebM's `Colour` element and the VP9 keyframes' header all say so, whichever host made the recording.
+WebM's color element (0x55B0) and the VP9 keyframes' header all say so, whichever host made the recording.
 
 - **Recordings from before simee#6476 may say nothing.** A Mac's segments had no label, and neither had the WebM made from
   them. Their samples are the ones above, so read a video without a label as this one. Most players take BT.601 for a small
