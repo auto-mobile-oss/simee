@@ -98,15 +98,22 @@ pub struct License {
 /// One component of `host_app_setup`'s answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
+    /// What a progress message about it begins with.
+    pub id: String,
     pub name: String,
     pub status: String,
     pub bytes: Option<u64>,
+    /// `bytes` is the most it can be: Apple's exact size isn't known before the download.
+    pub at_most: bool,
     pub source: Option<String>,
     pub license: Option<License>,
     /// What only the person can do (install a compiler, Xcode).
     pub action: Option<String>,
+    /// Why it has its status.
     pub reason: Option<String>,
     pub optional: bool,
+    /// What an app lacks without it.
+    pub without: Option<String>,
 }
 
 impl Item {
@@ -114,14 +121,17 @@ impl Item {
         let own = |k: &str| v[k].as_str().map(str::to_owned);
         let license = &v["license"];
         Some(Item {
+            id: own("id")?,
             name: own("name")?,
             status: own("status")?,
-            bytes: v["bytes"].as_u64(),
+            bytes: v["archive_bytes"].as_u64().or_else(|| v["archive_bytes_at_most"].as_u64()),
+            at_most: v["archive_bytes"].as_u64().is_none() && v["archive_bytes_at_most"].is_u64(),
             source: own("source"),
             license: license["title"].as_str().map(|t| License { title: t.to_owned(), url: license["url"].as_str().map(str::to_owned) }),
             action: own("action"),
             reason: own("reason"),
             optional: v["optional"] == true,
+            without: own("without"),
         })
     }
 
@@ -134,6 +144,16 @@ impl Item {
         !self.here() && self.status != "refused" && self.action.is_none()
     }
 
+    /// What a progress message says of it, without its prefix: `id:`, or `ios:BUILD:` for an iOS
+    /// runtime. `None` when the message is about something else.
+    fn step(&self, message: &str) -> Option<String> {
+        let rest = message.strip_prefix(self.id.as_str()).and_then(|m| m.strip_prefix(':')).or_else(|| {
+            let (_build, rest) = message.strip_prefix("ios:")?.split_once(':')?;
+            self.id.starts_with("ios").then_some(rest)
+        })?;
+        Some(rest.trim().to_owned()).filter(|m| !m.is_empty())
+    }
+
     /// What its row says of it.
     fn says(&self) -> String {
         let state = match self.status.as_str() {
@@ -144,7 +164,7 @@ impl Item {
             _ if self.action.is_some() => "For you to do",
             _ => "Missing",
         };
-        let size = self.bytes.filter(|_| !self.here()).map(human_bytes);
+        let size = self.bytes.filter(|_| !self.here()).map(|b| sized(b, self.at_most));
         let optional = (self.optional && !self.here()).then(|| "optional".to_owned());
         [Some(state.to_owned()), size, optional].into_iter().flatten().collect::<Vec<_>>().join(" · ")
     }
@@ -155,8 +175,15 @@ impl Item {
             return Vec::new();
         }
         let from = self.source.as_ref().map(|s| format!("From {s}"));
-        [self.action.clone(), self.reason.clone(), from].into_iter().flatten().collect()
+        let without = self.without.as_ref().map(|w| format!("Without it: {w}"));
+        [self.action.clone(), self.reason.clone(), without, from].into_iter().flatten().collect()
     }
+}
+
+/// A size to fetch: "1.6 GB", or "up to 8.0 GB" where only the most is known.
+fn sized(bytes: u64, at_most: bool) -> String {
+    let size = human_bytes(bytes);
+    if at_most { format!("up to {size}") } else { size }
 }
 
 /// What `host_app_setup` answered.
@@ -338,18 +365,19 @@ impl Setup {
     }
 
     /// How many components the button gets, and their size where it is known.
-    pub fn to_get(&self) -> (usize, u64) {
+    pub fn to_get(&self) -> (usize, Option<String>) {
         let items: Vec<&Item> = self.items.iter().filter(|i| i.gettable()).collect();
-        (items.len(), items.iter().filter_map(|i| i.bytes).sum())
+        let bytes: u64 = items.iter().filter_map(|i| i.bytes).sum();
+        (items.len(), (bytes > 0).then(|| sized(bytes, items.iter().any(|i| i.at_most))))
     }
 
     /// The button: get them, or look again when what is left is the person's to do.
     pub fn button(&self) -> String {
         match self.to_get() {
             (0, _) => "Check Again".into(),
-            (n, bytes) => {
+            (n, size) => {
                 let what = if n == 1 { "1 Component".to_owned() } else { format!("{n} Components") };
-                if bytes == 0 { format!("Get {what}") } else { format!("Get {what} ({})", human_bytes(bytes)) }
+                size.map_or_else(|| format!("Get {what}"), |size| format!("Get {what} ({size})"))
             }
         }
     }
@@ -405,8 +433,12 @@ enum Landed {
 
 /// The job in flight: what its line says, its last step and its Cancel.
 struct Running {
+    /// Its key in [`crate::jobs`]: [`crate::jobs::HOST_APP`], or the device an app is sent to.
+    key: String,
     /// "Opening Settings in Host App".
     what: String,
+    /// The components being got: a step about one is shown with its name, not its id.
+    items: Vec<Item>,
     progress: Arc<Mutex<Option<Progress>>>,
     cancel: Arc<AtomicBool>,
 }
@@ -420,13 +452,21 @@ impl Running {
         self.progress.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
+    /// A step's message, a component's id in it replaced by its name.
+    fn says(&self, message: &str) -> String {
+        let about = self.items.iter().find_map(|i| Some(format!("{}: {}", i.name, i.step(message)?)));
+        about.unwrap_or_else(|| message.to_owned())
+    }
+
     /// The line under the stage and in the sheet.
     fn line(&self) -> String {
         if self.canceled() {
             return format!("{}: canceling…", self.what);
         }
         match self.step() {
-            Some(p) => format!("{}: {}{}", self.what, p.message, p.total.map_or_else(String::new, |n| format!(" ({} of {n})", p.done))),
+            Some(p) => {
+                format!("{}: {}{}", self.what, self.says(&p.message), p.total.map_or_else(String::new, |n| format!(" ({} of {n})", p.done)))
+            }
             None => format!("{}…", self.what),
         }
     }
@@ -497,7 +537,11 @@ fn job(
         s.status = Some(format!("{} first: wait for it or cancel it", r.what));
         return false;
     }
-    let running = Running { what, progress: Arc::default(), cancel: Arc::default() };
+    let items = match &s.host_app.sheet {
+        Some(Sheet::Setup(setup)) => setup.items.clone(),
+        _ => Vec::new(),
+    };
+    let running = Running { key: key.to_owned(), what, items, progress: Arc::default(), cancel: Arc::default() };
     let (call, inbox) = (s.api, s.host_app.inbox.clone());
     let (progress, cancel, watch) = (running.progress.clone(), running.cancel.clone(), running.cancel.clone());
     let waker = s.waker.clone();
@@ -685,7 +729,16 @@ fn retry(s: &mut State) {
 /// Every poll: applies what landed. Returns whether the window should redraw.
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     watch(s);
-    let landed = std::mem::take(&mut *s.host_app.inbox.lock().unwrap_or_else(PoisonError::into_inner));
+    // A job leaves its answer a moment before it is done. Until then its key is taken, and the
+    // job that follows it (opening the app once its components are here) would be refused.
+    let ending = s.host_app.running.as_ref().is_some_and(|r| s.jobs.label(&r.key).is_some());
+    let landed: Vec<Landed> = s
+        .host_app
+        .inbox
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .extract_if(.., |l| !(ending && matches!(l, Landed::Got { .. } | Landed::Opened { .. } | Landed::Sent { .. })))
+        .collect();
     let changed = !landed.is_empty();
     for one in landed {
         land(s, one);
@@ -849,8 +902,11 @@ pub fn header_button(s: &State, t: Theme) -> Option<El> {
     let udid = d.udid.clone();
     let b = crate::debug::icon_button("host-app-open", &icons::TERMINAL, OPEN, false, t, move |s: &mut State| open(s, &udid))
         .focusable(true)
-        .help(why.clone().unwrap_or_else(|| "Run this app on this computer, without the device (experimental)".into()));
-    Some(if why.is_some() { b.disabled(true) } else { b })
+        .help("Run this app on this computer, without the device (experimental)");
+    Some(match why {
+        Some(why) => off(b, &why),
+        None => b,
+    })
 }
 
 /// The menu bar's two lines, with why each can't be picked: macOS's Device menu and, for
@@ -891,11 +947,13 @@ pub fn strip(s: &State, t: Theme) -> Option<El> {
     if matches!(&s.host_app.sheet, Some(Sheet::Setup(setup)) if !setup.hidden) {
         return None;
     }
-    Some(progress(r, "host-app-strip", t))
+    Some(progress(r, "host-app-strip", false, t))
 }
 
-fn progress(r: &Running, key: &str, t: Theme) -> El {
+/// The job's line with Cancel: on one line under the stage, in full (`wrap`) on the sheet.
+fn progress(r: &Running, key: &str, wrap: bool, t: Theme) -> El {
     let line = r.line();
+    let words = text(line.clone()).key(format!("{key}-text")).font(type_::LABEL).color(t.text_secondary);
     let cancel = crate::palette::sheet_button("host-app-cancel", "Cancel", t.control_off, t.text)
         .focusable(true)
         .on_press(|s: &mut State| cancel(s));
@@ -904,16 +962,12 @@ fn progress(r: &Running, key: &str, t: Theme) -> El {
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(
-            row()
-                .key(format!("{key}-line"))
-                .role("status")
-                .label(line.clone())
-                .grow(1.0)
-                .min_w(0.0)
-                .child(text(line).key(format!("{key}-text")).font(type_::LABEL).color(t.text_secondary).truncate()),
-        )
-        .child(if r.canceled() { cancel.disabled(true) } else { cancel })
+        .child(row().key(format!("{key}-line")).role("status").label(line).grow(1.0).min_w(0.0).child(if wrap {
+            words.wrap().grow(1.0).min_w(0.0)
+        } else {
+            words.truncate()
+        }))
+        .child(if r.canceled() { off(cancel, "Canceling…") } else { cancel })
 }
 
 /// The sheet over the window, while one is open.
@@ -963,6 +1017,11 @@ fn buttons(all: Vec<El>) -> El {
     row().w_full().gap(8.0).center_y().child(el().grow(1.0)).children(crate::palette::dialog_buttons(all, last))
 }
 
+/// A control that can't be used now: dimmed, out of reach, its tooltip the reason.
+fn off(b: El, why: &str) -> El {
+    b.help(why.to_owned()).disabled(true).opacity(0.5)
+}
+
 fn plain(key: &str, label: &str, t: Theme) -> El {
     crate::palette::sheet_button(key, label, t.control_off, t.text).focusable(true)
 }
@@ -977,7 +1036,7 @@ fn data_switch(s: &State, app: &App, on: bool, t: Theme, set: fn(&mut State)) ->
         Some(Support::Yes { no_data }) => no_data.clone(),
         _ => None,
     };
-    let about = "The app opens where it is on the device. Its data can hold a signed-in session.";
+    let about = "Copies the app's data too, which can include a signed-in session.";
     let line = row()
         .key("host-app-data")
         .role("switch")
@@ -994,7 +1053,10 @@ fn data_switch(s: &State, app: &App, on: bool, t: Theme, set: fn(&mut State)) ->
                 .child(text("With its data").font(type_::LABEL).color(t.text))
                 .child(body(no.clone().unwrap_or_else(|| about.into()), t)),
         );
-    if no.is_some() { line.disabled(true) } else { line.focusable(true).on_press(set) }
+    match no {
+        Some(why) => off(line, &why),
+        None => line.focusable(true).on_press(set),
+    }
 }
 
 fn setup_card(s: &State, setup: &Setup, t: Theme) -> El {
@@ -1002,10 +1064,7 @@ fn setup_card(s: &State, setup: &Setup, t: Theme) -> El {
     let step = running.and_then(Running::step);
     let mut list = col().w_full().gap(10.0);
     for (i, item) in setup.items.iter().enumerate() {
-        // The step names its component first, so its row shows it.
-        let now =
-            step.as_ref().and_then(|p| p.message.strip_prefix(item.name.as_str())).map(|m| m.trim_start_matches([':', ' ']).to_owned());
-        let says = now.filter(|m| !m.is_empty()).unwrap_or_else(|| item.says());
+        let says = step.as_ref().and_then(|p| item.step(&p.message)).unwrap_or_else(|| item.says());
         let about = col().w_full().gap(2.0).children(item.details().into_iter().map(|d| body(d, t)).collect::<Vec<_>>());
         list = list.child(
             col()
@@ -1062,7 +1121,7 @@ fn setup_card(s: &State, setup: &Setup, t: Theme) -> El {
             .child(crate::debug::switch(setup.accepted, t))
             .child(text(label).font(type_::LABEL).color(t.text).wrap().grow(1.0).min_w(0.0));
         c = c.child(if running.is_some() {
-            tick.disabled(true)
+            off(tick, "Accepted: the components are on their way")
         } else {
             tick.focusable(true).on_press(|s: &mut State| {
                 if let Some(Sheet::Setup(setup)) = &mut s.host_app.sheet {
@@ -1080,7 +1139,7 @@ fn setup_card(s: &State, setup: &Setup, t: Theme) -> El {
         c = c.child(alert(n, s.dark));
     }
     if let Some(r) = running {
-        return c.child(progress(r, "host-app-progress", t)).child(buttons(vec![
+        return c.child(progress(r, "host-app-progress", true, t)).child(buttons(vec![
             plain("host-app-hide", "Hide", t).help("It goes on; the line under the device shows it").on_press(close),
         ]));
     }
@@ -1088,10 +1147,10 @@ fn setup_card(s: &State, setup: &Setup, t: Theme) -> El {
     let label = setup.button();
     let mut go = primary("host-app-get", &label, s.dark).on_press(get);
     if let Some(why) = why {
-        go = go.help(why).disabled(true);
+        go = off(go, why);
     }
     if s.host_app.checking {
-        go = go.help("Checking…").disabled(true);
+        go = off(go, "Checking…");
     }
     c.child(buttons(vec![plain("host-app-close", "Close", t).on_press(close), go]))
 }
@@ -1167,7 +1226,7 @@ fn result_card(s: &State, run: &Run, stand_ins: bool, t: Theme) -> El {
     }
     let mut send_button = plain("host-app-send", SEND, t).on_press(send);
     if let Some(why) = send_why(s) {
-        send_button = send_button.help(why).disabled(true);
+        send_button = off(send_button, &why);
     }
     card(format!("{name} in Host App"), 640.0, t)
         .child(body("Experimental. A device is where you confirm that an app works.", t))
@@ -1196,7 +1255,13 @@ fn devices_card(s: &State, p: &Picker, t: Theme) -> El {
                 .label("Looking for devices that can take it…")
                 .child(body("Looking for devices that can take it…", t)),
         ),
-        Some(Err(e)) => c.child(alert(e, s.dark)),
+        // The copy may be gone from its cache: Run Again makes another.
+        Some(Err(e)) => {
+            return c.child(alert(e, s.dark)).child(buttons(vec![
+                plain("host-app-close", "Cancel", t).on_press(close),
+                primary("host-app-again", "Run Again", s.dark).on_press(again),
+            ]));
+        }
         Some(Ok(all)) if all.is_empty() => c.child(body("There are no devices.", t)),
         Some(Ok(all)) => {
             let mut list = col().w_full().gap(2.0);
@@ -1226,6 +1291,7 @@ fn target_row(d: &Target, t: Theme) -> El {
         .child(text(d.name.clone()).font(type_::BODY).color(color))
         .child(body(under, t));
     if d.why.is_some() {
+        // The reason is the line under the name, so it keeps its contrast: only the name is dimmed.
         return line.disabled(true);
     }
     let target = d.clone();
@@ -1233,10 +1299,13 @@ fn target_row(d: &Target, t: Theme) -> El {
 }
 
 fn problem_card(s: &State, p: &Problem, t: Theme) -> El {
-    card(p.title.clone(), 440.0, t).child(alert(&p.reason, s.dark)).child(buttons(vec![
-        plain("host-app-close", "Close", t).on_press(close),
-        primary("host-app-retry", "Try Again", s.dark).on_press(retry),
-    ]))
+    let mut row = vec![plain("host-app-close", "Close", t).on_press(close)];
+    if p.retry == Retry::Send {
+        // The copy may be gone from its cache: this makes another.
+        row.push(plain("host-app-again", "Run Again", t).on_press(again));
+    }
+    row.push(primary("host-app-retry", "Try Again", s.dark).on_press(retry));
+    card(p.title.clone(), 440.0, t).child(alert(&p.reason, s.dark)).child(buttons(row))
 }
 
 // ----- scenes -------------------------------------------------------------------------------------
@@ -1277,12 +1346,12 @@ pub fn demo_needs(runtime: &str, image: &str, compiler: &str) -> Value {
         "supported": true,
         "ready": here(runtime) && here(image) && here(compiler),
         "items": [
-            {"name": "Android runtime for this computer", "status": runtime, "bytes": 48_000_000, "source": "github.com/auto-mobile-oss"},
-            {"name": "Android 16 system image", "status": image, "bytes": 1_610_000_000_u64, "source": "dl.google.com",
+            {"id": "host-art", "name": "Android runtime for this computer", "status": runtime, "archive_bytes": 48_000_000, "source": "github.com/auto-mobile-oss"},
+            {"id": "system-image", "name": "Android 16 system image", "status": image, "archive_bytes": 1_610_000_000_u64, "source": "dl.google.com",
              "license": {"title": "Android SDK License", "url": "https://developer.android.com/studio/terms"}},
-            {"name": "C compiler", "status": compiler, "action": action},
-            {"name": "Renderer", "status": "would_install", "bytes": 31_000_000, "source": "github.com/auto-mobile-oss",
-             "optional": true, "reason": "Without it an app has no OpenGL"},
+            {"id": "compiler", "name": "C compiler", "status": compiler, "action": action},
+            {"id": "renderer", "name": "Renderer", "status": "would_install", "archive_bytes": 31_000_000, "source": "github.com/auto-mobile-oss",
+             "optional": true, "without": "no OpenGL"},
         ]
     })
 }
@@ -1310,12 +1379,13 @@ fn compiler_scene(s: &mut State) {
 
 fn demo_running(what: &str, done: u64, total: u64, message: &str) -> Running {
     let p = Progress { phase: "working".into(), done, total: Some(total), message: message.into() };
-    Running { what: what.into(), progress: Arc::new(Mutex::new(Some(p))), cancel: Arc::default() }
+    let items = Needs::parse(&demo_needs("installed", "needs_license", "have")).items;
+    Running { key: crate::jobs::HOST_APP.into(), what: what.into(), items, progress: Arc::new(Mutex::new(Some(p))), cancel: Arc::default() }
 }
 
 fn getting_scene(s: &mut State) {
     setup_scene(s, &demo_needs("installed", "needs_license", "have"), true, None);
-    s.host_app.running = Some(demo_running("Getting what Host App needs", 1, 3, "Android 16 system image: 640 MB of 1.6 GB"));
+    s.host_app.running = Some(demo_running("Getting what Host App needs", 1, 3, "system-image: 640 MB of 1.6 GB"));
 }
 
 fn opening_scene(s: &mut State) {

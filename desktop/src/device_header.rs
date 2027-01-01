@@ -155,6 +155,11 @@ pub fn poll(s: &mut State, tx: &mut Tx, now_ms: u64) -> bool {
     changed
 }
 
+/// The least the toolbar keeps for [`view`], its gap with it: the app's name, and its button.
+pub fn room(s: &State) -> f32 {
+    if s.foreground.header.app().is_some() { 90.0 + 6.0 + 29.0 + 8.0 } else { 0.0 }
+}
+
 /// The app under the device's name: its name and bundle id, and Open in Host App beside them
 /// ([`crate::host_app`]); nothing with no app known.
 pub fn view(s: &State, t: Theme) -> Option<El> {

@@ -30,7 +30,7 @@ fn fake(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         a.held.contains(&key)
     });
     if held {
-        sim_api::call_progress("Android 16 system image: 640 MB of 1.6 GB");
+        sim_api::call_progress("system-image: 640 MB of 1.6 GB");
         let from = Instant::now();
         while !sim_api::call_canceled() {
             assert!(from.elapsed() < Duration::from_secs(20), "{key} is canceled");
@@ -133,7 +133,7 @@ fn the_button_counts_what_a_yes_gets() {
         hidden: false,
     };
     let some = setup(demo_needs("would_install", "needs_license", "missing"));
-    assert_eq!(some.to_get(), (3, 48_000_000 + 1_610_000_000 + 31_000_000), "the compiler is the person's to install");
+    assert_eq!(some.to_get(), (3, Some(human_bytes(48_000_000 + 1_610_000_000 + 31_000_000))), "the compiler is the person's to install");
     assert!(some.button().starts_with("Get 3 Components ("), "{}", some.button());
     assert!(some.why().is_some(), "the license isn't accepted");
     assert!(Setup { accepted: true, ..some.clone() }.why().is_none());
@@ -216,6 +216,18 @@ fn what_cannot_open_is_dimmed_with_the_reason_and_never_hidden() {
     }
 }
 
+/// The app and its button take room from the toolbar's buttons, not from the device's name and the
+/// chevron of its menu.
+#[test]
+fn the_device_keeps_its_name_beside_the_app() {
+    let (rt, _g) = window(ready_scene);
+    let end = |key: &str| info(&rt, key).map(|e| (e.rect[0], e.rect[0] + e.rect[2])).unwrap_or_else(|| panic!("{key}"));
+    let (name, chevron, app) = (end("device-title"), end(crate::device_menu::CHEVRON_KEY), end("device-header"));
+    assert!(name.1 - name.0 >= 35.0, "the whole of pixel_9 shows: {name:?}");
+    assert!(chevron.1 <= app.0, "the chevron ends before the app: {chevron:?} {app:?}");
+    assert!(app.1 <= end("host-app-open").0, "the button is after the app");
+}
+
 #[test]
 fn a_shut_down_device_says_to_boot_it() {
     let (rt, _g) = window(ready_scene);
@@ -288,7 +300,7 @@ fn missing_components_are_listed_then_fetched_then_the_app_opens() {
     for i in 0..4 {
         assert!(info(&rt, &format!("host-app-item-{i}")).is_some(), "item {i}");
     }
-    assert!(on_screen(&rt, "Without it an app has no OpenGL"));
+    assert!(on_screen(&rt, "Without it: no OpenGL"));
     assert!(info(&rt, "host-app-accept-checkbox").is_none(), "no license is waiting");
     assert!(calls("host_app").is_empty() && calls("host_app_setup").len() == 1, "nothing is fetched before the yes");
     press(&mut rt, "host-app-get");
@@ -346,6 +358,23 @@ fn a_download_shows_progress_hides_and_cancels() {
     assert!(calls("host_app").is_empty(), "the app isn't opened");
     escape(&mut rt);
     assert!(info(&rt, "host-app-sheet").is_none());
+}
+
+/// A job's answer that is in before the job is done waits for it: the job that follows needs its
+/// place.
+#[test]
+fn an_answer_waits_until_its_job_is_done() {
+    let (mut rt, _g) = window(missing_scene);
+    api(|a| a.held.push("host_app_setup".into()));
+    press(&mut rt, "host-app-get");
+    until(&mut rt, "it runs", |rt| rt.state.jobs.any());
+    let early = Landed::Got { app: demo_app(), with_data: false, answer: Ok(demo_needs("installed", "installed", "have")) };
+    HostApp::post(&rt.state.host_app.inbox, early);
+    settle(&mut rt);
+    assert!(rt.state.host_app.running.is_some() && calls("host_app").is_empty(), "not applied yet");
+    rt.state.host_app.inbox.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    cancel(&mut rt.state);
+    until(&mut rt, "it stopped", |rt| !rt.state.jobs.any() && !rt.state.host_app.busy());
 }
 
 // ----- failures and cancel ------------------------------------------------------------------------
@@ -419,6 +448,42 @@ fn a_refused_send_says_why_and_deletes_nothing() {
     until(&mut rt, "the reason shows", shown("host-app-retry"));
     assert!(words(&rt, "host-app-note").contains("another signature"));
     assert!(api(|a| a.calls.iter().all(|(m, _)| m != "uninstall")));
+}
+
+/// The run's copy lives in a cache with a size limit: when it is gone, the error shows, and Run
+/// Again copies the app from its device again.
+#[test]
+fn a_copy_that_is_gone_says_so_and_can_be_made_again() {
+    for at in ["host_app_push?", "host_app_push"] {
+        let (mut rt, _g) = window(if at.ends_with('?') { result_scene } else { devices_scene });
+        says(at, vec![Err("the copy is no longer in the cache".into())]);
+        says("host_app_setup?", vec![Ok(json!({"supported": true, "ready": true}))]);
+        says("host_app", vec![Ok(run_answer())]);
+        press(&mut rt, if at.ends_with('?') { "host-app-send" } else { "host-app-device-pixel_9" });
+        until(&mut rt, "Run Again shows", |rt| on_screen(rt, "no longer in the cache"));
+        press(&mut rt, "host-app-again");
+        until(&mut rt, "the app opened again", shown("host-app-picture"));
+        assert_eq!(calls("host_app").len(), 1);
+    }
+}
+
+/// The sheet's line about the step wraps instead of running under Cancel.
+#[test]
+fn a_long_step_stays_clear_of_cancel() {
+    let (rt, _g) = window(getting_scene);
+    let (line, cancel) = (info(&rt, "host-app-progress-text").expect("line"), info(&rt, "host-app-cancel").expect("cancel"));
+    assert!(line.rect[0] + line.rect[2] <= cancel.rect[0], "{:?} {:?}", line.rect, cancel.rect);
+}
+
+/// An iOS runtime: its size is the most it can be, and its steps begin with its build.
+#[test]
+fn an_ios_runtime_has_a_size_at_most_and_steps_by_build() {
+    let needs = Needs::parse(&json!({"supported": true, "ready": false, "items": [
+        {"id": "ios-runtime", "name": "iOS 26.5", "status": "needs_confirmation", "archive_bytes_at_most": 8_000_000_000_u64}]}));
+    let item = &needs.items[0];
+    assert!(item.gettable() && item.says().contains("up to "), "{}", item.says());
+    assert_eq!(item.step("ios:23F79: 2 GB of 8 GB").as_deref(), Some("2 GB of 8 GB"));
+    assert_eq!(item.step("checking the disk"), None);
 }
 
 // ----- keyboard and names -------------------------------------------------------------------------
