@@ -193,6 +193,17 @@ test("the state says what the video shows, how the lanes lie and what the metric
   assert.deepEqual(new Set(p.getState().metrics.map((m) => m.color)), new Set(["d"]));
 });
 
+test("a client's lane has the color it chose, if that is one", async (t) => {
+  const client = (name, color) => ({ name, label: name, file: `client/${name}.jsonl`, count: 0, ...(color === undefined ? {} : { color }) });
+  const own = files("webm");
+  const m = manifest(own);
+  m.tracks.client = [client("agent", "#3366ff"), client("odd", "red;background:url(//h.test)"), client("plain")];
+  own["manifest.json"] = encoded(m);
+  const { p } = await player(t, "webm", { own });
+  const lanes = p.getState().lanes.filter((l) => l.name.startsWith("client:"));
+  assert.deepEqual(lanes.map((l) => [l.name, l.color]), [["client:agent", "#3366ff"], ["client:odd", undefined], ["client:plain", undefined]]);
+});
+
 test("a page can loop, zoom about the playhead and ask for the row at a time", async (t) => {
   const { p } = await player(t, "webm");
   const { durationNs } = p.getState();
@@ -296,6 +307,31 @@ test("a running recording that is looped is looped to its new end, and a range o
     assert.deepEqual(p.getState().range, { t0: 0, t1: range ? range.t1 / 2 : p.getState().durationNs, loop: true });
     p.dispose();
   }
+});
+
+test("once the state says how long a running recording is now, a seek to there has its frame", async (t) => {
+  // The wait before a live recording is read again.
+  const real = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (f, ms, ...a) => real(f, ms >= 9000 ? 100 : ms, ...a));
+  const own = files("segments");
+  const whole = own["manifest.json"];
+  const list = own["video/index.jsonl"];
+  own["manifest.json"] = encoded({ ...manifest(own), state: "recording", span: { t0_ns: 0, t1_ns: 0 } });
+  own["video/index.jsonl"] = list.slice(0, list.indexOf(10) + 1);
+  let done = false;
+  // The rows are there long before the video's list.
+  const { p } = await player(t, "segments", { own, answer: async (file) => void (done && file === "video/index.jsonl" && (await sleep(300))) });
+  assert.equal(p.getState().live, true);
+  Object.assign(own, { "manifest.json": whole, "video/index.jsonl": list });
+  done = true;
+  const sought = await new Promise((found) => {
+    const off = p.subscribe(() => {
+      if (p.getState().live) return;
+      off();
+      found(p.seek(p.getState().durationNs));
+    });
+  });
+  assert.equal(sought.frameTNs, frameTimes("segments").at(-1));
 });
 
 test("a lane that isn't drawn can be among those to hide", async (t) => {

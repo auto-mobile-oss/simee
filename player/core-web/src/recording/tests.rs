@@ -143,10 +143,11 @@ fn a_manifest_that_is_refused_leaves_what_there_was() {
 fn a_row_and_a_lane_say_what_the_files_say() {
     let (r, _) = live();
     let row = parsed(&r.row("client:agent", 0).unwrap().unwrap());
-    assert_eq!((&row["tNs"], &row["summary"], &row["row"]["title"]), (&json!(120), &Value::Null, &json!("tap")));
+    assert_eq!((&row["tNs"], &row["summary"], &row["row"]["title"]), (&json!(120), &json!("tap"), &json!("tap")));
     let lanes = parsed(&r.lanes());
     let agent = lanes.as_array().unwrap().last().unwrap();
-    assert_eq!(*agent, json!({"name": "client:agent", "label": "Agent", "color": "#ff0000", "count": 1}));
+    assert_eq!(*agent, json!({"name": "client:agent", "label": "Agent", "color": "#ff0000", "client": 0, "count": 1}));
+    assert_eq!(lanes[0]["client"], Value::Null);
     assert_eq!(r.row("input", 9), Ok(None));
     assert_eq!((r.time("input", 0), r.row_at("input", 99), r.nearest("input", 99)), (Ok(Some(100)), Ok(None), Ok(Some(0))));
     assert_eq!(r.count("weather").unwrap_err().kind, "missing");
@@ -218,7 +219,90 @@ fn said(titles: &[&str]) -> String {
 
 fn titles(r: &Recording) -> Vec<String> {
     let row = |i| parsed(&r.row("client:agent", i).unwrap().unwrap())["row"]["title"].as_str().unwrap().to_owned();
-    (0..r.count("client:agent").unwrap()).map(row).collect()
+    let titles: Vec<_> = (0..r.count("client:agent").unwrap()).map(row).collect();
+    // The timeline's lane has the same rows, each once.
+    let lane = &r.rows().data.clients[0];
+    assert_eq!((lane.items.items.iter().map(|i| i.text.clone()).collect::<Vec<_>>(), &lane.note), (titles.clone(), &None));
+    titles
+}
+
+#[test]
+fn a_clients_label_and_color_are_what_a_page_may_show() {
+    let client = |name: &str, label: Value, color: Value| json!({"name": name, "label": label, "color": color, "file": format!("client/{name}.jsonl")});
+    let mut r = Recording::new(&manifest(|m| {
+        m["tracks"]["client"] = json!([
+            client("a", json!("  Run\nwith token=abc123def456 "), json!("#A0B0C0")),
+            client("b", json!(" "), json!("url(https://example.com/x)")),
+            client("c", Value::Null, Value::Null),
+        ]);
+    }))
+    .unwrap();
+    r.finish().unwrap();
+    let lanes = parsed(&r.lanes());
+    let of = |field: &str| lanes.as_array().unwrap().iter().rev().take(3).rev().map(|l| l[field].clone()).collect::<Vec<_>>();
+    assert_eq!(of("label"), ["Run with token=[redacted]", "b", "c"]);
+    assert_eq!(of("color"), [json!("#a0b0c0"), Value::Null, Value::Null]);
+    assert_eq!(of("client"), [0, 1, 2]);
+    // As the timeline's lanes are headed.
+    let headers: Vec<_> = r.rows().data.clients.iter().map(|c| c.label.clone()).collect();
+    assert_eq!(of("label"), headers);
+}
+
+#[test]
+fn clients_of_one_name_have_lanes_of_their_own() {
+    let mut r = Recording::new(&manifest(|m| {
+        (m["state"], m["span"]["t1_ns"]) = (json!("complete"), json!(1_000_000_000));
+        m["tracks"]["client"] = json!([
+            {"name": "a", "file": "client/a.jsonl", "count": 2},
+            {"name": "a", "file": "client/b.jsonl", "count": 2},
+            {"name": "later", "file": "client/later.jsonl", "count": 1000},
+        ]);
+    }))
+    .unwrap();
+    for (path, title) in [("client/a.jsonl", "one"), ("client/b.jsonl", "two")] {
+        let i = number(&r, path);
+        r.feed(i, 0, format!("{{\"t\":10,\"kind\":\"span\",\"open\":true,\"id\":\"s\",\"title\":\"{title}\"}}\n{{\"t\":5000000010,\"kind\":\"end\",\"id\":\"s\"}}\n").as_bytes()).unwrap();
+        r.end(i).unwrap();
+    }
+    r.finish().unwrap();
+    for (name, title) in [("client:a", "one"), ("client:a (2)", "two")] {
+        let mut t = crate::timeline::Timeline::new(&r, 100.0);
+        let lanes = parsed(&t.lanes(&r));
+        let lane = lanes.as_array().unwrap().iter().find(|l| l["name"] == name).unwrap().clone();
+        let hit = parsed(&t.hit(&r, 50.0, lane["y"].as_f64().unwrap() as f32 + 2.0).unwrap());
+        assert_eq!((&hit["lane"], &hit["row"]), (&json!(name), &json!(0)));
+        // The pointer and the page say the same of a span that outlasts the recording.
+        assert!(hit["text"].as_str().unwrap().starts_with(title) && hit["text"].as_str().unwrap().ends_with("for 999 ms"), "{hit}");
+        let row = parsed(&r.row(name, 0).unwrap().unwrap());
+        assert_eq!((&row["summary"], &row["endNs"]), (&json!(title), &json!(1_000_000_000)));
+        assert_eq!(row["row"]["d"], 5_000_000_000_u64, "how long it took is in the row");
+        t.hide(&[name.to_owned()]).unwrap();
+        let left = parsed(&t.lanes(&r));
+        let left: Vec<_> =
+            left.as_array().unwrap().iter().filter_map(|l| l["name"].as_str()).filter(|n| n.starts_with("client:a")).collect();
+        assert!(left.len() == 1 && left[0] != name, "{left:?}");
+    }
+    assert_eq!(r.rows().data.clients[2].note, None, "it hasn't come yet");
+}
+
+#[test]
+fn rows_that_an_update_has_yet_to_bring_arent_missing() {
+    let counted = |n: u64| manifest(|m| m["tracks"]["client"][0]["count"] = json!(n));
+    let note = |r: &Recording| r.rows().data.clients[0].note.clone();
+    let mut r = Recording::new(&counted(1)).unwrap();
+    let i = number(&r, AGENT);
+    r.feed(i, 0, said(&["one"]).as_bytes()).unwrap();
+    r.end(i).unwrap();
+    r.finish().unwrap();
+    // The manifest is ahead of the track, which hasn't come again.
+    r.update(&counted(3)).unwrap();
+    r.finish().unwrap();
+    assert_eq!((titles(&r), note(&r)), (vec!["one".to_owned()], None));
+    r.update(&counted(3)).unwrap();
+    r.feed(i, 0, said(&["one", "two"]).as_bytes()).unwrap();
+    r.end(i).unwrap();
+    r.finish().unwrap();
+    assert_eq!(note(&r).as_deref(), Some("Can't read 1 of this track's 3 rows"));
 }
 
 #[test]

@@ -10,6 +10,8 @@
 //! `finish` reads all rows again after an update, a second or so for a million of them on the thread it is
 //! called on: a page that follows a long recording updates it every few seconds, not every frame.
 
+use std::borrow::Cow;
+
 use serde::Serialize;
 use sim_core::form_factor::FormFactor;
 use sim_core::platform::{Platform, SubPlatform};
@@ -18,7 +20,7 @@ use sim_recording::recording::device_state::{Display, Posture, Screen as Lit};
 use sim_recording::recording::touch::Style;
 use sim_recording::recording::{DeviceDisplay, Manifest, Picture, Screen, State, VideoState};
 use sim_recording::rows::{self, File, Kept, Lane, Loader, Rows};
-use sim_recording::timeline::{Anchor, Cursor, Dir, Track, lanes};
+use sim_recording::timeline::{Anchor, Cursor, Dir, Track, client, lanes};
 use sim_recording::untrusted::{self, Error, MAX_TRACK_BYTES, MAX_TRACKS_BYTES};
 
 use crate::budget::{self, Pool, ROW_BYTES, Share};
@@ -172,8 +174,10 @@ struct Problem {
 #[derive(Serialize)]
 struct LaneInfo<'a> {
     name: String,
-    label: &'a str,
-    color: Option<&'a str>,
+    label: Cow<'a, str>,
+    color: Option<String>,
+    /// A client's number in [`crate::pack::RoleInfo::client`].
+    client: Option<usize>,
     count: usize,
 }
 
@@ -294,7 +298,7 @@ impl Reading {
     /// the first one's error is returned.
     fn read_again(&mut self, mut old: Vec<Kept>) -> Result<()> {
         let mut first = Ok(());
-        let mut new = Vec::new();
+        let mut new: Vec<(usize, Kept)> = Vec::new();
         // First what there was: when there are too many rows now, it is the new ones that are left out.
         for (i, part) in self.parts.iter_mut().enumerate() {
             let kept = part.old.and_then(|(n, _)| old.get_mut(n)).map(std::mem::take);
@@ -308,18 +312,18 @@ impl Reading {
                 }
                 Some(kept) if part.follows => {
                     note(&mut first, &mut self.loader, i, |l| l.keep(i, kept));
-                    new.push((i, more));
+                    new.push((i, more.into()));
                 }
                 _ if trace => {}
-                _ => new.push((i, more)),
+                kept => new.push((i, kept.unwrap_or_default().anew(more))),
             }
         }
         for (i, more) in new {
-            note(&mut first, &mut self.loader, i, |l| if l.file_len(i) == 0 { l.keep(i, more.into()) } else { l.feed(i, &more) });
+            note(&mut first, &mut self.loader, i, |l| l.keep(i, more));
         }
         for (i, part) in self.parts.iter().enumerate() {
             if (part.ended || part.old.is_some()) && !self.loader.files()[i].is_trace() {
-                note(&mut first, &mut self.loader, i, |l| l.end(i));
+                note(&mut first, &mut self.loader, i, |l| if part.ended { l.end(i) } else { l.end_kept(i) });
             }
         }
         self.count();
@@ -476,18 +480,24 @@ impl Recording {
 
     // ----- rows
 
-    /// `[{name, label, color, count}]`: every lane that can have rows.
+    /// `[{name, label, color, client, count}]`: every lane that can have rows.
     pub fn lanes(&self) -> String {
         let info = self.rows.lanes().map(|lane| {
-            let client = |i: usize| self.manifest.tracks.client.get(i);
-            let (label, color) = match lane {
-                Lane::Track(t) => (lanes::label(t), None),
-                Lane::State => ("State", None),
+            let (label, track) = match lane {
+                Lane::Track(t) => (lanes::label(t).into(), None),
+                Lane::State => ("State".into(), None),
                 Lane::Client(i) => {
-                    (client(i).map_or("", |c| c.label.as_deref().unwrap_or(&c.name)), client(i).and_then(|c| c.color.as_deref()))
+                    let track = self.manifest.tracks.client.get(i);
+                    (track.map(client::label).unwrap_or_default().into(), track.map(|t| (i, t)))
                 }
             };
-            LaneInfo { name: self.rows.name(lane), label, color, count: self.rows.count(lane) }
+            LaneInfo {
+                name: self.rows.name(lane),
+                label,
+                color: track.and_then(|(_, t)| client::color(t)),
+                client: track.map(|(i, _)| i),
+                count: self.rows.count(lane),
+            }
         });
         json(&info.collect::<Vec<_>>())
     }

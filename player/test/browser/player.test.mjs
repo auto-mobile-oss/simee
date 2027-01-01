@@ -484,6 +484,8 @@ test("opening and closing 60 players leaves no decoder, frame, listener or memor
     const listeners = new Set();
     document.addEventListener = function (type, f, o) {
       listeners.add(f);
+      // That takes it away too.
+      o?.signal?.addEventListener("abort", () => listeners.delete(f));
       return add.call(this, type, f, o);
     };
     document.removeEventListener = function (type, f, o) {
@@ -642,6 +644,65 @@ test("<simee-player> plays, moves, follows its attributes and has names for assi
     return { other, kept, names, muted, gone: el.player, open: page.open };
   });
   assert.deepEqual([got.other, got.kept, got.names, got.muted, got.gone, got.open.decoders, got.open.frames], [true, true, 0, true, null, 0, 0]);
+});
+
+test("sound waits for a click where the browser wants one, then plays in time with the picture; Opus and PCM", async () => {
+  for (const [name, first] of [["webm", null], ["audio-pcm", 0.445]]) {
+    const got = await inPage(async (page, src) => {
+      const given = [];
+      const { start } = AudioBufferSourceNode.prototype;
+      AudioBufferSourceNode.prototype.start = function (when, offset) {
+        const { currentTime, outputLatency, baseLatency } = this.context;
+        const data = this.buffer.getChannelData(0);
+        given.push({ when, offset, seconds: this.buffer.duration, loud: Math.max(...data.subarray(0, 4000).map(Math.abs)), heard: currentTime - (outputLatency || baseLatency), at: performance.now() });
+        return start.call(this, when, offset);
+      };
+      const one = await page.mount({ src });
+      const errors = one.events.filter(([type]) => type === "error").length;
+      let tick;
+      one.p.onTick((t) => (tick = { tNs: t.tNs, at: performance.now() }));
+      one.p.play();
+      await one.until((s) => s.sound.status === "blocked");
+      const blocked = { ...one.p.getState(), before: given.length, says: page.host.querySelector("[role=status]").textContent };
+      window.clickNow = true;
+      await one.until((s) => s.sound.status === "ready");
+      one.p.pause();
+      await one.p.seek(0);
+      given.length = 0;
+      await page.sleep(600);
+      one.p.play();
+      const apart = [];
+      while (given.length === 0) await page.sleep(20);
+      for (let i = 0; i < 40; i++) {
+        await page.sleep(40);
+        const g = given[0];
+        const now = given.at(-1);
+        // What is due at the first buffer's start, on the recording's clock as it is now: it must stay the same.
+        const heard = now.heard + (performance.now() - now.at) / 1000;
+        if (i > 5) apart.push(tick.tNs / 1e9 + (performance.now() - tick.at) / 1000 + (g.when - g.offset - heard));
+      }
+      const gaps = given.slice(1).map((g, i) => g.when - g.offset - (given[i].when - given[i].offset + given[i].seconds));
+      const playing = one.p.getState();
+      one.p.setMuted(true);
+      const unmute = [...page.host.querySelectorAll("button")].map((b) => b.textContent);
+      one.p.dispose();
+      return { blocked, errors, apart, gaps, given: given.length, loud: Math.max(...given.map((g) => g.loud)), sound: playing.sound, stats: one.p.stats(), unmute };
+    }, [`/r/${name}`], {
+      drive: async (tab) => {
+        await tab.read("window.clickNow", 20_000);
+        for (const type of ["mousePressed", "mouseReleased"]) await tab.send("Input.dispatchMouseEvent", { type, x: 5, y: 5, button: "left", clickCount: 1 });
+      },
+    });
+    assert.deepEqual([got.blocked.playing, got.blocked.before, got.errors], [true, 0, 0], "the picture played without it");
+    assert.match(got.blocked.says, /No sound/);
+    assert.ok(got.blocked.tNs > 0);
+    assert.deepEqual(got.sound, { status: "ready", message: null });
+    assert.ok(got.loud > 0.05, `${name}: ${got.loud}, silence was played`);
+    assert.ok(Math.max(...got.apart) - Math.min(...got.apart) < 0.06, `${name}: ${got.apart}`);
+    if (first === null) assert.ok(got.given > 40 && got.gaps.every((g) => Math.abs(g) < 1e-4), `${got.gaps}`);
+    else assert.ok(Math.abs(got.apart[0] - first) < 0.05, `${got.apart[0]}`);
+    assert.ok(got.unmute.includes("Unmute"));
+  }
 });
 
 test("the timeline follows the page's theme", async () => {

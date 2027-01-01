@@ -9,17 +9,24 @@
 //! ```
 //!
 //! [`RecordingStore::files`] is what a client reads. Each file comes with a [`Promise`]:
-//! - [`Promise::Sealed`]: written, with its checksum, and it won't change. Closed audio segments and
-//!   attachments seal while the recording runs, the tracks and logs after it stops. It says nothing of
+//! - [`Promise::Sealed`]: written, with its checksum, and it won't change. Closed audio segments, attachments
+//!   and, without a transcode, closed video segments seal while the recording runs, the tracks and logs after it stops. It says nothing of
 //!   stable storage: a power loss can still take a sealed file.
 //! - [`Promise::Growing`]: the first `bytes` won't change; more may follow. Tracks, logs and their indexes.
 //! - [`Promise::Provisional`]: whole whenever it is read, but another file may replace it. The manifest
 //!   until the end, and `perf/samples.jsonl`, whose gaps are filled from the perf store at the stop.
 //!
-//! The video is listed once, in its final form: `video.webm`, or the segments where none will come
-//! (`transcode: "off"`, no ffmpeg on the host, a failed transcode). Until then nothing of it is. A WebM
+//! With `transcode: "off"` ([`Manifest::transcode_off`] from the first frame on) nothing ever replaces a
+//! segment of the video, so the init segments and each segment seal as they close, while the recording
+//! runs, and their index is growing. Any other video is listed once, in its final form: `video.webm`, or
+//! the segments where none will come (no ffmpeg on the host, a failed transcode). Until then nothing of it
+//! is. A manifest made again from the files keeps that promise by this journal (`segments_were_sealed`). A WebM
 //! whose sound couldn't be read (`audio_kept:`) is final as it is; a retry that gets the sound in puts
 //! another version in its place.
+//!
+//! A segment that a full disk or a crash cut short is no part of the recording: after the end one whose own
+//! boxes aren't whole is never sealed and is in [`Listing::skipped`]. One that is whole is listed whatever
+//! `video/index.jsonl` says, which may have lost its line. While it records a segment seals once it has one.
 //!
 //! The manifest seals last. An edit after that (a label, an attachment) seals it again with a new
 //! `seq`; a later line for a path replaces the earlier one.
@@ -155,7 +162,8 @@ pub struct Listing {
     /// By path, the manifest last.
     pub files: Vec<Listed>,
     pub superseded: Vec<Superseded>,
-    /// What is there and never listed: links, and names another host couldn't have.
+    /// What is there and never listed: links, names another host couldn't have and, once the recording has
+    /// ended, segments of the video that were cut short.
     pub skipped: Vec<String>,
     /// Files, or with a `/` at the end directories, that this host couldn't read when it sealed the others.
     pub unreadable: Vec<String>,
@@ -243,7 +251,8 @@ fn is_webm(m: &Manifest) -> bool {
 /// Whether `path` belongs to the recording `m` describes, now or once its video is final.
 fn belongs(m: &Manifest, path: &str) -> bool {
     match path.split_once('/') {
-        Some(("video", _)) => video_is_final(m) && !is_webm(m),
+        // Segments that no transcode will replace are the final form from the first on.
+        Some(("video", _)) => (video_is_final(m) || m.transcode_off) && !is_webm(m),
         Some(("audio", _)) => !audio_is_superseded(m),
         // Rows whose manifest couldn't be written are taken back once the lock is let go.
         Some(("client", _)) => {
@@ -285,6 +294,13 @@ impl Walk {
         walk.enter(dir, "", 0)?;
         walk.skipped.sort();
         Ok(walk)
+    }
+
+    /// Passes over `paths` too.
+    fn skip(&mut self, paths: Vec<String>) {
+        self.files.retain(|p, _| !paths.contains(p));
+        self.skipped.extend(paths);
+        self.skipped.sort();
     }
 
     /// Adds what is in `dir`, `prefix` below the recording. No link is followed.
@@ -521,6 +537,15 @@ pub(super) fn lock_present(dir: &Path) -> io::Result<File> {
     Ok(lock)
 }
 
+/// Whether a segment of the video was ever sealed: then no transcode may replace the segments. Any line that
+/// can be read counts, also in a journal that is damaged elsewhere.
+pub(super) fn segments_were_sealed(dir: &Path) -> bool {
+    let mut bytes = Vec::new();
+    let read = open_own(dir, JOURNAL).and_then(|mut f| f.read_to_end(&mut bytes));
+    let sealed = |v: Value| v["path"].as_str().is_some_and(|p| p.starts_with("video/")) && v["sha256"].is_string();
+    read.is_ok() && bytes.split(|&b| b == b'\n').filter_map(|line| serde_json::from_slice(line).ok()).any(sealed)
+}
+
 /// Starts the journal over. Its first `seq` is past any the old one can have had (each line had more
 /// than one byte), so a client that goes on from an old cursor is told of every file again.
 fn reset(dir: &Path) -> io::Result<()> {
@@ -688,7 +713,10 @@ impl RecordingStore {
         let journal = Journal::read(&dir)?;
         let bytes = fs::read(dir.join(MANIFEST))?;
         let m = Manifest::parse(&bytes)?;
-        let walk = Walk::of(&dir)?;
+        let mut walk = Walk::of(&dir)?;
+        if !m.state.is_live() {
+            walk.skip(cut_segments(&dir, &m, &walk, &journal)?);
+        }
         let mut files = Vec::new();
         // Whether every file is sealed, and there as its line says.
         let mut whole = describes_video(&m, &walk);
@@ -810,6 +838,55 @@ fn open_part(dir: &Path, path: &str, kind: Kind) -> io::Result<Option<(u64, Prom
     Ok(Some((bytes, if path == PERF { Promise::Provisional } else { Promise::Growing })))
 }
 
+/// The segments in `video/` that a full disk or a crash cut short, of a recording that has ended: those without
+/// a seal whose own boxes aren't whole. The index isn't asked: a power loss can have taken more of it.
+fn cut_segments(dir: &Path, m: &Manifest, walk: &Walk, journal: &Journal) -> io::Result<Vec<String>> {
+    let segment = |p: &str| {
+        let name = p.strip_prefix("video/").unwrap_or("");
+        (name.starts_with("seg-") && name.ends_with(".m4s")) || (name.starts_with("init") && name.ends_with(".mp4"))
+    };
+    let mut cut = Vec::new();
+    for path in walk.files.keys().filter(|p| segment(p) && belongs(m, p) && !journal.sealed.contains_key(*p)) {
+        if !is_whole(dir, path)? {
+            cut.push(path.clone());
+        }
+    }
+    Ok(cut)
+}
+
+/// Whether the boxes of the segment at `path` end where the file does, the last with what the file is for.
+/// One that can't be read isn't called cut: the seal says what is wrong with it.
+fn is_whole(dir: &Path, path: &str) -> io::Result<bool> {
+    let read = || -> io::Result<bool> {
+        let file = open_own(dir, path)?;
+        let len = file.metadata()?.len();
+        let (mut at, mut last) = (0, [0; 4]);
+        while at < len {
+            let (mut size, mut large) = ([0; 4], [0; 8]);
+            file.read_exact_at(&mut size, at)?;
+            file.read_exact_at(&mut last, at + 4)?;
+            let (size, least) = match u32::from_be_bytes(size) {
+                0 => (len - at, 8),
+                1 => {
+                    file.read_exact_at(&mut large, at + 8)?;
+                    (u64::from_be_bytes(large), 16)
+                }
+                size => (u64::from(size), 8),
+            };
+            if size < least || size > len - at {
+                return Ok(false);
+            }
+            at += size;
+        }
+        Ok(&last == if path.ends_with(".m4s") { b"mdat" } else { b"moov" })
+    };
+    match read() {
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidInput) || is_unreadable(&e) => Ok(true),
+        whole => whole,
+    }
+}
+
 /// Adds the lines of files that were read without the lock, but not of one taken back ([`withdraw`])
 /// since `seen` was read: whether there was none such.
 fn note_read(dir: &Path, seen: &Journal, mut sealed: Vec<Sealed>) -> io::Result<bool> {
@@ -858,7 +935,8 @@ fn settle_once(dir: &Path) -> io::Result<Option<Pass>> {
         reset(dir)?;
         journal = Journal::read(dir)?;
     }
-    let walk = Walk::of(dir)?;
+    let mut walk = Walk::of(dir)?;
+    walk.skip(cut_segments(dir, &m, &walk, &journal)?);
     let mut gone = Vec::new();
     if audio_is_superseded(&m) && journal.sealed.keys().any(|p| p.starts_with("audio/")) {
         gone.push(Note::Superseded { path: "audio/".into(), by: Some(WEBM.into()) });

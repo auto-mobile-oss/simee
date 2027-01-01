@@ -17,6 +17,7 @@ watchpoints and single step, SError.
 - `lib.rs` (`Env`, what a CPU reaches outside itself; `Step`; `step`; branches)
 - `memory.rs` (the loads and stores that aren't atomic)
 - `mmu.rs` (`Mmu`: the software TLB over `emu-a64walk` (4 KiB pages by page number, larger ones in a small list), the recent translations, the last fetch's page and the decoded words (by address, with the unit that runs each) kept between instructions, alignment, aborts, access to memory by virtual address)
+- `probe.rs` (for a sampling profiler: reads by virtual address with no exception, and an instruction word's kind)
 - `system.rs` (hints, barriers, `MRS`, `MSR`, cache, TLB and address translation instructions, and what EL0 may do)
 - `tests.rs` (unit tests; `tests/` has one file for each group, and hand-assembled programs; `tests/ips.rs` and `tests/ips/` are the instructions-a-second benchmark: kernel-like programs in `.S` files, assembled into `programs.rs` by `scripts/a64-ips-asm.py`, whose end state each run checks, and `scripts/a64-ips-compare.sh` measures against another ref)
 - `vector.rs` (Advanced SIMD on integers, moves between lanes, and the dispatch of vector instructions)

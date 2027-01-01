@@ -30,6 +30,9 @@ import java.nio.channels.DatagramChannel
 import java.nio.channels.SocketChannel
 
 class Shaping : Activity() {
+  /** The server's address for the library's connections. */
+  private external fun server(address: String)
+
   /** Connects the library's own socket, which it keeps. */
   private external fun hold(port: Int): String
 
@@ -53,7 +56,8 @@ class Shaping : Activity() {
 
   private val net by lazy { getSystemService(ConnectivityManager::class.java) }
   private val port by lazy { assets.open("port").bufferedReader().readText().trim().toInt() }
-  private val here by lazy { InetAddress.getByName("127.0.0.1") }
+  /** Where the server is: this phone's own address, unless the APK says another (an emulator's way to its host). */
+  private val here by lazy { InetAddress.getByName(runCatching { assets.open("host").bufferedReader().readText().trim() }.getOrDefault("127.0.0.1")) }
   private lateinit var shown: TextView
   private var socket: Socket? = null
   private var channel: SocketChannel? = null
@@ -180,6 +184,7 @@ class Shaping : Activity() {
   override fun onCreate(state: Bundle?) {
     super.onCreate(state)
     System.loadLibrary("network")
+    server(here.hostAddress!!)
     shown = TextView(this).apply { text = "SHAPING" }
     setContentView(LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL

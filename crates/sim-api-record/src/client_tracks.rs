@@ -636,8 +636,7 @@ fn still_live(id: &str) -> String {
 /// Where a finished recording ends on its own clock: rows may come after the last frame, up to the
 /// clock reading its stop took, or the last row a crash let through ([`Recorders::recover_one`]).
 pub(super) fn end_of(m: &Manifest) -> u64 {
-    let read = m.clock.snapshots.iter().map(|s| s.mono_ns.saturating_sub(m.clock.origin_mono_ns)).max();
-    m.span.t1_ns.max(read.unwrap_or(0))
+    m.end_ns()
 }
 
 /// The bytes of a regular file, at most a track's worth.
