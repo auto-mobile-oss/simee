@@ -68,6 +68,14 @@ impl Class {
         }
     }
 
+    /// Its name and, for a system register, its number (0 for the others).
+    pub(crate) fn label(self) -> (&'static str, u16) {
+        match self {
+            Class::Register(number) => (NAMES[self.index()], number),
+            _ => (NAMES[self.index()], 0),
+        }
+    }
+
     fn index(self) -> usize {
         match self {
             Class::Simd => 0,

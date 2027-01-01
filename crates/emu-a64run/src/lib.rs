@@ -31,11 +31,13 @@ mod code;
 #[path = "elsewhere.rs"]
 mod code;
 mod counts;
+mod profile;
 #[cfg(all(test, target_arch = "aarch64", any(target_os = "linux", target_os = "macos")))]
 mod tests;
 
 use code::{Area, Code};
 use counts::{Class, Counts};
+use profile::{Exit, Profile};
 
 /// The code cache's size. A branch reaches 128 MiB either way, and the cache is emptied when it is
 /// full.
@@ -139,6 +141,8 @@ pub struct Translator {
     leaves_at_el0: bool,
     stats: Stats,
     counts: Box<Counts>,
+    /// Where host time goes around translated code, when `EMU_ARM_TRANSLATE_PROFILE` is set.
+    profile: Option<Box<Profile>>,
 }
 
 impl Translator {
@@ -166,6 +170,7 @@ impl Translator {
             leaves_at_el0: false,
             stats: Stats::default(),
             counts: Box::default(),
+            profile: std::env::var_os("EMU_ARM_TRANSLATE_PROFILE").filter(|v| v != "0").map(|_| Box::default()),
         };
         translator.empty_tlb();
         Ok(translator)
@@ -190,7 +195,12 @@ impl Translator {
 
     /// What it has left to the interpreter and why it has dropped what it made, in one line.
     pub fn report(&self) -> String {
-        self.counts.report()
+        let mut out = self.counts.report();
+        if let Some(profile) = &self.profile {
+            out.push('\n');
+            out.push_str(&profile.report());
+        }
+        out
     }
 
     /// Forgets every translation of an address: the TLB and the jump caches. For an invalidation
@@ -248,6 +258,14 @@ impl Translator {
     /// back for a step that isn't [`Step::Next`], after an instruction that reached outside the
     /// CPU, and when the budget is spent.
     pub fn run<E: Env>(&mut self, cpu: &mut CpuState, mmu: &mut Mmu, env: &mut E, pending: Option<Vector>, budget: u64) -> Ran {
+        let ran = self.run_inside(cpu, mmu, env, pending, budget);
+        if let Some(profile) = &mut self.profile {
+            profile.closed();
+        }
+        ran
+    }
+
+    fn run_inside<E: Env>(&mut self, cpu: &mut CpuState, mmu: &mut Mmu, env: &mut E, pending: Option<Vector>, budget: u64) -> Ran {
         let mut ran = Ran { step: Step::Next, instructions: 0, interrupted: false };
         while ran.instructions < budget {
             if !ran.interrupted
@@ -287,6 +305,9 @@ impl Translator {
 
     /// Counts the instruction at the PC, which the interpreter is about to run.
     fn note(&mut self, cpu: &CpuState) {
+        if let Some(profile) = &mut self.profile {
+            profile.interpreting(cpu.pc, u8::from(cpu.pstate.el != 0));
+        }
         if view(cpu).is_none() || cpu.sys.sctlr & sctlr::M == 0 {
             self.counts.untranslated_state += 1;
             return;
@@ -298,13 +319,21 @@ impl Translator {
         {
             let class = Class::of(u32::from_le_bytes(word));
             self.counts.note(class);
+            if let Some(profile) = &mut self.profile {
+                let (name, register) = class.label();
+                profile.classed(name, register);
+            }
         }
     }
 
     /// One instruction on the interpreter, and whether it reached outside the CPU and the RAM.
     fn interpret<E: Env>(&mut self, cpu: &mut CpuState, mmu: &mut Mmu, env: &mut E) -> (Step, bool) {
         let mut watch = Watch { env, ram: &self.ram, outside: false, tlb: false, code: Vec::new() };
+        let began = self.profile.is_some().then(profile::ticks);
         let came = step(cpu, mmu, &mut watch);
+        if let (Some(profile), Some(began)) = (&mut self.profile, began) {
+            profile.stepped(profile::ticks().wrapping_sub(began));
+        }
         let Watch { outside, tlb, code, .. } = watch;
         if tlb {
             self.counts.flushed_tlbi += 1;
@@ -415,12 +444,18 @@ impl Translator {
         let reason = loop {
             // Taken anew each time: what ran in between may have borrowed `cpu`.
             self.area.set(area::V, cpu.fp.v.as_mut_ptr().addr() as u64);
+            if let Some(profile) = &mut self.profile {
+                profile.entering();
+            }
             // SAFETY: the cache starts with the gate, `entry` is a block `find` made since the
             // cache was last emptied, and the TLB's entries are pages of `ram`, which lives as
             // long as this value (`fill`). `V` is the address of `cpu`'s 32 vector registers,
             // which nothing else touches while the code runs.
             unsafe { self.code.run(entry, &mut self.area) };
             let Some(reason) = Reason::from_code(self.area.get(area::REASON)) else { break Reason::Interpret };
+            if let Some(profile) = &mut self.profile {
+                profile.came_out(Exit::of(reason), self.area.get(area::PC), u8::from(view != 0));
+            }
             if !matches!(reason, Reason::Next | Reason::Link) {
                 break reason;
             }
