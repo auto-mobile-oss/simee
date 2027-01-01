@@ -152,6 +152,28 @@ pub fn from_i420_bt709(width: u32, height: u32, y: &[u8], u: &[u8], v: &[u8]) ->
     Some(Frame { width, height, rgba })
 }
 
+/// [`from_i420_bt709`] for a stream of `matrix` (limited range): a stock `screenrecord` may say BT.601.
+pub fn from_i420(matrix: crate::color::Matrix, width: u32, height: u32, y: &[u8], u: &[u8], v: &[u8]) -> Option<Frame> {
+    if matrix == crate::color::Matrix::Bt709 {
+        return from_i420_bt709(width, height, y, u, v);
+    }
+    let (w, h) = (width as usize, height as usize);
+    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+    if w == 0 || y.len() < w * h || u.len() < cw * ch || v.len() < cw * ch {
+        return None;
+    }
+    let mut rgba = Vec::with_capacity(w * h * 4);
+    for (row, y) in y.chunks_exact(w).take(h).enumerate() {
+        for (x, &y) in y.iter().enumerate() {
+            let at = row / 2 * cw + x / 2;
+            let (c, d, e) = (298 * (i32::from(y) - 16) + 128, i32::from(u[at]) - 128, i32::from(v[at]) - 128);
+            let px = [c + 409 * e, c - 100 * d - 208 * e, c + 516 * d].map(|v| (v >> 8).clamp(0, 255) as u8);
+            rgba.extend_from_slice(&[px[0], px[1], px[2], 0xff]);
+        }
+    }
+    Some(Frame { width, height, rgba })
+}
+
 /// Each sample twice, until `wide` is full.
 fn widen(samples: &[u8], wide: &mut [u8]) {
     for (pair, &s) in wide.as_chunks_mut::<2>().0.iter_mut().zip(samples) {
@@ -335,6 +357,18 @@ mod tests {
         assert!(encode_png(&Frame { width: 2, height: 2, rgba: vec![0; 4] }).is_err());
         assert!(encode_rgba(2, 2, &[0; 4]).is_err());
         assert_eq!(encode_rgba(1, 1, &[1, 2, 3, 4]), encode_png(&Frame { width: 1, height: 1, rgba: vec![1, 2, 3, 4] }));
+    }
+
+    #[test]
+    fn i420_of_a_bt601_stream_is_read_with_its_matrix() {
+        use crate::color::Matrix;
+        for (yuv, rgb) in
+            [((81, 90, 240), [255, 0, 0]), ((145, 54, 34), [0, 255, 0]), ((41, 240, 110), [0, 0, 255]), ((126, 128, 128), [128; 3])]
+        {
+            let f = super::from_i420(Matrix::Bt601, 3, 3, &[yuv.0; 9], &[yuv.1; 4], &[yuv.2; 4]).expect("planes");
+            assert!(f.rgba.as_chunks::<4>().0.iter().all(|px| (0..3).all(|i| px[i].abs_diff(rgb[i]) <= 2)), "{rgb:?}: {:?}", &f.rgba[..4]);
+        }
+        assert!(super::from_i420(Matrix::Bt601, 2, 2, &[0; 3], &[0], &[0]).is_none(), "a short plane is refused");
     }
 
     #[test]

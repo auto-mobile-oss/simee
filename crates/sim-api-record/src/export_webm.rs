@@ -1,7 +1,8 @@
 //! `recording_export` format `webm` (#1067, design: docs/design/record-playback.md, section 6): the
 //! recording's video (and audio) as the WebM the transcode kept (#1048), trimmed to `range`.
 //!
-//! No range copies the file byte for byte. A range is a stream copy by the host's ffmpeg at low
+//! No range copies the file byte for byte, but that a WebM from before #6476 is told its matrix
+//! ([`label_matrix`]). A range is a stream copy by the host's ffmpeg at low
 //! priority, never a re-encode: it starts at the Cue at or before `range.from_ns`, so the cut is
 //! keyframe-aligned and the answer's `start_ns` says where it really begins on the recording
 //! clock. The recording's `video.offset_ns` is applied once, by [`sim_recording::webm::time_of`]. A
@@ -10,12 +11,13 @@
 //! `video_unredacted`.
 
 use std::fs::File;
-use std::io::{Read as _, Write as _};
+use std::io::{BufReader, Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
+use sim_core::color::Color;
 use sim_core::ffmpeg;
 use sim_core::hostfs::OpenOptionsExt as _;
 use sim_recording::recording::VideoState;
@@ -150,6 +152,7 @@ pub(super) fn write_webm(job: &Job<'_>) -> Result<Report, String> {
     let done = trim(job, &source, &tmp, &mut sink, video.offset_ns);
     drop(sink);
     let report = done.and_then(|extra| {
+        label_matrix(&tmp).map_err(|e| format!("writing {}: {e}", job.out.display()))?;
         let bytes = std::fs::metadata(&tmp).map_err(|e| format!("writing {}: {e}", job.out.display()))?.len();
         sim_api_core::owner_files::publish(&tmp, job.out, job.replace).map_err(|e| match e.kind() {
             std::io::ErrorKind::AlreadyExists if !job.replace => {
@@ -165,6 +168,28 @@ pub(super) fn write_webm(job: &Job<'_>) -> Result<Report, String> {
     report
 }
 
+/// Writes BT.709 into the keyframes of a VP9 WebM that leaves its matrix open: a Mac's transcodes from before #6476,
+/// which other players show in BT.601's colors. Three bits of each frame's header, so no size changes.
+fn label_matrix(file: &Path) -> std::io::Result<()> {
+    let mut out = std::fs::OpenOptions::new().read(true).write(true).open(file)?;
+    // What can't be parsed is exported as it is.
+    let Ok(blocks) = webm::video_blocks(BufReader::new(File::open(file)?)) else { return Ok(()) };
+    let mut written = false;
+    for b in blocks.iter().filter(|b| b.keyframe && !b.laced && b.len > 5) {
+        let mut head = [0u8; 5];
+        out.seek(SeekFrom::Start(b.offset))?;
+        out.read_exact(&mut head)?;
+        // Profile 0's keyframe: the frame marker, `show_existing_frame` and `frame_type` 0, the sync code, then
+        // `color_space`, 0 when unknown and 2 for BT.709.
+        if head[0] & 0xfc == 0x80 && head[1..4] == [0x49, 0x83, 0x42] && head[4] >> 5 == 0 {
+            out.seek(SeekFrom::Start(b.offset + 4))?;
+            out.write_all(&[head[4] | 2 << 5])?;
+            written = true;
+        }
+    }
+    if written { out.sync_all() } else { Ok(()) }
+}
+
 /// The part of the WebM a range asks for, in its own presentation times.
 pub(super) struct Cut {
     /// A Cue's time: where the cut starts.
@@ -174,6 +199,8 @@ pub(super) struct Cut {
     /// Where the cut's video ends.
     pub end_pts: u64,
     pub audio: bool,
+    /// The video's colors.
+    pub color: Color,
 }
 
 /// Where `job`'s range falls in `source`, from the keyframe at or before its start.
@@ -199,7 +226,13 @@ pub(super) fn cut(job: &Job<'_>, source: &Path, offset_ns: u64) -> Result<Cut, S
             webm::recording_time(start_pts, offset_ns)
         ));
     }
-    Ok(Cut { start_pts, to_pts, end_pts: to_pts.map_or(last, |to| to.min(last)), audio: info.audio.is_some() })
+    Ok(Cut {
+        start_pts,
+        to_pts,
+        end_pts: to_pts.map_or(last, |to| to.min(last)),
+        audio: info.audio.is_some(),
+        color: info.video.map_or(Color::SCREEN, |v| v.color),
+    })
 }
 
 /// Fills `tmp` (open as `sink`) and answers the extra fields of the report.
