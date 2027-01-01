@@ -135,6 +135,7 @@ bootconfig). The start says which trims it used, and `-dry-run` lists them.
 | Trim | Default | What it does | What a user loses |
 |---|---|---|---|
 | `boot-animation` | yes | bootconfig `androidboot.debug.sf.nobootanimation=1`, what `-no-boot-anim` sends | the boot animation, which a `-no-window` boot doesn't show anyway; the boot goes on as soon as the home screen is up |
+| `kpti-off` | no | kernel argument `kpti=0`: the image's kernel turns kernel page table isolation on for itself (KASLR forces it, since the CPU doesn't say it is free of Meltdown), so every system call switches page tables | the guest's defense against Meltdown-class reads by its own programs. Taking a second boot of 4 vCPUs about 20 % less time (measurements: `docs/research/arm64-speed/boot-work.md`); an owner's choice, so off until decided |
 
 No security feature is turned off by a trim. Turning off `dm-verity` or `/data`'s encryption would save more, and is not here:
 that is a choice for the owner, and would be off by default. Where the rest of a boot's time goes, and the trims tried that

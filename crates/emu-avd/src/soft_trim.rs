@@ -5,7 +5,8 @@
 //! `qemu-props` service can't carry others: the guest's SELinux lets it set only `vendor.` names, so a trim that needs another
 //! property would go in the ramdisk's `build.prop`, as `slow_guest.rs`'s does.)
 //!
-//! [`DEFAULT`] holds the trims that cost the user no security feature. What would turn one off isn't in it.
+//! [`DEFAULT`] holds the trims that cost the user no security feature. What would turn one off isn't in it (`kpti-off` is named by
+//! `EMU_ARM_TRIMS` and is a choice for the owner: docs/research/arm64-speed/boot-work.md).
 
 use std::fmt;
 
@@ -17,10 +18,12 @@ pub const ENV: &str = "EMU_ARM_TRIMS";
 pub enum Trim {
     /// SurfaceFlinger doesn't start `bootanim`: its frames cost the guest's graphics stack the whole time the system server starts.
     BootAnimation,
+    /// Kernel page table isolation (KPTI) off: the kernel stays mapped while user code runs, so a system call switches no page tables.
+    KptiOff,
 }
 
 /// Every trim, in the order a boot says them.
-pub const ALL: [Trim; 1] = [Trim::BootAnimation];
+pub const ALL: [Trim; 2] = [Trim::BootAnimation, Trim::KptiOff];
 
 /// The trims a boot has when `EMU_ARM_TRIMS` says nothing.
 pub const DEFAULT: [Trim; 1] = [Trim::BootAnimation];
@@ -30,6 +33,7 @@ impl Trim {
     pub const fn name(self) -> &'static str {
         match self {
             Trim::BootAnimation => "boot-animation",
+            Trim::KptiOff => "kpti-off",
         }
     }
 
@@ -37,6 +41,15 @@ impl Trim {
     pub const fn bootconfig(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Trim::BootAnimation => &[("androidboot.debug.sf.nobootanimation", "1")],
+            _ => &[],
+        }
+    }
+
+    /// The kernel command line words it adds.
+    pub const fn cmdline(self) -> &'static [&'static str] {
+        match self {
+            Trim::BootAnimation => &[],
+            Trim::KptiOff => &["kpti=0"],
         }
     }
 
@@ -44,6 +57,7 @@ impl Trim {
     pub const fn loses(self) -> &'static str {
         match self {
             Trim::BootAnimation => "the boot animation, which no window shows in a `-no-window` boot anyway (the same as `-no-boot-anim`)",
+            Trim::KptiOff => "kernel page table isolation, the guest's defense against Meltdown-class attacks by its own programs",
         }
     }
 }
@@ -106,6 +120,7 @@ mod tests {
     #[test]
     fn a_name_that_isnt_one_is_an_error_that_lists_them() {
         let why = parse(Some("boot-animation,speed")).expect_err("no such trim");
+        assert!(why.contains("kpti-off"), "{why}");
         assert!(why.contains("`speed`") && why.contains("boot-animation") && why.contains(ENV), "{why}");
         assert!(parse(Some("none,boot-animation")).is_err(), "`none` stands alone");
     }
@@ -116,7 +131,16 @@ mod tests {
             assert!(!t.loses().is_empty());
             assert!(ALL[i + 1..].iter().all(|u| u.name() != t.name()));
             assert!(t.bootconfig().iter().all(|(k, _)| k.starts_with("androidboot.")), "{t}");
+            assert!(t.cmdline().iter().all(|w| !w.contains(' ') && w.contains('=')), "{t}");
         }
         assert!(DEFAULT.iter().all(|t| ALL.contains(t)));
+    }
+
+    /// A trim that asks the kernel for less than it does by default is the owner's to turn on, never a default.
+    #[test]
+    fn the_default_adds_no_kernel_argument() {
+        assert!(DEFAULT.iter().all(|t| t.cmdline().is_empty()));
+        assert_eq!(parse(Some("kpti-off")), Ok(vec![Trim::KptiOff]));
+        assert_eq!(Trim::KptiOff.cmdline(), ["kpti=0"]);
     }
 }
