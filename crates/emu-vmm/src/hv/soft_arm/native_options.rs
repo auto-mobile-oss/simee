@@ -25,6 +25,11 @@ pub const AROUND_VAR: &str = "EMU_ARM_NATIVE_AROUND";
 /// while the thread runs, and stops it only for what can't be made under it (`Native::settle`). For measuring.
 pub const LIVE_VAR: &str = "EMU_ARM_NATIVE_LIVE";
 
+/// `0`: every address space gets a stub made by `fork` and `exec` of the emulator itself; by default the first
+/// is a seed with no mappings that later ones are forked from, which costs a small process's fork, not the
+/// emulator's. For measuring.
+pub const SEED_VAR: &str = "EMU_ARM_NATIVE_SEED";
+
 /// Loads of a word before sleeping.
 const SPIN: u64 = 20_000;
 
@@ -37,11 +42,13 @@ pub struct Options {
     pub around: u64,
     /// See [`LIVE_VAR`].
     pub live: bool,
+    /// See [`SEED_VAR`].
+    pub seed: bool,
 }
 
 impl Default for Options {
     fn default() -> Options {
-        Options { spin: SPIN, hybrid: HYBRID, around: AROUND, live: true }
+        Options { spin: SPIN, hybrid: HYBRID, around: AROUND, live: true, seed: true }
     }
 }
 
@@ -73,7 +80,12 @@ pub(super) fn options(get: impl Fn(&str) -> Option<OsString>) -> Result<Option<O
         Some("0") => false,
         Some(other) => return Err(format!("{LIVE_VAR}={other}: use 1 or 0")),
     };
-    Ok(Some(Options { spin, hybrid, around, live }))
+    let seed = match text(SEED_VAR).as_deref() {
+        None | Some("1") => true,
+        Some("0") => false,
+        Some(other) => return Err(format!("{SEED_VAR}={other}: use 1 or 0")),
+    };
+    Ok(Some(Options { spin, hybrid, around, live, seed }))
 }
 
 #[cfg(test)]
@@ -88,7 +100,7 @@ mod tests {
     fn user_code_runs_natively_only_when_asked() {
         assert_eq!(ask(&[(SPIN_VAR, "max")]), Ok(None));
         assert_eq!(ask(&[(NATIVE_VAR, "0")]), Ok(None));
-        assert_eq!(ask(&[(NATIVE_VAR, "1")]), Ok(Some(Options { spin: SPIN, hybrid: HYBRID, around: AROUND, live: true })));
+        assert_eq!(ask(&[(NATIVE_VAR, "1")]), Ok(Some(Options { spin: SPIN, hybrid: HYBRID, around: AROUND, live: true, seed: true })));
         assert!(ask(&[(NATIVE_VAR, "yes")]).is_err());
     }
 
@@ -107,5 +119,8 @@ mod tests {
         assert_eq!(of(LIVE_VAR, "0").map(|o| o.live), Ok(false));
         assert_eq!(of(LIVE_VAR, "1").map(|o| o.live), Ok(true));
         assert!(with(LIVE_VAR, "maybe").is_err());
+        assert_eq!(of(SEED_VAR, "0").map(|o| o.seed), Ok(false));
+        assert_eq!(of(SEED_VAR, "1").map(|o| o.seed), Ok(true));
+        assert!(with(SEED_VAR, "2").is_err());
     }
 }

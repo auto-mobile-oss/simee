@@ -117,6 +117,7 @@ struct Counts {
     interrupts: u64,
     others: u64,
     stubs: u64,
+    forked: u64,
     ended: u64,
     invalidations: u64,
     wholes: u64,
@@ -298,6 +299,9 @@ pub(super) struct Native {
     counts: Counts,
     /// The space whose thread runs now, in [`Native::stopped`]: invalidations that concern it are made while it runs.
     live: Option<usize>,
+    /// A stub with no mappings that never runs guest code, for the others to be forked from (`EMU_ARM_NATIVE_SEED`).
+    seed: Option<Stub>,
+    seeding: bool,
     /// What stopping the running thread for an invalidation it could not have run on gave.
     halted: Option<Result<Event, Error>>,
 }
@@ -327,6 +331,8 @@ impl Native {
             counts: Counts::default(),
             live: None,
             halted: None,
+            seed: None,
+            seeding: options.seed,
         })
     }
 
@@ -349,7 +355,7 @@ impl Native {
                     self.spaces.swap_remove(oldest);
                 }
                 let start = Instant::now();
-                let stub = Stub::spawn(&self.ram.0, self.config)?;
+                let stub = self.new_stub()?;
                 self.counts.spawning += start.elapsed();
                 self.counts.stubs += 1;
                 self.spaces.push(Space {
@@ -368,6 +374,30 @@ impl Native {
         };
         self.spaces[at].used = self.turn;
         Ok(at)
+    }
+
+    /// A stub for a new address space. The first of a vCPU's makes the seed, which has no mappings and never runs guest
+    /// code: a stub is forked from it in the time of a small process's fork, not the emulator's.
+    fn new_stub(&mut self) -> Result<Stub, Error> {
+        if self.seeding {
+            if self.seed.is_none() {
+                self.seed = Some(Stub::spawn(&self.ram.0, self.config)?);
+            }
+            if let Some(seed) = &mut self.seed {
+                match seed.fork() {
+                    Ok(stub) => {
+                        self.counts.forked += 1;
+                        return Ok(stub);
+                    }
+                    Err(e) => {
+                        eprintln!("emu: native user code: no stub from the seed: {e}");
+                        self.seed = None;
+                        self.seeding = false;
+                    }
+                }
+            }
+        }
+        Stub::spawn(&self.ram.0, self.config)
     }
 
     /// Ends the stubs whose whole ASID was invalidated and that have nothing left when looked up:
@@ -742,7 +772,7 @@ impl Native {
         let c = &self.counts;
         format!(
             "native user code: vcpu{idx}: {} entries, {} system calls, {} faults mapped, {} the guest's, {} elsewhere, {} interrupts, \
-             {} other stops, {} bursts of translated code ({} instructions); {} stubs made, {} alive, {} ended for failing; {} requests to map ({} pages) for faults in {:.2} s; {} invalidations ({} of everything, {} made under a running thread, {} stopped it); \
+             {} other stops, {} bursts of translated code ({} instructions); {} stubs made ({} forked), {} alive, {} ended for failing; {} requests to map ({} pages) for faults in {:.2} s; {} invalidations ({} of everything, {} made under a running thread, {} stopped it); \
              {:.2} s in all, {:.2} s mapping, {:.2} s looking again, {:.2} s making stubs; stints under {:?} us and longer, \
              by system call / fault / interrupt: {}; making stubs (all vCPUs, s): {:.2} preparing, {:.2} in fork and exec, {:.2} until the stub answered, {:.2} tracing its threads",
             c.entries,
@@ -755,6 +785,7 @@ impl Native {
             c.bursts,
             c.burst_instructions,
             c.stubs,
+            c.forked,
             self.spaces.len(),
             c.ended,
             c.faulting.made,
