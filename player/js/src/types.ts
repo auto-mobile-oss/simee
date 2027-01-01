@@ -39,7 +39,10 @@ export interface RecordingSource {
 }
 
 export interface PlayerOptions {
-  /** The address of the recording's folder, an object that reads its files, or a bundle that a person picked or dropped. */
+  /**
+   * The address of the recording's folder, an object that reads its files, or a bundle that a person picked or dropped.
+   * In React an object, a `File` too, must stay the same one between renders: another one is another recording.
+   */
   src: string | Blob | RecordingSource;
   /** `src` is the address of a bundle: the tar that `recording_export {format: "bundle"}` writes. */
   bundle?: boolean;

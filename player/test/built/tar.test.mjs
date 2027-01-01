@@ -54,6 +54,57 @@ test("a bundle of a recording that was still being made isn't live, and is as lo
   assert.equal(live.p.getState().live, true);
 });
 
+/** A bundle on a host where it can be replaced, with segments so large that the later ones aren't read at once. */
+async function replaceable(t) {
+  const own = files("segments");
+  for (const [name, bytes] of Object.entries(own)) {
+    if (!name.endsWith(".m4s")) continue;
+    // A `free` box behind it.
+    const more = new Uint8Array(bytes.length + 300_000);
+    more.set(bytes);
+    new DataView(more.buffer).setUint32(bytes.length, 300_000);
+    more.set(new TextEncoder().encode("free"), bytes.length + 4);
+    own[name] = more;
+  }
+  const rank = (name) => (name === "manifest.json" ? 0 : name.startsWith("video/") ? 2 : 1);
+  const packed = (now) => tar(Object.entries(now).sort(([a], [b]) => rank(a) - rank(b) || (a < b ? -1 : 1)).map(([name, bytes]) => [`rec-1/${name}`, bytes]));
+  const host = { tar: packed(own), version: 1 };
+  const fetch = async (_, { headers }) => {
+    const [start, end] = headers.Range.match(/\d+/g).map(Number);
+    const to = Math.min(end + 1, host.tar.length);
+    return new Response(host.tar.slice(start, to), { status: 206, headers: { ETag: `"${host.version}"`, "Content-Range": `bytes ${start}-${to - 1}/${host.tar.length}` } });
+  };
+  const made = await player(t, "segments", { src: "https://h.test/x", bundle: true, fetch });
+  return { ...made, own, replace: (now) => Object.assign(host, { tar: packed(now), version: host.version + 1 }), host };
+}
+const counts = (p) => Object.fromEntries(p.getState().lanes.map((l) => [l.name, l.count]));
+
+test("the same recording exported again plays on from the new tar; a host that never says the same twice is an error", async (t) => {
+  const { p, events, own, replace, host } = await replaceable(t);
+  const { durationNs } = p.getState();
+  replace(own);
+  assert.ok((await p.seek(durationNs * 0.9)).frameTNs > durationNs * 0.8);
+  assert.deepEqual([events, p.getState().error], [["ready"], null]);
+  Object.defineProperty(host, "version", { get: () => performance.now() });
+  for (let i = 0; i < 6 && !p.getState().error; i++) await p.seek(i % 2 ? durationNs * 0.9 : 0).catch(() => {});
+  assert.equal(p.getState().error.code, "fetch");
+});
+
+test("a bundle exported again with fewer events shows those alone", async (t) => {
+  const { p, events, own, replace } = await replaceable(t);
+  const lines = new TextDecoder().decode(own["events.jsonl"]).trim().split("\n").slice(2);
+  const m = manifest(own);
+  m.tracks.events.count = lines.length;
+  const now = { ...own, "manifest.json": encoded(m), "events.jsonl": new TextEncoder().encode(`${lines.join("\n")}\n`) };
+  const was = counts(p);
+  replace(now);
+  await p.seek(p.getState().durationNs * 0.9);
+  const fresh = await player(t, "segments", { src: pack(now) });
+  await until(() => JSON.stringify(counts(p)) === JSON.stringify(counts(fresh.p)));
+  assert.notDeepEqual(counts(p), was);
+  assert.deepEqual(events, ["ready"]);
+});
+
 test("a damaged bundle says so: nothing to show without a manifest, and the rest of it where there is one", async (t) => {
   const none = await player(t, "webm", { src: new Blob(["<!DOCTYPE html>".padEnd(1000)]) });
   assert.deepEqual([none.p.getState().status, none.events], ["failed", ["format"]]);

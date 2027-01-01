@@ -144,7 +144,7 @@ test("what isn't a bundle says so, and what lies before the damage is still read
     "a wrong checksum": [entry("r/a", { sum: 7 }), /damaged at byte 1024/],
     "no end": [tar([good], { end: false }), /cut off/],
     "half a header": [tar([good, ["r/a", "a"]]).slice(0, 1300), /cut off/],
-    "half a file": [tar([good, ["r/a", fill(5000)]]).slice(0, 3000), /r\/a goes on past the end/],
+    "half a file": [tar([good, ["r/a", fill(5000)]]).slice(0, 3000), /a goes on past the end/],
   };
   for (const [what, [bytes, says]] of Object.entries(cases)) {
     await test(what, async () => {
@@ -205,6 +205,142 @@ test("another bundle at the same address is `changed`, and then read from its st
   files.forget();
   equal(await whole(files, "b"), fill(2100, 3));
   equal((await files.read("a", 3 * LOOK, 3 * LOOK + 5)).bytes, fill(5 * LOOK, 3).slice(3 * LOOK, 3 * LOOK + 5));
+});
+
+/** A bundle with `n` segments in each folder of `folders` and a file behind them; `index` may change the lines. */
+function segmented(n, { folders = ["video"], index = (lines) => lines, leave = () => false, size = 30_000 } = {}) {
+  const files = [["r/manifest.json", "{}"]];
+  const number = (i) => String(i).padStart(6, "0");
+  for (const folder of folders) {
+    const segments = Array.from({ length: n }, (_, i) => fill(size + 4 * i, i));
+    const lines = segments.map((s, seq) => (folder === "video" ? { seq, bytes: s.length } : { seq, samples: s.length / 4 }));
+    files.push([`r/${folder}/index.jsonl`, `${index(lines).map((l) => JSON.stringify(l)).join("\n")}\n`]);
+    if (folder === "video") files.push(["r/video/init.mp4", "init"]);
+    segments.forEach((s, i) => leave(i) || files.push([`r/${folder}/seg-${number(i)}.${folder === "video" ? "m4s" : "pcm"}`, s]));
+  }
+  return tar([...files, ["r/attachments/t.trace", "trace"]]);
+}
+const seg = (i, folder = "video") => `${folder}/seg-${String(i).padStart(6, "0")}.${folder === "video" ? "m4s" : "pcm"}`;
+
+test("the segments are jumped over by their index, and each is checked when it is read", async () => {
+  const { files, log } = open(segmented(300, { folders: ["video", "audio"] }));
+  equal(await whole(files, "attachments/t.trace"), Buffer.from("trace"));
+  assert.ok(log.length <= 8, `${log.length} requests: ${log}`);
+  const before = log.length;
+  equal(await whole(files, seg(299)), fill(30_000 + 4 * 299, 299));
+  assert.equal(log.length, before + 1, "its header and the file are one request");
+  for (const i of [0, 1, 150]) for (const folder of ["video", "audio"]) equal(await whole(files, seg(i, folder)), fill(30_000 + 4 * i, i));
+  await refuses(whole(files, seg(300)), "missing");
+});
+
+test("an index that isn't right costs requests, and never a wrong or a missing file", async () => {
+  const twist = (i, change) => (lines) => lines.map((l, n) => (n === i ? { ...l, ...change } : l));
+  const cases = {
+    "a segment was lost": { leave: (i) => i === 40, lost: [40] },
+    "three were lost": { leave: (i) => [10, 11, 70].includes(i), lost: [10, 11, 70] },
+    "a line is missing": { index: (lines) => lines.filter((_, i) => i !== 50) },
+    "the last lines are missing": { index: (lines) => lines.slice(0, 80) },
+    "a size is wrong": { index: twist(30, { bytes: 99 }) },
+    "a size is nonsense": { index: twist(30, { bytes: -5 }) },
+    "two sizes are wrong and their sum is right": { index: (lines) => lines.map((l, i) => ({ ...l, bytes: l.bytes + (i === 30 ? 1024 : i === 31 ? -1024 : 0) })) },
+    "huge sizes": { index: (lines) => lines.map((l) => ({ ...l, bytes: Number.MAX_SAFE_INTEGER })) },
+    "every segment twice": { index: (lines) => [...lines, ...lines] },
+    "no lines": { index: () => [] },
+  };
+  for (const [what, { lost = [], ...o }] of Object.entries(cases)) {
+    await test(what, async () => {
+      for (const order of [[99, 31, 0], [30, 99, 41]]) {
+        const { files, log } = open(segmented(100, o));
+        equal(await whole(files, "attachments/t.trace"), Buffer.from("trace"));
+        for (const i of [...order, ...Array.from({ length: 100 }, (_, i) => i)]) {
+          if (lost.includes(i)) await refuses(whole(files, seg(i)), "missing");
+          else equal(await whole(files, seg(i)), fill(30_000 + 4 * i, i));
+        }
+        assert.ok(log.length < 420, `${log.length} requests`);
+      }
+      // All at once, over a jump that turns out wrong.
+      const { files } = open(segmented(100, o));
+      await whole(files, "attachments/t.trace");
+      await Promise.all(Array.from({ length: 100 }, (_, i) => (lost.includes(i) ? refuses(whole(files, seg(i)), "missing") : whole(files, seg(i)).then((b) => equal(b, fill(30_000 + 4 * i, i))))));
+    });
+  }
+});
+
+test("large files without an index are passed with small reads", async () => {
+  const { files, log } = open(tar([...Array.from({ length: 40 }, (_, i) => [`r/${i}`, fill(200_000, i)]), ["r/z", "z"]]));
+  await whole(files, "z");
+  const sizes = log.map((l) => l.match(/\d+/g).map(Number)).map(([from, to]) => to - from);
+  assert.ok(sizes.slice(1).every((n) => n <= 8192), `${sizes}`);
+});
+
+test("a tar replaced while a file is read is `changed` to everyone who reads it, and no file is put together from two", async () => {
+  const make = (c, n = 0) => tar([["r/manifest.json", "{}"], ["r/a", c.repeat(3 << 20)], ["r/b", c.repeat((3 << 20) + n)]]);
+  const { files, host } = open(make("A"));
+  let first = true;
+  const got = [];
+  const stream = files.stream("b", 0, (_, bytes) => {
+    got.push(String.fromCharCode(bytes[0], bytes.at(-1)));
+    if (first) host.files.tar = make("B", 4096);
+    first = false;
+  });
+  await refuses(stream, "changed");
+  assert.ok(got.every((s) => s === "AA"), `${got}`);
+  files.forget();
+  // Its first piece is here already, and the rest is another's.
+  await files.read("a", 0, 1 << 20);
+  host.files.tar = make("C", 9000);
+  const at = performance.now();
+  await refuses(whole(files, "a"), "changed");
+  assert.ok(performance.now() - at < 200, "not asked again");
+  files.forget();
+  assert.equal((await whole(files, "a"))[0], "C".charCodeAt(0));
+});
+
+test("a later piece that fails for good is asked for by one of the two, not by both", async () => {
+  const bytes = tar([["r/a", fill(4 << 20)]]);
+  const { files, log } = open(bytes, { answer: (_, { start }) => start > 1 << 20 && new Response(null, { status: 503 }) });
+  await refuses(whole(files, "a"), "fetch", /503/);
+  assert.equal(log.filter((l) => Number(/ (\d+)/.exec(l)[1]) > 1 << 20).length, 3);
+});
+
+test("where no ETag can be read, `Last-Modified` says that the tar is another", async () => {
+  let day = 1;
+  const make = (c) => tar([["r/a", c.repeat(3 << 20)]]);
+  let bytes = make("A");
+  const ask = async (_, { headers }) => {
+    const [start, end] = headers.Range.match(/\d+/g).map(Number);
+    const to = Math.min(end + 1, bytes.length);
+    return new Response(bytes.slice(start, to), { status: 206, headers: { "Content-Range": `bytes ${start}-${to - 1}/${bytes.length}`, "Last-Modified": `Thu, 0${day} Jan 2026 00:00:00 GMT` } });
+  };
+  const files = new Files(bundleSource("https://h.test/x", ask));
+  await files.read("a", 0, 5);
+  [bytes, day] = [make("B"), 2];
+  await refuses(files.read("a", 2 << 20, (2 << 20) + 5), "changed");
+});
+
+test("a slow host is asked again by the bundle's reader alone, and closing the player frees what that holds", async () => {
+  const bytes = tar([["r/a", "hey"]]);
+  let asked = 0;
+  const slow = memorySource({ tar: bytes }, { answer: async () => void (await new Promise((done) => setTimeout(done, 300))) });
+  const ask = (_, { headers, signal }) => {
+    asked++;
+    const [start, end] = headers.Range.match(/\d+/g).map(Number);
+    return slow.read("tar", { start, end: end + 1 }, signal);
+  };
+  const files = new Files(bundleSource("https://h.test/x", ask, { silent: 120 }), { silent: 50 });
+  equal(await whole(files, "a"), Buffer.from("hey"));
+  assert.ok(asked <= 3, `${asked} requests`);
+
+  const source = open(bytes, { ranges: false });
+  equal(await whole(source.files, "a"), Buffer.from("hey"));
+  source.files.dispose();
+  assert.equal(source.log.length, 1);
+  await source.src.read("a", null, new AbortController().signal);
+  assert.equal(source.log.length, 2, "it wasn't there any more");
+  // A page's own source is the page's to close.
+  let closed = false;
+  new Files({ read: () => {}, dispose: () => (closed = true) }).dispose();
+  assert.equal(closed, false);
 });
 
 test("many who ask at once make one request for the same headers", async () => {

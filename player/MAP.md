@@ -21,7 +21,7 @@ The web player for recordings (#6293): Rust compiled to wasm under a React and s
 - `js/src/scene.ts`: the seam for the 3D view, which says why the picture is flat until there is one
 - `js/src/sound.ts`: the sound in time with the picture: Opus through WebCodecs or PCM as buffers on the page's audio clock, which the playhead follows while it sounds; when the browser lets it play, silence for what is missing or damaged
 - `js/src/stage.ts`: the flat picture: each screen the recording shows, side by side, the one that is off dimmed
-- `js/src/tar.ts`: a bundle (`recording_export`'s tar), at an address or as a picked `File`, as a `RecordingSource`: finds its headers hop by hop, as far as the files asked for, and refuses what simee's export never writes
+- `js/src/tar.ts`: a bundle (`recording_export`'s tar), at an address or as a picked `File`, as a `RecordingSource`: finds its headers hop by hop, as far as the files asked for, jumps over the segments by their index, and refuses what simee's export never writes
 - `js/src/types.ts`: the public types
 - `scene-web/`: the 3D wasm module, fetched only once a WebGPU adapter is found; [scene-web/MAP.md](scene-web/MAP.md)
 - `scene/`: the 3D device scene, one copy for the desktop, the website and the player; [scene/MAP.md](scene/MAP.md)

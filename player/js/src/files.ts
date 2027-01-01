@@ -20,8 +20,13 @@ const RETRY_MS = [250, 1000, 3000];
  * answers once it has everything, may take minutes, and is heard in the end.
  */
 const SILENT_MS = 3000;
+/** The longest that a timer takes. */
+const NEVER_MS = 2 ** 31 - 1;
 /** A request that nobody waits for any more goes on this long: the next reader often wants the same bytes. */
 const LEAVE_MS = 100;
+
+/** A source of the player's own that asks again itself, after a silence too. What it has under this frees what it holds. */
+export const OWN = Symbol("own");
 
 export interface Bytes {
   bytes: Uint8Array;
@@ -94,6 +99,9 @@ function rangeOf(r: Response): { start: number; total?: number } | undefined {
   return m ? { start: Number(m[1] ?? 0), total: m[2] === "*" ? undefined : Number(m[2]) } : undefined;
 }
 
+/** What says which version of a file this is. Another origin's `ETag` may not be readable: `Last-Modified` always is. */
+const tagOf = (r: Response) => r.headers.get("ETag") ?? r.headers.get("Last-Modified");
+
 function wait(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((done, fail) => {
     const timer = setTimeout(() => {
@@ -133,7 +141,8 @@ interface Known {
 }
 
 export class Files {
-  readonly #source: RecordingSource;
+  readonly #source: RecordingSource & { [OWN]?: () => void };
+  readonly #block: number;
   readonly #retry: number[];
   readonly #keep: number;
   readonly #silent: number;
@@ -148,16 +157,18 @@ export class Files {
   /** Goes up in `forget`: what was asked for before then isn't kept. */
   #age = 0;
 
-  constructor(source: RecordingSource, o: { keep?: number; retry?: number[]; silent?: number } = {}) {
+  constructor(source: RecordingSource, o: { keep?: number; retry?: number[]; silent?: number; block?: number } = {}) {
     this.#source = source;
+    this.#block = o.block ?? BLOCK_BYTES;
     this.#keep = o.keep ?? KEEP_BYTES;
     this.#retry = o.retry ?? RETRY_MS;
-    this.#silent = this.#patience = o.silent ?? SILENT_MS;
+    this.#silent = this.#patience = this.#source[OWN] ? NEVER_MS : (o.silent ?? SILENT_MS);
   }
 
   /** Bytes `start` to `end` of a file, or fewer where it ends; all from `start` on for a null `end`. */
   async read(path: string, start: number, end: number | null, signal?: AbortSignal): Promise<Bytes> {
     checked(path);
+    const BLOCK_BYTES = this.#block;
     if (end === null) {
       const bytes = await this.#whole(path, signal);
       return { bytes: bytes.subarray(start), total: bytes.length };
@@ -211,7 +222,7 @@ export class Files {
       try {
         const r = await this.#get(path, at > 0 ? { start: at, end: at + REST_BYTES } : null, signal);
         if (r.status === 416) return true;
-        const tag = r.headers.get("ETag");
+        const tag = tagOf(r);
         if (etag !== undefined && tag !== etag) throw new PlayerError("changed", `${path} changed while it was read`);
         etag = tag;
         let skip = 0;
@@ -258,6 +269,7 @@ export class Files {
   dispose() {
     this.#stop.abort();
     this.forget();
+    this.#source[OWN]?.();
   }
 
   // ----- requests
@@ -291,7 +303,8 @@ export class Files {
     try {
       for (;;) {
         const { done, value } = await reader.read().catch((e: unknown) => {
-          throw this.#stop.signal.aborted ? gone() : new Passing("fetch", `${path}: ${e instanceof Error ? e.message : e}`);
+          if (this.#stop.signal.aborted) throw gone();
+          throw e instanceof PlayerError ? e : new Passing("fetch", `${path}: ${e instanceof Error ? e.message : e}`);
         });
         if (done) return;
         yield value;
@@ -327,6 +340,8 @@ export class Files {
     const signal = AbortSignal.any([stop, quiet.signal]);
     let [timer, last, longest] = [setTimeout(() => quiet.abort(), silent), performance.now(), 0];
     const heard = () => {
+      // What still comes after it was given up begins no new wait.
+      if (signal.aborted) return;
       const now = performance.now();
       longest = Math.max(longest, now - last);
       last = now;
@@ -383,7 +398,7 @@ export class Files {
 
   /** Blocks by their numbers. None when the host sent the whole file: it is in `Known` then. */
   #blocks(path: string, first: number, n: number, a: Attempt): Promise<Map<number, Uint8Array>> {
-    const [known, age] = [this.#of(path), this.#age];
+    const [known, age, BLOCK_BYTES] = [this.#of(path), this.#age, this.#block];
     return this.#tries(a, async ({ signal, heard }) => {
       const got = new Map<number, Uint8Array>();
       const start = first * BLOCK_BYTES;
@@ -399,7 +414,7 @@ export class Files {
         void r.body?.cancel();
         throw unplaced(path);
       }
-      const etag = r.headers.get("ETag") ?? undefined;
+      const etag = tagOf(r) ?? undefined;
       if ((known.total ?? total) !== total || (known.etag ?? etag) !== etag) {
         void r.body?.cancel();
         throw new PlayerError("changed", `${path} changed while it was read`);

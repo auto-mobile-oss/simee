@@ -631,6 +631,32 @@ test("in React an option that changes while the player is being made isn't lost"
   assert.deepEqual(got, { muted: true, volume: 0.5 });
 });
 
+test("in React `bundle` opens the tar, a `File` stays open from render to render, and `bundle` from undefined to false changes nothing", async () => {
+  const got = await inPage(async (page) => {
+    const { createElement: h, createRoot } = page.react;
+    const file = new File([await (await fetch("/r/one.tar")).blob()], "one.tar");
+    const players = [];
+    const root = createRoot(page.host);
+    const show = async (props) => {
+      const before = players.length;
+      root.render(h(page.hooks.SimeePlayer, { view: "2d", onPlayer: (p) => p && players.push(p), ...props }));
+      await page.sleep(200);
+      for (let i = 0; players.at(-1)?.getState().status !== "ready"; i++) {
+        if (i > 500) throw new Error(JSON.stringify(players.at(-1)?.getState()));
+        await page.sleep(10);
+      }
+      return players.length - before;
+    };
+    const opened = [
+      await show({ src: "/r/webm" }), await show({ src: "/r/webm", bundle: false }), await show({ src: "/r/one.tar", bundle: true }),
+      await show({ src: file }), await show({ src: file, muted: true }),
+    ];
+    root.unmount();
+    return opened;
+  }, [], { answers: { "one.tar": { body: readFileSync(path.resolve(corpus, "../../bundles/fold-duo-segments.tar")) } } });
+  assert.deepEqual(got, [1, 0, 1, 1, 0]);
+});
+
 test("after a click on the timeline, the keys of <simee-player> go on from the row", async () => {
   const got = await inPage(async (page) => {
     page.player.defineSimeePlayer();

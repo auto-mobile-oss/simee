@@ -91,6 +91,8 @@ class Engine implements Player {
   #videoError: PlayerState["error"] = null;
   /** The recording is read again: a file isn't there any more, or isn't what it was. */
   #reopening: Promise<boolean> | null = null;
+  /** How often a changed bundle had the same manifest. */
+  #again = 0;
   /** The tracks being read. One at a time: the core module takes a file's bytes in their order. */
   #reading: Promise<unknown> = Promise.resolve();
   #liveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -252,7 +254,8 @@ class Engine implements Player {
     };
     await Promise.all(files.map(async ({ path, have }, i) => {
       try {
-        const found = await this.#files.stream(path, have, (start, bytes) => attempt(() => r.feed(i, start, bytes)));
+        // A bundle that was exported again needn't begin with the rows that were there.
+        const found = await this.#files.stream(path, this.#grows ? have : 0, (start, bytes) => attempt(() => r.feed(i, start, bytes)));
         if (found) attempt(() => r.end(i));
       } catch (e) {
         if (stops(e)) throw e;
@@ -389,7 +392,12 @@ class Engine implements Player {
       try {
         await this.#reading;
         this.#files.forget();
-        if (!(await this.#update())) throw cause;
+        if (await this.#update()) this.#again = 0;
+        else {
+          // The same recording exported again has its files elsewhere in the tar. A host that always says `changed` ends here.
+          if (this.#disposed || this.#grows || cause.code !== "changed" || ++this.#again > 3) throw cause;
+          this.#recording!.update(this.#manifest);
+        }
         await this.#readRows();
         if (this.#disposed) return true;
         this.#offerSound(true);
