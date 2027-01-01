@@ -5,6 +5,8 @@ junit.xml
 !docs/**/*.png
 # The brand assets scripts/brand.sh draws.
 !assets/brand/**/*.png
+# The device screens scripts/media renders show (website/README.md).
+!scripts/media/screens/*.png
 # Reference images tests compare renders against (`SIMEE_UPDATE_GOLDEN=1` rewrites them).
 !crates/sim-core/testdata/*.png
 !crates/sim-core/testdata/highlight/*.png
