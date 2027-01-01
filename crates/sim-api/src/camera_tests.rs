@@ -207,6 +207,7 @@ fn stand_in_server(path: &Path, own_build: bool, own_env: bool) -> Arc<Mutex<Vec
 
 #[test]
 fn a_peer_handshake_reaches_another_executable_of_this_build_that_a_strict_one_refuses() {
+    crate::table::register_table();
     let (_dir_path, path) = short_socket("peer-hs");
     let asked = stand_in_desktop(&path, true);
     let t = std::time::Duration::from_secs(5);
@@ -220,6 +221,7 @@ fn a_peer_handshake_reaches_another_executable_of_this_build_that_a_strict_one_r
 
 #[test]
 fn a_peer_with_another_environment_is_refused() {
+    crate::table::register_table();
     // Another AVD home or SDK root: its feeds and devices aren't this process's.
     let (_dir_path, path) = short_socket("peer-env");
     let asked = stand_in_server(&path, true, false);
@@ -232,6 +234,7 @@ fn a_peer_with_another_environment_is_refused() {
 
 #[test]
 fn a_peer_of_another_build_is_refused() {
+    crate::table::register_table();
     let (_dir_path, path) = short_socket("peer-build");
     stand_in_desktop(&path, false);
     let e = crate::Client::handshake_peer(&path, std::time::Duration::from_secs(5)).err().expect("another build");
@@ -241,6 +244,7 @@ fn a_peer_of_another_build_is_refused() {
 
 #[test]
 fn a_call_reaches_the_peer_over_the_real_handshake_and_is_marked_forwarded() {
+    crate::table::register_table();
     let (_dir_path, path) = short_socket("peer-call");
     let asked = stand_in_desktop(&path, true);
     let (_dir_none, none) = short_socket("peer-none");
@@ -253,6 +257,7 @@ fn a_call_reaches_the_peer_over_the_real_handshake_and_is_marked_forwarded() {
 
 #[test]
 fn a_peer_that_takes_a_call_and_never_answers_is_an_error_not_a_hang() {
+    crate::table::register_table();
     use std::io::{BufRead, Write};
     let (_dir_path, path) = short_socket("peer-wedged");
     std::fs::remove_file(&path).ok();

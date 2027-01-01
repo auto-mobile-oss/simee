@@ -14,6 +14,7 @@
 //! entries are pages of the guest RAM given to [`Translator::map`].
 
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -46,6 +47,34 @@ const CACHE: usize = 64 << 20;
 /// How many lookups of a block, and of a fetch's page, are remembered.
 const RECENT: usize = 4096;
 const FETCHES: usize = 64;
+
+/// How many sets of translation registers are told apart before what was learned under them is
+/// forgotten.
+const REGIMES: usize = 256;
+
+/// A cheap hash for keys made of addresses, which the guest doesn't choose a way to collide
+/// (`std`'s is built to resist that, and was the largest cost of finding a block).
+#[derive(Default)]
+struct Quick(u64);
+
+impl Hasher for Quick {
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(u64::from(b));
+        }
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    fn finish(&self) -> u64 {
+        // The multiplication leaves its entropy high, and the table indexes by the low bits.
+        self.0 ^ (self.0 >> 32)
+    }
+}
+
+type Quickly = BuildHasherDefault<Quick>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -81,7 +110,7 @@ pub struct Stats {
     pub misses: u64,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Key {
     pc: u64,
     /// The physical page `pc` translates to.
@@ -89,13 +118,23 @@ struct Key {
     mode: Mode,
 }
 
+impl Hash for Key {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        // Equal keys have equal addresses and views, which is all a hash needs; the rest of the
+        // mode tells keys apart when the table compares them.
+        state.write_u64(self.pc);
+        state.write_u64(self.page ^ u64::from(self.mode.view));
+    }
+}
+
 /// What a lookup of the block at an address came to, good for as long as `generation` is the
-/// translator's.
+/// translator's and the translation registers are the ones `regime` names.
 #[derive(Clone, Copy)]
 struct Recent {
     pc: u64,
     mode: Mode,
     generation: u64,
+    regime: u32,
     at: Option<usize>,
 }
 
@@ -105,6 +144,7 @@ struct Fetch {
     page: u64,
     user: bool,
     generation: u64,
+    regime: u32,
     physical: u64,
 }
 
@@ -123,15 +163,20 @@ pub struct Translator {
     first: usize,
     gate: Gate,
     /// Where each block is; `None` where the first instruction isn't translated.
-    blocks: HashMap<Key, Option<usize>>,
+    blocks: HashMap<Key, Option<usize>, Quickly>,
     /// The physical pages `blocks` has something of, and the keys of each.
-    pages: HashMap<u64, Vec<Key>>,
+    pages: HashMap<u64, Vec<Key>, Quickly>,
     /// In front of `blocks` and the page walk, which cost more than the code they lead to.
     recent: Box<[Recent]>,
     fetches: Box<[Fetch]>,
-    /// Counts the times the jump caches were emptied: what `recent` and `fetches` hold lasts as
-    /// long as a jump cache entry would.
+    /// Counts the times a `TLBI` or a change of code made what `recent` and `fetches` hold wrong.
+    /// A change of the translation registers doesn't: see `regime`.
     generation: u64,
+    /// Which of the sets of registers seen is the CPU's now, so that a guest switching between
+    /// address spaces (every kernel entry with KPTI does) finds what it learned under each when it
+    /// comes back. What the area holds is not tagged, and is emptied at each switch.
+    regime: u32,
+    regimes: HashMap<[u64; 5], u32, Quickly>,
     ram: Vec<Ram>,
     /// The registers the TLB's entries came from.
     registers: [u64; 5],
@@ -160,13 +205,14 @@ impl Translator {
             next: first,
             first,
             gate,
-            blocks: HashMap::new(),
-            pages: HashMap::new(),
+            blocks: HashMap::default(),
+            pages: HashMap::default(),
             recent: vec![
                 Recent {
                     pc: 0,
                     mode: Mode { view: 0, memory: false, check_sp: false, host, el0_zva: false, el0_cache: false },
                     generation: 0,
+                    regime: 0,
                     at: None
                 };
                 RECENT
@@ -174,6 +220,8 @@ impl Translator {
             .into(),
             fetches: vec![Fetch::default(); FETCHES].into(),
             generation: 1,
+            regime: 0,
+            regimes: HashMap::default(),
             ram: Vec::new(),
             registers: [0; 5],
             host,
@@ -229,8 +277,17 @@ impl Translator {
         self.empty_tlb();
     }
 
-    fn empty_jumps(&mut self) {
+    /// Forgets what was learned of where addresses lead.
+    fn forget_lookups(&mut self) {
         self.generation += 1;
+    }
+
+    fn empty_jumps(&mut self) {
+        self.forget_lookups();
+        self.empty_area_jumps();
+    }
+
+    fn empty_area_jumps(&mut self) {
         for view in 0..area::VIEWS {
             for entry in 0..area::JUMPS {
                 self.area.set(area::jump_cache(view) + 16 * entry, area::empty_jump(entry));
@@ -240,6 +297,11 @@ impl Translator {
 
     fn empty_tlb(&mut self) {
         self.empty_jumps();
+        self.empty_area_tlb();
+    }
+
+    fn empty_area_tlb(&mut self) {
+        self.empty_area_jumps();
         for view in 0..area::VIEWS {
             for write in [false, true] {
                 for slot in 0..area::PAGES {
@@ -372,8 +434,26 @@ impl Translator {
         if registers != self.registers {
             self.registers = registers;
             self.counts.flushed_registers += 1;
-            self.empty_tlb();
+            // The area's entries name pages by the registers they came from, and aren't tagged.
+            self.empty_area_tlb();
+            self.regime = self.regime_of(registers);
         }
+    }
+
+    /// The number of a set of registers, new to this translator or not.
+    fn regime_of(&mut self, registers: [u64; 5]) -> u32 {
+        if let Some(&known) = self.regimes.get(&registers) {
+            return known;
+        }
+        if self.regimes.len() >= REGIMES {
+            // Forgetting them all leaves what was learned under the numbers no number.
+            self.regimes.clear();
+            self.forget_lookups();
+        }
+        let number = self.regimes.len() as u32 + 1;
+        self.regimes.insert(registers, number);
+        self.counts.regimes += 1;
+        number
     }
 
     fn mode(&self, cpu: &CpuState, view: u32) -> Mode {
@@ -405,11 +485,11 @@ impl Translator {
         let (page, user) = (va >> 12, cpu.pstate.el == 0);
         let slot = page as usize % FETCHES;
         let known = self.fetches[slot];
-        if known.generation == self.generation && known.page == page && known.user == user {
+        if known.generation == self.generation && known.regime == self.regime && known.page == page && known.user == user {
             return Some(known.physical | (va & 0xfff));
         }
         let physical = self.walk(cpu, va, Access { reach: Reach::Fetch, unprivileged: user })?;
-        self.fetches[slot] = Fetch { page, user, generation: self.generation, physical: physical & !0xfff };
+        self.fetches[slot] = Fetch { page, user, generation: self.generation, regime: self.regime, physical: physical & !0xfff };
         Some(physical)
     }
 
@@ -421,15 +501,18 @@ impl Translator {
             return None;
         }
         let mode = self.mode(cpu, view);
-        let slot = (pc >> 2) as usize % RECENT;
+        // The regime spreads one address of several address spaces over several entries.
+        let slot = ((pc >> 2) as usize ^ (self.regime as usize).wrapping_mul(0x9e5)) % RECENT;
         let known = self.recent[slot];
-        if known.generation == self.generation && known.pc == pc && known.mode == mode {
+        if known.generation == self.generation && known.regime == self.regime && known.pc == pc && known.mode == mode {
+            self.counts.recent_hits += 1;
             return known.at;
         }
         let physical = self.fetch(cpu, pc)?;
         let key = Key { pc, page: physical & !0xfff, mode };
         if let Some(&at) = self.blocks.get(&key) {
-            self.recent[slot] = Recent { pc, mode, generation: self.generation, at };
+            self.counts.found += 1;
+            self.recent[slot] = Recent { pc, mode, generation: self.generation, regime: self.regime, at };
             return at;
         }
         let mut bytes = [0; 4 * emu_a64gen::LIMIT];
@@ -457,7 +540,7 @@ impl Translator {
         self.pages.entry(key.page).or_default().push(key);
         self.blocks.insert(key, at);
         // The generation is read here: making the block may have emptied the cache.
-        self.recent[slot] = Recent { pc, mode, generation: self.generation, at };
+        self.recent[slot] = Recent { pc, mode, generation: self.generation, regime: self.regime, at };
         at
     }
 

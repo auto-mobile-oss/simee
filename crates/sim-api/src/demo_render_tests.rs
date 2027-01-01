@@ -82,6 +82,7 @@ mod session {
 
     #[test]
     fn a_clip_that_needs_a_device_or_macos_is_refused_naming_what_it_needs() {
+        crate::table::register_table();
         let (mut s, root) = crate::methods::tests::short_android_session("demo-render-needs");
         for (file, want) in
             [("demos/net/shaping.yaml", "needs macos, ios-simulator"), ("demos/android/frames.yaml", "needs android-emulator")]
@@ -98,6 +99,7 @@ mod session {
 
     #[test]
     fn out_must_be_a_new_mp4_unless_overwrite_is_asked() {
+        crate::table::register_table();
         let _g = crate::scene::TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let (mut s, root) = crate::methods::tests::short_android_session("demo-render-out");
         let clip = repo("demos/scene/spin.yaml");
@@ -119,6 +121,7 @@ mod session {
 
     #[test]
     fn a_clip_with_an_unknown_action_is_refused() {
+        crate::table::register_table();
         let (mut s, root) = crate::methods::tests::short_android_session("demo-render-action");
         let dir = root.join("demos/scene");
         std::fs::create_dir_all(&dir).unwrap();
@@ -132,6 +135,7 @@ mod session {
 
     #[test]
     fn a_dry_run_plans_the_spin_clip_and_writes_nothing() {
+        crate::table::register_table();
         let _g = crate::scene::TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let (mut s, root) = crate::methods::tests::short_android_session("demo-render-dry");
         let out = root.join("o.mp4");
@@ -183,6 +187,7 @@ mod session {
     #[cfg(all(target_os = "linux", feature = "openh264"))]
     #[test]
     fn the_spin_clip_renders_to_an_mp4_of_its_duration_and_the_same_bytes_again() {
+        crate::table::register_table();
         let _g = crate::scene::TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let (mut s, root) = crate::methods::tests::short_android_session("demo-render-spin");
         let mut bytes = Vec::new();
