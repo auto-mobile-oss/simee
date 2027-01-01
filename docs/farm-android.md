@@ -105,7 +105,7 @@ every later AVD of that image from a clone of it (#226).
   On hosted arm64 runners (shared, translated, 4 vCPUs; not publishable numbers) the build took 455 and 488 s, a clone was made in
   0.1 s and booted to `boot completed` in 90 and 95 s, against 160 s for a first boot on the same runners.
   On KVM it was checked on 2027-01-01 in a nested Lima VM on an M3 Max, without `adb`, with an API 36 `google_apis` image: five of
-  five clones booted with no zygote restart and no app compiled again, in less than half the time of a first boot (medians of 3 each).
+  five clones booted with no zygote restart and no app compiled again.
 - **Opt out.** `-no-golden` neither builds nor uses a golden: a pristine first boot, as stock's
   AVDs have. `scripts/farm-bench-android.sh`'s `MODE=fresh` passes it.
 - **Guest identity is duplicated**, as with `-clone-avd` and #170's bundle imports

@@ -530,7 +530,7 @@ hasn't been isolated. To do it again: `limactl start --vm-type=vz --nested-virt`
 `linux-generic-hwe-24.04`, and run `emu` there. simee publishes no arm64 Linux `adb` yet
 ([#2238](https://github.com/auto-mobile-oss/simee/issues/2238)), so install the distro's.
 
-Two settings that help some x86_64 KVM guests were tried on arm64 in the same kind of VM (2027-01-01, API 36, a Settings scroll) and
+Two settings that help some x86_64 KVM guests were tried on arm64 in the same kind of VM (2027-01-01, API 36, a Settings scroll; a shared Mac, not publishable) and
 left out ([#6505](https://github.com/auto-mobile-oss/simee/issues/6505)). Turning KVM's halt polling off made no difference in 30
 paired rounds: a gain of about 10% in the first 14 was gone in the next 16, on a quieter Mac. 2 MiB pages behind the graphics buffers
 made no clear difference in three boots each and took about 4% more memory. Guest RAM already gets 2 MiB pages. Of some 7,800 exits a
