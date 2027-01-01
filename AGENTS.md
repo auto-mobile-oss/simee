@@ -119,8 +119,9 @@ argue with measured numbers against the stock tools, so keep the numbers current
   step, what can be inspected), then link to the mechanism (`docs/android.md` "Performance
   notes"). State limits plainly in "Not yet": a reader who hits an undisclosed gap leaves.
 - Keep the README short: what it is, the comparison, a quick start, links. Reference material
-  lives in `docs/`. Write specific claims in plain sentences; no slogans, no superlatives
-  without a number beside them.
+  lives in `docs/`. The site and the README may use bold
+  headlines and product voice. Every claim is backed by a number from `docs/benchmarks.md` or a shipped
+  feature, limits stay stated, and there is no profanity. Other docs stay plain.
 
 ## Build & validate
 

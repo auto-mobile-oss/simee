@@ -1,0 +1,6 @@
+{
+  "provenance": "synthetic",
+  "summary": "fold-duo-segments.tar: the recording of that name in ../recordings/v1 as a bundle, for the web player's tests (player/test/). Made up like the recording: no device, person or host data",
+  "source": "`recording_export {format: \"bundle\"}`, by the test that compares the two: `SIMEE_UPDATE_GOLDEN=1 cargo test -p simee-api-record the_players_bundle` (crates/sim-api-record/src/corpus_tests.rs, issue #6293)",
+  "date": "2026-12-31"
+}
