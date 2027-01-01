@@ -1,5 +1,9 @@
-// The player's public entry. A stub for now: `createPlayer`, `mountPlayer` and the `<simee-player>` element come with the
-// engine (#6293).
+// The player's public entry. Importing it touches nothing of the browser, so a server can render a page that uses it.
 
-export { loadCore, loadScene } from "./modules.js";
-export type { CoreModule, SceneModule } from "./modules.js";
+export { createPlayer } from "./engine.js";
+export { defineSimeePlayer } from "./element.js";
+export type { SimeePlayerElement } from "./element.js";
+export { PlayerError, visible } from "./errors.js";
+export { signedSource } from "./files.js";
+export { mountPlayer } from "./mount.js";
+export type * from "./types.js";
