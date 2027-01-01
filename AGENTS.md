@@ -290,6 +290,7 @@ map names; its baseline lists those that predate it and only shrinks). A new cra
   `docs/architecture.md` (layers, process model, shared logic, the conflict decisions),
   `docs/form-factors.md` (support matrix, profiles, inference, launching each kind, known gaps),
   `docs/ios-versions.md` (each feature on each iOS and tvOS runtime),
+  `docs/design/vm-snapshots.md` (saving and loading a whole Android VM: the state, the order, the pieces),
   `docs/design/session-broker.md` (sessions, leases, pools, the mutation journal and plans; `sim-broker`),
   `docs/design/host-app-ios.md` (`host_app` for iOS apps with no simulator booted, experimental: scope, sandbox, private names),
   `docs/design/sdk-channel.md` (the AutoMobile SDK's channel to simee: the in-app-only audit, arming, messages).

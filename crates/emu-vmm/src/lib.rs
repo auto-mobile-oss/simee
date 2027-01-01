@@ -40,6 +40,7 @@ pub mod pipe;
 pub mod profile;
 #[cfg(test)]
 mod ram_reports;
+pub mod snapshot;
 pub mod telephony;
 pub mod vcpu;
 pub mod virtio;
