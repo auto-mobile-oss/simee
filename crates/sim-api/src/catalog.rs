@@ -399,9 +399,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         // A route moves the location over time; a motion trace reads the sensors or plays them and puts them back (#191).
         "location_route" | "motion_trace" => Act,
         "create" | "boot" | "boot_many" | "clone" | "rename" | "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key"
-        | "open_url" | "install" | "memory_warning" | "biometric" | "rotate" | "rotary" | "watch_gesture" | "remote_swipe" | "xr"
-        | "touchpad" | "select" | "stylus" | "pointer" | "vision" | "vehicle" | "audio_capture_stop" | "audio_synthesize"
-        | "contrast_check" | "import" | "car_start" | "car_prepare" => Act,
+        | "open_url" | "install" | "host_app_push" | "memory_warning" | "biometric" | "rotate" | "rotary" | "watch_gesture"
+        | "remote_swipe" | "xr" | "touchpad" | "select" | "stylus" | "pointer" | "vision" | "vehicle" | "audio_capture_stop"
+        | "audio_synthesize" | "contrast_check" | "import" | "car_start" | "car_prepare" => Act,
         // Several fingers at once, a drag along a path, and a drag and drop (#1176).
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Act,
         // Restarts backboardd and SpringBoard (#1177): the app in front goes to the background, as with home.
@@ -856,6 +856,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "demo_render"
         | "host_app"
         | "host_app_setup"
+        | "host_app_push"
         | "host_test"
         | "android_test"
         | "build_app"

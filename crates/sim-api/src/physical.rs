@@ -33,6 +33,7 @@ const EMULATOR_ONLY: &str = "a physical device isn't an AVD: simee creates, boot
 const CONSOLE_ONLY: &str = "it drives the emulator console, which a physical device doesn't have";
 const VIRTUAL_DEVICE_ONLY: &str =
     "it uses the emulator's own virtual devices (camera scene, audio device, display socket), which a physical device doesn't have";
+const HOST_APP_VIRTUAL: &str = "it is for emulators and simulators so far: use `install` and `launch`";
 const HYPERVISOR_ONLY: &str = "it samples from simee's emulator (emu) and its hypervisor, which a physical device doesn't have";
 const EMU_CHANNEL_ONLY: &str =
     "it runs through simee's emulator (emu): its clipboard pipe or its display frames, which a physical device doesn't have";
@@ -108,6 +109,7 @@ pub(crate) const UNSUPPORTED: &[(&str, &str)] = &[
     ("frames", CONSOLE_ONLY),
     ("clipboard_get", EMU_CHANNEL_ONLY),
     ("clipboard_set", EMU_CHANNEL_ONLY),
+    ("host_app_push", HOST_APP_VIRTUAL),
     ("touch_latency", EMU_CHANNEL_ONLY),
     ("screen_reader_nav", READER_EMU_ONLY),
     ("network_shape", SHAPER_ONLY),
@@ -456,6 +458,7 @@ pub(crate) const IOS_UNSUPPORTED: &[(&str, &str)] = &[
     ("erase", NEEDS_CORESIMULATOR),
     ("reset", NEEDS_CORESIMULATOR),
     ("device_snapshot", NEEDS_CORESIMULATOR),
+    ("host_app_push", HOST_APP_VIRTUAL),
     ("app_export", NEEDS_CORESIMULATOR),
     ("app_import", NEEDS_CORESIMULATOR),
     ("frames", NEEDS_SIM_DISPLAY),

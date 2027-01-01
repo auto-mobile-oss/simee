@@ -97,7 +97,7 @@ pub(super) fn reach(method: &str) -> Option<Reach> {
         | "prototype_export"
         | "requirement_resolve" => Reach::Filtered,
         "streams" | "camera_links" | "traces" | "perf_metrics" | "perf_records" | "perf_baselines" | "mem_artifacts" | "highlight"
-        | "gym_check" | "scene_describe" | "scene_render" | "device_finish" | "environment" => Reach::MustName,
+        | "gym_check" | "host_app_push" | "scene_describe" | "scene_render" | "device_finish" | "environment" => Reach::MustName,
         "boot_many" | "android_test" | "scene_set" | "scene_play" | "scene_record" | "screenshot_compare" | "screen_compare"
         | "apk_check" => Reach::Named,
         "farm_ceiling" | "perf_retention" | "shutdown_all" => Reach::HostWide,
