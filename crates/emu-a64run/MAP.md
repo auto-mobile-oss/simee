@@ -10,4 +10,5 @@ answers `Unavailable`. The one crate of the translator with `unsafe`.
 - `counts.rs` (what is left to the interpreter by kind of instruction, and why the TLB and code cache are emptied)
 - `elsewhere.rs` (the same names on every other host)
 - `lib.rs` (`Translator`: one vCPU's lookups of blocks, its software TLB's misses, invalidation, and the interpreter for the rest)
+- `table.rs` (the block index's hash table: readers take no lock, a seqlock on each slot)
 - `tests.rs` (translated code against the interpreter, and a speed measurement, ignored)

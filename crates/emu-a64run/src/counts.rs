@@ -149,6 +149,7 @@ pub struct Counts {
     pub made_twice: u64,
     pub refused_dropped: u64,
     pub refused_evicted: u64,
+    pub refused_full: u64,
     pub linked: u64,
     pub link_later: u64,
     /// Blocks found after an `IC IALLU` whose page was as it was, and whose page was not.
@@ -187,7 +188,7 @@ impl Counts {
             "; untranslated-state={}; tlb flushes: registers={} tlbi={} asked={}; code flushes: full={} page={} all={}; \
              making blocks {:.1} s; unfilled misses={}; \
              lookups: recent={} table={} regimes={}; \
-             no chunk={} made twice={} refused dropped={} evicted={}; links made={} later={}; after IC IALLU: verified={} changed={}",
+             no chunk={} made twice={} refused dropped={} evicted={} full={}; links made={} later={}; after IC IALLU: verified={} changed={}",
             self.untranslated_state,
             self.flushed_registers,
             self.flushed_tlbi,
@@ -204,6 +205,7 @@ impl Counts {
             self.made_twice,
             self.refused_dropped,
             self.refused_evicted,
+            self.refused_full,
             self.linked,
             self.link_later,
             self.verified,

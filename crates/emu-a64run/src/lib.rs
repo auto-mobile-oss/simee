@@ -33,6 +33,7 @@ mod code;
 #[path = "elsewhere.rs"]
 mod code;
 mod counts;
+mod table;
 #[cfg(all(test, target_arch = "aarch64", any(target_os = "linux", target_os = "macos")))]
 mod tests;
 
@@ -569,6 +570,10 @@ impl Translator {
                 Err(Refused::Evicted) => {
                     self.counts.refused_evicted += 1;
                     self.chunk = None;
+                }
+                Err(Refused::Full) => {
+                    self.counts.refused_full += 1;
+                    return None;
                 }
             }
         }

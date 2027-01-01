@@ -26,7 +26,7 @@
 //! it to run until it is told.
 
 use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hash, Hasher};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -34,6 +34,7 @@ use emu_a64gen::{Gate, Mode};
 
 use crate::Error;
 use crate::code::Code;
+use crate::table::{Packed, Table, Value};
 
 /// How the cache is divided, in words. A branch reaches 128 MiB either way, which is how large
 /// the cache may be.
@@ -53,6 +54,8 @@ impl Geometry {
 /// The cache's size in MiB: what `EMU_ARM_CACHE_MB` may say, and the default.
 const MEGABYTES: std::ops::RangeInclusive<usize> = 16..=120;
 const DEFAULT_MEGABYTES: usize = 120;
+/// The index has this many slots (a power of two), and is never more than three fourths full.
+const TABLE_BITS: u32 = 21;
 
 /// A cheap hash for keys made of addresses, which the guest doesn't choose a way to collide
 /// (`std`'s is built to resist that, and was the largest cost of finding a block).
@@ -94,22 +97,8 @@ pub(crate) struct Key {
 }
 
 impl Key {
-    fn packed(&self) -> Packed {
+    pub(crate) fn packed(&self) -> Packed {
         Packed { pc: self.pc, place: self.page | mode_bits(&self.mode) }
-    }
-}
-
-/// A key as the index compares it: the page's number has room below it for the mode.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Packed {
-    pc: u64,
-    place: u64,
-}
-
-impl Hash for Packed {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        state.write_u64(self.pc);
-        state.write_u64(self.place);
     }
 }
 
@@ -134,6 +123,14 @@ struct Entry {
 const REGION_SHIFT: u32 = 25;
 
 impl Entry {
+    fn value(self) -> Value {
+        Value { a: u64::from(self.place) | u64::from(self.page) << 32, b: self.seq }
+    }
+
+    fn of(v: Value) -> Entry {
+        Entry { place: v.a as u32, page: (v.a >> 32) as u32, seq: v.b }
+    }
+
     fn new(at: Option<usize>, region: usize, page: u32, seq: u64) -> Entry {
         Entry { place: at.unwrap_or(0) as u32 | (region as u32) << REGION_SHIFT, page, seq }
     }
@@ -152,10 +149,8 @@ impl Entry {
 struct PageInfo {
     page: u64,
     keys: Vec<Packed>,
-    /// What the page held when its first block was made, and the `IC IALLU` count when it was last
-    /// known to hold it still.
+    /// What the page held when its first block was made.
     hash: u128,
-    checked: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -180,7 +175,6 @@ struct Region {
 }
 
 struct Books {
-    index: HashMap<Packed, Entry, Quickly>,
     /// The physical pages `index` has something of, and the number of each's `infos`.
     pages: HashMap<u64, u32, Quickly>,
     infos: Vec<PageInfo>,
@@ -219,6 +213,8 @@ pub(crate) enum Refused {
     Dropped,
     /// The chunk's region was evicted.
     Evicted,
+    /// The index has no room.
+    Full,
 }
 
 /// What [`Cache::publish`] did.
@@ -261,6 +257,10 @@ pub(crate) struct Cache {
     pub(crate) code: Code,
     pub(crate) gate: Gate,
     books: RwLock<Books>,
+    /// The index, which is read without the lock and changed with it.
+    table: Table,
+    /// For each of `Books::infos`, the `IC IALLU` count when its page was last known to hold what it did.
+    checked: Box<[AtomicU64]>,
     /// Counts evictions.
     epoch: AtomicU64,
     /// Counts what makes a block made from bytes read earlier wrong.
@@ -311,7 +311,6 @@ impl Cache {
             })
             .collect();
         let books = Books {
-            index: HashMap::default(),
             pages: HashMap::default(),
             infos: Vec::new(),
             spare: Vec::new(),
@@ -325,6 +324,8 @@ impl Cache {
             code,
             gate,
             books: RwLock::new(books),
+            table: Table::new(TABLE_BITS),
+            checked: (0..1usize << 20).map(|_| AtomicU64::new(0)).collect(),
             epoch: AtomicU64::new(1),
             drops: AtomicU64::new(1),
             all: AtomicU64::new(1),
@@ -426,11 +427,12 @@ impl Cache {
     /// What the index has for `key`.
     pub(crate) fn lookup(&self, key: &Key) -> Lookup {
         let all = self.all.load(SeqCst);
-        let b = self.read();
-        match b.index.get(&key.packed()) {
+        match self.table.get(key.packed()) {
             None => Lookup::Miss,
-            Some(e) if b.infos[e.page as usize].checked == all => Lookup::Hit(e.found()),
-            Some(_) => Lookup::Stale(all),
+            Some(v) => {
+                let e = Entry::of(v);
+                if self.checked[e.page as usize].load(SeqCst) == all { Lookup::Hit(e.found()) } else { Lookup::Stale(all) }
+            }
         }
     }
 
@@ -438,10 +440,9 @@ impl Cache {
     /// hash: its blocks are good. `all` is what [`Lookup::Stale`] said, before the hash was made.
     pub(crate) fn verify(&self, key: &Key, hash: u128, all: u64) -> Verified {
         let mut b = self.write();
-        let Some(e) = b.index.get(&key.packed()).copied() else { return Verified::Changed };
-        let info = &mut b.infos[e.page as usize];
-        if info.hash == hash {
-            info.checked = info.checked.max(all);
+        let Some(e) = self.table.peek(key.packed()).map(Entry::of) else { return Verified::Changed };
+        if b.infos[e.page as usize].hash == hash {
+            self.checked[e.page as usize].fetch_max(all, SeqCst);
             return Verified::Yes(e.found());
         }
         self.remove_page(&mut b, e.page);
@@ -453,7 +454,7 @@ impl Cache {
         let info = &mut b.infos[id as usize];
         let (page, keys) = (info.page, std::mem::take(&mut info.keys));
         for key in keys {
-            b.index.remove(&key);
+            self.table.remove(key);
         }
         b.pages.remove(&page);
         b.spare.push(id);
@@ -515,19 +516,19 @@ impl Cache {
         let keys = std::mem::take(&mut b.regions[r].keys);
         let mut pages = Vec::new();
         for key in keys {
-            if let Some(e) = b.index.get(&key).copied()
+            if let Some(e) = self.table.peek(key).map(Entry::of)
                 && e.region() == r
             {
-                b.index.remove(&key);
+                self.table.remove(key);
                 pages.push(e.page);
             }
         }
         pages.sort_unstable();
         pages.dedup();
         for id in pages {
-            let index = &b.index;
+            let table = &self.table;
             let info = &mut b.infos[id as usize];
-            info.keys.retain(|k| index.contains_key(k));
+            info.keys.retain(|k| table.peek(*k).is_some());
             if info.keys.is_empty() {
                 let page = info.page;
                 b.pages.remove(&page);
@@ -563,8 +564,17 @@ impl Cache {
         if self.drops.load(SeqCst) != drops {
             return Err(Refused::Dropped);
         }
-        if let Some(e) = b.index.get(&packed) {
-            return Ok(Published::Had(e.found()));
+        if let Some(e) = self.table.peek(packed) {
+            return Ok(Published::Had(Entry::of(e).found()));
+        }
+        // An index nearly full is one that evicting empties.
+        if self.table.len() >= self.table.capacity() / 4 * 3 {
+            if let Some(oldest) =
+                (1..=b.regions.len()).map(|i| (b.filling + i) % b.regions.len()).find(|&r| b.regions[r].state == State::Full)
+            {
+                self.evict(&mut b, oldest);
+            }
+            return Err(Refused::Full);
         }
         let region = at.map_or(b.filling, |at| self.region_of(at));
         if matches!(b.regions[region].state, State::Draining(_)) {
@@ -574,23 +584,27 @@ impl Cache {
             Some(&id) => id,
             None => {
                 let Some(hash) = hash() else { return Err(Refused::Dropped) };
-                let info = PageInfo { page: key.page, keys: Vec::new(), hash, checked: self.all.load(SeqCst) };
+                let info = PageInfo { page: key.page, keys: Vec::new(), hash };
                 let id = match b.spare.pop() {
                     Some(id) => {
                         b.infos[id as usize] = info;
                         id
                     }
-                    None => {
+                    None if b.infos.len() < self.checked.len() => {
                         b.infos.push(info);
                         b.infos.len() as u32 - 1
                     }
+                    None => return Err(Refused::Full),
                 };
+                self.checked[id as usize].store(self.all.load(SeqCst), SeqCst);
                 b.pages.insert(key.page, id);
                 id
             }
         };
         let seq = self.published.load(SeqCst) + 1;
-        b.index.insert(packed, Entry::new(at, region, id, seq));
+        if !self.table.insert(packed, Entry::new(at, region, id, seq).value()) {
+            return Err(Refused::Full);
+        }
         b.regions[region].keys.push(packed);
         b.infos[id as usize].keys.push(packed);
         self.published.store(seq, SeqCst);
@@ -600,7 +614,7 @@ impl Cache {
     /// Makes the branch at `site` go to the block `target` that the index has for `key`.
     pub(crate) fn link(&self, site: usize, key: &Key, target: Found) -> Linked {
         let mut b = self.write();
-        let alive = b.index.get(&key.packed()).is_some_and(|e| e.found() == Some(target));
+        let alive = self.table.peek(key.packed()).is_some_and(|e| Entry::of(e).found() == Some(target));
         let (from, to) = (self.region_of(site), self.region_of(target.at));
         if !alive || matches!(b.regions[from].state, State::Draining(_)) || b.linked.contains_key(&(site as u32)) {
             return Linked::Not;
