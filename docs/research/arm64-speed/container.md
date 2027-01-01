@@ -117,17 +117,18 @@ has no V3 run and the eleven groups no N2 run. Neither matters for the result be
 ### `service.sf.prime_shader_cache=0`
 
 SurfaceFlinger reads it when it starts and, at 0, skips priming its render engine's 120 shaders, which SwiftShader's JIT
-compiles on one thread (6.9 to 7.0 s on V3, 9.2 to 10.0 s on N2) while System UI waits on SurfaceFlinger. Two dispatches,
-Six runners in both orders (runs [53127144969](https://github.com/auto-mobile-oss/simee/actions/runs/53127144969) and
-[53130498088](https://github.com/auto-mobile-oss/simee/actions/runs/53130498088), the code of this branch), 3 empty-data
+compiles on one thread (6.9 to 7.0 s on V3, 9.2 to 10.0 s on N2) while System UI waits on SurfaceFlinger. Three dispatches,
+Eight runners in both orders (runs [53127144969](https://github.com/auto-mobile-oss/simee/actions/runs/53127144969),
+[53130498088](https://github.com/auto-mobile-oss/simee/actions/runs/53130498088) and, at the branch's final head,
+[53136599508](https://github.com/auto-mobile-oss/simee/actions/runs/53136599508)), 3 empty-data
 and 3 kept-data boots per variant, medians; the launcher is in front at `home`:
 
 | Runner | | Boot to `boot_completed`, empty / kept data | Home screen in front | First boot ever (image unpacked) | Settled memory | Memory peak after the apps |
 | --- | --- | --- | --- | --- | --- | --- |
-| V3 (4 runners) | default | 8.4 to 8.6 / 8.1 to 8.3 s | 8.5 to 8.9 s | 17.5 to 18.8 s | 951 to 957 MB | 1.66 GB |
-| V3 | `prime_shader_cache=0` | 4.4 to 4.9 / 4.3 to 4.8 s | 4.5 to 5.2 s | 13.7 to 15.3 s | 900 to 916 MB | 1.61 GB |
-| N2 (2 runners) | default | 11.7 to 11.9 / 11.3 to 11.6 s | 11.4 to 12.4 s | 21.4 to 23.4 s | 955 to 958 MB | 1.66 GB |
-| N2 | `prime_shader_cache=0` | 5.6 to 6.0 / 5.4 to 5.6 s | 5.5 to 6.6 s | 17.1 to 17.3 s | 898 to 922 MB | 1.60 to 1.61 GB |
+| V3 (5 runners) | default | 8.2 to 8.6 / 7.9 to 8.3 s | 8.0 to 8.9 s | 17.5 to 18.8 s | 951 to 957 MB | 1.66 GB |
+| V3 | `prime_shader_cache=0` | 4.4 to 4.9 / 4.3 to 4.8 s | 4.5 to 5.2 s | 13.7 to 15.3 s | 900 to 918 MB | 1.61 GB |
+| N2 (3 runners) | default | 11.7 to 11.9 / 11.3 to 11.6 s | 11.4 to 12.4 s | 21.4 to 23.4 s | 950 to 958 MB | 1.66 GB |
+| N2 | `prime_shader_cache=0` | 5.6 to 6.0 / 5.4 to 5.6 s | 5.5 to 6.6 s | 16.0 to 17.3 s | 898 to 922 MB | 1.60 to 1.61 GB |
 
 What a user waits for is the boot, and then whatever the first apps cost, because shaders that are not primed compile when
 first drawn. The same runs' app script (`scripts/soft-arm-apps.sh`: each app's cold start four times, then scrolls and
@@ -136,13 +137,13 @@ swipes, with the checked work) shows no cost of that:
 | | Cold start, first round (ms) | Median of 4 rounds | Frames in Settings |
 | --- | --- | --- | --- |
 | Settings, default / `=0` (V3) | 323 to 338 / 324 to 383 (one 383) | 318 to 336 / 322 to 355 | 0.23 to 0.24 % janky, p50 5 ms, p90 7 to 8 ms, both |
-| Settings, default / `=0` (N2) | 465 to 480 / 462 to 515 | 465 to 497 / 467 to 499 | 0.24 and 0.47 % against 0.23 and 0.24 % janky, p50 5 ms, p90 8 to 17 ms and 8 to 9 ms |
+| Settings, default / `=0` (N2) | 465 to 500 / 462 to 515 | 465 to 497 / 467 to 499 | 0.24, 0.47 and 0.49 % against 0.23, 0.24 and 0.48 % janky, p50 5 ms, p90 8 to 17 ms both |
 | the other five apps, (either runner) | within 10 % of each other, in both directions, run to run | | |
 
-All checked work was correct with it. The settled CPU did not change (0.004 cores on V3, 0.008 to 0.011 on N2). The
+All checked work was correct with it. The settled CPU did not change (0.003 to 0.004 cores on V3, 0.008 to 0.011 on N2). The
 camera app still exits at start with or without it. So the total a user waits falls by 3.7 to 4.2 s on V3 and 5.7 to 6.1 s on
 N2 per boot, and by the same on the first boot ever, and none of the measured starts, frames or memory got worse (memory is
-35 to 40 MB lower). Limits: these are the image's own apps at 720x1280 on two kinds of shared runner; an app that uses
+35 to 45 MB lower). Limits: these are the image's own apps at 720x1280 on two kinds of shared runner; an app that uses
 blur, shadows or rounded clipping may pay for a shader at its first draw, and none of the apps here does; the first frame
 of such an app was not timed separately from its cold start.
 
