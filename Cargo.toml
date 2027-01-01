@@ -33,6 +33,7 @@ sim-apple-tooling = { package = "simee-apple-tooling", path = "crates/sim-apple-
 sim-coresim = { package = "simee-coresim", path = "crates/sim-coresim", version = "=0.7.1" }
 sim-debug = { package = "simee-debug", path = "crates/sim-debug", version = "=0.7.1" }
 sim-api-android = { package = "simee-api-android", path = "crates/sim-api-android", version = "=0.7.1" }
+sim-api-engine = { package = "simee-api-engine", path = "crates/sim-api-engine", version = "=0.7.1" }
 sim-api-base = { package = "simee-api-base", path = "crates/sim-api-base", version = "=0.7.1" }
 sim-api-core = { package = "simee-api-core", path = "crates/sim-api-core", version = "=0.7.1" }
 sim-prefs-links = { package = "simee-prefs-links", path = "crates/sim-prefs-links", version = "=0.7.1" }
