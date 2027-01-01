@@ -4,12 +4,14 @@
 import { type Picture, type Shown, type Sought, Video } from "./decode.js";
 import { asPlayerError, PlayerError, visible } from "./errors.js";
 import { Events, Listeners } from "./events.js";
-import { Files, folderSource } from "./files.js";
+import { Files } from "./files.js";
 import { type LanePlace, Lanes } from "./lanes.js";
 import { type CoreModule, loadCore, stops } from "./modules.js";
 import { afterPaint, readTheme, watchTheme } from "./page.js";
 import { Flat, openScene } from "./scene.js";
+import { Sound } from "./sound.js";
 import { Stage } from "./stage.js";
+import { sourceOf } from "./tar.js";
 import type {
   CameraMode, Display, ErrorCode, Hover, LaneInfo, Ns, Player, PlayerEvents, PlayerOptions, PlayerState, PlayerStats,
   SelectedRow, Theme, Tick, Track, VideoPart, View,
@@ -20,6 +22,8 @@ const MANIFEST = "manifest.json";
 const LEAP_MS = 250;
 /** The time in the state changes this often while playing. */
 const COARSE_MS = 250;
+/** A selected row is looked for among this many at its time. */
+const SAME_TIME = 1000;
 /** Playing waits this long before the state says so. */
 const WAIT_MS = 250;
 /**
@@ -28,6 +32,8 @@ const WAIT_MS = 250;
  */
 const LIVE_MS = 10_000;
 const LIVE_SHARE = 20;
+/** A bundle that changes more than three times in this long, and says the same, is a host that says `changed` to all. */
+const AGAIN_MS = 60_000;
 
 interface Info {
   label: string | null;
@@ -56,8 +62,11 @@ export function createPlayer(o: PlayerOptions): Player {
 class Engine implements Player {
   readonly #events = new Events();
   readonly #files: Files;
+  /** A bundle made while the recording ran stays as it is. */
+  readonly #grows: boolean;
   readonly #stage: Stage;
   readonly #lanes: Lanes;
+  readonly #sound: Sound;
   readonly #stop = new AbortController();
   readonly #subscribers = new Listeners<void>();
   readonly #tickers = new Listeners<Tick>();
@@ -86,6 +95,8 @@ class Engine implements Player {
   #videoError: PlayerState["error"] = null;
   /** The recording is read again: a file isn't there any more, or isn't what it was. */
   #reopening: Promise<boolean> | null = null;
+  /** When a changed bundle had the same manifest. */
+  #again: number[] = [];
   /** The tracks being read. One at a time: the core module takes a file's bytes in their order. */
   #reading: Promise<unknown> = Promise.resolve();
   #liveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -121,11 +132,12 @@ class Engine implements Player {
   constructor(o: PlayerOptions) {
     this.#wanted = o.view ?? "3d";
     this.#theme = o.theme ?? null;
-    this.#files = new Files(typeof o.src === "string" ? folderSource(o.src, o.fetch) : o.src);
+    this.#files = new Files(sourceOf(o));
+    this.#grows = typeof o.src === "string" ? !o.bundle : "read" in o.src;
     this.#state = {
       status: "loading", error: null, title: "", live: false, durationNs: 0, tNs: 0, playing: false, buffering: false, rate: 1,
       view: "2d", flat: null, camera: cameraName(o.camera ?? "auto"), displays: [], lanes: [], ruler: 0, laneGap: 0, video: [], metrics: [], span: { t0: 0, t1: 0, whole: true },
-      range: null, selected: null, muted: o.muted ?? false, volume: Math.min(1, Math.max(0, o.volume ?? 1)),
+      range: null, selected: null, sound: { status: "none", message: null }, muted: o.muted ?? false, volume: Math.min(1, Math.max(0, o.volume ?? 1)),
     };
     this.#stage = new Stage({ click: () => this.#toggle(), shown: () => this.#colors() });
     this.#lanes = new Lanes({
@@ -142,6 +154,10 @@ class Engine implements Player {
     });
     if (this.#theme) this.#lanes.theme(this.#theme);
     watchTheme(() => this.#colors(), this.#stop.signal);
+
+    this.#sound = new Sound({
+      files: this.#files, changed: (sound) => this.#set({ sound }), wake: () => this.#wake(), stopped: (e) => this.#fail(e),
+    }, this.#state.muted, this.#state.volume);
 
     let rows: Promise<void> | undefined;
     this.#opened = this.#open((r) => (rows = r));
@@ -184,6 +200,7 @@ class Engine implements Player {
     const reading = this.#readRows();
     this.#reading = reading.catch(() => {});
     rows(reading);
+    this.#offerSound();
     // Its failure leaves the rows and the clock.
     await this.#openVideo().catch((e: unknown) => this.#videoFailed(e));
     if (!this.#disposed && this.#wanted === "3d") void this.setView("3d");
@@ -221,7 +238,7 @@ class Engine implements Player {
       this.#rangeChanged();
     }
     this.#lanes.parts = video;
-    this.#set({ title: visible(info.label ?? info.device), live: info.live, durationNs: r.durationNs, displays, video });
+    this.#set({ title: visible(info.label ?? info.device), live: info.live && this.#grows, durationNs: r.durationNs, displays, video });
     this.#spanChanged();
     this.#lanesChanged();
   }
@@ -241,7 +258,8 @@ class Engine implements Player {
     };
     await Promise.all(files.map(async ({ path, have }, i) => {
       try {
-        const found = await this.#files.stream(path, have, (start, bytes) => attempt(() => r.feed(i, start, bytes)));
+        // A bundle that was exported again needn't begin with the rows that were there.
+        const found = await this.#files.stream(path, this.#grows ? have : 0, (start, bytes) => attempt(() => r.feed(i, start, bytes)));
         if (found) attempt(() => r.end(i));
       } catch (e) {
         if (stops(e)) throw e;
@@ -256,6 +274,7 @@ class Engine implements Player {
       failed.push(asPlayerError(e, "format"));
     }
     this.#learn();
+    if (!this.#grows) this.#findSelected(r);
     this.#wake();
     const changed = failed.find((e) => e.code === "changed");
     if (changed && !this.#reopening) void this.#reopen(changed);
@@ -292,6 +311,16 @@ class Engine implements Player {
     // Its failure is `onError`'s to tell.
     await video.seek(recording.tNs).catch(() => {});
     await this.#reach().catch(() => {});
+  }
+
+  /** Its failure is told in the state, and never stops the picture. */
+  #offerSound(anew = false) {
+    try {
+      this.#sound.offer(this.#core!.Video.sound(this.#recording!), anew);
+    } catch (e) {
+      if (stops(e)) this.#fail(e);
+      else this.#set({ sound: { status: "failed", message: asPlayerError(e, "format").message } });
+    }
   }
 
   #closeVideo() {
@@ -336,6 +365,7 @@ class Engine implements Player {
     this.#raf = 0;
     // The last picture stays on screen.
     if (stopped) this.#video?.dispose();
+    this.#sound.dispose();
     this.#set({ status: "failed", playing: false, buffering: false });
     this.#tell(error);
   }
@@ -367,9 +397,18 @@ class Engine implements Player {
       try {
         await this.#reading;
         this.#files.forget();
-        if (!(await this.#update())) throw cause;
+        if (!(await this.#update())) {
+          // The same recording exported again has its files elsewhere in the tar. A host that always says `changed` ends here.
+          const now = performance.now();
+          this.#again = this.#again.filter((t) => now - t < AGAIN_MS);
+          if (this.#disposed || this.#grows || cause.code !== "changed" || this.#again.length >= 3) throw cause;
+          this.#again.push(now);
+          this.#recording!.update(this.#manifest);
+        }
         await this.#readRows();
-        if (!this.#disposed) await this.#openVideo();
+        if (this.#disposed) return true;
+        this.#offerSound(true);
+        await this.#openVideo();
         return true;
       } catch (e) {
         if (stops(e)) this.#fail(e);
@@ -417,18 +456,20 @@ class Engine implements Player {
       if (this.#disposed) return;
       this.#recording!.update(this.#manifest);
     }
+    // The video before the state says how long the recording is now: a seek to there needs its frames.
+    const failed = await this.#video?.grow().then(() => null, (e: unknown) => ({ e }));
+    if (this.#disposed) return;
     await this.#readRows();
     if (this.#disposed) return;
+    this.#offerSound();
     if (!this.#video || this.#info?.video?.state !== was) await this.#openVideo().catch((e: unknown) => this.#videoFailed(e));
-    else {
-      await this.#video.grow();
-      await this.#reach();
-    }
+    else if (failed) throw failed.e;
+    else await this.#reach();
   }
 
   /** A running recording's manifest is behind its video, which says itself how far it goes. */
   async #reach() {
-    if (!this.#state.live) return;
+    if (!this.#info?.live) return;
     const last = await this.#video?.last();
     if (this.#disposed || !last) return;
     this.#recording!.reach(last);
@@ -503,7 +544,7 @@ class Engine implements Player {
       // Slowly up, at once down: the display's own time between frames, which moving to another display changes.
       if (passed > 2) this.#between = Math.min(this.#between * 1.02, passed);
       // The clock waits for bytes, but not for a slow decoder.
-      if (this.#waiting === null) r.advance(Math.min(LEAP_MS, passed) * 1e6);
+      if (this.#waiting === null) r.advance(this.#sound.pace(r.tNs, passed, LEAP_MS) * 1e6);
       const ticked = video?.tick(r.tNs, { rate: r.rate, now: performance.now(), gap: passed > 1.5 * this.#between });
       if (this.#disposed) return;
       if (ticked === "buffering") this.#waiting ??= now;
@@ -513,6 +554,7 @@ class Engine implements Player {
       this.#lanes.follow(r.tNs);
     }
     if (!r.playing) this.#waiting = null;
+    this.#sound.follow(r.tNs, r.playing && r.rate === 1 && this.#waiting === null);
     const buffering = this.#waiting !== null && now - this.#waiting > WAIT_MS;
     if (buffering !== this.#state.buffering) this.#set({ buffering });
     // Whoever follows the state may have closed the player.
@@ -536,6 +578,7 @@ class Engine implements Player {
 
   #halt(last?: Promise<unknown>) {
     this.#video?.pause();
+    this.#sound.silence();
     last?.catch(() => {});
   }
 
@@ -616,13 +659,15 @@ class Engine implements Player {
     this.#set({ camera: cameraName(mode) });
   }
 
-  // Kept for the sound, which the player doesn't play yet.
   setVolume(volume: number) {
     this.#set({ volume: Math.min(1, Math.max(0, volume)) });
+    this.#sound.volume = this.#state.volume;
   }
 
   setMuted(muted: boolean) {
     this.#set({ muted });
+    this.#sound.muted = muted;
+    this.#sound.arm();
   }
 
   setTheme(theme: Theme | null) {
@@ -668,12 +713,14 @@ class Engine implements Player {
     if (this.#disposed || !r) return;
     const places = this.#lanes.lay();
     const placed = new Map(places.map((l): [string, LanePlace] => [l.name, l]));
-    const all = JSON.parse(r.lanes()) as { name: string; label: string; count: number }[];
+    const all = JSON.parse(r.lanes()) as { name: string; label: string; color?: string | null; count: number }[];
     // The core's lanes are those with rows.
     if (this.#info?.video) all.unshift({ name: "video", label: "Video", count: this.#state.video.length });
-    const lanes = all.map(({ name, label, count }): LaneInfo => {
+    const lanes = all.map(({ name, label, color, count }): LaneInfo => {
       const at = placed.get(name);
-      return { name: name as LaneInfo["name"], label: visible(label), count, place: at ? { y: at.y, height: at.height } : null };
+      // The recording's own text, which a page puts into its styles: a color and nothing else.
+      const own = color && /^#[0-9a-f]{6}$/i.test(color) ? { color } : {};
+      return { name: name as LaneInfo["name"], label: visible(label), ...own, count, place: at ? { y: at.y, height: at.height } : null };
     });
     const [first, second] = places;
     this.#set({ lanes, ruler: this.#lanes.ruler, laneGap: second ? second.y - first.y - first.height : 0 });
@@ -766,6 +813,27 @@ class Engine implements Player {
 
   select(row: { track: Track; row: number } | null) {
     this.#select(row, false);
+  }
+
+  /** The selected row after the rows were read anew: it may have another number now, or be gone. */
+  #findSelected(r: InstanceType<CoreModule["Recording"]>) {
+    const { selected } = this.#state;
+    if (!selected) return;
+    const { track, tNs } = selected;
+    const own = JSON.stringify(selected.json);
+    const last = this.rowAt(track, tNs) ?? -1;
+    for (let row = last; row >= 0 && row > last - SAME_TIME; row--) {
+      const json = r.row(track, row);
+      const found = json === undefined ? null : (JSON.parse(json) as { tNs: Ns; row: unknown });
+      if (found?.tNs !== tNs) break;
+      if (JSON.stringify(found.row) !== own) continue;
+      const count = r.count(track);
+      if (row === selected.row && count === selected.count) return;
+      this.#set({ selected: { ...selected, row, count } });
+      if (row !== selected.row) this.#events.emit("select", { track, row, tNs });
+      return;
+    }
+    this.select(null);
   }
 
   /** `stepped`: a key moved the playhead to the row, and the next step goes on from it. */
@@ -895,7 +963,7 @@ class Engine implements Player {
       const { lane, row } = JSON.parse(chosen) as { lane: Track; row: number };
       this.#select({ track: lane, row }, true);
     } else if (r.tNs !== t) void this.seek(r.tNs);
-    if (r.rate !== this.#state.rate) this.#set({ rate: r.rate });
+    if (r.rate !== this.#state.rate) this.#rated(r.rate);
     this.#rangeChanged();
     return true;
   }
@@ -922,6 +990,7 @@ class Engine implements Player {
   play() {
     this.#elsewhere();
     this.#resuming = null;
+    this.#sound.arm();
     void this.#opened.then(() => {
       const r = this.#recording;
       if (this.#disposed || this.#ended || !r || r.playing) return;
@@ -962,6 +1031,7 @@ class Engine implements Player {
     if (this.#ended) throw this.#ended;
     this.#asked = this.#scrub = null;
     if (!there || r.tNs !== tNs) r.seek(tNs);
+    this.#sound.silence();
     const { tNs: at } = r;
     this.#lanes.follow(at);
     this.#wake();
@@ -1014,12 +1084,17 @@ class Engine implements Player {
     }
   }
 
+  #rated(rate: number) {
+    if (rate !== 1) this.#sound.silence();
+    this.#set({ rate });
+  }
+
   setRate(rate: number) {
     void this.#opened.then(() => {
       const r = this.#recording;
       if (this.#disposed || !r) return;
       r.rate = rate;
-      this.#set({ rate: r.rate });
+      this.#rated(r.rate);
     }).catch(() => {});
   }
 
@@ -1036,12 +1111,13 @@ class Engine implements Player {
     if (this.#disposed) return;
     this.#disposed = true;
     this.#resuming = null;
-    this.#stop.abort();
+    this.#stop.abort("closed"); // Not the default reason: Chrome keeps that DOMException, and with it the closed player.
     clearTimeout(this.#liveTimer);
     cancelAnimationFrame(this.#raf);
     this.#stage.dispose();
     this.#lanes.dispose();
     this.#video?.dispose();
+    this.#sound.dispose();
     this.#files.dispose();
     for (const o of [this.#index, this.#timeline, this.#recording]) {
       try {

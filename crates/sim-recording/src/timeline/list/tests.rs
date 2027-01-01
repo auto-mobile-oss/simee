@@ -191,6 +191,19 @@ fn the_playhead_the_range_and_the_pointer_are_a_list_of_their_own() {
     assert_eq!(list.shapes.iter().map(Shape::role).collect::<Vec<_>>(), [Role::Pointer], "both are off screen");
 }
 
+#[test]
+fn the_playhead_leaves_the_rulers_labels_free() {
+    let (theme, mut list) = (Theme::default(), List::default());
+    list.draw_over(&View::new(10 * S, 100.0), &Over { t_ns: 5 * S, ..Over::default() }, &lanes::layout(&[], 2.0), &theme);
+    let top = |s: &Shape| match s {
+        Shape::Line { from, .. } => from[1],
+        Shape::Mark { from, width, .. } => from[1] - width / 2.0,
+        _ => 0.0,
+    };
+    // The labels stand in the ruler's middle, up to 11 points high.
+    assert!(list.shapes.iter().all(|s| top(s) >= theme.ruler - 4.0), "{:?}", list.shapes);
+}
+
 /// What a scrub costs: `cargo test -p simee-recording --release -- --ignored draw_cost --nocapture`.
 #[test]
 #[ignore = "a measurement"]

@@ -172,6 +172,7 @@ pub mod stock_store;
 pub mod entropy;
 pub mod error_detail;
 pub mod exe;
+#[cfg(not(target_family = "wasm"))]
 pub mod explore;
 pub mod fault;
 pub mod ffmpeg;
@@ -231,6 +232,7 @@ pub mod ios_error_text;
 pub mod ios_memory;
 pub mod ios_notification_settings;
 pub mod ios_notifications;
+#[cfg(not(target_family = "wasm"))]
 pub mod ios_screen;
 pub mod ios_status_bar;
 pub mod ivf;
@@ -271,6 +273,7 @@ pub mod mounts;
 pub mod multitouch;
 pub mod namespace;
 pub mod native_bridge;
+#[cfg(not(target_family = "wasm"))]
 pub mod nav_graph;
 pub mod net;
 pub mod net_fail;
@@ -325,12 +328,14 @@ pub mod safe_area;
 #[cfg(not(target_family = "wasm"))]
 pub mod scratch;
 pub mod screen_events;
+#[cfg(not(target_family = "wasm"))]
 pub mod screen_graph;
 pub mod screen_lock;
 pub mod screen_spec;
 pub mod screenshot;
 pub mod scroll;
 pub mod sdk_add;
+#[cfg(not(target_family = "wasm"))]
 pub mod sdk_channel;
 pub mod sdk_setting;
 pub mod selector;

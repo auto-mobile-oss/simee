@@ -1747,6 +1747,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             duration_ms: integer, command: [string], output: string, output_truncated: boolean}"#,
     ),
     (
+        "host_app_setup",
+        r#"{platform: "android"|"ios", supported: boolean, reason?: string, ready: boolean, dry_run: boolean, needs_confirmation?: boolean, needs_license?: boolean, next?: string,
+            items: [object]}"#,
+    ),
+    (
         "host_app",
         r#"{status: "done"|"step_failed"|"crashed"|"not_started"|"refused"|"timeout"|"exit"|"crash", ok: boolean, platform: "android"|"ios", package?: string, activity?: string, bundle_id?: string, start_ms?: integer,
             steps: [{step: string, ok: boolean, ms: integer, activity?: string, home?: boolean, settled?: boolean, texts: [string], x?: number, y?: number, elements?: [object],

@@ -3826,7 +3826,10 @@ dependencies = [
  "libc",
  "simee-emu-a64cpu",
  "simee-emu-a64dec",
+ "simee-emu-a64gen",
  "simee-emu-a64interp",
+ "simee-emu-a64run",
+ "simee-emu-hvf",
 ]
 
 [[package]]

@@ -220,8 +220,13 @@ impl Host {
         self.quiet(emu_sdk::Sdk::at(&self.sdk_root))
     }
 
+    /// layoutlib's directory when it is installed.
+    pub(crate) fn installed_layoutlib(&self, profile: &ApiProfile) -> Option<PathBuf> {
+        self.sdk().installed_layoutlib(profile)
+    }
+
     /// The SDK to install into; its progress goes to the call, never to stdout.
-    fn install_into(&self) -> Result<emu_sdk::Sdk, String> {
+    pub(crate) fn install_into(&self) -> Result<emu_sdk::Sdk, String> {
         emu_sdk::Sdk::new(&self.sdk_root).map(|s| self.quiet(s)).map_err(|e| e.to_string())
     }
 
@@ -237,7 +242,7 @@ impl Host {
         let runtime = self.sdk().installed_host_art(build);
         if runtime.is_none() && !install {
             return Err(format!(
-                "host ART isn't installed under {}: pass `install: true` to fetch the pinned runtime (a {} download, {} installed), checked against its pin",
+                "host ART isn't installed under {}: pass `install: true` to fetch the pinned runtime (a {} download, {} installed), checked against its pin, or call `host_app_setup` for everything a run needs",
                 self.sdk_root.display(),
                 emu_sdk::format_size(self.runtime.size),
                 build.installed
@@ -250,7 +255,7 @@ impl Host {
     pub fn image(&self, profile: &ApiProfile, named: Option<&Path>, install: bool) -> Result<PathBuf, String> {
         if self.sdk().installed_layoutlib(profile).is_none() && !install {
             return Err(format!(
-                "layoutlib's native runtime isn't installed under {}: pass `install: true` to fetch it ({} download, checked against its pin)",
+                "layoutlib's native runtime isn't installed under {}: pass `install: true` to fetch it ({} download, checked against its pin), or call `host_app_setup` for everything a run needs",
                 self.sdk_root.display(),
                 emu_sdk::format_size(self.layoutlib.size)
             ));
@@ -260,7 +265,7 @@ impl Host {
             Some(img) => Err(format!("system_image {} isn't a file", img.display())),
             None => find_image(&self.sdk_root, profile).ok_or_else(|| {
                 format!(
-                    "no API {} {} system image under {}: install one (`emu -provision {} -tag default -abi {}`) or name `system_image`",
+                    "no API {} {} system image under {}: get one with `host_app_setup`, install one (`emu -provision {} -tag default -abi {}`) or name `system_image`",
                     profile.api,
                     profile.image_abi,
                     self.sdk_root.display(),

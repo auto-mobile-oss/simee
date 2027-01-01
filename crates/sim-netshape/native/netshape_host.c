@@ -66,6 +66,7 @@ static const struct sockaddr *netshape_plain(const struct sockaddr *sa) {
 #define NETSHAPE_SAID() 0
 #define NETSHAPE_SAY() 1
 #define NETSHAPE_CLOSED(fd) netshape_closed(fd)
+#define NETSHAPE_CUT_ERRNO ECONNABORTED // what an emulator in flight mode fails them with
 #define NETSHAPE_LOOPBACK(sa) netshape_other(sa)
 #define NETSHAPE_ADDR(sa) netshape_plain(sa)
 #define NETSHAPE_OWN_NAME(name) (!strcasecmp(name, "localhost") || !strcasecmp(name, "ip6-localhost"))

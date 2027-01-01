@@ -292,6 +292,9 @@ impl Camera {
     /// Orbits by a drag of `dx`, `dy` points: the body turns with the pointer (a drag to the
     /// right swings the camera left), and a drag down tilts its top toward the viewer.
     pub fn orbit(self, dx: f32, dy: f32) -> Camera {
+        if !(dx.is_finite() && dy.is_finite()) {
+            return self;
+        }
         let pitch = (self.pitch + dy * ORBIT_PER_POINT).clamp(-PITCH_LIMIT, PITCH_LIMIT);
         Camera { yaw: self.yaw - dx * ORBIT_PER_POINT, pitch, ..self }
     }
@@ -299,6 +302,9 @@ impl Camera {
     /// Pans by `dx`, `dy` points in a slot of `slot` points (width, height): the body follows
     /// the pointer, as far as [`PAN_LIMIT`] (wider across a wide slot).
     pub fn pan_by(self, dx: f32, dy: f32, [w, h]: [f32; 2]) -> Camera {
+        if ![dx, dy, w, h].iter().all(|v| v.is_finite()) {
+            return self;
+        }
         let h = h.max(1.0);
         let k = 1.0 / (h * self.zoom.exp2());
         let x_limit = super::pan_x_limit(w / h);

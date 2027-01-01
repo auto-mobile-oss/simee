@@ -19,6 +19,8 @@
 use std::fmt;
 use std::io::{self, Read, Seek, SeekFrom};
 
+use crate::order::sort_by_key;
+
 const ID_EBML: u32 = 0x1A45_DFA3;
 const ID_DOCTYPE: u32 = 0x4282;
 const ID_SEGMENT: u32 = 0x1853_8067;
@@ -34,6 +36,8 @@ const ID_TRACK_ENTRY: u32 = 0xAE;
 const ID_TRACK_NUMBER: u32 = 0xD7;
 const ID_TRACK_TYPE: u32 = 0x83;
 const ID_CODEC_ID: u32 = 0x86;
+const ID_CODEC_PRIVATE: u32 = 0x63A2;
+const ID_CODEC_DELAY: u32 = 0x56AA;
 const ID_DEFAULT_DURATION: u32 = 0x23_E383;
 const ID_VIDEO: u32 = 0xE0;
 const ID_PIXEL_WIDTH: u32 = 0xB0;
@@ -72,7 +76,7 @@ const MAX_CHILDREN: usize = 1 << 18;
 const MAX_HEAD_ELEMENTS: usize = 1 << 12;
 /// The most elements [`cluster_time`] looks for a Cluster's time in.
 const MAX_CLUSTER_HEAD: usize = 16;
-/// The most video blocks [`blocks_in`] reads from one range.
+/// The most blocks [`blocks_in`] reads from one range.
 const MAX_BLOCKS: usize = 1 << 20;
 /// The most cue entries one file yields (a Cues element keeps one per track position).
 const MAX_CUES: usize = 1 << 20;
@@ -128,13 +132,17 @@ pub struct VideoTrack {
 }
 
 /// The audio track.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct AudioTrack {
     pub number: u64,
     /// `A_OPUS`, `A_VORBIS`.
     pub codec: String,
     pub channels: u32,
     pub sample_rate: f64,
+    /// How much of what the decoder gives first isn't sound: a block plays this much before its time.
+    pub delay_ns: u64,
+    /// What the decoder is set up with: an `OpusHead` for Opus.
+    pub private: Vec<u8>,
 }
 
 /// One Cues entry: a keyframe's time and where its Cluster starts.
@@ -414,7 +422,7 @@ pub fn parse<R: Read + Seek>(mut r: R) -> Result<Info> {
     r.seek(SeekFrom::Start(0))?;
     let mut p = Parser::new(r, len);
     p.run()?;
-    p.info.cues.sort_by_key(|c| c.time_ns);
+    sort_by_key(&mut p.info.cues, |c| (c.time_ns, 0));
     Ok(p.info)
 }
 
@@ -484,18 +492,18 @@ pub fn index<R: Read + Seek>(mut r: R) -> Result<Index> {
             Err(e) => return Err(e),
         }
     }
-    p.info.cues.sort_by_key(|c| c.time_ns);
+    sort_by_key(&mut p.info.cues, |c| (c.time_ns, 0));
     let end = head.listed.iter().filter_map(|&(id, at)| after(at).filter(|_| id != ID_CLUSTER)).min();
     Ok(Index { info: p.info, media: first..end.unwrap_or(head.end) })
 }
 
-/// The video blocks of the Clusters in `range` (whole Clusters, as file offsets) of the file `index` is
-/// of, and whether the file ends inside them.
-pub fn blocks_in<R: Read + Seek>(mut r: R, index: &Index, range: std::ops::Range<u64>) -> Result<(Vec<VideoBlock>, bool)> {
+/// The blocks of the track with a number, the video's or the sound's, in the Clusters in `range` (whole Clusters, as
+/// file offsets) of the file `index` is of, and whether the file ends inside them.
+pub fn blocks_in<R: Read + Seek>(mut r: R, index: &Index, track: u64, range: std::ops::Range<u64>) -> Result<(Vec<VideoBlock>, bool)> {
     let len = r.seek(SeekFrom::End(0))?;
     let mut p = Parser { blocks: Some(Vec::new()), max_blocks: MAX_BLOCKS, ..Parser::new(r, len) };
     p.info.timecode_scale_ns = index.info.timecode_scale_ns;
-    p.video_number = index.info.video.as_ref().map(|v| v.number);
+    p.video_number = Some(track);
     p.segment(range.start, range.end)?;
     Ok((p.blocks.unwrap_or_default(), p.info.truncated))
 }
@@ -680,11 +688,14 @@ impl<R: Read + Seek> Parser<R> {
             }
             let (mut number, mut kind, mut codec) = (0, 0, String::new());
             let (mut default_duration, mut video, mut audio) = (None, None, None);
+            let (mut delay_ns, mut private): (_, &[u8]) = (0, &[]);
             for (id, d) in children(entry)? {
                 match id {
                     ID_TRACK_NUMBER => number = uint(d)?,
                     ID_TRACK_TYPE => kind = uint(d)?,
                     ID_CODEC_ID => codec = string(d),
+                    ID_CODEC_DELAY => delay_ns = uint(d)?,
+                    ID_CODEC_PRIVATE => private = d,
                     ID_DEFAULT_DURATION => default_duration = Some(uint(d)?),
                     ID_VIDEO => video = Some(children(d)?),
                     ID_AUDIO => audio = Some(children(d)?),
@@ -715,7 +726,7 @@ impl<R: Read + Seek> Parser<R> {
                         _ => {}
                     }
                 }
-                self.info.audio = Some(AudioTrack { number, codec, channels, sample_rate });
+                self.info.audio = Some(AudioTrack { number, codec, channels, sample_rate, delay_ns, private: private.to_vec() });
             }
         }
         Ok(())

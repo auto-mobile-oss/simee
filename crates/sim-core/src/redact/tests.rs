@@ -640,3 +640,68 @@ fn text_a_prototype_run_types_is_masked_and_its_other_steps_stay() {
     let args = json!({"steps": [{"tap": "add"}, {"type": {"node": "name", "text": "Jo"}}]});
     assert_eq!(redact("prototype_run", &args), json!({"steps": [{"tap": "add"}, {"type": {"node": "name", "text": REDACTED}}]}));
 }
+
+#[test]
+fn a_number_is_what_the_parser_of_numbers_takes() {
+    let parts = ["-", "+", ".", "e", "0", "5", "inf", "nan", "infinity", "x"];
+    let mut all = vec![String::new()];
+    for _ in 0..5 {
+        let longer: Vec<_> = all.iter().flat_map(|s| parts.map(|p| format!("{s}{p}"))).collect();
+        for s in longer.iter().filter(|s| !s.starts_with('+')) {
+            assert_eq!(is_number(s), s.parse::<f64>().is_ok(), "{s:?}");
+        }
+        all = longer;
+    }
+    assert!(!is_number(""));
+}
+
+#[test]
+fn a_client_rows_text_alone_is_what_it_is_in_its_row() {
+    let texts = [
+        "tap",
+        " token=tok-1 ",
+        "/Users/ann/x token: tok-2",
+        "file:///home/ann/a",
+        "{\"password\":\"tok-3\",\"n\":[1]}",
+        "[\"/Users/ann\"]",
+        "https://ann:tok-4@example.com/home/feed",
+        "Bearer tok-5",
+        "",
+        "C:\\Users\\ann\\x",
+    ];
+    for name in ["kind", "id", "parent", "title", "role", "level", "source", "body", "error"] {
+        for text in texts {
+            let out = redact_client_text(name, text);
+            let row = redact_client_row(&json!({name: text}))[name].as_str().unwrap_or_default().to_owned();
+            assert_eq!(if matches!(name, "id" | "parent") { row } else { one_line(&row) }, out, "{name}: {text}");
+            assert!(!out.contains("tok-") && !out.contains("ann"), "{out}");
+        }
+    }
+}
+
+#[test]
+fn a_client_rows_text_is_redacted_as_it_is_shown() {
+    for (text, shown) in [
+        ("pass\u{1}word=tok-1 and", "password=[redacted] and"),
+        ("api\u{202e}_k\u{200b}ey: tok-2", "api_key: [redacted]"),
+        ("api\u{34f}_k\u{3164}e\u{2800}y: tok-2", "api_key: [redacted]"),
+        ("password:\n\n tok-3", "password: [redacted]"),
+        ("token\u{2028}=\r\n\ttok-4", "token = [redacted]"),
+        ("Bearer\u{a0}tok-5", "Bearer [redacted]"),
+        ("in /Us\u{7}ers/ann/x and /home/\u{2066}ann/y", "in ~/x and ~/y"),
+        // Written anew, the escapes of the JSON's strings are characters.
+        (
+            "{\"token\":\"tok-6\",\"a\":\"pass\\u200bword=tok-7 \\u202eabc\"}",
+            "{\"a\":\"password=[redacted] abc\",\"token\":\"[redacted]\"}",
+        ),
+        (" \u{1}\n\u{202e} ", ""),
+        ("a\u{7}\n\tb  c ", "a b c"),
+    ] {
+        assert_eq!(redact_client_text("body", text), shown, "{text:?}");
+        assert_eq!(redact_client_text("body", shown), shown);
+    }
+    // An id is a key: it is another's only when it holds a secret.
+    assert_eq!(redact_client_text("id", "a  b\u{1}"), "a  b\u{1}");
+    let id = redact_client_text("id", "to\u{1}ken=tok-8");
+    assert!(id.starts_with("[redacted:") && id == redact_client_text("parent", "to\u{1}ken=tok-8"), "{id}");
+}

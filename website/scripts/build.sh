@@ -50,6 +50,9 @@ fi
 RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-zstack-size=2097152" bash "$rune/scripts/web-build.sh" simee-website "${web[@]}"
 
 cp -R public/. "$out/"
+# The home page's loops (public/motion.js).
+mkdir -p "$out/loops"
+cp assets/loops/*.mp4 assets/loops/*.webm "$out/loops/"
 
 # The static pages: the native app lays each route out at every width and fills the template,
 # in the light theme (index.html's CSS inverts it for dark).

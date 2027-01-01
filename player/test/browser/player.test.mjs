@@ -408,6 +408,50 @@ test("a host without ranges, a source of the page's own and a slow one work", as
   assert.equal(signed.state.status, "ready");
 });
 
+test("a bundle shows the frames that its recording's folder does: from its address, as a picked file and in the element", async () => {
+  const name = "fold-duo-segments";
+  const bundle = path.resolve(corpus, `../../bundles/${name}.tar`);
+  const times = [0, 2.5e9, 6e9];
+  const got = await inPage(async (page, folder, times) => {
+    const see = async (one) => {
+      const seen = [];
+      for (const t of times) {
+        const { frameTNs } = await one.p.seek(t);
+        // Every pixel of the screen that is on.
+        const canvas = [...one.p.stage.querySelectorAll("canvas")].find((c) => c.style.opacity === "1");
+        const { data } = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height);
+        seen.push({ frameTNs, number: page.numberIn(canvas), sum: data.reduce((h, b) => Math.imul(h ^ b, 0x01000193), 0), size: [canvas.width, canvas.height] });
+      }
+      return seen;
+    };
+    const all = {};
+    const file = new File([await (await fetch("/r/one.tar")).blob()], "one.tar");
+    for (const [how, options] of Object.entries({ folder: { src: folder }, address: { src: "/r/one.tar", bundle: true }, file: { src: file } })) {
+      const one = await page.mount(options);
+      all[how] = { seen: await see(one), events: one.events, error: one.p.getState().error };
+      one.p.dispose();
+    }
+    page.player.defineSimeePlayer();
+    const el = document.createElement("simee-player");
+    for (const [k, v] of [["view", "2d"], ["bundle", ""], ["src", "/r/one.tar"]]) el.setAttribute(k, v);
+    page.host.append(el);
+    for (let i = 0; i < 500 && el.player.getState().status === "loading"; i++) await page.sleep(10);
+    all.element = el.player.getState().status;
+    el.remove();
+    return all;
+  }, [`/r/${name}`, times], { answers: { "one.tar": { body: readFileSync(bundle) } } });
+  assert.equal(got.folder.error, null);
+  assert.equal(new Set(got.folder.seen.map((s) => s.sum)).size, 3, "three pictures");
+  assert.ok(got.folder.seen.every((s) => s.number !== null));
+  const [[, { rows }]] = got.folder.events;
+  for (const { seen, events, error } of [got.address, got.file]) {
+    assert.deepEqual([seen, error], [got.folder.seen, null]);
+    // The export leaves out the attachment, a trace, and with it the three signposts that are in it.
+    assert.deepEqual(events.map(([type, e]) => [type, e.rows]), [["ready", rows - 4]]);
+  }
+  assert.equal(got.element, "ready");
+});
+
 test("closing while everything is still on its way stops the requests and says nothing", async () => {
   const stopped = [];
   const hang = (request) => new Promise((done) => request.socket.once("close", () => (stopped.push(request.url), done({ status: 500 }))));
@@ -484,6 +528,8 @@ test("opening and closing 60 players leaves no decoder, frame, listener or memor
     const listeners = new Set();
     document.addEventListener = function (type, f, o) {
       listeners.add(f);
+      // That takes it away too.
+      o?.signal?.addEventListener("abort", () => listeners.delete(f));
       return add.call(this, type, f, o);
     };
     document.removeEventListener = function (type, f, o) {
@@ -585,6 +631,32 @@ test("in React an option that changes while the player is being made isn't lost"
   assert.deepEqual(got, { muted: true, volume: 0.5 });
 });
 
+test("in React `bundle` opens the tar, a `File` stays open from render to render, and `bundle` from undefined to false changes nothing", async () => {
+  const got = await inPage(async (page) => {
+    const { createElement: h, createRoot } = page.react;
+    const file = new File([await (await fetch("/r/one.tar")).blob()], "one.tar");
+    const players = [];
+    const root = createRoot(page.host);
+    const show = async (props) => {
+      const before = players.length;
+      root.render(h(page.hooks.SimeePlayer, { view: "2d", onPlayer: (p) => p && players.push(p), ...props }));
+      await page.sleep(200);
+      for (let i = 0; players.at(-1)?.getState().status !== "ready"; i++) {
+        if (i > 500) throw new Error(JSON.stringify(players.at(-1)?.getState()));
+        await page.sleep(10);
+      }
+      return players.length - before;
+    };
+    const opened = [
+      await show({ src: "/r/webm" }), await show({ src: "/r/webm", bundle: false }), await show({ src: "/r/one.tar", bundle: true }),
+      await show({ src: file }), await show({ src: file, muted: true }),
+    ];
+    root.unmount();
+    return opened;
+  }, [], { answers: { "one.tar": { body: readFileSync(path.resolve(corpus, "../../bundles/fold-duo-segments.tar")) } } });
+  assert.deepEqual(got, [1, 0, 1, 1, 0]);
+});
+
 test("after a click on the timeline, the keys of <simee-player> go on from the row", async () => {
   const got = await inPage(async (page) => {
     page.player.defineSimeePlayer();
@@ -642,6 +714,65 @@ test("<simee-player> plays, moves, follows its attributes and has names for assi
     return { other, kept, names, muted, gone: el.player, open: page.open };
   });
   assert.deepEqual([got.other, got.kept, got.names, got.muted, got.gone, got.open.decoders, got.open.frames], [true, true, 0, true, null, 0, 0]);
+});
+
+test("sound waits for a click where the browser wants one, then plays in time with the picture; Opus and PCM", async () => {
+  for (const [name, first] of [["webm", null], ["audio-pcm", 0.445]]) {
+    const got = await inPage(async (page, src) => {
+      const given = [];
+      const { start } = AudioBufferSourceNode.prototype;
+      AudioBufferSourceNode.prototype.start = function (when, offset) {
+        const { currentTime, outputLatency, baseLatency } = this.context;
+        const data = this.buffer.getChannelData(0);
+        given.push({ when, offset, seconds: this.buffer.duration, loud: Math.max(...data.subarray(0, 4000).map(Math.abs)), heard: currentTime - (outputLatency || baseLatency), at: performance.now() });
+        return start.call(this, when, offset);
+      };
+      const one = await page.mount({ src });
+      const errors = one.events.filter(([type]) => type === "error").length;
+      let tick;
+      one.p.onTick((t) => (tick = { tNs: t.tNs, at: performance.now() }));
+      one.p.play();
+      await one.until((s) => s.sound.status === "blocked");
+      const blocked = { ...one.p.getState(), before: given.length, says: page.host.querySelector("[role=status]").textContent };
+      window.clickNow = true;
+      await one.until((s) => s.sound.status === "ready");
+      one.p.pause();
+      await one.p.seek(0);
+      given.length = 0;
+      await page.sleep(600);
+      one.p.play();
+      const apart = [];
+      while (given.length === 0) await page.sleep(20);
+      for (let i = 0; i < 40; i++) {
+        await page.sleep(40);
+        const g = given[0];
+        const now = given.at(-1);
+        // What is due at the first buffer's start, on the recording's clock as it is now: it must stay the same.
+        const heard = now.heard + (performance.now() - now.at) / 1000;
+        if (i > 5) apart.push(tick.tNs / 1e9 + (performance.now() - tick.at) / 1000 + (g.when - g.offset - heard));
+      }
+      const gaps = given.slice(1).map((g, i) => g.when - g.offset - (given[i].when - given[i].offset + given[i].seconds));
+      const playing = one.p.getState();
+      one.p.setMuted(true);
+      const unmute = [...page.host.querySelectorAll("button")].map((b) => b.textContent);
+      one.p.dispose();
+      return { blocked, errors, apart, gaps, given: given.length, loud: Math.max(...given.map((g) => g.loud)), sound: playing.sound, stats: one.p.stats(), unmute };
+    }, [`/r/${name}`], {
+      drive: async (tab) => {
+        await tab.read("window.clickNow", 20_000);
+        for (const type of ["mousePressed", "mouseReleased"]) await tab.send("Input.dispatchMouseEvent", { type, x: 5, y: 5, button: "left", clickCount: 1 });
+      },
+    });
+    assert.deepEqual([got.blocked.playing, got.blocked.before, got.errors], [true, 0, 0], "the picture played without it");
+    assert.match(got.blocked.says, /No sound/);
+    assert.ok(got.blocked.tNs > 0);
+    assert.deepEqual(got.sound, { status: "ready", message: null });
+    assert.ok(got.loud > 0.05, `${name}: ${got.loud}, silence was played`);
+    assert.ok(Math.max(...got.apart) - Math.min(...got.apart) < 0.06, `${name}: ${got.apart}`);
+    if (first === null) assert.ok(got.given > 40 && got.gaps.every((g) => Math.abs(g) < 1e-4), `${got.gaps}`);
+    else assert.ok(Math.abs(got.apart[0] - first) < 0.05, `${got.apart[0]}`);
+    assert.ok(got.unmute.includes("Unmute"));
+  }
 });
 
 test("the timeline follows the page's theme", async () => {

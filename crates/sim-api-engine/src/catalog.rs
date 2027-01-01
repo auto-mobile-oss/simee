@@ -197,7 +197,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         // The Android SDK location setting (#3863): a read with no parameters.
         "tooling_sdk" => Set,
         // Downloads into the SDK's download area and unpacks beside the install: nothing in use changes (#862).
-        "tooling_stage" | "tooling_install" => Act,
+        "tooling_stage" | "tooling_install" | "host_app_setup" => Act,
         // `list` reads, `install` downloads, a `remove` run deletes (`call_effect`).
         "tooling_images" => Destroy,
         // They replace installed packages (the old copy is kept for a week, then deleted).
@@ -735,6 +735,7 @@ pub fn open_world(method: &str) -> bool {
             | "tooling_check"
             | "tooling_stage"
             | "tooling_install"
+            | "host_app_setup"
             | "tooling_images"
             | "tooling_apply"
             | "tooling_setup"
@@ -854,6 +855,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "demo_list"
         | "demo_render"
         | "host_app"
+        | "host_app_setup"
         | "host_test"
         | "android_test"
         | "build_app"

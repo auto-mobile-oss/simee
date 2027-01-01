@@ -649,6 +649,8 @@ fn rebuild(dir: &Path, device: &str, id: &str) -> Manifest {
         t1 = json_lines(&dir.join("video/index.jsonl")).iter().filter_map(|r| r["end_ns"].as_u64()).fold(t1, u64::max);
         m.video =
             Some(Video { state: VideoState::Segments, codec: "h264".into(), bytes: dir_bytes(&dir.join("video")), ..Video::default() });
+        // Who copied them was told that they won't change or go (#6298).
+        m.transcode_off = files::segments_were_sealed(dir);
     } else if let Ok(meta) = fs::metadata(dir.join("video.webm")) {
         m.video = Some(Video {
             state: VideoState::Webm,

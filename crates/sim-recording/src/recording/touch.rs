@@ -22,6 +22,7 @@
 use serde_json::Value;
 
 use super::events::Event;
+use crate::order::{signed, sort_by_key};
 
 /// A `tap` held this long (milliseconds) is a long press, as in the plan export.
 pub const LONG_PRESS_MS: i64 = 500;
@@ -236,7 +237,7 @@ impl Touches {
     pub fn finish(self) -> Gestures {
         let mut items = self.items;
         items.extend(raw_touches(self.raw));
-        items.sort_by_key(|g| g.t_ns);
+        sort_by_key(&mut items, |g| (signed(g.t_ns), 0));
         Gestures::new(items)
     }
 }
@@ -247,7 +248,7 @@ const SLOP_PX: f64 = 20.0;
 /// The gestures of the raw `touch` samples: each `down` to the next `up`, the samples between as a
 /// path. One that stayed within [`SLOP_PX`] is a tap, or a long press when held [`LONG_PRESS_MS`].
 fn raw_touches(mut samples: Vec<(i64, Phase, [f64; 2])>) -> Vec<Gesture> {
-    samples.sort_by_key(|s| s.0);
+    sort_by_key(&mut samples, |s| (signed(s.0), 0));
     let mut out = Vec::new();
     let mut down: Option<(i64, Vec<Sample>)> = None;
     for (t, phase, at) in samples {
@@ -286,7 +287,8 @@ fn raw_sample(e: &Event) -> Option<(i64, Phase, [f64; 2])> {
 fn raw_gesture(t_ns: i64, path: Vec<Sample>) -> Gesture {
     let (from, to) = (path[0].1, path[path.len() - 1].1);
     let d_ns = path[path.len() - 1].0.max(1);
-    let wandered = path.iter().any(|(_, p)| (p[0] - from[0]).hypot(p[1] - from[1]) > SLOP_PX);
+    // Squares, not `hypot`: that is 2.5 KB in the web player's module.
+    let wandered = path.iter().any(|(_, p)| (p[0] - from[0]).powi(2) + (p[1] - from[1]).powi(2) > SLOP_PX * SLOP_PX);
     if wandered {
         return Gesture { kind: Kind::Swipe, t_ns, d_ns, from, to, path };
     }

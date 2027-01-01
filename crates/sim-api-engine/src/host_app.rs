@@ -544,6 +544,7 @@ mod boot_image {
     }
 }
 
+pub mod setup;
 #[cfg(unix)]
 mod template_code;
 

@@ -1166,7 +1166,7 @@ const start = await fetch(url + manifest.video.file, { headers: { Range: "bytes=
 ```
 
 - **Which files.** What `recording_files` lists now, and nothing else: another path is 404. While the recording runs only
-  its sealed files are served, so not the manifest yet. A deleted recording's files are 404 too.
+  its sealed files are served, so not the manifest yet. The video's closed segments are among them when its transcode is off. A deleted recording's files are 404 too.
 - **Secrets.** The `url` opens the manifest, the video, the sound, `device_state.jsonl` and `perf/samples.jsonl`. The
   manifest is redacted as a bundle's is: no attachments, secrets out of the tracks' labels, home folders as `~`, and
   `redaction.state` is `redacted`. So its length and checksum aren't the `bytes` and `sha256` that `recording_files` lists,

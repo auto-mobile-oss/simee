@@ -1,10 +1,11 @@
-//! Where the encoded frames of a [`Recording`]'s video are ([`Demux`]), for a page that fetches and decodes.
+//! Where the encoded frames of a [`Recording`]'s video, or of its sound, are ([`Demux`]), for a page that fetches and decodes.
 //!
 //! A question is answered with a frame, or with nothing: then [`Video::need`] says what to fetch and feed
 //! before asking again, and when that is empty there is no such frame.
 
 use serde::Serialize;
 use sim_recording::demux::{At, Demux, Form, Found, MAX_CHUNK_BYTES, Need};
+use sim_recording::recording::VideoState;
 use sim_recording::untrusted::Error;
 
 use crate::fault::Fault;
@@ -21,6 +22,15 @@ struct ConfigInfo<'a> {
     codec: &'a str,
     width: u32,
     height: u32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SoundInfo<'a> {
+    codec: &'a str,
+    sample_rate: u32,
+    channels: u32,
+    delay_ns: u64,
 }
 
 /// See the module's comment.
@@ -43,6 +53,14 @@ impl Video {
             None => Form::of(m).unwrap_or(Form::Segments),
         };
         Ok(Video { demux: Demux::new(m, form).map_err(fault)?, form, need: Vec::new() })
+    }
+
+    /// The sound of `recording`, `None` when it has none. Its frames are found and fed like the video's, and each is a
+    /// keyframe.
+    pub fn sound(recording: &Recording) -> Result<Option<Video>> {
+        let demux = Demux::sound(recording.manifest()).map_err(|e| Fault::new(&e, "manifest.json"))?;
+        let webm = recording.manifest().audio.as_ref().is_some_and(|a| a.state == VideoState::Webm);
+        Ok(demux.map(|demux| Video { demux, form: if webm { Form::Webm } else { Form::Segments }, need: Vec::new() }))
     }
 
     pub fn form(&self) -> &'static str {
@@ -118,12 +136,18 @@ impl Video {
         self.demux.frame(At { chunk, frame: 0 }).map(|f| f.file)
     }
 
-    /// `{codec, width, height}` that a decoder is set up with.
+    /// `{codec, width, height}` that a decoder is set up with; for sound `{codec, sampleRate, channels, delayNs}`, which is
+    /// played `delayNs` earlier than its frames' times.
     pub fn config(&self, config: usize) -> Option<String> {
-        self.demux.config(config).map(|c| json(&ConfigInfo { codec: &c.codec, width: c.width, height: c.height }))
+        let c = self.demux.config(config)?;
+        let codec = &c.codec;
+        if c.channels > 0 {
+            return Some(json(&SoundInfo { codec, sample_rate: c.sample_rate, channels: c.channels, delay_ns: self.demux.delay_ns() }));
+        }
+        Some(json(&ConfigInfo { codec, width: c.width, height: c.height }))
     }
 
-    /// The decoder's `description`: H.264's `avcC`; empty for VP9, which has none.
+    /// The decoder's `description`: H.264's `avcC`, Opus's `OpusHead`; empty for VP9 and PCM, which have none.
     pub fn description(&self, config: usize) -> Option<&[u8]> {
         self.demux.config(config).map(|c| c.description.as_slice())
     }

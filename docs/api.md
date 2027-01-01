@@ -3193,7 +3193,8 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
 - **Copying (#6298).** `recording_files {id, since?, wait_ms?}` lists what of a recording can be copied now, while it
   records or after: each file's `path` in the recording's directory (no answer names a place on the host), `bytes`,
   `promise` (`sealed` with its `sha256`, `growing` or `provisional`) and `version`. `final: true` says that this is all of
-  it. Pass its `cursor` back as `since` for what is new; `wait_ms` (at most 30000) waits for that, whichever process
+  it. With `video: {transcode: "off"}` in `record_start` the video's segments seal one by one as they close, and
+  otherwise the video is listed once, in its final form. Pass its `cursor` back as `since` for what is new; `wait_ms` (at most 30000) waits for that, whichever process
   writes it. An answer has at most 1000 files (`more: true`). `record_status` and `recording` have the same number as
   `files_cursor`. `recording_hold {id, ttl_s?, label?}` keeps the files there meanwhile and `recording_release {id, hold}`
   lets go; `record_start {hold_s}` takes the hold with the recording. Only the answer that takes a hold has its id: `holds`

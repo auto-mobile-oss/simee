@@ -36,7 +36,7 @@ use sim_core::clock::ClockMap;
 use sim_core::redact::REDACTED;
 
 use super::events::{Line, encode};
-use super::manifest::Extra;
+use super::manifest::{ClientTrack, Extra};
 
 /// The most client tracks a recording has.
 pub const MAX_TRACKS: usize = 16;
@@ -125,6 +125,20 @@ pub fn check_name(name: &str) -> Result<(), String> {
 /// The track `name`'s file in the recording's directory.
 pub fn file(name: &str) -> String {
     format!("client/{name}.jsonl")
+}
+
+/// The name each of `tracks` is known by: its own, and its number after it when one before it has that too. Only a manifest
+/// that simee didn't write names two tracks alike.
+pub fn names(tracks: &[ClientTrack]) -> Vec<String> {
+    let mut names = Vec::with_capacity(tracks.len());
+    for (i, track) in tracks.iter().enumerate() {
+        let mut name = track.name.clone();
+        while names.contains(&name) {
+            name.push_str(&format!(" ({})", i + 1));
+        }
+        names.push(name);
+    }
+    names
 }
 
 /// A track's label, trimmed; an empty one clears it.

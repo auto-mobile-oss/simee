@@ -20,6 +20,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::events::Line;
+use crate::order::{signed, sort_by_key};
 
 /// The track's file in a recording.
 pub const FILE: &str = "device_state.jsonl";
@@ -181,7 +182,7 @@ impl Coalescer {
     /// recording began (a negative `t`) is the state at 0.
     pub fn push(&mut self, t: i64, mut state: State) {
         let (min, max) = self.range.unwrap_or((0.0, 360.0));
-        state.angle = state.angle.filter(|a| a.is_finite()).map(|a| tenth(a.clamp(min, max)));
+        state.angle = state.angle.filter(|a| a.is_finite()).map(|a| tenth(a.max(min).min(max)));
         self.waiting.push((t, (!state.unknown).then_some(state)));
     }
 
@@ -317,7 +318,7 @@ pub struct DeviceStates {
 impl DeviceStates {
     /// `rows` in time order; those of one time keep the order they came in.
     pub fn new(mut rows: Vec<Row>) -> DeviceStates {
-        rows.sort_by_key(|r| r.t);
+        sort_by_key(&mut rows, |r| (signed(r.t), 0));
         DeviceStates { rows }
     }
 

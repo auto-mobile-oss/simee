@@ -1,0 +1,454 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>The 3D module in a browser</title>
+<script type="module">
+  // Each function of `checks` is one test's page side; scene.test.mjs calls it and judges what it returns.
+  import init, { Gpu, Scene } from "./scene_web.js";
+
+  const W = 320;
+  const H = 240;
+  const OUTER = [328, 480];
+  const INNER = [480, 336];
+  const info = (over = {}) =>
+    JSON.stringify({
+      deviceId: "00000000-0000-0000-0000-000000006295",
+      device: "iPhone Duo",
+      platform: "ios",
+      subPlatform: "ios",
+      formFactor: "foldable",
+      screen: { width: 1398, height: 2034, scale: 3 },
+      displays: [
+        { name: "outer", width: 1398, height: 2034 },
+        { name: "inner", width: 2853, height: 2007 },
+      ],
+      ...over,
+    });
+
+  /** One color over a whole picture, with a border of another. */
+  function paint([w, h], color, border = "white") {
+    const c = new OffscreenCanvas(w, h);
+    const g = c.getContext("2d", { willReadFrequently: true });
+    g.fillStyle = border;
+    g.fillRect(0, 0, w, h);
+    g.fillStyle = color;
+    g.fillRect(16, 16, w - 32, h - 32);
+    return c;
+  }
+  const bytes = (c) => c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+
+  /** A VideoFrame of `picture` handed to the scene and closed at once, as a decoder's is. */
+  function show(scene, display, picture, tNs = 0, rect) {
+    const frame = new VideoFrame(picture, { timestamp: 0 });
+    try {
+      scene.setPicture(display, frame, tNs, rect);
+    } finally {
+      frame.close();
+    }
+  }
+
+  function canvas() {
+    const c = document.createElement("canvas");
+    document.body.append(c);
+    return c;
+  }
+
+  /** The canvas's pixels; only in the task that drew them. */
+  function pixels(c) {
+    const copy = new OffscreenCanvas(c.width, c.height);
+    const g = copy.getContext("2d");
+    g.drawImage(c, 0, 0);
+    return g.getImageData(0, 0, c.width, c.height).data;
+  }
+
+  const count = (p, is) => {
+    let n = 0;
+    for (let i = 0; i < p.length; i += 4) n += is(p[i], p[i + 1], p[i + 2]) ? 1 : 0;
+    return n;
+  };
+  const colors = (p) => ({
+    red: count(p, (r, g, b) => r > 120 && g < 90 && b < 90),
+    blue: count(p, (r, g, b) => b > 120 && r < 90 && g < 90),
+  });
+  const at = (over) => ({ tNs: 0, nowMs: 0, width: W, height: H, live: "inner", hinge: 180, on: true, playing: false, ...over });
+  const reason = async (f) => {
+    try {
+      await f();
+      return "none";
+    } catch (e) {
+      return `${e.name}:${e.reason}`;
+    }
+  };
+  const quiet = () => {};
+
+  /** Runs `f` with a method of the browser's replaced. */
+  async function swapped(proto, name, make, f) {
+    const real = proto[name];
+    proto[name] = make(real);
+    try {
+      return await f();
+    } finally {
+      proto[name] = real;
+    }
+  }
+
+  const POSES = [
+    ["folded", { live: "outer", hinge: 0 }],
+    ["half open", { live: "inner", hinge: 90 }],
+    ["open", { live: "inner", hinge: 180 }],
+  ];
+
+  const checks = {
+    /** Red on the outer glass and blue on the inner one. */
+    async draws() {
+      const c = canvas();
+      const scene = await Scene.open(c, info(), quiet);
+      scene.setBackground(40, 44, 52);
+      const outer = paint(OUTER, "rgb(220,20,20)");
+      const inner = paint(INNER, "rgb(20,20,220)");
+      show(scene, "outer", outer, 5);
+      show(scene, "inner", inner, 7);
+      const rows = {};
+      for (const [name, pose] of POSES) {
+        const drew = scene.draw(at(pose));
+        const p = pixels(c);
+        const take = await scene.take(bytes(inner), INNER[0], bytes(outer), OUTER[0]);
+        let far = 0;
+        let total = 0;
+        for (let i = 0; i < p.length; i += 4) {
+          const apart = Math.max(...[0, 1, 2].map((k) => Math.abs(p[i + k] - take[i + k])));
+          far += apart > 8 ? 1 : 0;
+          total += apart;
+        }
+        rows[name] = {
+          drew,
+          again: scene.draw(at(pose)),
+          ...colors(p),
+          corner: [...p.slice(0, 3)],
+          middle: scene.pick(W / 2 + 12, H / 2),
+          beside: scene.pick(1, 1) ?? "none",
+          far: far / (W * H),
+          mean: total / (W * H),
+        };
+      }
+      const result = { rows, body: scene.body, displays: scene.displays, held: [scene.pictureOf("outer"), scene.pictureOf("inner")], stats: scene.stats() };
+      scene.free();
+      return result;
+    },
+
+    /** Playing through the fold and pausing gives the seek's pixels, for each camera. */
+    async pauses() {
+      const gpu = await Gpu.open();
+      const pictures = { outer: paint(OUTER, "rgb(220,20,20)"), inner: paint(INNER, "rgb(20,20,220)") };
+      const fold = (t) => at({ tNs: t * 1e9, live: t < 2 ? "outer" : "inner", hinge: Math.min(180, Math.max(0, (t - 1) * 90)) });
+      const script = { steps: [{ view: "front", duration_ms: 1500 }, { yaw: 60, duration_ms: 1000 }, { reset: true, duration_ms: 700 }] };
+      const open = async (camera) => {
+        const c = canvas();
+        const scene = await Scene.open(c, info(), quiet, gpu.share());
+        scene.setCamera(camera, 0, (tNs) => fold(tNs / 1e9).hinge);
+        for (const d of ["outer", "inner"]) show(scene, d, pictures[d]);
+        return { c, scene };
+      };
+      const differ = [];
+      let waits = 0;
+      for (const camera of ["auto", script])
+        for (const stop of [1.6, 2, 3.3]) {
+          const [played, sought] = [await open(camera), await open(camera)];
+          for (let t = 1.4; t < stop; t += 0.0167) waits += played.scene.draw({ ...fold(t), nowMs: t * 1000, playing: true }) === "wait";
+          const paused = { ...fold(stop), nowMs: stop * 1000 };
+          played.scene.draw({ ...paused, playing: true });
+          const answer = played.scene.draw(paused);
+          // The canvas gives its pixels only in the task that drew them, so a picture already there is drawn again.
+          if (answer === "same") {
+            played.scene.setBackground(1, 1, 1);
+            played.scene.draw(paused);
+            played.scene.setBackground(0, 0, 0);
+            played.scene.draw(paused);
+          }
+          const a = pixels(played.c);
+          sought.scene.draw({ ...fold(stop), nowMs: 99_000 });
+          const b = pixels(sought.c);
+          if (answer === "wait" || a.some((v, i) => v !== b[i])) differ.push([camera === "auto" ? "auto" : "script", stop, answer]);
+          for (const s of [played, sought]) s.scene.free();
+        }
+      gpu.free();
+      return { differ, waits };
+    },
+
+    /** Part of a frame, darkness, and a frame that was closed. */
+    async pictures() {
+      const c = canvas();
+      const scene = await Scene.open(c, info(), quiet);
+      const both = new OffscreenCanvas(960, 336);
+      const g = both.getContext("2d");
+      g.fillStyle = "rgb(220,20,20)";
+      g.fillRect(0, 0, 480, 336);
+      g.fillStyle = "rgb(20,20,220)";
+      g.fillRect(480, 0, 480, 336);
+      const see = (over) => (scene.draw(at(over)), colors(pixels(c)));
+      const out = { empty: see() };
+      show(scene, "inner", both, 1, { x: 480, y: 0, width: 480, height: 336 });
+      out.right = see();
+      show(scene, "inner", both, 2, { x: 0, y: 0, width: 480, height: 336 });
+      out.left = see();
+      out.off = see({ on: false });
+      out.on = see();
+      const frame = new VideoFrame(both, { timestamp: 0 });
+      frame.close();
+      try {
+        scene.setPicture("inner", frame, 3);
+        out.closed = "taken";
+      } catch (e) {
+        out.closed = e.constructor.name;
+      }
+      out.after = [see(), scene.pictureOf("inner") ?? "none"];
+      show(scene, "inner", both, 4);
+      scene.darken("inner");
+      out.dark = see();
+      out.unknown = await reason(() => scene.darken("main"));
+      scene.free();
+      return out;
+    },
+
+    async camera() {
+      const scene = await Scene.open(canvas(), info(), quiet);
+      scene.draw(at());
+      const auto = scene.camera;
+      scene.orbit(-50, 0, 0);
+      const moving = [scene.moving(0), scene.moving(1000)];
+      scene.draw(at({ nowMs: 1000 }));
+      const out = { auto, moving, orbited: scene.camera, mode: scene.mode };
+      out.skipped = scene.setCamera([{ yaw: 45 }, { environment: { name: "city" } }], 1000);
+      scene.setReducedMotion(true);
+      out.script = scene.mode;
+      try {
+        scene.setCamera({ steps: [{ zoom: 9 }] }, 1000);
+      } catch (e) {
+        out.wrong = e.message;
+      }
+      scene.free();
+      return out;
+    },
+
+    /** Opened, drawn and freed many times over: what stays. */
+    async mounts() {
+      const { memory } = await ready;
+      const gpu = await Gpu.open();
+      const sizes = [];
+      const alive = [];
+      const gpuBytes = new Set();
+      // What is made on the GPU and not destroyed, by kind.
+      const left = { texture: 0, buffer: 0 };
+      const undo = [];
+      const wrap = (proto, name, make) => {
+        const real = proto[name];
+        proto[name] = make(real);
+        undo.push(() => (proto[name] = real));
+      };
+      for (const [kind, proto, create] of [
+        ["texture", GPUTexture.prototype, "createTexture"],
+        ["buffer", GPUBuffer.prototype, "createBuffer"],
+      ]) {
+        const gone = new WeakSet();
+        const made = new WeakSet();
+        wrap(GPUDevice.prototype, create, (real) => function (...a) {
+          const it = real.apply(this, a);
+          left[kind] += 1;
+          made.add(it);
+          return it;
+        });
+        wrap(proto, "destroy", (real) => function () {
+          if (made.has(this) && !gone.has(this)) left[kind] -= 1;
+          gone.add(this);
+          return real.call(this);
+        });
+      }
+      for (let i = 0; i < 30; i++) {
+        const c = canvas();
+        const scene = await Scene.open(c, info(), quiet, gpu.share());
+        show(scene, "inner", paint(INNER, "rgb(20,20,220)"));
+        scene.draw(at());
+        gpuBytes.add(scene.stats().gpuBytes);
+        scene.free();
+        c.remove();
+        await gpu.device.queue.onSubmittedWorkDone();
+        // Buffers the last drawing used are destroyed a moment after it is done. What nothing destroys stays.
+        for (let ms = 0; ms < 2000 && left.texture + left.buffer > 0; ms += 10) await new Promise((done) => setTimeout(done, 10));
+        sizes.push(memory.buffer.byteLength);
+        alive.push({ ...left });
+      }
+      const failed = gpu.failed?.message ?? "none";
+      gpu.free();
+      for (const f of undo) f();
+      return { alive: [alive[4], alive[29]], early: sizes[4], late: sizes[29], gpuBytes: [...gpuBytes], failed };
+    },
+
+    /** The device goes away; another one takes over on the same canvas. */
+    async lost() {
+      const heard = [];
+      const c = canvas();
+      const gpu = await Gpu.open();
+      const scene = await Scene.open(c, info(), (e) => heard.push(e.reason), gpu.share());
+      const blue = paint(INNER, "rgb(20,20,220)");
+      show(scene, "inner", blue);
+      scene.orbit(-30, 0, 0);
+      scene.draw(at({ nowMs: 5000 }));
+      const before = scene.camera;
+      gpu.device.destroy();
+      await gpu.device.lost;
+      for (let i = 0; i < 100 && !heard.length; i++) await new Promise((r) => setTimeout(r, 10));
+      const out = { heard, failed: gpu.failed?.reason, draw: await reason(() => scene.draw(at({ nowMs: 5000, tNs: 1 }))) };
+      out.second = await reason(() => Scene.open(canvas(), info(), quiet, gpu.share()));
+      gpu.free();
+      scene.useGpu(await Gpu.open());
+      out.held = scene.pictureOf("inner") ?? "none";
+      show(scene, "inner", blue);
+      out.drew = scene.draw(at({ nowMs: 5000 }));
+      out.colors = colors(pixels(c));
+      out.sameCamera = JSON.stringify(scene.camera) === JSON.stringify(before);
+      // Closing on purpose isn't a loss.
+      scene.free();
+      await new Promise((r) => setTimeout(r, 200));
+      out.heardAtEnd = [...heard];
+      return out;
+    },
+
+    /** A frame the browser copies itself, one that goes by a canvas, and one that goes neither way. */
+    async ways() {
+      const picture = new OffscreenCanvas(960, 336);
+      const g = picture.getContext("2d");
+      for (let x = 0; x < 16; x++)
+        for (let y = 0; y < 6; y++) {
+          g.fillStyle = `rgb(${x * 17},${y * 50},${(x * 40 + y * 60) % 256})`;
+          g.fillRect(x * 60, y * 56, 60, 56);
+        }
+      const see = async (scene, c, rect) => {
+        show(scene, "inner", picture, 1, rect);
+        scene.draw(at());
+        return { p: pixels(c), copies: scene.stats().copies };
+      };
+      // The body's metal and its highlights are gray; the picture isn't.
+      const vivid = (p) => count(p, (r, g, b) => Math.max(r, g, b) - Math.min(r, g, b) > 90);
+      const rects = [undefined, { x: 300, y: 50, width: 480, height: 280 }];
+      const all = async (scene, c) => {
+        const seen = [];
+        for (const r of rects) seen.push(await see(scene, c, r));
+        return seen;
+      };
+      const open = async () => {
+        const c = canvas();
+        return [await Scene.open(c, info(), quiet), c];
+      };
+      const [a, ac] = await open();
+      const first = await all(a, ac);
+      a.free();
+      let thrown = 0;
+      const refuse = (every) => (real) =>
+        function (source, ...rest) {
+          if (!every && !(source.source instanceof VideoFrame)) return real.call(this, source, ...rest);
+          thrown += 1;
+          throw new DOMException("refused", "OperationError");
+        };
+      const copy = "copyExternalImageToTexture";
+      const second = await swapped(GPUQueue.prototype, copy, refuse(false), async () => {
+        const [b, bc] = await open();
+        const seen = await all(b, bc);
+        b.free();
+        return seen;
+      });
+      const once = thrown;
+      const neither = await swapped(GPUQueue.prototype, copy, refuse(true), async () => {
+        const [b, bc] = await open();
+        let error = "none";
+        try {
+          show(b, "inner", picture);
+        } catch (e) {
+          error = e.message;
+        }
+        b.draw(at());
+        const out = { error, held: b.pictureOf("inner") ?? "none", copies: b.stats().copies, lit: vivid(pixels(bc)) };
+        b.free();
+        return out;
+      });
+      const differ = first.map(({ p }, k) => {
+        let far = 0;
+        for (let i = 0; i < p.length; i++) far += Math.abs(p[i] - second[k].p[i]) > 8 ? 1 : 0;
+        return far / (W * H);
+      });
+      const lit = first.map((s) => vivid(s.p));
+      const apart = first[0].p.some((v, i) => Math.abs(v - first[1].p[i]) > 30);
+      return { first: first.map((s) => s.copies), second: second.map((s) => s.copies), once, neither, differ, apart, lit };
+    },
+
+    /** Calls a page can get wrong, and a canvas that others touch. */
+    async robust() {
+      const c = canvas();
+      const heard = [];
+      const gpu = await Gpu.open();
+      const scene = await Scene.open(c, info(), (e) => heard.push(e.reason), gpu.share());
+      show(scene, "inner", paint(INNER, "rgb(20,20,220)"));
+      const out = { wrong: [] };
+      const bad = [
+        () => scene.draw(undefined),
+        () => scene.draw({ ...at(), get width() { throw new Error("boom"); } }),
+        () => scene.draw(at({ tNs: 5n })),
+        () => scene.draw(at({ nowMs: NaN })),
+        () => scene.draw(at({ live: 5 })),
+        () => scene.orbit(1, 1, NaN),
+        () => show(scene, "inner", paint(INNER, "red"), 1, { x: 0, y: 0, width: 5n, height: 5 }),
+      ];
+      for (const f of bad) out.wrong.push(await reason(f));
+      show(scene, "inner", paint(INNER, "rgb(20,20,220)"));
+      out.after = scene.draw(at());
+
+      // A drawing that waits changes neither the camera nor the picks.
+      const auto = scene.camera.yaw;
+      out.waits = [scene.draw(at({ hinge: 60, playing: true, nowMs: 5 })), scene.camera.yaw === auto];
+      c.width = 77;
+      out.resized = [scene.draw(at()), c.width, scene.draw(at())];
+      c.getContext("webgpu").unconfigure();
+      out.unconfigured = [scene.draw(at({ hinge: 170 })), colors(pixels(c)).blue > 5000];
+
+      // The scene opened last has the canvas.
+      const next = await Scene.open(c, info(), quiet, gpu.share());
+      show(next, "inner", paint(INNER, "rgb(220,20,20)"));
+      out.earlier = await reason(() => scene.draw(at({ hinge: 160 })));
+      next.draw(at());
+      scene.free();
+      out.later = [next.draw(at({ hinge: 160 })), colors(pixels(c)).red > 5000];
+
+      const both = await Scene.open(canvas(), info(), (e) => heard.push(e.reason), gpu.share());
+      gpu.device.dispatchEvent(new GPUUncapturedErrorEvent("uncapturederror", { error: new GPUValidationError("made up") }));
+      gpu.device.destroy();
+      await gpu.device.lost;
+      await new Promise((r) => setTimeout(r, 100));
+      out.heard = heard;
+      for (const s of [both, next, gpu]) s.free();
+      return out;
+    },
+
+    async reasons() {
+      const nobody = info({ device: "Desk", deviceId: "x", formFactor: "", subPlatform: "", platform: "" });
+      const out = { nobody: await reason(() => Scene.open(canvas(), nobody, quiet)) };
+      // Screens of no device's size: a small one used to end the module, for every scene after it.
+      const sized = (n) => info({ device: "Desk", deviceId: "x", screen: { width: n, height: n, scale: 1 }, displays: [{ name: "inner", width: n, height: n }] });
+      out.sizes = [];
+      for (const n of [1, 20, 65536]) out.sizes.push(await reason(() => Scene.open(canvas(), sized(n), quiet)));
+      const good = await Scene.open(canvas(), info(), quiet);
+      out.good = good.draw(at());
+      good.free();
+      out.junk = await reason(() => Scene.open(canvas(), "{", quiet));
+      return out;
+    },
+
+    /** Called in a Chrome without WebGPU. */
+    async missing() {
+      return { open: await reason(() => Scene.open(canvas(), info(), quiet)), gpu: await reason(() => Gpu.open()) };
+    },
+  };
+
+  const ready = init();
+  window.check = async (name) => {
+    await ready;
+    return checks[name]();
+  };
+</script>

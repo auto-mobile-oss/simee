@@ -764,6 +764,7 @@ fn every_declared_android_method_says_which_backend_ran(shard: usize) {
                     | "record_stop"
                     // The same with an APK: `host_app_tests.rs`.
                     | "host_app"
+                    | "host_app_setup"
                     // Names no device and runs the files it is given: `host_test_tests.rs` drives both paths on a fake runtime and a fake `gradlew`.
                     | "host_test"
                     // Takes `devices` and two APKs: `android_test_tests.rs` runs a suite on fake guests.

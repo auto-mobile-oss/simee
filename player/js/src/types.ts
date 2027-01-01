@@ -39,8 +39,13 @@ export interface RecordingSource {
 }
 
 export interface PlayerOptions {
-  /** The address of the recording's folder, or an object that reads its files. */
-  src: string | RecordingSource;
+  /**
+   * The address of the recording's folder, an object that reads its files, or a bundle that a person picked or dropped.
+   * In React an object, a `File` too, must stay the same one between renders: another one is another recording.
+   */
+  src: string | Blob | RecordingSource;
+  /** `src` is the address of a bundle: the tar that `recording_export {format: "bundle"}` writes. */
+  bundle?: boolean;
   /** For an address: the page's own `fetch`, with its sign-in. Without it no cookie goes to another origin. */
   fetch?: typeof fetch;
   /** Default `3d`; where that can't be shown the picture is flat, and `viewchange` says why. */
@@ -49,6 +54,7 @@ export interface PlayerOptions {
   camera?: CameraMode;
   /** Default: the page's shadcn variables (`--background`, …), read again when they change. */
   theme?: Theme;
+  /** Default false: sound begins with `play()`, as far as the browser lets it (`PlayerState.sound`). */
   muted?: boolean;
   /** 0 to 1. */
   volume?: number;
@@ -74,6 +80,8 @@ export interface PlayerEvents {
 export interface LaneInfo {
   name: Track | "video";
   label: string;
+  /** What the client that wrote the lane chose: `#rrggbb`. */
+  color?: string;
   /** Its rows; for `video` how many parts it has. */
   count: number;
   /** Where it is drawn, in CSS pixels from the timeline's top; null when it isn't. */
@@ -94,6 +102,13 @@ export interface SelectedRow {
   /** The row as its file has it. It is the recorded app's text: show it as text, through `visible`. */
   json: Record<string, unknown>;
 }
+
+/**
+ * `none`: the recording has no sound. `blocked`: the browser plays none until the viewer clicks or presses a key in the page.
+ * `unsupported`: this browser can't. `failed`: it is damaged or can't be fetched; playing again tries again. None of them
+ * stops the picture. `ready` says nothing about being heard: that takes playing at 1x, and `muted` off.
+ */
+export interface SoundState { status: "none" | "ready" | "blocked" | "unsupported" | "failed"; message: string | null }
 
 /** What changes now and then. Each change is a new object. */
 export interface PlayerState {
@@ -127,6 +142,7 @@ export interface PlayerState {
   span: { t0: Ns; t1: Ns; whole: boolean };
   range: { t0: Ns; t1: Ns; loop: boolean } | null;
   selected: SelectedRow | null;
+  sound: SoundState;
   muted: boolean;
   volume: number;
 }
@@ -179,6 +195,7 @@ export interface Player {
   setRate(rate: number): void;
   setView(view: View): Promise<void>;
   setCamera(mode: CameraMode): void;
+  /** 0 to 1. */
   setVolume(volume: number): void;
   setMuted(muted: boolean): void;
   /** `null` goes back to the page's own variables. */
