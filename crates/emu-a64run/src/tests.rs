@@ -477,7 +477,8 @@ fn el0_that_the_caller_runs_is_not_translated() {
 fn e0pd_faults_an_unprivileged_access_that_the_tlb_held() {
     // ldtr x1, [x2]; hvc: EL1 reading with EL0's rights, from a page EL0 may read.
     let mut ours = machine(&[0xf840_0841, HVC]);
-    let block: u64 = BASE | (1 << 10) | (3 << 8) | (1 << 6) | 1;
+    // Read-only for EL1 and EL0 (AP 11): EL1 may not run a page EL0 can write, and this holds the code too.
+    let block: u64 = BASE | (1 << 10) | (3 << 8) | (3 << 6) | 1;
     ours.ram.write(BASE + 8, &block.to_le_bytes()).unwrap();
     ours.ram.write(MIDDLE, &0x1122_3344_5566_7788u64.to_le_bytes()).unwrap();
     let mut translator = Translator::new().unwrap();
