@@ -33,6 +33,8 @@ look() {
   adb shell 'cmd gpu vkjson' >"$d/vkjson.txt" 2>&1
   grep -o '"deviceName": *"[^"]*"' "$d/vkjson.txt" | head -3
   adb shell 'dumpsys SurfaceFlinger' >"$d/surfaceflinger.txt" 2>&1
+  adb shell 'for p in surfaceflinger system_server com.android.systemui; do echo "== $p"; grep -i "vulkan\|lvp" /proc/$(pidof $p)/maps | awk "{print \$5, \$6, \$7}" | sort -u; done' >"$d/maps.txt" 2>&1
+  cat "$d/maps.txt"
   adb shell 'input keyevent HOME; sleep 10'
   adb exec-out screencap -p >"$d/launcher.png" 2>/dev/null
   python3 -I "$here/png-drawn.py" "$d/launcher.png" 50000 >"$d/drawn.txt" 2>&1 && echo "$1: launcher drawn" || echo "$1: launcher NOT drawn"
@@ -71,9 +73,11 @@ limit=120 adb push "$lvp" /data/local/tmp/vulkan.lvp.so || exit 1
 adb shell 'setenforce 0; chmod 644 /data/local/tmp/vulkan.lvp.so
   chcon u:object_r:same_process_hal_file:s0 /data/local/tmp/vulkan.lvp.so
   stop; sleep 3
-  nsenter -t 1 -m mount --bind /data/local/tmp/vulkan.lvp.so /vendor/lib64/hw/vulkan.ranchu.so
+  nsenter -t 1 -m -- mount -o bind /data/local/tmp/vulkan.lvp.so /vendor/lib64/hw/vulkan.ranchu.so
+  cmp /data/local/tmp/vulkan.lvp.so /vendor/lib64/hw/vulkan.ranchu.so && echo SWAPPED
   ls -lZ /vendor/lib64/hw/vulkan.ranchu.so
   setprop sys.boot_completed 0; logcat -c; start' 2>&1 | tee "$out/swap.txt"
+grep -q SWAPPED "$out/swap.txt" || { echo "::error::the driver wasn't swapped"; exit 1; }
 if booted 420; then echo "guest: boot completed with lavapipe"; else echo "guest: NO boot completed with lavapipe"; fi
 sleep 60
 look guest
