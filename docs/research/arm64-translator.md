@@ -618,8 +618,9 @@ cache runs `main` at `cda2df28b`. Both changes move numbers here.
 Run [53067792625](https://github.com/auto-mobile-oss/simee/actions/runs/53067792625), four runners: two with native user
 code off and two with it on, each booting interpreted and translated, one runner of each pair in the opposite order.
 A cell is `first runner / second runner`; interpreted against translated is the same runner, native off against on is not.
-Each cold start is the median of rounds 2 to 4, each work row the median of 3. The guest was still busy when they began
-(a load average of 13 to 23, but 3 in one boot, after a 60 s wait past the boot's broadcasts), as a user's first minutes are.
+Each cold start is the median of rounds 2 to 4, each work row the median of 3. The guest was still busy when the app tests
+began, 60 s after the boot's broadcasts, as a user's first minutes are: its one-minute load average was 11 to 23 in 17 of
+the 18 boots that ran them (this run's eight, the KPTI and cache runs' eight and two trial boots) and 3.5 in one.
 
 | | interpreted | translated | interpreted, native | translated, native |
 |---|---|---|---|---|
@@ -653,11 +654,18 @@ Each cold start is the median of rounds 2 to 4, each work row the median of 3. T
 | `screencap`, s | 30.5 / 30.5 | 8.74 / 8.62 | 31.6 / 33.3 | 25.1 / 23.7 |
 | `uiautomator dump`, s | 35.4 / 35.5 | 14.5 / 13.2 | 73.1 / 78.8 | 52.1 / 53.8 |
 | `dex2oat` of Settings, s | 579 / 579 | 154 / 140 | 133 / 141 | 86.0 / 84.9 |
-| Settings frame time, 50th percentile, ms | 200 / 200 | 150 / 150 | 101 / 93 | 85 / 93 |
-| Settings frame time, 90th percentile, ms | 250 / 250 | 200 / 200 | 150 / 150 | 150 / 150 |
-| Settings frame time, 99th percentile, ms | 700 / 950 | 500 / 450 | 400 / 500 | 450 / 500 |
+| Settings frame latency, 50th percentile, ms (bucket) | 200 / 200 | 150 / 150 | 101 / 93 | 85 / 93 |
+| Settings frame latency, 90th percentile, ms (bucket) | 250 / 250 | 200 / 200 | 150 / 150 | 150 / 150 |
+| Settings frame latency, 99th percentile, ms (bucket) | 700 / 950 | 500 / 450 | 400 / 500 | 450 / 500 |
 
-`native` is `EMU_ARM_NATIVE=1`. Swipes and frame times are drawn by the host's CPU (lavapipe); `adb`'s round trip, 0.4 to
+The frame rows are `dumpsys gfxinfo`'s percentiles of how long one frame took, which is latency and not a frame rate.
+They come from a histogram, so a value names a bucket: 150 means 150 to under 200 ms.
+
+**The Settings start after `dex2oat`** (`am start -W` once `cmd package compile -m speed -f` was done) was slower than the
+same boot's median cold start of Settings in all 18 boots: by 1 % and 8 % in this run's two interpreted boots with native
+off, and by 28 % to 144 % in the other 16. It is one start in each boot, and why was not looked into.
+
+`native` is `EMU_ARM_NATIVE=1`. Swipes and frames are drawn by the host's CPU (lavapipe); `adb`'s round trip, 0.4 to
 2.3 s, is in every row timed from the host.
 
 ### What went wrong
