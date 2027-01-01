@@ -304,7 +304,9 @@ impl sim_api::Codec for VtCodec {
         self.stop();
         let decoder = match stream.fourcc {
             Fourcc::H264 => sim_encode::Decoder::new(),
-            Fourcc::Vp9 if (self.vp9)() => sim_encode::Decoder::vp9(stream.width, stream.height, stream.color).map_err(|e| e.to_string())?,
+            Fourcc::Vp9 if (self.vp9)() => {
+                sim_encode::Decoder::vp9(stream.width, stream.height, stream.color).map_err(|e| e.to_string())?
+            }
             Fourcc::Vp9 => return Err("unsupported: VideoToolbox has no VP9 decoder on this host".into()),
             other => return Err(format!("unsupported: VideoToolbox decoding {other:?}")),
         };
