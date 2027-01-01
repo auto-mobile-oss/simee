@@ -1041,6 +1041,10 @@ fn device_queries(tool: &str, args: &Value) -> Vec<String> {
     if tool == "tooling_cleanup" {
         return sim_api::cleanup_devices(args);
     }
+    // The device an app is taken from.
+    if tool == "host_app" {
+        return args.get("from_device").and_then(Value::as_str).map(str::to_owned).into_iter().collect();
+    }
     if matches!(tool, "boot_many" | "android_test" | "link") {
         return args.get("devices").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
     }

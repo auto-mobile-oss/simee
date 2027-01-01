@@ -47,6 +47,9 @@ fn which_tools_name_which_devices() {
     assert_eq!(device_param(VIEW_TOOL), Some(false));
 
     assert_eq!(device_queries("tap", &json!({"device": "a"})), ["a"]);
+    // `host_app` reads the device it takes an app from, and no other.
+    assert_eq!(device_queries("host_app", &json!({"from_device": "a"})), ["a"]);
+    assert_eq!(device_queries("host_app", &json!({"apk": "/a.apk"})), Vec::<String>::new());
     assert_eq!(device_queries("tap", &json!({})), ["booted"], "the API's default");
     assert_eq!(device_queries("device_view", &json!({})), ["booted"]);
     assert_eq!(device_queries("streams", &json!({})), Vec::<String>::new(), "every device's");
