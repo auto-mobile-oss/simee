@@ -8,6 +8,7 @@ use sim_body::scene::record::Pose;
 /// The scene and the run are the process's: a test takes both, and starts from the default scene.
 /// The state and performance stores are the tests' private ones, never the user's (#1580).
 fn fresh() -> MutexGuard<'static, ()> {
+    crate::table::register_table();
     crate::isolate_for_tests();
     let g = crate::scene::TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     *run_lock() = None;

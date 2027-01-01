@@ -66,7 +66,7 @@ pub fn screen_image(edge: u8, button_x: u32, panel: [u8; 4]) -> Frame {
     f
 }
 
-pub const API36: &str = include_str!("../../sim-core/testdata/observe/android-settings-api36.json");
+pub const API36: &str = sim_core::fixtures::OBSERVE_ANDROID_SETTINGS_API36;
 
 // An observe frame at the size of the fixture images: a status bar over the glyph block and a node
 // where the panel is.

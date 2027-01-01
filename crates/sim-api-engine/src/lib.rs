@@ -298,17 +298,5 @@ pub const SOURCE_SYSTEM_ALERT_RS: &str = include_str!("system_alert.rs");
 /// `trace.rs`, for a test above the table that reads it.
 #[cfg(any(test, feature = "testing"))]
 pub const SOURCE_TRACE_RS: &str = include_str!("trace.rs");
-/// `../../sim-core/testdata/display-inventory/app-displays/api36-logical-displays.txt`, for a test above the table that reads it.
-#[cfg(any(test, feature = "testing"))]
-pub const SOURCE_______SIM_CORE_TESTDATA_DISPLAY_INVENTORY_APP_DISPLAYS_API36_LOGICAL_DISPLAYS_TXT: &[u8] =
-    include_bytes!("../../sim-core/testdata/display-inventory/app-displays/api36-logical-displays.txt");
-/// `../../sim-core/testdata/display-inventory/app-displays/api36-surfaceflinger-displays.txt`, for a test above the table that reads it.
-#[cfg(any(test, feature = "testing"))]
-pub const SOURCE_______SIM_CORE_TESTDATA_DISPLAY_INVENTORY_APP_DISPLAYS_API36_SURFACEFLINGER_DISPLAYS_TXT: &[u8] =
-    include_bytes!("../../sim-core/testdata/display-inventory/app-displays/api36-surfaceflinger-displays.txt");
 #[cfg(all(test, unix))]
 mod android_locale_tests;
-/// `../../sim-a11y/testdata/a11y-observe-android-api36.jsonl`, for a test above the table that reads it.
-#[cfg(any(test, feature = "testing"))]
-pub const SOURCE_______SIM_A11Y_TESTDATA_A11Y_OBSERVE_ANDROID_API36_JSONL: &str =
-    include_str!("../../sim-a11y/testdata/a11y-observe-android-api36.jsonl");

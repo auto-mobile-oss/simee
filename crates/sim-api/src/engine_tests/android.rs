@@ -3465,8 +3465,8 @@ fn tap_and_swipe_wait_retry_and_answer_alerts_through_the_dispatcher() {
 fn an_apps_display_is_tapped_and_shot_by_either_path() {
     const PROBE: &str = "virtual:dev.simee.dispprobe:Second screen";
     let (mut s, root, adb, emulator, agent) = agent_session("appdisplay");
-    adb.put("dumpsys.display", sim_api_engine::SOURCE_______SIM_CORE_TESTDATA_DISPLAY_INVENTORY_APP_DISPLAYS_API36_LOGICAL_DISPLAYS_TXT);
-    let listed = sim_api_engine::SOURCE_______SIM_CORE_TESTDATA_DISPLAY_INVENTORY_APP_DISPLAYS_API36_SURFACEFLINGER_DISPLAYS_TXT;
+    adb.put("dumpsys.display", include_bytes!("../../../sim-core/testdata/display-inventory/app-displays/api36-logical-displays.txt"));
+    let listed = include_bytes!("../../../sim-core/testdata/display-inventory/app-displays/api36-surfaceflinger-displays.txt");
     adb.put("dumpsys.sf-displays", listed);
     let last = || agent.requests.lock().expect("requests").last().cloned().expect("a request");
 

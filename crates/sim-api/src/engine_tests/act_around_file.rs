@@ -29,7 +29,7 @@ use sim_core::act_settle;
 const PIXEL: Target = Target { platform: Platform::Android, udid: "pixel" };
 const IPHONE: Target = Target { platform: Platform::Ios, udid: "00000000-0000-0000-0000-00000000000F" };
 
-const ANDROID: &str = sim_api_engine::SOURCE_______SIM_A11Y_TESTDATA_A11Y_OBSERVE_ANDROID_API36_JSONL;
+const ANDROID: &str = include_str!("../../../sim-a11y/testdata/a11y-observe-android-api36.jsonl");
 
 /// What the fake device shows and was asked, shared by its reader and the gesture.
 #[derive(Default)]
