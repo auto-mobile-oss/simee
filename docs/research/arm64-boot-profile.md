@@ -130,12 +130,14 @@ Sizes are of this profile, and for it none of the changes was built or timed. Si
 with the translator on ([its results](arm64-translator.md#a-boot-with-the-translator-6235)): with both of its fixes,
 `boot completed` came about 2 to 3 times sooner than interpreted, on shared runners, and translation stays opt-in. So
 the first half of 1 is done. That run counted floating point and SIMD as four of five instructions still interpreted,
-which agrees with 2.
+which agreed with 2, and #6449 then translated them
+([its results](arm64-translator.md#floating-point-and-simd-translated-6235)): translated boots of 4 vCPUs came 19% to
+41% sooner than before it. So 2 is done as well.
 
 | | Change | Size | Confidence |
 |---|---|---|---|
 | 1 | Boot with the translator on (done, #6441), then turn it on by default if it holds | Takes 96% of the kernel's instructions. The 4% left, at today's cost, caps the gain on kernel code near 14 times | Coverage: high. Speed: measured by #6441, not here |
-| 2 | Translate SIMD and crypto, AES first | 3.6% of all instructions, nearly all of what the translator leaves: about 4.6 ns for every guest instruction while it is interpreted, likely more than the translated code itself | Share: high. Gain: medium |
+| 2 | Translate SIMD and crypto, AES first (done, #6449) | 3.6% of all instructions, nearly all of what the translator leaves: about 4.6 ns for every guest instruction while it is interpreted, likely more than the translated code itself | Share: high. Gain: medium |
 | 3 | 4 vCPUs: don't turn a long batch of invalidations into "everything" for the stubs, and apply one by address to its ASID only | Up to 14% of a busy vCPU | Medium: read from the code, not measured |
 | 4 | Return to native user code sooner after a fault on memory no stub maps | Up to 3.9% of interpreted instructions (2.8% with 4 vCPUs) | Size: high. Fix: medium, since each return to native code costs a resume |
 | 5 | Guest settings: the logging, tracing and accounting nobody reads during a boot | 1 to 2% each at most | Low: no setting was tried |

@@ -1733,8 +1733,8 @@ the values on screen), attachments (bars) and markers.
 - **Press a lane's name** to hide it; the hidden lanes are chips under the lanes that bring them
   back. They are kept in the settings (`tool_layout.timeline_hidden`).
 
-The tracks are read once, on a thread of their own, through `recording` and `recording_events`
-pages (redacted, as the API pages them); the hinge's and screens' states are read from the recording's
+The tracks are read once, on a thread of their own, through `recording` (with `reveal: true`: the
+attachments have a lane) and `recording_events` pages (redacted, as the API pages them); the hinge's and screens' states are read from the recording's
 file (a line above the lanes says when they can't be). Drawing then costs the width, not the row count
 (`sim_recording::timeline::list` makes the shapes, which the web player will paint too): a lane is at
 most a few primitives per pixel column for the span on screen, logs are counted with two binary searches per column edge, and the lanes are one memoized

@@ -127,6 +127,8 @@ pub enum Tag {
     BreakpointSet,
     /// `recordings`: the Recordings pane's list. Host-wide, so it names no device.
     Recordings,
+    /// `recording {id, reveal}`: the name of the recording to rename, as it was recorded.
+    RecordingName,
     /// A `db_*` call of the Database pane ([`crate::database`]): the pane keeps which one is newest.
     Db(crate::database::Kind),
     /// A command; the label goes to the status line.
@@ -392,7 +394,7 @@ impl Tag {
             Tag::Mocks | Tag::MockSet => "Network mocks",
             Tag::Paused | Tag::Release => "Paused requests",
             Tag::BreakpointSet => "Breakpoints",
-            Tag::Recordings => "Recordings",
+            Tag::Recordings | Tag::RecordingName => "Recordings",
             Tag::Db(_) => "Database",
         }
     }
@@ -411,6 +413,7 @@ impl Tag {
             | Tag::Release
             | Tag::BreakpointSet
             | Tag::Recordings
+            | Tag::RecordingName
             | Tag::Done(_)
             | Tag::PrefsWatch
             | Tag::PrefsStop
@@ -769,6 +772,12 @@ impl Debug {
     /// Reads the recordings again: the Recordings pane's listing, for every device on the host.
     fn list_recordings(&mut self) {
         self.submit_host(Tag::Recordings, "recordings", json!({}));
+    }
+
+    /// Reads the recorded name of `id`, whose listed one is shortened; its field opens when it comes.
+    pub fn read_recorded_name(&mut self, id: &str) {
+        self.recordings.naming = Some(id.to_owned());
+        self.submit_host(Tag::RecordingName, "recording", json!({"id": id, "reveal": true}));
     }
 
     /// Reads the recordings again for the palette, which lists them by name wherever the window is.
@@ -1603,7 +1612,7 @@ impl Debug {
             // its rows, and put their pids and paths behind this device's buttons.
             // The host's listings (the recordings, the camera catalog and every device's links)
             // are the same whichever device asked.
-            let host = matches!(tag, Tag::Done(_) | Tag::Recordings | Tag::CameraSources | Tag::CameraAllLinks);
+            let host = matches!(tag, Tag::Done(_) | Tag::Recordings | Tag::RecordingName | Tag::CameraSources | Tag::CameraAllLinks);
             if !host && self.for_udid.as_deref().is_some_and(|u| u != device) {
                 continue;
             }
@@ -1905,6 +1914,7 @@ impl Debug {
                 Tag::Har => status = Some(Note::info(crate::requests::har_saved(&value))),
                 Tag::Replay(seq) => self.requests.attach_replay(seq, Ok(value)),
                 Tag::Recordings => self.recordings.listed(&value),
+                Tag::RecordingName => self.recordings.recorded_name(&value),
                 Tag::Mocks => self.requests.mocks.listed(&value),
                 Tag::MockSet => self.requests.mocks.applied(&value),
                 Tag::Paused => {

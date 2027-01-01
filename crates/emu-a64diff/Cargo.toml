@@ -20,6 +20,11 @@ emu-a64interp = { workspace = true }
 [target.'cfg(unix)'.dev-dependencies]
 libc = { workspace = true }
 
+[target.'cfg(all(target_arch = "aarch64", any(target_os = "linux", target_os = "macos")))'.dev-dependencies]
+emu-a64gen = { workspace = true }
+emu-a64run = { workspace = true }
+emu-hvf = { workspace = true }
+
 # The tests run instructions on the host's CPU with `asm!`, so this crate can't forbid `unsafe`.
 [lints.rust]
 unsafe_code = "deny"

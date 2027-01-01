@@ -236,6 +236,29 @@ fn an_open_stream_ends_when_its_token_is_revoked() {
     assert!(gone.load(Ordering::SeqCst), "its feed was released");
 }
 
+/// Its token goes while the encoder starts: the viewer still gets its 200, and why there is nothing after it.
+#[test]
+fn a_stream_that_ends_before_it_begins_says_why() {
+    let scratch = Scratch::new("stream-revoked-start");
+    let (rig, token, _, gone) = streaming(&scratch, 16, Duration::from_millis(5));
+    let (state, flag) = (scratch.0.join("state/mcp-token"), gone);
+    *rig.fake.video.lock().expect("video") = Some(Box::new(move |_: &str| {
+        std::fs::write(&state, "a-rotated-token-0123456789-abcdefghij\n").expect("rewrite");
+        // Past the next check of the token.
+        std::thread::sleep(Duration::from_millis(60));
+        Ok(Box::new(Endless { n: 0, size: 16, every: Duration::from_millis(5), gone: flag.clone() }) as Box<dyn Video>)
+    }));
+    let url = view_url(&rig, &token, "phone");
+    let (mut stream, status, _) = get(rig.running.addr(), path_of(&url), "");
+    assert_eq!(status, 200);
+    let mut body = Vec::new();
+    stream.read_to_end(&mut body).expect("read");
+    let mut reader = Reader::new();
+    reader.feed(&body);
+    let first = reader.envelope().expect("envelope");
+    assert!(matches!(&first, Some(Envelope::End(why)) if why.contains("no longer valid")), "{first:?}");
+}
+
 #[test]
 fn a_backend_with_no_video_is_a_503_that_says_why() {
     let scratch = Scratch::new("stream-none");
