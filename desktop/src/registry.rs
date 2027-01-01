@@ -27,6 +27,7 @@ use sim_core::device::DeviceInfo;
 use sim_core::inspector::{self, Kind};
 use sim_core::platform::Platform;
 use sim_recording::timeline::Track;
+use sim_recording::timeline::lanes;
 
 use crate::State;
 use crate::debug::Debug as Data;
@@ -341,7 +342,7 @@ pub struct Prefs {
     pub hidden: Vec<String>,
     /// Pinned tool ids, in the order they were pinned: the strip at the top of the pane.
     pub favorites: Vec<String>,
-    /// The recording timeline's hidden lanes, by track name ([`Track::name`]).
+    /// The recording timeline's hidden lanes, by name ([`lanes::Data::lane_name`]).
     pub timeline_hidden: Vec<String>,
 }
 
@@ -380,14 +381,14 @@ impl Prefs {
         on
     }
 
-    /// The timeline's hidden lanes, in lane order; names no track has are left out.
-    pub fn hidden_lanes(&self) -> Vec<Track> {
-        Track::ALL.into_iter().filter(|t| self.timeline_hidden.iter().any(|h| h == t.name())).collect()
+    /// The hidden lanes of a timeline over `data`, in lane order; names no track of it has are left out.
+    pub fn hidden_lanes(&self, data: &lanes::Data) -> Vec<Track> {
+        data.tracks().filter(|t| self.timeline_hidden.iter().any(|h| *h == data.lane_name(*t))).collect()
     }
 
-    /// Hides a timeline lane (true) or shows it again (false).
-    pub fn set_lane_hidden(&mut self, track: Track, on: bool) {
-        Prefs::flip(&mut self.timeline_hidden, track.name(), on);
+    /// Hides the timeline lane `name` ([`lanes::Data::lane_name`]) (true) or shows it again (false).
+    pub fn set_lane_hidden(&mut self, name: &str, on: bool) {
+        Prefs::flip(&mut self.timeline_hidden, name, on);
     }
 
     /// `ids` in the user's order: those the order names, then the rest as given.
@@ -494,7 +495,10 @@ pub fn arrange(mut slots: Vec<Slot>, drag: Option<Dragging>) -> Vec<Slot> {
 
 /// Hides a lane of the recording timeline (true) or shows it again (false).
 pub fn hide_lane(s: &mut State, track: Track, on: bool) {
-    s.prefs.current.tool_layout.set_lane_hidden(track, on);
+    // A client's lane is hidden by its track's name, in every recording that has one of that name.
+    let timeline = s.player.shown().and_then(|p| p.timeline.as_ref());
+    let name = timeline.map_or(track.name().into(), |tl| tl.data.lane_name(track));
+    s.prefs.current.tool_layout.set_lane_hidden(&name, on);
 }
 
 /// Collapses or expands a section.
@@ -628,18 +632,18 @@ mod tests {
     #[test]
     fn timeline_lanes_hide_by_name_and_come_back_in_lane_order() {
         let mut p = Prefs::default();
-        p.set_lane_hidden(Track::Perf, true);
-        p.set_lane_hidden(Track::Video, true);
-        p.set_lane_hidden(Track::Video, true);
+        p.set_lane_hidden(Track::Perf.name(), true);
+        p.set_lane_hidden(Track::Video.name(), true);
+        p.set_lane_hidden(Track::Video.name(), true);
         assert_eq!(p.timeline_hidden, ["perf", "video"]);
-        assert_eq!(p.hidden_lanes(), [Track::Video, Track::Perf]);
-        p.set_lane_hidden(Track::Perf, false);
-        assert_eq!(p.hidden_lanes(), [Track::Video]);
+        assert_eq!(p.hidden_lanes(&lanes::Data::default()), [Track::Video, Track::Perf]);
+        p.set_lane_hidden(Track::Perf.name(), false);
+        assert_eq!(p.hidden_lanes(&lanes::Data::default()), [Track::Video]);
         // A name from a later build is kept but draws nothing.
         p.timeline_hidden.push("thumbnails".into());
-        assert_eq!(p.hidden_lanes(), [Track::Video]);
+        assert_eq!(p.hidden_lanes(&lanes::Data::default()), [Track::Video]);
         let back: Prefs = serde_json::from_value(serde_json::json!({"timeline_hidden": ["logs"]})).unwrap();
-        assert_eq!(back.hidden_lanes(), [Track::Logs]);
+        assert_eq!(back.hidden_lanes(&lanes::Data::default()), [Track::Logs]);
         assert_eq!(serde_json::from_value::<Prefs>(serde_json::json!({})).unwrap().timeline_hidden, Vec::<String>::new());
     }
 

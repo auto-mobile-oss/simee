@@ -24,6 +24,10 @@ on:
           A commit to build too, for before and after on one runner: an order value "base-1" (or "base-0") boots with its
           emu
         default: ""
+      sample:
+        description: Sample what the interpreter runs (docs/research/arm64-boot-profile.md)
+        type: boolean
+        default: false
   pull_request:
     paths:
       - .github/workflows/soft-arm-boot.yml
@@ -150,6 +154,9 @@ jobs:
         run: cargo build --locked --profile dist -p simee-emu
         env:
           CARGO_PROFILE_DIST_STRIP: "false"
+      - name: Build simee, which reads the guest's symbols after a sampled boot
+        if: inputs.sample
+        run: cargo build --locked --release -p simee
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: inputs.base != ''
         with:
@@ -184,6 +191,11 @@ jobs:
             if [[ $translate == base-* ]]; then emu=target/base/dist/emu translate=${translate#base-}; fi
             target/dist/emu -provision 36 -tag default -abi arm64-v8a -create-avd "soft$n" -no-golden
             boot=$PWD/target/soft-arm-boot/$n-translate-$entry
+            if [ "$SAMPLE" = true ] && [ "$translate" = 0 ]; then
+              export EMU_ARM_SAMPLE=$boot/samples SIMEE_BIN=target/release/simee
+            else
+              unset EMU_ARM_SAMPLE
+            fi
             ok=booted
             EMU_ARM_NATIVE=$native EMU_ARM_TRANSLATE=$translate SOFT_ARM_DIR=$boot SOFT_ARM_PERF=1 \
               scripts/soft-arm-android.sh "$emu" "soft$n" "$SECONDS_A_BOOT" -cores "$CORES" | tee out.txt || { ok=FAILED status=1; }
@@ -202,6 +214,8 @@ jobs:
           EMU_ARM_NATIVE: ${{ matrix.native }}
           EMU_ARM_TRIMS: ${{ matrix.trims }}
           SECONDS_A_BOOT: ${{ inputs.seconds }}
+          SAMPLE: ${{ inputs.sample }}
+          EMU_ARM_SAMPLE_EVERY: "32768"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -212,4 +226,9 @@ jobs:
             target/soft-arm-boot/*/logcat.txt*
             target/soft-arm-boot/*/perf.txt
             target/soft-arm-boot/*/perf.log
+            target/soft-arm-boot/*/samples*
+            target/soft-arm-boot/*/kallsyms
+            target/soft-arm-boot/*/modules
+            target/soft-arm-boot/*/cmdline
+            target/soft-arm-boot/*/config
           if-no-files-found: ignore

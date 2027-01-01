@@ -5,7 +5,9 @@
 #
 #   scripts/soft-arm-android.sh <emu> <avd> [seconds [emu arguments...]]
 #
-# Passes when emu says `boot completed` within the time.
+# Passes when emu says `boot completed` within the time. With EMU_ARM_SAMPLE=<file> emu samples
+# what its interpreter runs, and once booted the guest's symbols are read into the log's directory
+# for scripts/soft-arm-profile.py, by the simee named in SIMEE_BIN with its own adb client.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -34,6 +36,26 @@ fi
 done_line='emu: boot completed'
 while kill -0 "$pid" 2>/dev/null && ! grep -aq "$done_line" "$log" && [ $((SECONDS - start)) -lt "$limit" ]; do sleep 5; done
 ran=$((SECONDS - start))
+# Symbols are this boot's (the kernel's addresses are random), so they are read before it ends.
+if [ -n "${EMU_ARM_SAMPLE:-}" ] && grep -aq "$done_line" "$log"; then
+  # The output of a root shell line in the guest, which takes minutes on this CPU.
+  guest() {
+    local params
+    # `su` as the program, not `root`: the check for root that goes with it allows 10 s, too few here.
+    params=$(python3 -I -c 'import json, sys; print(json.dumps({"device": sys.argv[1], "program": "su",
+"args": ["0", "sh", "-c", sys.argv[2]], "timeout_s": 1800, "max_bytes": 1 << 26}))' "$avd" "$1")
+    SIMEE_ADB=native SIMEE_IN_PROCESS=1 "${SIMEE_BIN:?}" call exec "$params" |
+      python3 -I -c 'import json, sys; r = json.load(sys.stdin); sys.stdout.write(r["stdout"]); sys.exit(r.get("truncated", False))'
+  }
+  for _ in 1 2 3 4 5; do
+    guest 'echo 0 > /proc/sys/kernel/kptr_restrict; cat /proc/kallsyms' >"$dir/kallsyms" && break
+    sleep 60
+  done
+  guest 'cat /proc/modules' >"$dir/modules" || echo "soft-arm-android: no module list"
+  guest 'cat /proc/cmdline' >"$dir/cmdline" || echo "soft-arm-android: no command line"
+  guest 'zcat /proc/config.gz' >"$dir/config" || echo "soft-arm-android: no kernel config"
+  echo "soft-arm-android: $(wc -l <"$dir/kallsyms") symbols, after $((SECONDS - start)) s"
+fi
 kill -INT "$pid" 2>/dev/null || echo "soft-arm-android: emu had already exited"
 wait "$pid" 2>/dev/null || true
 echo "soft-arm-android: ran $ran s"

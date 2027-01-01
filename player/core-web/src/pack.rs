@@ -14,6 +14,7 @@
 //! is a dot. A role is its number in [`roles`], and a text its number among [`texts`].
 
 use serde::Serialize;
+use sim_recording::recording::client::MAX_TRACKS;
 use sim_recording::timeline::Track;
 use sim_recording::timeline::lanes::{PERF_METRICS, Tone};
 use sim_recording::timeline::list::{List, Role, Shape};
@@ -41,11 +42,16 @@ const TONES: usize = Tone::ALL.len();
 const BARS: usize = DOTS + Track::ALL.len() * TONES;
 const SPREADS: usize = BARS + Track::ALL.len() * TONES;
 const METRICS: usize = SPREADS + PERF_METRICS.len();
+/// The clients' lanes, as many as a recording draws: for each its dots, then its bars.
+const CLIENTS: usize = METRICS + PERF_METRICS.len();
 
 /// The number of a role.
 fn number(role: Role) -> usize {
     // Both enums are numbered in their `ALL`'s order, which a test checks.
-    let toned = |track: Track, tone: Tone| track as usize * TONES + tone as usize;
+    let toned = |first: usize, track: Track, tone: Tone| match track {
+        Track::Client(i) => CLIENTS + (usize::from(i) * 2 + usize::from(first == BARS)) * TONES + tone as usize,
+        _ => first + track.index() * TONES + tone as usize,
+    };
     match role {
         Role::Ruler => 0,
         Role::Tick => 1,
@@ -60,8 +66,8 @@ fn number(role: Role) -> usize {
         Role::Range => 10,
         Role::Pointer => 11,
         Role::Playhead => 12,
-        Role::Dot(track, tone) => DOTS + toned(track, tone),
-        Role::Bar(track, tone) => BARS + toned(track, tone),
+        Role::Dot(track, tone) => toned(DOTS, track, tone),
+        Role::Bar(track, tone) => toned(BARS, track, tone),
         Role::Spread(metric) => SPREADS + metric,
         Role::Metric(metric) => METRICS + metric,
     }
@@ -73,20 +79,35 @@ pub struct RoleInfo {
     pub role: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub track: Option<&'static str>,
+    /// Which client's lane, by [`crate::recording::Recording::lanes`]' number: `track` is `client` for all of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tone: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metric: Option<&'static str>,
 }
 
-fn all() -> impl Iterator<Item = Role> {
-    let toned = || Track::ALL.into_iter().flat_map(|track| Tone::ALL.into_iter().map(move |tone| (track, tone)));
-    let metrics = || 0..PERF_METRICS.len();
-    (PLAIN.into_iter())
-        .chain(toned().map(|(track, tone)| Role::Dot(track, tone)))
-        .chain(toned().map(|(track, tone)| Role::Bar(track, tone)))
-        .chain(metrics().map(Role::Spread))
-        .chain(metrics().map(Role::Metric))
+/// Every role in the order of its [`number`]. Loops, not chained iterators: those are 4 KB of code.
+fn all() -> Vec<Role> {
+    let mut all = PLAIN.to_vec();
+    for track in Track::ALL {
+        all.extend(Tone::ALL.map(|tone| Role::Dot(track, tone)));
+    }
+    for track in Track::ALL {
+        all.extend(Tone::ALL.map(|tone| Role::Bar(track, tone)));
+    }
+    for metric in 0..PERF_METRICS.len() {
+        all.push(Role::Spread(metric));
+    }
+    for metric in 0..PERF_METRICS.len() {
+        all.push(Role::Metric(metric));
+    }
+    for track in (0..MAX_TRACKS as u8).map(Track::Client) {
+        all.extend(Tone::ALL.map(|tone| Role::Dot(track, tone)));
+        all.extend(Tone::ALL.map(|tone| Role::Bar(track, tone)));
+    }
+    all
 }
 
 fn tone_name(tone: Tone) -> &'static str {
@@ -102,8 +123,11 @@ fn tone_name(tone: Tone) -> &'static str {
 }
 
 fn info(role: Role) -> RoleInfo {
-    let plain = |role| RoleInfo { role, track: None, tone: None, metric: None };
-    let toned = |role, track: Track, tone| RoleInfo { track: Some(track.name()), tone: Some(tone_name(tone)), ..plain(role) };
+    let plain = |role| RoleInfo { role, track: None, client: None, tone: None, metric: None };
+    let toned = |role, track: Track, tone| {
+        let client = if let Track::Client(i) = track { Some(i) } else { None };
+        RoleInfo { track: Some(track.name()), client, tone: Some(tone_name(tone)), ..plain(role) }
+    };
     let of = |role, metric: usize| RoleInfo { metric: PERF_METRICS.get(metric).copied(), ..plain(role) };
     match role {
         Role::Ruler => plain("ruler"),
@@ -128,7 +152,7 @@ fn info(role: Role) -> RoleInfo {
 
 /// Every role, by its number.
 pub fn roles() -> Vec<RoleInfo> {
-    all().map(info).collect()
+    all().into_iter().map(info).collect()
 }
 
 /// `list` as numbers.
@@ -182,13 +206,15 @@ mod tests {
 
     #[test]
     fn a_roles_number_is_its_place_in_the_list_of_roles() {
-        for (i, role) in all().enumerate() {
+        for (i, role) in all().into_iter().enumerate() {
             assert_eq!(number(role), i, "{role:?}");
         }
         let roles = roles();
-        assert_eq!(roles.len(), METRICS + PERF_METRICS.len());
+        assert_eq!(roles.len(), CLIENTS + MAX_TRACKS * 2 * TONES);
         assert!((0..roles.len()).all(|i| !roles[..i].contains(&roles[i])), "each is another");
         assert_eq!(roles[number(Role::Bar(Track::Network, Tone::ClientError))].tone, Some("client-error"));
+        let last = roles[number(Role::Bar(Track::Client(15), Tone::Failed))];
+        assert_eq!((last.role, last.track, last.client, last.tone), ("bar", Some("client"), Some(15), Some("failed")));
         assert_eq!(roles[number(Role::Metric(2))].metric, Some("cpu.pct"));
     }
 

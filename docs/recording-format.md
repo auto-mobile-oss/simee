@@ -622,6 +622,8 @@ and `recording_track_import` ([api.md](api.md)). Each entry of `tracks.client` i
   was a little after the recording's now or end.
 - A value the program marked secret was never written. The same text elsewhere in the line, unmarked, was.
 - Skip a `kind` you don't know, or show its line as it is.
+- simee's timelines nest spans and calls by their times, not by `parent`: one that outlives its `parent` is drawn beside
+  it.
 - In a bundle or a page of rows an `end` may have no open line before it, or an open line no `end` after it: the other is
   outside the range. Skip that `end`.
 

@@ -71,6 +71,16 @@ filter = 'package(simee) & (binary(e2e) | binary(e2e_android) | binary(parity_ba
 test-group = 'device'
 slow-timeout = { period = "60s", terminate-after = 4 }
 
+# It starts the app several times and waits on real connections: 33 s alone on an M-series Mac, past the default's 30 s.
+[[profile.default.overrides]]
+filter = 'package(simee) & binary(e2e_host_app) & test(=without_the_sandbox_the_phone_is_on_wifi)'
+slow-timeout = { period = "60s", terminate-after = 3 }
+
+# It drives a booted emulator through the same steps as host_app, with waits of up to a minute.
+[[profile.default.overrides]]
+filter = 'package(simee) & binary(e2e_host_app) & test(=offline_is_to_the_app_what_it_is_on_an_emulator)'
+slow-timeout = { period = "60s", terminate-after = 8 }
+
 # It holds a 1,000,000 byte download to 256 kbit/s twice (31 s each), over several runs of host_app.
 [[profile.default.overrides]]
 filter = 'package(simee) & binary(e2e_host_app) & test(=the_network_is_shaped)'

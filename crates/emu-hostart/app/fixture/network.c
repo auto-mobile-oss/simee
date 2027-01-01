@@ -15,9 +15,19 @@
 #include <time.h>
 #include <unistd.h>
 
-// Sends `word` and a line's end to the server on this phone, and writes what comes back into `to`.
+// Where the server is: this phone itself, unless Shaping.kt says another address.
+static const char *server_address = "127.0.0.1";
+static char server_said[64];
+
+static struct sockaddr_in server(int port) {
+    struct sockaddr_in at = {.sin_family = AF_INET, .sin_port = htons(port)};
+    inet_pton(AF_INET, server_address, &at.sin_addr);
+    return at;
+}
+
+// Sends `word` and a line's end to the server, and writes what comes back into `to`.
 static void ask(char *to, size_t room, int kind, int port, const char *word) {
-    struct sockaddr_in at = {.sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    struct sockaddr_in at = server(port);
     struct timeval wait = {.tv_sec = 3};
     char line[64];
     int s = socket(AF_INET, kind, 0);
@@ -86,8 +96,16 @@ JNIEXPORT jstring JNICALL Java_simee_fixture_broadcasts_Online_library(JNIEnv *e
 // Shaping.kt: a socket the library keeps open while the network goes, and new ones after.
 static int held = -1;
 
+JNIEXPORT void JNICALL Java_simee_fixture_broadcasts_Shaping_server(JNIEnv *env, jobject self, jstring address) {
+    const char *said = (*env)->GetStringUTFChars(env, address, NULL);
+    (void)self;
+    snprintf(server_said, sizeof server_said, "%s", said);
+    server_address = server_said;
+    (*env)->ReleaseStringUTFChars(env, address, said);
+}
+
 JNIEXPORT jstring JNICALL Java_simee_fixture_broadcasts_Shaping_hold(JNIEnv *env, jobject self, jint port) {
-    struct sockaddr_in at = {.sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    struct sockaddr_in at = server(port);
     struct timeval wait = {.tv_sec = 1};
     char line[64] = {0}, said[80];
     (void)self;
@@ -131,11 +149,6 @@ static jstring number(JNIEnv *env, long long n) {
     char said[32];
     snprintf(said, sizeof said, "%lld", n);
     return (*env)->NewStringUTF(env, said);
-}
-
-static struct sockaddr_in server(int port) {
-    struct sockaddr_in at = {.sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
-    return at;
 }
 
 JNIEXPORT jstring JNICALL Java_simee_fixture_broadcasts_Shaping_timed(JNIEnv *env, jobject self) {

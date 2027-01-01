@@ -404,8 +404,14 @@ pub fn cached_mesh(body: &Body) -> Arc<Mesh> {
 pub fn cached_mesh_at(body: &Body, detail: Detail) -> Arc<Mesh> {
     type Cache = Mutex<HashMap<(String, Detail), Arc<Mesh>>>;
     static CACHE: OnceLock<Cache> = OnceLock::new();
-    let mut map = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
-    Arc::clone(map.entry((body.id.clone(), detail)).or_insert_with(|| Arc::new(mesh_at(body, detail))))
+    let cache = || CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    let key = (body.id.clone(), detail);
+    if let Some(m) = cache().get(&key) {
+        return Arc::clone(m);
+    }
+    // Made with the cache unlocked: a wasm module that panics unlocks nothing, and every later body would wait for ever.
+    let made = Arc::new(mesh_at(body, detail));
+    Arc::clone(cache().entry(key).or_insert(made))
 }
 
 /// The part of screen `s` inside `bounds` (left, right, bottom and top), in body coordinates: its
@@ -545,16 +551,23 @@ struct RoundRect {
 const QUADRANTS: [[f32; 2]; 4] = [[1.0, 1.0], [-1.0, 1.0], [-1.0, -1.0], [1.0, -1.0]];
 
 impl RoundRect {
+    /// The half sizes, none below 0: a part inset by more than its size has no width, and a radius can't be cut to a
+    /// limit below 0.
+    fn halves(&self) -> [f32; 2] {
+        self.half.map(|h| h.max(0.0))
+    }
+
     /// The outline shrunk by `inset` about the same corner centers, counter-clockwise from the
     /// top-right corner's right end: [`Steps::points`] points, each with its outward normal. Corners that
     /// meet (a circle) repeat a point; the triangles that makes are dropped.
     fn ring(&self, inset: f32, steps: Steps) -> Vec<([f32; 2], [f32; 2])> {
         let n = self.exponent.max(1.0);
-        let limit = self.half[0].min(self.half[1]);
+        let half = self.halves();
+        let limit = half[0].min(half[1]);
         let mut out = Vec::with_capacity(steps.points());
         for (k, q) in QUADRANTS.iter().enumerate() {
             let r0 = self.radii[k].clamp(0.0, limit);
-            let c = [self.center[0] + q[0] * (self.half[0] - r0), self.center[1] + q[1] * (self.half[1] - r0)];
+            let c = [self.center[0] + q[0] * (half[0] - r0), self.center[1] + q[1] * (half[1] - r0)];
             let r = (r0 - inset).max(0.0);
             for j in 0..=steps.corner {
                 let theta = (k as f32 + j as f32 / steps.corner as f32) * FRAC_PI_2;
@@ -581,7 +594,8 @@ impl RoundRect {
         // The axis the edge is measured on, and the one along the side.
         let (a, o) = if matches!(side, Side::Left | Side::Right) { (0, 1) } else { (1, 0) };
         let rel = at - self.center[o];
-        let limit = self.half[0].min(self.half[1]);
+        let half = self.halves();
+        let limit = half[0].min(half[1]);
         let k = match (side, rel >= 0.0) {
             (Side::Right, true) | (Side::Top, true) => 0,
             (Side::Left, true) | (Side::Top, false) => 1,
@@ -589,19 +603,21 @@ impl RoundRect {
             (Side::Right, false) | (Side::Bottom, true) => 3,
         };
         let r = self.radii[k].clamp(0.0, limit);
-        let past = rel.abs() - (self.half[o] - r);
+        let past = rel.abs() - (half[o] - r);
         if past <= 0.0 || r <= 0.0 {
-            return self.half[a];
+            return half[a];
         }
         let n = self.exponent.max(1.0);
         let d = (past / r).min(1.0);
-        self.half[a] - r + r * (1.0 - d.powf(n)).max(0.0).powf(1.0 / n)
+        half[a] - r + r * (1.0 - d.powf(n)).max(0.0).powf(1.0 / n)
     }
 }
 
 /// UVs projecting `rect`'s bounds onto 0..1, v down.
 fn planar(rect: &RoundRect) -> impl Fn(V3) -> [f32; 2] + use<> {
-    let (l, top, w, h) = (rect.center[0] - rect.half[0], rect.center[1] + rect.half[1], 2.0 * rect.half[0], 2.0 * rect.half[1]);
+    let half = rect.halves();
+    let (l, top) = (rect.center[0] - half[0], rect.center[1] + half[1]);
+    let (w, h) = ((2.0 * half[0]).max(1e-6), (2.0 * half[1]).max(1e-6));
     move |p| [(p[0] - l) / w, (top - p[1]) / h]
 }
 

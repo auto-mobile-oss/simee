@@ -1296,7 +1296,7 @@ ONDEVICE = re.compile(r"^(ondevice/|scripts/ondevice-build\.sh$|scripts/ondevice
                       r"|MODULE\.bazel$|BUILD\.bazel$|\.bazelrc$|\.bazelversion$|\.bazelignore$)")
 # host_app's end-to-end tests (#4487, scripts/ci/host-app.sh), the job `host-app`, which builds the
 # Playground they start: the method, what it runs on host ART and the pins of what it downloads.
-HOST_APP = re.compile(r"^(crates/emu-(?:hostart|elfload|elfmath)/|crates/emu-sdk/src/(?:hostart|pinned)\.rs$"
+HOST_APP = re.compile(r"^(crates/emu-(?:hostart|elfload|elfmath)/|crates/sim-netshape/native/netshape(?:_host)?\.c$|crates/emu-sdk/src/(?:hostart|pinned)\.rs$"
                       r"|crates/sim-(?:core|api)/src/host_(?:app|art|test)(?:_tests)?\.rs$|apps/simee/src/host_app_cli\.rs$"
                       r"|apps/simee/tests/e2e_host_app\.rs$|scripts/ci/host-app\.sh$|ondevice/android/playground/)")
 CI_YML = ".github/workflows/ci.yml"

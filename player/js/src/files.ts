@@ -16,10 +16,10 @@ const REST_BYTES = 1 << 30;
 const RETRY_MS = [250, 1000, 3000];
 /**
  * A request for which nothing comes for this long is made again, and again until something does: a host that hangs may
- * answer the next one. Each waits twice as long as the last, for a host that is only slow.
+ * answer the next one. Each waits twice as long as the last, without an end to it: a host, or a page's own source that
+ * answers once it has everything, may take minutes, and is heard in the end.
  */
 const SILENT_MS = 3000;
-const SILENT_MOST_MS = 24_000;
 /** A request that nobody waits for any more goes on this long: the next reader often wants the same bytes. */
 const LEAVE_MS = 100;
 
@@ -110,7 +110,7 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
 
 const unplaced = (path: string) => new PlayerError("fetch", `${path}: no usable Content-Range; another origin's server must expose it`);
 /** One request: `heard` says that something came. */
-interface Attempt { signal: AbortSignal; heard(): void }
+interface Attempt { signal: AbortSignal; heard: () => void }
 
 const gone = () => new PlayerError("fetch", "the read was given up");
 
@@ -119,6 +119,8 @@ interface Flight<T> {
   value: Promise<T>;
   readers: number;
   stop: AbortController;
+  /** When something last came, or it began. */
+  beat: { at: number };
   /** Its places in `#flights`. */
   keys: string[];
 }
@@ -169,15 +171,15 @@ export class Files {
     for (let b = first; b <= last; b++) {
       const number = b;
       const kept = this.#use(`${path}\0${b}`);
-      const flight = this.#flights.get(`${path}\0${b}`) as Flight<Map<number, Uint8Array>> | undefined;
+      const flight = this.#flying(`${path}\0${b}`) as Flight<Map<number, Uint8Array>> | undefined;
       if (kept) blocks.push(kept);
       else if (flight) blocks.push(this.#join(flight, signal).then((got) => got.get(number)));
       else {
         // Missing blocks side by side are one request.
         let n = 1;
-        while (b + n <= last && !this.#kept.has(`${path}\0${b + n}`) && !this.#flights.has(`${path}\0${b + n}`)) n++;
+        while (b + n <= last && !this.#kept.has(`${path}\0${b + n}`) && !this.#flying(`${path}\0${b + n}`)) n++;
         const keys = Array.from({ length: n }, (_, i) => `${path}\0${number + i}`);
-        const got = this.#join(this.#fly(keys, (stop) => this.#blocks(path, number, n, stop)), signal);
+        const got = this.#join(this.#fly(keys, (a) => this.#blocks(path, number, n, a)), signal);
         for (let i = 0; i < n; i++) blocks.push(got.then((g) => g.get(number + i)));
         b += n - 1;
       }
@@ -320,7 +322,7 @@ export class Files {
   }
 
   /** Undefined when nothing came for `silent` ms. */
-  async #attempt<T>(stop: AbortSignal, silent: number, f: (a: Attempt) => Promise<T>): Promise<{ value: T } | undefined> {
+  async #attempt<T>({ signal: stop, heard: beat }: Attempt, silent: number, f: (a: Attempt) => Promise<T>): Promise<{ value: T } | undefined> {
     const quiet = new AbortController();
     const signal = AbortSignal.any([stop, quiet.signal]);
     let [timer, last, longest] = [setTimeout(() => quiet.abort(), silent), performance.now(), 0];
@@ -328,6 +330,7 @@ export class Files {
       const now = performance.now();
       longest = Math.max(longest, now - last);
       last = now;
+      beat();
       clearTimeout(timer);
       timer = setTimeout(() => quiet.abort(), silent);
     };
@@ -335,7 +338,7 @@ export class Files {
       // A page's own source may not heed the signal.
       const given = new Promise<never>((_, fail) => signal.addEventListener("abort", () => fail(gone()), { once: true }));
       const value = await Promise.race([f({ signal, heard }), given]);
-      this.#patience = Math.min(SILENT_MOST_MS, Math.max(this.#silent, 2 * longest));
+      this.#patience = Math.max(this.#silent, 2 * longest);
       return { value };
     } catch (e) {
       if (quiet.signal.aborted && !stop.aborted) return undefined;
@@ -345,14 +348,15 @@ export class Files {
     }
   }
 
-  async #tries<T>(signal: AbortSignal, f: (a: Attempt) => Promise<T>): Promise<T> {
+  async #tries<T>(all: Attempt, f: (a: Attempt) => Promise<T>): Promise<T> {
+    const { signal } = all;
     let silent = this.#patience;
     for (let tries = 0; ; tries++) {
       try {
         for (;;) {
-          const got = await this.#attempt(signal, silent, f);
+          const got = await this.#attempt(all, silent, f);
           if (got) return got.value;
-          silent = Math.min(SILENT_MOST_MS, 2 * silent);
+          silent *= 2;
         }
       } catch (e) {
         if (signal.aborted) throw gone();
@@ -365,8 +369,8 @@ export class Files {
   async #whole(path: string, signal?: AbortSignal): Promise<Uint8Array> {
     const kept = this.#use(path);
     if (kept) return kept;
-    const flight = this.#flights.get(path) ?? this.#fly([path], (stop) =>
-      this.#tries(stop, async ({ signal, heard }) => {
+    const flight = this.#flying(path) ?? this.#fly([path], (a) =>
+      this.#tries(a, async ({ signal, heard }) => {
         const age = this.#age;
         const r = await this.#get(path, null, signal);
         heard();
@@ -378,9 +382,9 @@ export class Files {
   }
 
   /** Blocks by their numbers. None when the host sent the whole file: it is in `Known` then. */
-  #blocks(path: string, first: number, n: number, stop: AbortSignal): Promise<Map<number, Uint8Array>> {
+  #blocks(path: string, first: number, n: number, a: Attempt): Promise<Map<number, Uint8Array>> {
     const [known, age] = [this.#of(path), this.#age];
-    return this.#tries(stop, async ({ signal, heard }) => {
+    return this.#tries(a, async ({ signal, heard }) => {
       const got = new Map<number, Uint8Array>();
       const start = first * BLOCK_BYTES;
       const r = await this.#get(path, { start, end: start + n * BLOCK_BYTES }, signal);
@@ -421,10 +425,19 @@ export class Files {
 
   // ----- requests that several wait for
 
-  #fly<T>(keys: string[], get: (stop: AbortSignal) => Promise<T>): Flight<T> {
+  /** The request under way that a new reader may wait for too. One that was silent for long may never answer: it gets its own. */
+  #flying(key: string): Flight<unknown> | undefined {
+    const flight = this.#flights.get(key);
+    if (!flight || performance.now() - flight.beat.at <= this.#patience) return flight;
+    this.#land(flight);
+    return undefined;
+  }
+
+  #fly<T>(keys: string[], get: (a: Attempt) => Promise<T>): Flight<T> {
     const stop = new AbortController();
-    const value = get(AbortSignal.any([stop.signal, this.#stop.signal]));
-    const flight: Flight<T> = { value, readers: 0, stop, keys };
+    const beat = { at: performance.now() };
+    const value = get({ signal: AbortSignal.any([stop.signal, this.#stop.signal]), heard: () => (beat.at = performance.now()) });
+    const flight: Flight<T> = { value, readers: 0, stop, beat, keys };
     for (const k of keys) this.#flights.set(k, flight);
     value.catch(() => {}).finally(() => this.#land(flight));
     return flight;
