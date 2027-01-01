@@ -42,7 +42,7 @@ every time and the row shows only an in-line refill, far below the real miss (a 
 Pass was at least 400 k, kill below 200 k. N2 is under the kill line in both draws, V3 between the lines: **the row
 misses pass on all four draws.** Threads don't scale (four threads do 1.05 to 1.2 times one): every map and unmap takes
 the process's one address space lock. Runs of 16 pages by one call at a fault: 153 to 224 k operations (each of 16
-pages), no better; 16 calls for 16 neighbouring pages: 22 to 28 k, much worse. A process for each vCPU over the same
+pages), no better; 16 calls for 16 neighboring pages: 22 to 28 k, much worse. A process for each vCPU over the same
 memory file scales (3x one thread) and passes.
 
 ### Row 3: 500,000 single-page mappings alive

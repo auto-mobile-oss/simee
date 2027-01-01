@@ -10,7 +10,7 @@
 //! Rows 2: 1, 2 and 4 threads, each in its own 512 GiB window over one memory file: fault and map a random page, and
 //! unmap one for every two faults, with 1,000 pages alive in all.
 //! Rows 3: the same with 500,000 single-page mappings alive.
-//! Rows 4, what could save row 2: one process for each vCPU, runs of 16 pages mapped by one call, and 16 neighbouring
+//! Rows 4, what could save row 2: one process for each vCPU, runs of 16 pages mapped by one call, and 16 neighboring
 //! pages mapped by 16 calls, at each fault.
 //!
 //! Every arm runs `ROUNDS` times after one round that isn't counted; the output is the median, least and greatest.
@@ -106,7 +106,7 @@ extern "C" fn on_segv(_: c_int, info: *const u8, _: *mut u8) {
         map(base, unit, RW, SHARED | FIXED, file, first);
     } else {
         for i in 0..unit {
-            // Neighbours in the guest, far apart in the file: one mapping each.
+            // Neighbors in the guest, far apart in the file: one mapping each.
             let f = mix((index * unit + i) as u64) as usize % FILE_PAGES.load(Relaxed);
             map(base.wrapping_add(i * page()), 1, RW, SHARED | FIXED, file, f);
         }
@@ -171,7 +171,7 @@ mod loads {
         ns
     }
 
-    /// A load as a window would have it: the guest's address ANDed with the mask, on the window's base.
+    /// A load as a window would have it: the guest's address masked with the mask, on the window's base.
     fn masked(start: u64, base: *mut u8) -> f64 {
         let mut p = start;
         let ns = timed(LOADS, || {
