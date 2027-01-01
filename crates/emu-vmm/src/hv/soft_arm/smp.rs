@@ -197,7 +197,7 @@ impl Shared {
             if self.live {
                 Self::tap(vcpu);
             } else {
-                Self::interrupt(vcpu);
+                let _ = vcpu;
             }
         }
         for (to, _) in self.of(others) {
