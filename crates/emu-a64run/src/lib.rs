@@ -141,7 +141,10 @@ pub struct Translator {
 
 impl Translator {
     pub fn new() -> Result<Translator, Error> {
-        let mut code = Code::new(CACHE)?;
+        // Experiment only, not for main: the code cache's size.
+        let size = std::env::var("EMU_EXPERIMENT_CACHE_MB").ok().and_then(|v| v.parse::<usize>().ok()).map_or(CACHE, |mb| mb << 20);
+        eprintln!("emu: experiment: code cache {size} bytes");
+        let mut code = Code::new(size)?;
         let Gate { code: gate, exit } = emu_a64gen::gate();
         code.put(0, &gate);
         let first = gate.len().next_multiple_of(16);

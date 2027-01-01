@@ -181,15 +181,18 @@ jobs:
           for boot_of in $ORDER; do
             translate=${boot_of%:*}
             native=$EMU_ARM_NATIVE
-            case $boot_of in *:*) native=${boot_of#*:} ;; esac
+            # Experiment: <translate>:<small|big>, the code cache as it is or 127 MiB.
+            cache=${boot_of#*:}
+            export EMU_EXPERIMENT_CACHE_MB=
+            if [ "$cache" = big ]; then EMU_EXPERIMENT_CACHE_MB=127; fi
             n=$((n + 1))
             target/dist/emu -provision 36 -tag default -abi arm64-v8a -create-avd "soft$n" -no-golden
-            boot=$PWD/target/soft-arm-boot/$n-translate-$translate-native-$native
+            boot=$PWD/target/soft-arm-boot/$n-translate-$translate-cache-$cache
             ok=booted
             EMU_ARM_TRANSLATE=$translate EMU_ARM_NATIVE=$native SOFT_ARM_DIR=$boot SOFT_ARM_PERF=1 \
               scripts/soft-arm-android.sh target/dist/emu "soft$n" "$SECONDS_A_BOOT" -cores "$CORES" | tee out.txt || { ok=FAILED status=1; }
             ran=$(sed -n 's/^soft-arm-android: ran \([0-9]*\) s$/\1/p' out.txt)
-            echo "boot $n: translate=$translate native=$native cores=$CORES: $ok after $ran s" | tee -a results.txt
+            echo "boot $n: translate=$translate native=$native cache=$cache cores=$CORES: $ok after $ran s" | tee -a results.txt
             [ ! -f "$boot/apps.txt" ] || grep -aE '^(MS|CHECK|FAIL|SEEN-COUNT|START|GFX) ' "$boot/apps.txt" >>results.txt || true
           done
           { echo '```'; cat results.txt; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
