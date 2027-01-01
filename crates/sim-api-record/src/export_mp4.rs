@@ -277,9 +277,11 @@ impl Source<'_> {
         if sound {
             args.extend(["-map", "1:a:0"].map(String::from));
         }
-        if let Some(size) = crate::transcode::Layout::of(self.job.dir, self.job.manifest).fit {
-            args.extend(["-vf".to_owned(), crate::transcode::fit_filter(size)]);
-        }
+        let color = crate::transcode::color_of(video);
+        let fit = crate::transcode::Layout::of(self.job.dir, self.job.manifest).fit.map(crate::transcode::fit_filter);
+        let filters: Vec<String> = std::iter::once(color.ffmpeg_label()).chain(fit).collect();
+        args.extend(["-vf".to_owned(), filters.join(",")]);
+        args.extend(color.ffmpeg_output().map(String::from));
         self.encode(&ffmpeg, &args, end_ns - start_ns)?;
         Ok(Done { start_ns, duration_ns: self.written_ns()?, copied: false, audio: sound, warnings })
     }
@@ -293,7 +295,9 @@ impl Source<'_> {
             args.extend(["-to".to_owned(), secs(to)]);
         }
         args.extend(["-i".to_owned(), source.display().to_string()]);
-        args.extend(["-map", "0:v:0", "-map", "0:a:0?"].map(String::from));
+        args.extend(["-map", "0:v:0", "-map", "0:a:0?", "-vf"].map(String::from));
+        args.push(cut.color.ffmpeg_label());
+        args.extend(cut.color.ffmpeg_output().map(String::from));
         let duration_ns = cut.end_pts.saturating_sub(cut.start_pts);
         self.encode(&ffmpeg, &args, duration_ns)?;
         Ok(Done {

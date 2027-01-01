@@ -6,7 +6,7 @@
 //! `confirm: true`, `auto` only for a revision the lock names) and the free-space check, and a
 //! package the SDK already has is `have`, never fetched again. Progress goes to the call's hooks.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use emu_sdk::license::{self, Consent, Terms};
 use emu_sdk::{Download, Host, Sdk};
@@ -230,6 +230,46 @@ pub fn run(h: &InstallView, o: &InstallOptions) -> Result<Value, String> {
     Ok(out)
 }
 
+/// A download simee pins by size and hash, which its own installer checks: no manifest lists it.
+pub struct Pinned<'a> {
+    pub id: &'a str,
+    pub revision: &'a str,
+    pub bytes: u64,
+    pub url: &'a str,
+}
+
+/// One pinned download that isn't there yet: the policy, the space check, then `get`. The result has an item's statuses.
+pub fn pinned(h: &InstallView, p: &Pinned<'_>, dry_run: bool, confirm: bool, get: &dyn Fn() -> Result<PathBuf, String>) -> Value {
+    let info = json!({"revision": p.revision, "archive_bytes": p.bytes, "url": p.url});
+    let action = Action { class: Class::Download, id: p.id, revision: Some(p.revision), in_use: None, unreferenced: false };
+    let asks = match tooling_apply::gate(Rules::read(h.state).decide(h.minute, &action), confirm) {
+        Gate::Refused(why) => return result(p.id, "refused", json!({"reason": why, "revision": p.revision})),
+        Gate::NeedsPerson(why) => Some(ask_fields(why, info.clone())),
+        Gate::Go { .. } => None,
+    };
+    let need = tooling_apply::space_needed(p.bytes);
+    if let Err(why) = tooling_apply::check_space((h.free)(h.sdk.root()), need, &format!("{} {}", p.id, p.revision)) {
+        return result(p.id, "refused", json!({"reason": why, "revision": p.revision, "space_needed": need}));
+    }
+    match asks {
+        Some(mut fields) if dry_run => {
+            fields["needs_confirmation"] = json!(true);
+            result(p.id, "would_install", fields)
+        }
+        None if dry_run => result(p.id, "would_install", info),
+        Some(fields) => result(p.id, "needs_confirmation", fields),
+        None => match get() {
+            Ok(dir) => result(p.id, "installed", json!({"revision": p.revision, "dir": dir, "bytes": p.bytes})),
+            Err(_) if call_canceled() => result(
+                p.id,
+                "canceled",
+                json!({"reason": "canceled while installing; a partial download is kept to resume", "revision": p.revision}),
+            ),
+            Err(e) => result(p.id, "failed", json!({"reason": e, "revision": p.revision})),
+        },
+    }
+}
+
 fn install_one(h: &InstallView, o: &InstallOptions, rules: &Rules, item: &str, step: (u64, u64)) -> Value {
     if let Some(what) = (h.have)(item, o) {
         return have(item, what);
@@ -252,7 +292,7 @@ fn install_one(h: &InstallView, o: &InstallOptions, rules: &Rules, item: &str, s
         How::Fork => emu_sdk::fork::pin().map_or_else(|_| d.revision.to_string(), |p| p.release),
         _ => d.revision.to_string(),
     };
-    let info = json!({"package": d.path, "revision": rev, "channel": d.channel, "archive_bytes": d.size});
+    let info = json!({"package": d.path, "revision": rev, "channel": d.channel, "archive_bytes": d.size, "url": d.url});
     let action = Action { class: Class::Download, id, revision: Some(&rev), in_use: None, unreferenced: false };
     // A dry run installs nothing, so it has nobody to ask; it says what a real run would ask.
     let mut would_ask = None;
@@ -285,6 +325,7 @@ fn install_one(h: &InstallView, o: &InstallOptions, rules: &Rules, item: &str, s
         }
         if let Some(t) = &terms {
             fields["license"] = json!(t.line());
+            fields["license_terms"] = json!({"id": t.id, "name": t.name, "url": t.url});
             fields["needs_license"] = json!(!(o.accept_license || h.env_accepts || license::is_remembered(h.sdk.root(), t)));
         }
         return result(item, "would_install", fields);

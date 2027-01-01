@@ -155,7 +155,7 @@ impl Recording {
         self.0.nearest(lane, ns(t_ns)).map_err(thrown)
     }
 
-    /// `{tNs, endNs, summary, row}`: one row, `row` as its file has it.
+    /// `{tNs, endNs, summary, row}`: one row, `row` as its file has it; a client's with its secrets masked.
     pub fn row(&self, lane: &str, row: usize) -> Result<Option<String>> {
         self.0.row(lane, row).map_err(thrown)
     }

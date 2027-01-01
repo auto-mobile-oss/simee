@@ -243,6 +243,33 @@ fn a_bundle_of_every_recording_reads_as_a_recording() {
     }
 }
 
+/// The bundle that the web player's tests read (`player/test/`) is what `recording_export` writes, byte for byte but for the
+/// time in each header. `SIMEE_UPDATE_GOLDEN=1 cargo test -p simee-api-record the_players_bundle` writes it anew.
+#[test]
+fn the_players_bundle_is_what_the_export_writes() {
+    const NAME: &str = "fold-duo-segments";
+    let golden = Path::new(CORPUS).join(format!("../../bundles/{NAME}.tar"));
+    let (rig, all) = corpus();
+    let m = &all.iter().find(|e| e.name == NAME).unwrap().m;
+    let path = rig.root.join("player.tar");
+    rig.call("recording_export", json!({"id": m.id, "format": "bundle", "path": path.to_str()})).unwrap();
+    let new = std::fs::read(&path).unwrap();
+    if std::env::var_os("SIMEE_UPDATE_GOLDEN").is_some() {
+        std::fs::write(&golden, &new).unwrap();
+    }
+    // The headers' places come from the files' sizes: the times, and the checksums over them, are blanked there alone.
+    let timeless = |mut tar: Vec<u8>| {
+        let mut at = 0;
+        for (_, data) in entries(&tar).unwrap() {
+            tar[at + 136..at + 156].fill(0);
+            at += 512 + data.len().div_ceil(512) * 512;
+        }
+        tar
+    };
+    let same = timeless(std::fs::read(&golden).unwrap()) == timeless(new);
+    assert!(same, "{} isn't what the export writes now: SIMEE_UPDATE_GOLDEN=1 writes it anew", golden.display());
+}
+
 /// The kinds of recording that the corpus hasn't got, made from those it has.
 fn more_kinds(rig: &Rig, all: &mut Vec<Entry>) {
     let mut make = |name: &str, from: &str, tail: &str, change: &dyn Fn(&Path, &mut Manifest)| {

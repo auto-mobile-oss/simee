@@ -19,7 +19,9 @@ use std::ptr;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use sim_core::color::{Color, Matrix, Primaries, Range, Transfer};
 use sim_core::rotation::Rotation;
+use sim_core::sps::relabeled_sps;
 
 use crate::display::Surface;
 use crate::error::{Error, Result};
@@ -107,6 +109,10 @@ unsafe extern "C" {
 unsafe extern "C" {
     static kCMSampleAttachmentKey_NotSync: CFStringRef;
     static kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms: CFStringRef;
+    static kCMFormatDescriptionExtension_ColorPrimaries: CFStringRef;
+    static kCMFormatDescriptionExtension_TransferFunction: CFStringRef;
+    static kCMFormatDescriptionExtension_YCbCrMatrix: CFStringRef;
+    static kCMFormatDescriptionExtension_FullRangeVideo: CFStringRef;
     fn CMVideoFormatDescriptionCreate(
         alloc: CFAllocatorRef,
         codec: u32,
@@ -169,6 +175,16 @@ unsafe extern "C" {
     static kCVPixelBufferWidthKey: CFStringRef;
     static kCVPixelBufferHeightKey: CFStringRef;
     static kCVPixelBufferIOSurfacePropertiesKey: CFStringRef;
+    static kCVImageBufferColorPrimariesKey: CFStringRef;
+    static kCVImageBufferTransferFunctionKey: CFStringRef;
+    static kCVImageBufferColorPrimaries_ITU_R_709_2: CFStringRef;
+    static kCVImageBufferColorPrimaries_EBU_3213: CFStringRef;
+    static kCVImageBufferColorPrimaries_SMPTE_C: CFStringRef;
+    static kCVImageBufferColorPrimaries_P3_D65: CFStringRef;
+    static kCVImageBufferTransferFunction_ITU_R_709_2: CFStringRef;
+    static kCVImageBufferTransferFunction_sRGB: CFStringRef;
+    static kCVImageBufferYCbCrMatrix_ITU_R_709_2: CFStringRef;
+    static kCVImageBufferYCbCrMatrix_ITU_R_601_4: CFStringRef;
     fn CVPixelBufferCreateWithIOSurface(alloc: CFAllocatorRef, surface: *const c_void, attrs: CFTypeRef, out: *mut *mut c_void) -> i32;
     fn CVPixelBufferPoolCreate(alloc: CFAllocatorRef, pool_attrs: CFTypeRef, buffer_attrs: CFTypeRef, out: *mut *mut c_void) -> i32;
     fn CVPixelBufferPoolCreatePixelBuffer(alloc: CFAllocatorRef, pool: *mut c_void, out: *mut *mut c_void) -> i32;
@@ -180,6 +196,7 @@ unsafe extern "C" {
     fn CVPixelBufferGetHeight(buffer: *mut c_void) -> usize;
     fn CVPixelBufferGetPixelFormatType(buffer: *mut c_void) -> u32;
     fn CVPixelBufferGetIOSurface(buffer: *mut c_void) -> *const c_void;
+    fn CVBufferSetAttachment(buffer: *mut c_void, key: CFStringRef, value: CFTypeRef, mode: u32);
 }
 
 #[allow(non_upper_case_globals)]
@@ -188,6 +205,7 @@ unsafe extern "C" {
     static kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: CFStringRef;
     static kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: CFStringRef;
     static kVTCompressionPropertyKey_RealTime: CFStringRef;
+    static kVTCompressionPropertyKey_YCbCrMatrix: CFStringRef;
     static kVTCompressionPropertyKey_ProfileLevel: CFStringRef;
     static kVTCompressionPropertyKey_AllowFrameReordering: CFStringRef;
     static kVTCompressionPropertyKey_MaxKeyFrameInterval: CFStringRef;
@@ -361,6 +379,17 @@ impl PixelBuffer {
             return Err(Error::Service { op: "CVPixelBufferCreateWithIOSurface", message: format!("CVReturn {rc}") });
         }
         Ok(PixelBuffer(out))
+    }
+
+    /// Attaches `color`'s primaries and curve, as a simulator's framebuffer has them (Display P3). A buffer over an
+    /// `IOSurface` passes them on to the surface, so never do it to one a device draws into: for tests.
+    pub fn tag(&self, color: Color) {
+        let [primaries, transfer, _] = color_names(color);
+        // SAFETY: `self.0` is a live pixel buffer; the keys and values are CoreVideo's constant strings.
+        unsafe {
+            CVBufferSetAttachment(self.0, kCVImageBufferColorPrimariesKey, primaries, ATTACHMENT_PROPAGATES);
+            CVBufferSetAttachment(self.0, kCVImageBufferTransferFunctionKey, transfer, ATTACHMENT_PROPAGATES);
+        }
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -606,6 +635,32 @@ impl PixelRotator {
     }
 }
 
+/// `kCVAttachmentMode_ShouldPropagate`.
+const ATTACHMENT_PROPAGATES: u32 = 1;
+
+/// CoreVideo's names for the primaries, the transfer curve and the matrix.
+fn color_names(color: Color) -> [CFStringRef; 3] {
+    // SAFETY: CoreVideo's constant strings, live for the process.
+    unsafe {
+        [
+            match color.primaries {
+                Primaries::Bt709 => kCVImageBufferColorPrimaries_ITU_R_709_2,
+                Primaries::Bt601Pal => kCVImageBufferColorPrimaries_EBU_3213,
+                Primaries::Bt601Ntsc => kCVImageBufferColorPrimaries_SMPTE_C,
+                Primaries::DisplayP3 => kCVImageBufferColorPrimaries_P3_D65,
+            },
+            match color.transfer {
+                Transfer::Bt709 => kCVImageBufferTransferFunction_ITU_R_709_2,
+                Transfer::Srgb => kCVImageBufferTransferFunction_sRGB,
+            },
+            match color.matrix {
+                Matrix::Bt709 => kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+                Matrix::Bt601 => kCVImageBufferYCbCrMatrix_ITU_R_601_4,
+            },
+        ]
+    }
+}
+
 /// The H.264 profile to ask for; the level follows the frame size and rate (`AutoLevel`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum H264Profile {
@@ -648,6 +703,12 @@ pub struct H264Config {
     pub data_rate_limits: Vec<(u64, f64)>,
     /// The rate frames are expected at.
     pub expected_fps: f64,
+    /// What the stream says its colors are, and the matrix VideoToolbox converts with. Its range is limited
+    /// whatever this says. The pixels are taken to be in these colors, whatever the picture is tagged with: a
+    /// simulator's framebuffer is tagged Display P3 and holds sRGB values. So the session isn't told the primaries
+    /// and the curve, which would make it convert (a red of 255 came out as 242), and [`EncodedSample`]'s SPS gets
+    /// them here (#6476).
+    pub color: Color,
 }
 
 /// One compressed picture as VideoToolbox emitted it.
@@ -666,8 +727,13 @@ pub struct EncodedSample {
 }
 
 /// What the output callback collects.
+/// An H.264 sequence parameter set's NAL unit type.
+const NAL_SPS: u8 = 7;
+
 struct Outputs {
     samples: Mutex<Vec<std::result::Result<EncodedSample, OSStatus>>>,
+    /// What every SPS is made to say.
+    color: Color,
 }
 
 extern "C" fn on_compressed(refcon: *mut c_void, _frame: *mut c_void, status: OSStatus, info: u32, sample: *mut c_void) {
@@ -680,7 +746,7 @@ extern "C" fn on_compressed(refcon: *mut c_void, _frame: *mut c_void, status: OS
         Ok(EncodedSample { dropped: true, ..EncodedSample::default() })
     } else {
         // SAFETY: a non-null sample buffer is valid for the duration of the callback.
-        unsafe { read_sample(sample) }
+        unsafe { read_sample(sample, outputs.color) }
     };
     if let Ok(mut samples) = outputs.samples.lock() {
         samples.push(item);
@@ -691,7 +757,7 @@ extern "C" fn on_compressed(refcon: *mut c_void, _frame: *mut c_void, status: OS
 ///
 /// # Safety
 /// `sample` must be a valid `CMSampleBufferRef` for the duration of the call.
-unsafe fn read_sample(sample: *mut c_void) -> std::result::Result<EncodedSample, OSStatus> {
+unsafe fn read_sample(sample: *mut c_void, color: Color) -> std::result::Result<EncodedSample, OSStatus> {
     // SAFETY: the caller passes a live sample buffer; every getter below borrows from it.
     unsafe {
         let pts = CMSampleBufferGetPresentationTimeStamp(sample).to_duration().unwrap_or_default();
@@ -732,9 +798,11 @@ unsafe fn read_sample(sample: *mut c_void) -> std::result::Result<EncodedSample,
                             ptr::null_mut(),
                             ptr::null_mut(),
                         );
-                        if rc == 0 && !set.is_null() {
+                        if rc == 0 && !set.is_null() && size > 0 {
                             // The set is owned by the format description, live for this call.
-                            parameter_sets.push(std::slice::from_raw_parts(set, size).to_vec());
+                            let set = std::slice::from_raw_parts(set, size);
+                            let labeled = if set[0] & 0x1f == NAL_SPS { relabeled_sps(set, color) } else { None };
+                            parameter_sets.push(labeled.unwrap_or_else(|| set.to_vec()));
                         }
                     }
                 }
@@ -781,7 +849,7 @@ impl CompressionSession {
         // SAFETY: VideoToolbox's constant string.
         let key = unsafe { kVTEncodeFrameOptionKey_ForceKeyFrame };
         let force_keyframe = dictionary(&[(key, boolean(true))])?;
-        let outputs = Box::new(Outputs { samples: Mutex::new(Vec::new()) });
+        let outputs = Box::new(Outputs { samples: Mutex::new(Vec::new()), color: config.color });
         let refcon = (&*outputs as *const Outputs).cast_mut().cast::<c_void>();
         let mut session = ptr::null_mut();
         // SAFETY: `spec` is a live dictionary; null source attributes and allocators are allowed;
@@ -832,6 +900,9 @@ impl CompressionSession {
             } else {
                 set?;
             }
+            // Only the matrix: told the primaries or the curve too, the session converts pictures tagged with others.
+            let [_, _, matrix] = color_names(config.color);
+            self.set("YCbCrMatrix", kVTCompressionPropertyKey_YCbCrMatrix, matrix)?;
             self.set("AllowFrameReordering", kVTCompressionPropertyKey_AllowFrameReordering, boolean(false))?;
             if config.max_keyframe_interval > 0 {
                 let n = number_i32(i32::try_from(config.max_keyframe_interval).unwrap_or(i32::MAX))?;
@@ -1018,7 +1089,7 @@ pub fn vp9_support() -> Vp9Support {
         }
         // SAFETY: as above.
         let hardware_after = unsafe { VTIsHardwareDecodeSupported(CODEC_VP9) } != 0;
-        let decodes = DecompressionSession::create_vp9(64, 64, &VPCC_DEFAULT).is_ok();
+        let decodes = DecompressionSession::create_vp9(64, 64, &VPCC_DEFAULT, Color::SCREEN).is_ok();
         Vp9Support { register_symbol: register.is_some(), hardware_before, hardware_after, decodes }
     })
 }
@@ -1067,9 +1138,11 @@ impl DecompressionSession {
     }
 
     /// VP9 of `width` x `height`, described by `vpcc` (a `VPCodecConfigurationRecord` with its
-    /// version and flags, as in an MP4's `vpcC` box); samples are the WebM's frames as they are.
+    /// version and flags, as in an MP4's `vpcC` box); samples are the WebM's frames as they are. `color` is said
+    /// beside it: VideoToolbox goes by neither the record's nor the frames' own matrix and would take BT.601 for a
+    /// picture below HD (#6476).
     /// [`Error::Unsupported`] when the host has no VP9 decoder (see [`vp9_support`]).
-    pub fn vp9(width: u32, height: u32, vpcc: &[u8]) -> Result<DecompressionSession> {
+    pub fn vp9(width: u32, height: u32, vpcc: &[u8], color: Color) -> Result<DecompressionSession> {
         let support = vp9_support();
         if !support.decodes {
             return Err(Error::Unsupported(format!(
@@ -1077,10 +1150,10 @@ impl DecompressionSession {
                 if support.register_symbol { "found" } else { "missing: macOS 11 or later" }
             )));
         }
-        DecompressionSession::create_vp9(width, height, vpcc)
+        DecompressionSession::create_vp9(width, height, vpcc, color)
     }
 
-    fn create_vp9(width: u32, height: u32, vpcc: &[u8]) -> Result<DecompressionSession> {
+    fn create_vp9(width: u32, height: u32, vpcc: &[u8], color: Color) -> Result<DecompressionSession> {
         let (Ok(w), Ok(h)) = (i32::try_from(width), i32::try_from(height)) else {
             return Err(Error::Invalid(format!("frame size {width}x{height}")));
         };
@@ -1092,8 +1165,19 @@ impl DecompressionSession {
         // SAFETY: a NUL-terminated ASCII literal; CFString copies it.
         let key = Cf::new("CFStringCreateWithCString", unsafe { CFStringCreateWithCString(ptr::null(), c"vpcC".as_ptr(), UTF8) })?;
         let atoms = dictionary(&[(key.0, data.0)])?;
-        // SAFETY: CoreMedia's constant string, live for the process.
-        let extensions = dictionary(&[(unsafe { kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms }, atoms.0)])?;
+        // SAFETY: CoreMedia's constant strings, live for the process.
+        let keys = unsafe {
+            [
+                kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms,
+                kCMFormatDescriptionExtension_ColorPrimaries,
+                kCMFormatDescriptionExtension_TransferFunction,
+                kCMFormatDescriptionExtension_YCbCrMatrix,
+                kCMFormatDescriptionExtension_FullRangeVideo,
+            ]
+        };
+        let [primaries, transfer, matrix] = color_names(color);
+        let values = [atoms.0, primaries, transfer, matrix, boolean(color.range == Range::Full)];
+        let extensions = dictionary(&std::array::from_fn::<_, 5, _>(|i| (keys[i], values[i])))?;
         let mut format = ptr::null_mut();
         // SAFETY: `extensions` is a live dictionary; `format` is written on success.
         let rc = unsafe { CMVideoFormatDescriptionCreate(ptr::null(), CODEC_VP9, w, h, extensions.0, &mut format) };

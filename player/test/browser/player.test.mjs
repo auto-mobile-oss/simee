@@ -408,6 +408,50 @@ test("a host without ranges, a source of the page's own and a slow one work", as
   assert.equal(signed.state.status, "ready");
 });
 
+test("a bundle shows the frames that its recording's folder does: from its address, as a picked file and in the element", async () => {
+  const name = "fold-duo-segments";
+  const bundle = path.resolve(corpus, `../../bundles/${name}.tar`);
+  const times = [0, 2.5e9, 6e9];
+  const got = await inPage(async (page, folder, times) => {
+    const see = async (one) => {
+      const seen = [];
+      for (const t of times) {
+        const { frameTNs } = await one.p.seek(t);
+        // Every pixel of the screen that is on.
+        const canvas = [...one.p.stage.querySelectorAll("canvas")].find((c) => c.style.opacity === "1");
+        const { data } = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height);
+        seen.push({ frameTNs, number: page.numberIn(canvas), sum: data.reduce((h, b) => Math.imul(h ^ b, 0x01000193), 0), size: [canvas.width, canvas.height] });
+      }
+      return seen;
+    };
+    const all = {};
+    const file = new File([await (await fetch("/r/one.tar")).blob()], "one.tar");
+    for (const [how, options] of Object.entries({ folder: { src: folder }, address: { src: "/r/one.tar", bundle: true }, file: { src: file } })) {
+      const one = await page.mount(options);
+      all[how] = { seen: await see(one), events: one.events, error: one.p.getState().error };
+      one.p.dispose();
+    }
+    page.player.defineSimeePlayer();
+    const el = document.createElement("simee-player");
+    for (const [k, v] of [["view", "2d"], ["bundle", ""], ["src", "/r/one.tar"]]) el.setAttribute(k, v);
+    page.host.append(el);
+    for (let i = 0; i < 500 && el.player.getState().status === "loading"; i++) await page.sleep(10);
+    all.element = el.player.getState().status;
+    el.remove();
+    return all;
+  }, [`/r/${name}`, times], { answers: { "one.tar": { body: readFileSync(bundle) } } });
+  assert.equal(got.folder.error, null);
+  assert.equal(new Set(got.folder.seen.map((s) => s.sum)).size, 3, "three pictures");
+  assert.ok(got.folder.seen.every((s) => s.number !== null));
+  const [[, { rows }]] = got.folder.events;
+  for (const { seen, events, error } of [got.address, got.file]) {
+    assert.deepEqual([seen, error], [got.folder.seen, null]);
+    // The export leaves out the attachment, a trace, and with it the three signposts that are in it.
+    assert.deepEqual(events.map(([type, e]) => [type, e.rows]), [["ready", rows - 4]]);
+  }
+  assert.equal(got.element, "ready");
+});
+
 test("closing while everything is still on its way stops the requests and says nothing", async () => {
   const stopped = [];
   const hang = (request) => new Promise((done) => request.socket.once("close", () => (stopped.push(request.url), done({ status: 500 }))));
@@ -474,6 +518,75 @@ test("a recording that is still being made grows, rows and video, and the playhe
   assert.deepEqual([got.after.tNs, got.after.durationNs, got.events], [1e9, whole.span.t1_ns, ["ready"]]);
   assert.ok(got.logs[1] > got.logs[0], `${got.logs}`);
   assert.ok(got.frameTNs > 2.5e9, `${got.frameTNs}`);
+});
+
+test("a running recording's clients have lanes in time with the picture, and choosing a row hands it to the page", { timeout: 60_000 }, async () => {
+  const whole = manifest("segments");
+  const track = (name, label, color) => ({ name, label, file: `client/${name}.jsonl`, count: 0, color });
+  const lines = (...rows) => Buffer.from(rows.map((r) => `${JSON.stringify(r)}\n`).join(""));
+  const first = [
+    { t: 2e8, kind: "text", role: "user", body: "Save it" },
+    { t: 1e9, kind: "call", d: 5e8, title: "tap", ok: true, args: { x: 5, api_key: "hunter2" } },
+  ];
+  let more = false;
+  const client = () => [track("agent", "Agent", "#3366ff"), ...(more ? [track("steps", "Steps", "#22aa66")] : [])];
+  const got = await inPage(async (page) => {
+    const one = await page.mount({ src: "/r/segments" });
+    const lane = (name) => one.p.getState().lanes.find((l) => l.name === name);
+    // How many pixels of a lane have a color.
+    const painted = (name, color) => {
+      const c = one.p.timeline.querySelector("canvas");
+      const scale = c.width / c.getBoundingClientRect().width;
+      const { y, height } = lane(name).place;
+      const { data } = c.getContext("2d").getImageData(0, Math.round(y * scale), c.width, Math.round(height * scale));
+      let n = 0;
+      for (let i = 0; i < data.length; i += 4) n += data[i + 3] > 200 && color.every((v, k) => Math.abs(v - data[i + k]) < 4) ? 1 : 0;
+      return n;
+    };
+    await page.sleep(100);
+    const start = await one.p.seek(0);
+    const shift = one.glasses()[0].number - Math.round(start.frameTNs / (1e9 / 30));
+    const out = { shift, before: one.p.getState().lanes.filter((l) => l.name.startsWith("client:")), names: page.host.textContent, blue: painted("client:agent", [0x33, 0x66, 0xff]) };
+    // The clients' lanes are the last, under the fold of a small page.
+    one.p.timeline.scrollIntoView({ block: "end" });
+    const { x, y, width } = one.p.timeline.getBoundingClientRect();
+    const { place } = lane("client:agent");
+    window.where = { x: x + (1.2e9 / one.p.getState().durationNs) * width, y: y + place.y + (3 * place.height) / 4 };
+    await one.until((s) => s.selected);
+    const chosen = one.p.getState().selected;
+    const { frameTNs } = await one.p.seek(chosen.tNs);
+    Object.assign(out, { chosen, event: one.events.find(([type]) => type === "select")[1], tNs: one.p.getState().tNs, frameTNs, number: one.glasses()[0].number });
+    await page.sleep(100);
+    out.status = page.host.querySelector("[role=status]").textContent;
+    await fetch("/r/switch");
+    await one.until(() => lane("client:steps")?.count > 0, 20_000);
+    await page.sleep(100);
+    return { ...out, after: one.p.getState(), green: painted("client:steps", [0x22, 0xaa, 0x66]), names2: page.host.textContent };
+  }, [], {
+    answers: {
+      switch: () => ((more = true), { status: 204 }),
+      "segments/manifest.json": () => ({ body: Buffer.from(JSON.stringify({ ...whole, state: "recording", tracks: { ...whole.tracks, client: client() } })) }),
+      "segments/client/agent.jsonl": () => ({ body: lines(...first, ...(more ? [{ t: 2e9, kind: "log", level: "warn", body: "slow" }] : [])) }),
+      "segments/client/steps.jsonl": () => ({ body: lines({ t: 5e8, kind: "span", d: 1e9, title: "1: open" }) }),
+    },
+    drive: async (tab) => {
+      const { x, y } = await tab.read("window.where");
+      await tab.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+      for (const type of ["mousePressed", "mouseReleased"]) await tab.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+      await tab.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+    },
+  });
+  assert.deepEqual(got.before.map(({ name, label, color, count }) => [name, label, color, count]), [["client:agent", "Agent", "#3366ff", 2]]);
+  assert.ok(got.names.includes("Agent") && !got.names.includes("Steps") && got.names2.includes("Steps"));
+  assert.ok(got.blue > 20 && got.green > 20, `${got.blue} ${got.green}`);
+  const { track: on, row, tNs, endNs, kind } = got.chosen;
+  assert.deepEqual([on, row, tNs, endNs, kind, got.chosen.client.title, got.chosen.client.args], ["client:agent", 1, 1e9, 1.5e9, "call", "tap", { x: 5, api_key: "[redacted]" }]);
+  assert.deepEqual([got.event, got.tNs, got.status], [got.chosen, 1e9, "Agent: tap"]);
+  const at = frameTimes("segments").findLast((t) => t <= 1e9);
+  assert.equal(got.frameTNs, at);
+  assert.equal(got.number, Math.round(at / (1e9 / 30)) + got.shift, "the picture of the row's time");
+  const agent = got.after.lanes.find((l) => l.name === "client:agent");
+  assert.deepEqual([agent.count, got.after.selected.row, got.after.selected.count, got.after.tNs], [3, 1, 3, 1e9]);
 });
 
 test("opening and closing 60 players leaves no decoder, frame, listener or memory", { timeout: 120_000 }, async () => {
@@ -585,6 +698,32 @@ test("in React an option that changes while the player is being made isn't lost"
     return { muted, volume };
   });
   assert.deepEqual(got, { muted: true, volume: 0.5 });
+});
+
+test("in React `bundle` opens the tar, a `File` stays open from render to render, and `bundle` from undefined to false changes nothing", async () => {
+  const got = await inPage(async (page) => {
+    const { createElement: h, createRoot } = page.react;
+    const file = new File([await (await fetch("/r/one.tar")).blob()], "one.tar");
+    const players = [];
+    const root = createRoot(page.host);
+    const show = async (props) => {
+      const before = players.length;
+      root.render(h(page.hooks.SimeePlayer, { view: "2d", onPlayer: (p) => p && players.push(p), ...props }));
+      await page.sleep(200);
+      for (let i = 0; players.at(-1)?.getState().status !== "ready"; i++) {
+        if (i > 500) throw new Error(JSON.stringify(players.at(-1)?.getState()));
+        await page.sleep(10);
+      }
+      return players.length - before;
+    };
+    const opened = [
+      await show({ src: "/r/webm" }), await show({ src: "/r/webm", bundle: false }), await show({ src: "/r/one.tar", bundle: true }),
+      await show({ src: file }), await show({ src: file, muted: true }),
+    ];
+    root.unmount();
+    return opened;
+  }, [], { answers: { "one.tar": { body: readFileSync(path.resolve(corpus, "../../bundles/fold-duo-segments.tar")) } } });
+  assert.deepEqual(got, [1, 0, 1, 1, 0]);
 });
 
 test("after a click on the timeline, the keys of <simee-player> go on from the row", async () => {
