@@ -135,7 +135,7 @@ run_one() { # config-index round workload-entry width height
     if cmp -s "$out/$wname-$width-$cname.rgba" "$out/$wname-$width-default.rgba"; then same=true; else same=false; fi
   fi
   rm -f "$out/$wname-$width-$cname.rgba.tmp"
-  [[ $cname == default ]] || rm -f "$out/$wname-$width-$cname.rgba"
+  [[ $cname == default || $cname == new ]] || rm -f "$out/$wname-$width-$cname.rgba"
   printf '{"config": "%s", "workload": "%s", "width": %s, "height": %s, "round": %s, "ms_p50": %s, "wall": %s, "user": %s, "sys": %s, "same_as_default": %s}\n' \
     "$cname" "$wname" "$width" "$height" "$round" "$ms" "$wall" "$user" "$sys" "$same" | tee -a "$out/results.jsonl"
 }
@@ -185,6 +185,31 @@ for w in texture compositor layer-alpha layer-alpha-push layer-fade layer-solid 
   done
 done
 cat "$out/why.txt"
+
+# How far the stencil and noperspective pictures are from the same picture drawn with neither (the reference: the
+# shaders and the frame are the same), for the default lavapipe and for LVP_NEW: the largest channel difference and the
+# share of bytes that differ.
+: >"$out/pictures-ref.txt"
+python3 -I - "$out" <<'PY' | tee -a "$out/pictures-ref.txt"
+import os, sys
+out = sys.argv[1]
+ref = {"image-stencil": "image", "glyph-stencil": "glyph", "solid-stencil": "solid", "round-stencil": "round",
+       "image-np": "image", "mask-np": "mask", "stretch-np": "stretch", "image-android": "image", "stretch-android": "stretch"}
+def load(name):
+    try:
+        return open(f"{out}/{name}.rgba", "rb").read()
+    except OSError:
+        return None
+for width in (1080, 540):
+    for w, r in ref.items():
+        want = load(f"{r}-{width}-default")
+        for cfg in ("default", "new"):
+            got = load(f"{w}-{width}-{cfg}")
+            if want is None or got is None or len(got) != len(want):
+                continue
+            diff = [abs(a - b) for a, b in zip(got, want) if a != b]
+            print(f"{w} {width} {cfg}: max {max(diff, default=0)}, {100 * len(diff) / len(got):.3f} % of bytes differ from {r} without a stencil buffer or noperspective")
+PY
 
 # The first frame, which pays for the shaders' compilation, with no cache, then with one the first run filled.
 : >"$out/cold.jsonl"
@@ -249,6 +274,7 @@ lines += ["### First run of the process: no shader cache, then the cache the fir
 for a in [c for c in cold if c["pass"] == "cold"]:
     b = next(c for c in cold if c["pass"] == "warm" and c["workload"] == a["workload"] and c["width"] == a["width"])
     lines.append(f"| {a['workload']} | {a['width']} | {a['process_s']:.2f} | {b['process_s']:.2f} | {b['cache_files']} |")
+lines += ["", "### Stencil and noperspective pictures against the same draw without them", "", "```", open(out + "/pictures-ref.txt").read().rstrip(), "```"]
 lines += ["", "### Pictures, against the texture-only shader's (default config)", "", "```", open(out + "/pictures.txt").read().rstrip(), "```"]
 lines += ["", "### Why a draw takes the scanline path or not (`LP_DEBUG=linear,linear2`, 540x960, one frame; count, line)", "", "```", open(out + "/why.txt").read().rstrip(), "```"]
 open(out + "/summary.md", "w").write("\n".join(lines) + "\n")
