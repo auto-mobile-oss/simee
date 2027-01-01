@@ -240,6 +240,8 @@ pub(crate) enum Verified {
     Yes(Option<Found>),
     /// The page is not what it was: its blocks are gone.
     Changed,
+    /// Code changed since the page was read: look again.
+    Again,
 }
 
 /// What [`Cache::link`] did.
@@ -437,9 +439,13 @@ impl Cache {
     }
 
     /// The page of a stale block holds what it held when its blocks were made, if `hash` is its
-    /// hash: its blocks are good. `all` is what [`Lookup::Stale`] said, before the hash was made.
-    pub(crate) fn verify(&self, key: &Key, hash: u128, all: u64) -> Verified {
+    /// hash: its blocks are good. `all` is what [`Lookup::Stale`] said, and `drops` what [`Cache::drops`]
+    /// did, before the page was read.
+    pub(crate) fn verify(&self, key: &Key, hash: u128, all: u64, drops: u64) -> Verified {
         let mut b = self.write();
+        if self.drops.load(SeqCst) != drops {
+            return Verified::Again;
+        }
         let Some(e) = self.table.peek(key.packed()).map(Entry::of) else { return Verified::Changed };
         if b.infos[e.page as usize].hash == hash {
             self.checked[e.page as usize].fetch_max(all, SeqCst);
@@ -643,16 +649,12 @@ impl Cache {
         Linked::Made
     }
 
-    /// The guest says code in the physical page may have changed: its blocks are not found again.
-    /// Whether it had any.
+    /// The guest says code in the physical page may have changed: its blocks are found again only
+    /// when a lookup finds the page as it was (see [`Cache::verify`]). Whether it had any.
     pub(crate) fn drop_page(&self, page: u64) -> bool {
         self.drops.fetch_add(1, SeqCst);
-        if !self.read().pages.contains_key(&page) {
-            return false;
-        }
-        let mut b = self.write();
-        let Some(&id) = b.pages.get(&page) else { return false };
-        self.remove_page(&mut b, id);
+        let Some(&id) = self.read().pages.get(&page) else { return false };
+        self.checked[id as usize].store(0, SeqCst);
         true
     }
 

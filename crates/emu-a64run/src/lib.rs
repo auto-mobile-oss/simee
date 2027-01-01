@@ -481,8 +481,9 @@ impl Translator {
                 found
             }
             Lookup::Stale(all) => {
+                let drops = self.cache.drops();
                 let hash = page_hash(&self.ram, key.page)?;
-                match self.cache.verify(&key, hash, all) {
+                match self.cache.verify(&key, hash, all, drops) {
                     Verified::Yes(found) => {
                         self.counts.verified += 1;
                         found
@@ -491,6 +492,8 @@ impl Translator {
                         self.counts.changed += 1;
                         self.make(key, physical)?
                     }
+                    // Code changed while the page was read: the interpreter runs, and this is asked again.
+                    Verified::Again => return None,
                 }
             }
             Lookup::Miss => self.make(key, physical)?,

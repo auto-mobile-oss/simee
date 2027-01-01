@@ -857,11 +857,11 @@ fn after_ic_iallu_a_block_is_found_again_if_its_page_is_as_it_was_and_gone_if_no
     assert_ne!(cache.drops(), kept);
     let Lookup::Stale(all) = cache.lookup(&key(0x1000)) else { panic!("not stale") };
     // Its page is as it was: good, and not stale again until the next.
-    assert!(matches!(cache.verify(&key(0x1000), hash(1), all), Verified::Yes(Some(_))));
+    assert!(matches!(cache.verify(&key(0x1000), hash(1), all, cache.drops()), Verified::Yes(Some(_))));
     assert!(matches!(cache.lookup(&key(0x1000)), Lookup::Hit(Some(_))));
     cache.drop_all();
     let Lookup::Stale(all) = cache.lookup(&key(0x1000)) else { panic!("not stale") };
-    assert!(matches!(cache.verify(&key(0x1000), hash(2), all), Verified::Changed));
+    assert!(matches!(cache.verify(&key(0x1000), hash(2), all, cache.drops()), Verified::Changed));
     assert!(matches!(cache.lookup(&key(0x1000)), Lookup::Miss));
 }
 
@@ -875,6 +875,10 @@ fn a_block_made_from_bytes_read_before_a_drop_is_not_added() {
     let found = add(&cache, &mut chunk, 0x1000, 16);
     assert_eq!(hit(&cache, 0x1000), Some(Some(found)));
     assert!(cache.drop_page(0x1000));
+    // The page is asked about again, and a hash that is not the one it had drops its blocks.
+    let Lookup::Stale(all) = cache.lookup(&key(0x1000)) else { panic!("not stale") };
+    assert!(matches!(cache.verify(&key(0x1000), 7, all, cache.drops() - 1), Verified::Again));
+    assert!(matches!(cache.verify(&key(0x1000), 7, all, cache.drops()), Verified::Changed));
     assert_eq!(hit(&cache, 0x1000), None);
 }
 
