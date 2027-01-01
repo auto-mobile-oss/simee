@@ -106,6 +106,26 @@ test("the sound of a recording that is another one now is looked for anew", asyn
   assert.notEqual(given.at(-1).__wbg_ptr, 0, "it is in use, and not freed for the old one");
 });
 
+test("a pause, another speed, a seek and a closed player end the sound without an animation frame", async (t) => {
+  const all = speakers(t);
+  const acts = [(p) => p.pause(), (p) => p.setRate(2), (p) => p.key(Object.assign(new Event("keydown", { cancelable: true }), { key: " " })), (p) => void p.seek(1e9), (p) => p.dispose()];
+  for (const act of acts) {
+    const { p } = await player(t, "webm");
+    all.played.length = 0;
+    p.play();
+    await until(() => all.played.length > 5);
+    await sleep(100);
+    const frames = t.mock.method(globalThis, "requestAnimationFrame", () => 1);
+    await sleep(40);
+    act(p);
+    await sleep(40);
+    const end = Math.max(...all.played.map((x) => x.to));
+    assert.ok(end < all.now + 0.02, `${act}: ${end - all.now} s more`);
+    frames.mock.restore();
+    p.dispose();
+  }
+});
+
 test("volume and mute can be set on a player that is closed or has failed", async (t) => {
   speakers(t);
   const { p } = await player(t, "webm");

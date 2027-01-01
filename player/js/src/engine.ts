@@ -570,6 +570,7 @@ class Engine implements Player {
 
   #halt(last?: Promise<unknown>) {
     this.#video?.pause();
+    this.#sound.silence();
     last?.catch(() => {});
   }
 
@@ -933,7 +934,7 @@ class Engine implements Player {
       const { lane, row } = JSON.parse(chosen) as { lane: Track; row: number };
       this.#select({ track: lane, row }, true);
     } else if (r.tNs !== t) void this.seek(r.tNs);
-    if (r.rate !== this.#state.rate) this.#set({ rate: r.rate });
+    if (r.rate !== this.#state.rate) this.#rated(r.rate);
     this.#rangeChanged();
     return true;
   }
@@ -1001,6 +1002,7 @@ class Engine implements Player {
     if (this.#ended) throw this.#ended;
     this.#asked = this.#scrub = null;
     if (!there || r.tNs !== tNs) r.seek(tNs);
+    this.#sound.silence();
     const { tNs: at } = r;
     this.#lanes.follow(at);
     this.#wake();
@@ -1053,12 +1055,17 @@ class Engine implements Player {
     }
   }
 
+  #rated(rate: number) {
+    if (rate !== 1) this.#sound.silence();
+    this.#set({ rate });
+  }
+
   setRate(rate: number) {
     void this.#opened.then(() => {
       const r = this.#recording;
       if (this.#disposed || !r) return;
       r.rate = rate;
-      this.#set({ rate: r.rate });
+      this.#rated(r.rate);
     }).catch(() => {});
   }
 
