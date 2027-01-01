@@ -144,17 +144,18 @@ jobs:
           adb start-server
           work=''
           [ "$APPS" != 1 ] || work=$RUNNER_TEMP/app-work
-          status=0
+          status=0 i=0
           # A variant is `new` or `base`, after a colon more arguments for emu, joined by commas (`new:-gpu,lavapipe`), and after an
           # `@` environment variables for it, also joined by commas (`new@SIMEE_CONTAINER_BLUETOOTH=1`).
           for v in $ORDER; do
+            i=$((i + 1))
             which=${v%%[:@]*} extra='' vars=''
             case $v in *@*) vars=${v#*@} ;; esac
             rest=${v%%@*}
             case $rest in *:*) extra=${rest#*:} ;; esac
             emu=target/release/emu args=$NEW_ARGS
             if [ "$which" = base ]; then emu=target/base/release/emu args=$BASE_ARGS; fi
-            name=$(echo "$v" | tr -c 'A-Za-z0-9\n_-' _)
+            name=$i-$(echo "$v" | tr -c 'A-Za-z0-9\n_-' _)
             # shellcheck disable=SC2086 # the variables and arguments are words
             env ${vars//,/ } TAG=$v EMU_ARGS="$args ${extra//,/ }" scripts/container-bench.sh "$emu" "$PWD/results/$name" ${work:+"$work"} || status=1
           done
@@ -162,7 +163,7 @@ jobs:
             echo '```'
             cat host-steps.txt
             for v in $ORDER; do
-              name=$(echo "$v" | tr -c 'A-Za-z0-9\n_-' _)
+              name=$i-$(echo "$v" | tr -c 'A-Za-z0-9\n_-' _)
               echo "== $v"
               grep -E '^(HOST|BOOT|MEM|CPU|FAIL|MS |START|CHECK|GFX|SEEN-COUNT|SKIP)' "results/$name/bench.txt" "results/$name/apps/apps.txt" 2>/dev/null | sed 's/^[^:]*://'
             done
