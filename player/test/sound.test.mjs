@@ -22,6 +22,8 @@ class Index {
   foundFrom = 0;
   /** A file's times are whole milliseconds, and these are a little off. */
   time = (n) => (n * 20 + (n >= this.gapAt ? 500 : 0) + (n % 3 === 1 ? 1 : 0)) * 1e6;
+  /** Seconds that are missing at the end of each file of PCM. */
+  short = [];
   constructor({ packets = 500, pcm = null, codec = "opus", delayNs = 0, ...o } = {}) {
     Object.assign(this, { packets, pcm, codec: pcm ? "pcm-s16" : codec, delayNs, ...o });
   }
@@ -81,7 +83,9 @@ function open(t, index = new Index(), { muted = false, read = () => {} } = {}) {
     async read(file, start, end, signal) {
       reads.push(file);
       await read(file, signal);
-      return { bytes: new Uint8Array((end ?? 200_000) - start), total: 1e6 };
+      const n = Number(file.slice(4));
+      const size = index.pcm?.[n] ? (index.pcm[n][1] - (index.short[n] ?? 0)) * 8000 * 4 : 200_000;
+      return { bytes: new Uint8Array((end ?? size) - start), total: 1e6 };
     },
   };
   const sound = new Sound({ files, changed: (s) => (states.push(s.status), said.push(s.message)), wake() {}, stopped: (e) => stopped.push(e) }, muted, 1);
@@ -195,6 +199,59 @@ test("PCM in several files keeps its gaps, and begins in the middle of a file", 
   assert.ok(first[0] < 0.1 && Math.abs(first[1] - 0.8) < 0.03, `${first}`);
   assert.ok(Math.abs(second[0] - 1.3) < 0.03 && Math.abs(second[1] - 2.3) < 0.03, `${second}`);
   assert.ok(all.speakers.played[0].offset > 0.7);
+});
+
+test("a file of PCM that is shorter than its list says is silence for the rest, and the next one plays", async (t) => {
+  // The third has no sample at all, and the second half of one.
+  const all = open(t, new Index({ pcm: [[0, 4], [4, 2], [6, 1], [7, 1]], short: [1.5, 1.00001, 1] }));
+  await all.play(7.5);
+  const heard = all.speakers.heard();
+  const want = [[0, 2.5], [4, 5], [7, 8]];
+  assert.deepEqual(all.states, ["ready"]);
+  assert.ok(heard.length === 3 && heard.every(([from, to], i) => Math.abs(from - want[i][0]) < 0.1 && Math.abs(to - want[i][1]) < 0.05), JSON.stringify(heard));
+});
+
+test("a list that hangs is asked for once at a time while a recording grows, and not after its player", async (t) => {
+  let hangs = false;
+  let under = 0;
+  const all = open(t, new Index({ pcm: [[0, 9]] }), {
+    read: (file, signal) => hangs && file === "list" && new Promise((_, fail) => {
+      under++;
+      signal?.addEventListener("abort", () => (under--, fail(new Error("gone"))));
+    }),
+  });
+  await all.play(0.3);
+  hangs = true;
+  for (let i = 0; i < 5; i++) all.sound.offer(new Index({ pcm: [[0, 9]] }));
+  await settle();
+  assert.equal(under, 1);
+  all.sound.offer(new Index({ pcm: [[0, 9]] }), true);
+  await settle();
+  assert.equal(under, 0);
+  hangs = false;
+  await new Promise((done) => setTimeout(done, 550));
+  await all.play(0.3);
+  hangs = true;
+  all.sound.offer(new Index({ pcm: [[0, 9]] }));
+  await settle();
+  assert.equal(under, 1);
+  all.sound.dispose();
+  await settle();
+  assert.equal(under, 0);
+});
+
+test("sound goes on while no animation frame comes", async (t) => {
+  const all = open(t);
+  await all.play(1);
+  const from = all.speakers.now;
+  while (all.speakers.now < from + 3) {
+    all.speakers.now += 0.05;
+    // The clock's own events are all that happens.
+    void all.speakers.contexts[0].currentTime;
+    await settle(3);
+  }
+  const heard = all.speakers.heard();
+  assert.ok(heard.length === 1 && heard[0][1] > all.speakers.now + 1, JSON.stringify(heard));
 });
 
 test("the playhead goes with a clock that is faster or slower than the wall's, without a break in the sound", async (t) => {
@@ -327,7 +384,7 @@ test("the players of a page share one audio clock, which goes on while one of th
   }
   assert.equal(two.speakers.contexts[0].state, "running");
   two.sound.dispose();
-  assert.notEqual(two.speakers.contexts[0].state, "closed");
+  assert.equal(two.speakers.contexts[0].state, "suspended", "the other one is paused");
   one.sound.dispose();
   assert.equal(two.speakers.contexts[0].state, "closed");
   one.sound.volume = 0.5;

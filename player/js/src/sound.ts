@@ -95,6 +95,8 @@ export class Sound {
   #index: SoundIndex | null = null;
   /** Its start is read, which is asked for once somebody listens. */
   #opened = false;
+  /** Gives up the last look at what there is more of it. */
+  #growing = new AbortController();
   #context: AudioContext | null = null;
   #volume: GainNode | null = null;
   #run: Run | null = null;
@@ -132,9 +134,14 @@ export class Sound {
     if (this.#disposed) return index?.free();
     if (!anew && index && index.form === this.#index?.form && this.#state.status !== "failed") {
       index.free();
-      if (this.#opened) void this.#fetch(JSON.parse(this.#index.needMore()) as Need[]).then(() => this.#notify(), () => {});
+      if (this.#opened) {
+        this.#growing.abort();
+        this.#growing = new AbortController();
+        void this.#fetch(JSON.parse(this.#index.needMore()) as Need[], this.#growing.signal).then(() => this.#notify(), () => {});
+      }
       return;
     }
+    this.#growing.abort();
     this.#end();
     this.#index?.free();
     [this.#index, this.#opened] = [index ?? null, false];
@@ -177,7 +184,12 @@ export class Sound {
     if (wanted && !this.#wanted && this.#state.status === "failed") this.#tell("ready");
     this.#wanted = wanted;
     const { status } = this.#state;
-    if (!wanted || status === "unsupported" || status === "failed") return this.#end();
+    if (!wanted || status === "unsupported" || status === "failed") {
+      this.#end();
+      // Also when it was paused before any of it was heard.
+      if (page.busy.has(this)) this.#rest();
+      return;
+    }
     if (this.#context?.state !== "running") {
       this.#end();
       return this.#resume();
@@ -201,10 +213,11 @@ export class Sound {
     this.#end();
     this.#disposed = true;
     this.#stop.abort();
+    this.#growing.abort();
     clearTimeout(this.#idle);
     this.#notify();
     this.#volume?.disconnect();
-    page.busy.delete(this);
+    this.#leave();
     if (page.holders.delete(this) && page.holders.size === 0) {
       void page.context?.close().catch(() => {});
       page.context = null;
@@ -320,9 +333,14 @@ export class Sound {
   #rest() {
     this.#idle ??= setTimeout(() => {
       this.#idle = undefined;
-      page.busy.delete(this);
-      if (page.busy.size === 0) void this.#context?.suspend().catch(() => {});
+      this.#leave();
     }, IDLE_MS);
+  }
+
+  /** The audio clock stands still once no player wants it. */
+  #leave() {
+    page.busy.delete(this);
+    if (page.busy.size === 0) void this.#context?.suspend().catch(() => {});
   }
 
   /** What the playhead has come to, by the sound. */
@@ -344,7 +362,11 @@ export class Sound {
       r ??= (last && (await this.#after(last, signal))) || (await this.#here(run, last));
       if (!r) {
         // The end, for now: a recording may still be made, and after a long silence nothing is found from before it.
-        if (run.decoder?.state === "configured" && !flushed) await run.decoder.flush().catch(() => {});
+        if (run.decoder?.state === "configured" && !flushed) {
+          await run.decoder.flush().catch(() => {});
+          // All is out. A packet that gave nothing moves none after it.
+          run.times.length = 0;
+        }
         flushed = true;
         await this.#change();
         continue;
@@ -384,11 +406,13 @@ export class Sound {
         const { bytes } = await this.#o.files.read(file, 0, null, signal);
         // A second at a time: a file may have many minutes.
         const second = config.sampleRate * config.channels * 2;
+        // A file may have less than the list says: the rest is silence.
+        const length = Math.min(r.length, bytes.length - (bytes.length % (config.channels * 2)));
         const gone = Math.floor((this.#reached(run) - (r.tNs - run.delayNs)) / 1e9);
-        for (let n = Math.max(0, gone); n * second < r.length; n++) {
+        for (let n = Math.max(0, gone); n * second < length; n++) {
           await this.#room(run, r.tNs + n * 1e9);
           if (signal.aborted) return;
-          this.#place(run, this.#pcm(bytes.subarray(n * second, Math.min((n + 1) * second, r.length)), config), r.tNs + n * 1e9);
+          this.#place(run, this.#pcm(bytes.subarray(n * second, Math.min((n + 1) * second, length)), config), r.tNs + n * 1e9);
         }
       }
       [last, r] = [r, null];
@@ -414,8 +438,9 @@ export class Sound {
   }
 
   #decoder(run: Run, heard: () => void): AudioDecoder {
-    // Each packet comes out as one piece. Chrome gives it the time of the first one and the samples since, which
-    // knows of no gap between two packets and no overlap.
+    // Each packet comes out as one piece, in order. Which one it was can't be told by its `timestamp`: Chrome gives the
+    // time of the first one and the samples since, which knows of no gap between two packets and no overlap, and of
+    // none that is left out either.
     const times: Ns[] = (run.times = []);
     return new AudioDecoder({
       output: (data) => {
@@ -436,7 +461,6 @@ export class Sound {
   /** 16 bits a sample, little-endian, the channels in turn. */
   #pcm(bytes: Uint8Array, { sampleRate, channels }: Config): AudioBuffer {
     const n = Math.floor(bytes.length / 2 / channels);
-    if (n === 0) throw new PlayerError("format", "a part of the sound is empty");
     const buffer = this.#context!.createBuffer(channels, n, sampleRate);
     const samples = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     for (let c = 0; c < channels; c++) {
@@ -471,6 +495,8 @@ export class Sound {
       run.held -= bytes;
       run.sources.delete(source);
       source.disconnect();
+      // More is given also while no animation frame comes.
+      this.#notify();
     };
     run.sources.add(source);
     source.start(from, from - when);
