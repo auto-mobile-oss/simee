@@ -19,18 +19,19 @@ type Result<T> = std::result::Result<T, Fault>;
 /// The largest size a page may give a part of the timeline, in points.
 const MAX_POINTS: f32 = 256.0;
 
-/// The sizes a page may set, in points; one that it leaves out is the desktop's.
+/// The sizes a page may set, in points; one that it leaves out is the desktop's. In JSON all numbers here are `f64`: reading
+/// and writing an `f32` is 5 KB of code of its own.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Sizes {
-    ruler: Option<f32>,
-    tick: Option<f32>,
-    label_room: Option<f32>,
-    gap: Option<f32>,
-    dot: Option<f32>,
-    dot_many: Option<f32>,
-    bar: Option<f32>,
-    inset: Option<f32>,
+    ruler: Option<f64>,
+    tick: Option<f64>,
+    label_room: Option<f64>,
+    gap: Option<f64>,
+    dot: Option<f64>,
+    dot_many: Option<f64>,
+    bar: Option<f64>,
+    inset: Option<f64>,
     names: Option<bool>,
 }
 
@@ -38,8 +39,8 @@ struct Sizes {
 struct Placed<'a> {
     name: Cow<'static, str>,
     label: &'a str,
-    y: f32,
-    height: f32,
+    y: f64,
+    height: f64,
 }
 
 #[derive(Serialize)]
@@ -83,23 +84,24 @@ impl Timeline {
     /// Sizes as JSON: `{ruler, tick, labelRoom, gap, dot, dotMany, bar, inset, names}`, each optional.
     pub fn set_theme(&mut self, sizes: &str) -> Result<()> {
         let bad = |why: String| Fault::plain(&Error::Format(format!("the timeline's sizes: {why}")));
-        let s: Sizes = serde_json::from_str(sizes).map_err(|e| bad(e.to_string()))?;
+        let s: Sizes = serde_json::from_slice(sizes.as_bytes()).map_err(|e| bad(e.to_string()))?;
         let given = [s.ruler, s.tick, s.label_room, s.gap, s.dot, s.dot_many, s.bar, s.inset];
-        if !given.into_iter().flatten().all(|n| (0.0..=MAX_POINTS).contains(&n)) || s.bar.is_some_and(|n| n > 1.0) {
+        if !given.into_iter().flatten().all(|n| (0.0..=f64::from(MAX_POINTS)).contains(&n)) || s.bar.is_some_and(|n| n > 1.0) {
             // As a whole number: writing an `f32` is code of its own.
             let most = MAX_POINTS as u32;
             return Err(bad(format!("each is from 0 to {most}, and a bar's share at most 1")));
         }
         let d = Theme::default();
+        let size = |given: Option<f64>, own: f32| given.map_or(own, |n| n as f32);
         self.theme = Theme {
-            ruler: s.ruler.unwrap_or(d.ruler),
-            tick: s.tick.unwrap_or(d.tick),
-            label_room: s.label_room.unwrap_or(d.label_room),
-            gap: s.gap.unwrap_or(d.gap),
-            dot: s.dot.unwrap_or(d.dot),
-            dot_many: s.dot_many.unwrap_or(d.dot_many),
-            bar: s.bar.unwrap_or(d.bar),
-            inset: s.inset.unwrap_or(d.inset),
+            ruler: size(s.ruler, d.ruler),
+            tick: size(s.tick, d.tick),
+            label_room: size(s.label_room, d.label_room),
+            gap: size(s.gap, d.gap),
+            dot: size(s.dot, d.dot),
+            dot_many: size(s.dot_many, d.dot_many),
+            bar: size(s.bar, d.bar),
+            inset: size(s.inset, d.inset),
             names: s.names.unwrap_or(d.names),
         };
         Ok(())
@@ -129,8 +131,12 @@ impl Timeline {
     /// `[{name, label, y, height}]`: the lanes that are shown, from the ruler's top.
     pub fn lanes(&self, recording: &Recording) -> String {
         let data = &recording.rows().data;
-        let place =
-            |l: Lane| Placed { name: data.lane_name(l.track), label: data.lane_label(l.track), y: self.theme.ruler + l.y, height: l.h };
+        let place = |l: Lane| Placed {
+            name: data.lane_name(l.track),
+            label: data.lane_label(l.track),
+            y: (self.theme.ruler + l.y).into(),
+            height: l.h.into(),
+        };
         json(&self.placed(recording).into_iter().map(place).collect::<Vec<_>>())
     }
 

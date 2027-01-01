@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use super::Track;
 use super::client::{self, ClientLane};
 use crate::order::sort_by_key;
-use crate::recording::client::ClientRow;
+use crate::recording::client::{ClientRow, MAX_TRACKS, names};
 use crate::recording::device_state::{DeviceStates, Display, Posture, Screen};
 use crate::recording::events::{Event, Flow, Sample};
 use crate::recording::manifest::{Attachment, Manifest};
@@ -227,7 +227,8 @@ impl View {
         }
         let frac = (f64::from(x) / f64::from(self.width)).clamp(0.0, 1.0);
         let at = self.t_at(x) as f64;
-        let span = (self.span() as f64 / factor).round().clamp(self.min_span() as f64, self.duration as f64);
+        // Not `clamp`: of floats it brings 3 KB into the web player's module, to write them when it panics.
+        let span = (self.span() as f64 / factor).round().max(self.min_span() as f64).min(self.duration as f64);
         self.set((at - frac * span).round().max(0.0) as u64, span as u64);
     }
 
@@ -526,9 +527,10 @@ impl Data {
     }
 
     /// A lane for each client track of `m`, before their rows are pushed: the first
-    /// [`MAX_TRACKS`](crate::recording::client::MAX_TRACKS), the most a recording of simee's has.
+    /// [`MAX_TRACKS`], the most a recording of simee's has.
     pub fn set_clients(&mut self, m: &Manifest) {
-        self.clients = m.tracks.client.iter().take(crate::recording::client::MAX_TRACKS).map(ClientLane::new).collect();
+        let tracks = &m.tracks.client[..m.tracks.client.len().min(MAX_TRACKS)];
+        self.clients = tracks.iter().zip(names(tracks)).map(|(track, name)| ClientLane::new(track, name)).collect();
         self.end_ns = m.end_ns();
         self.growing = m.state.is_live();
     }
@@ -536,7 +538,12 @@ impl Data {
     /// A row of client track `track` (its place in the manifest), in the file's order. False when it is an
     /// `end` that closes nothing.
     pub fn push_client(&mut self, track: usize, row: &ClientRow) -> bool {
-        self.clients.get_mut(track).is_none_or(|lane| lane.push(row))
+        self.push_said(track, row, None)
+    }
+
+    /// [`Data::push_client`] with what the row says, when that is known ([`ClientLane::into_said`]).
+    pub(crate) fn push_said(&mut self, track: usize, row: &ClientRow, said: Option<client::Said>) -> bool {
+        self.clients.get_mut(track).is_none_or(|lane| lane.push(row, said))
     }
 
     /// Where the recording ends, for what was never closed: as [`Data::set_clients`]'s manifest says, or
@@ -602,7 +609,7 @@ impl Data {
         if let Track::Client(i) = track { self.clients.get(usize::from(i)) } else { None }
     }
 
-    /// The lane's name for a program: the track's, or `client:<name>`.
+    /// The lane's name for a program, and never to show: the track's, or `client:<name>` by [`names`].
     pub fn lane_name(&self, track: Track) -> Cow<'static, str> {
         self.client(track).map_or(track.name().into(), |c| format!("client:{}", c.name).into())
     }

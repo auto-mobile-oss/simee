@@ -287,7 +287,8 @@ fn raw_sample(e: &Event) -> Option<(i64, Phase, [f64; 2])> {
 fn raw_gesture(t_ns: i64, path: Vec<Sample>) -> Gesture {
     let (from, to) = (path[0].1, path[path.len() - 1].1);
     let d_ns = path[path.len() - 1].0.max(1);
-    let wandered = path.iter().any(|(_, p)| (p[0] - from[0]).hypot(p[1] - from[1]) > SLOP_PX);
+    // Squares, not `hypot`: that is 2.5 KB in the web player's module.
+    let wandered = path.iter().any(|(_, p)| (p[0] - from[0]).powi(2) + (p[1] - from[1]).powi(2) > SLOP_PX * SLOP_PX);
     if wandered {
         return Gesture { kind: Kind::Swipe, t_ns, d_ns, from, to, path };
     }

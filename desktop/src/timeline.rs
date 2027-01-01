@@ -234,7 +234,12 @@ pub fn read(call: &mut dyn FnMut(&str, &Value) -> Result<Value, String>, states:
     }
     data.set_clients(&manifest);
     for i in 0..data.clients.len() {
-        let track = data.clients[i].name.clone();
+        let track = manifest.tracks.client[i].name.clone();
+        if data.clients[i].name != track {
+            // A track is asked for by its name, and that is the first one's.
+            data.clients[i].cant_read("another track has its name");
+            continue;
+        }
         let read = pages(call, id, "client", Some(&track), None, &mut |row| {
             if let Ok(r) = serde_json::from_value::<ClientRow>(row) {
                 data.push_client(i, &r);

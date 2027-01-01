@@ -182,7 +182,7 @@ impl Coalescer {
     /// recording began (a negative `t`) is the state at 0.
     pub fn push(&mut self, t: i64, mut state: State) {
         let (min, max) = self.range.unwrap_or((0.0, 360.0));
-        state.angle = state.angle.filter(|a| a.is_finite()).map(|a| tenth(a.clamp(min, max)));
+        state.angle = state.angle.filter(|a| a.is_finite()).map(|a| tenth(a.max(min).min(max)));
         self.waiting.push((t, (!state.unknown).then_some(state)));
     }
 

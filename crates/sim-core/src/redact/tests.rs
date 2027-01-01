@@ -672,8 +672,35 @@ fn a_client_rows_text_alone_is_what_it_is_in_its_row() {
     for name in ["kind", "id", "parent", "title", "role", "level", "source", "body", "error"] {
         for text in texts {
             let out = redact_client_text(name, text);
-            assert_eq!(redact_client_row(&json!({name: text}))[name], out, "{name}: {text}");
+            let row = redact_client_row(&json!({name: text}))[name].as_str().unwrap_or_default().to_owned();
+            assert_eq!(if matches!(name, "id" | "parent") { row } else { one_line(&row) }, out, "{name}: {text}");
             assert!(!out.contains("tok-") && !out.contains("ann"), "{out}");
         }
     }
+}
+
+#[test]
+fn a_client_rows_text_is_redacted_as_it_is_shown() {
+    for (text, shown) in [
+        ("pass\u{1}word=tok-1 and", "password=[redacted] and"),
+        ("api\u{202e}_k\u{200b}ey: tok-2", "api_key: [redacted]"),
+        ("password:\n\n tok-3", "password: [redacted]"),
+        ("token\u{2028}=\r\n\ttok-4", "token = [redacted]"),
+        ("Bearer\u{a0}tok-5", "Bearer [redacted]"),
+        ("in /Us\u{7}ers/ann/x and /home/\u{2066}ann/y", "in ~/x and ~/y"),
+        // Written anew, the escapes of the JSON's strings are characters.
+        (
+            "{\"token\":\"tok-6\",\"a\":\"pass\\u200bword=tok-7 \\u202eabc\"}",
+            "{\"a\":\"password=[redacted] abc\",\"token\":\"[redacted]\"}",
+        ),
+        (" \u{1}\n\u{202e} ", ""),
+        ("a\u{7}\n\tb  c ", "a b c"),
+    ] {
+        assert_eq!(redact_client_text("body", text), shown, "{text:?}");
+        assert_eq!(redact_client_text("body", shown), shown);
+    }
+    // An id is a key: it is another's only when it holds a secret.
+    assert_eq!(redact_client_text("id", "a  b\u{1}"), "a  b\u{1}");
+    let id = redact_client_text("id", "to\u{1}ken=tok-8");
+    assert!(id.starts_with("[redacted:") && id == redact_client_text("parent", "to\u{1}ken=tok-8"), "{id}");
 }

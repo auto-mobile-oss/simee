@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value};
 
+use crate::device::invisible;
 use crate::dirs::address_shown;
 
 /// The version of these rules; an export records it beside its `redacted` state.
@@ -1055,11 +1056,50 @@ pub fn redact_client_row(row: &Value) -> Value {
     out
 }
 
-/// What [`redact_client_row`] makes of the text `text` in the row's field `name`, for a reader that shows only some of
-/// them. A field that says where something is (a URL's) keeps more than this does.
+/// `text` on one line: one space for blanks and line ends, and no character that can't be seen or turns text round.
+fn one_line(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    loop {
+        // A word at a time: a text may be long.
+        let word = rest.bytes().take_while(u8::is_ascii_graphic).count();
+        out.push_str(&rest[..word]);
+        rest = &rest[word..];
+        let Some(c) = rest.chars().next() else { break };
+        rest = &rest[c.len_utf8()..];
+        if !c.is_whitespace() {
+            if !invisible(c) {
+                out.push(c);
+            }
+        } else if !out.is_empty() && !out.ends_with(' ') {
+            out.push(' ');
+        }
+    }
+    out.truncate(out.trim_end().len());
+    out
+}
+
+/// The text `text` of a client row's field `name` for a reader that shows it: on one line, and then by the rules of
+/// [`redact_client_row`], so that they see what the reader of it does. An `id` or `parent` without a secret stays as it is.
 pub fn redact_client_text(name: &str, text: &str) -> String {
-    let now = mask_home(&scrub_string(text), Home::host());
-    if matches!(name, "id" | "parent") && now != text { stand_in(text) } else { now }
+    let first = one_line(text);
+    let mut line = first.clone();
+    // JSON that is written anew may have such characters again, which were escapes in it: once for each string in a string.
+    for _ in 0..=MAX_TEXT_DEPTH {
+        let now = mask_home(&scrub_string(&line), Home::host());
+        let settled = now == line || {
+            line = one_line(&now);
+            line == now
+        };
+        if settled {
+            return match name {
+                "id" | "parent" if now == first => text.to_owned(),
+                "id" | "parent" => stand_in(text),
+                _ => now,
+            };
+        }
+    }
+    REDACTED.to_owned()
 }
 
 /// A mark that is the same for the same `value`, while this process runs: its key is random, so the value can't be

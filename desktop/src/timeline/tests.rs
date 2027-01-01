@@ -373,6 +373,24 @@ fn a_clients_track_is_a_lane_in_its_color() {
     assert!(rt.find(&label_key(agent)).is_some());
 }
 
+/// A manifest from elsewhere may name two tracks alike, and the rows of a name are the first one's.
+#[test]
+fn a_track_of_another_ones_name_says_so() {
+    let mut calls = Vec::new();
+    let mut call = |m: &str, p: &Value| {
+        let mut out = fake_clients(&mut calls, m, p)?;
+        if m == "recording" {
+            out["tracks"]["client"][1]["name"] = json!("agent");
+        }
+        Ok(out)
+    };
+    let Tracks { data, .. } = read(&mut call, |_| Ok(None), "r1").unwrap();
+    assert_eq!(calls.len(), 1, "it is asked for once");
+    assert_eq!(data.clients.iter().map(|c| c.items.len()).collect::<Vec<_>>(), [3, 0]);
+    assert_eq!(data.clients[1].note.as_deref(), Some("Can't read this track: another track has its name"));
+    assert_ne!(data.lane_name(Track::Client(0)), data.lane_name(Track::Client(1)));
+}
+
 /// A hidden client's lane is kept by its track's name: in another recording it may be at another place.
 #[test]
 fn a_hidden_clients_lane_is_kept_by_name() {

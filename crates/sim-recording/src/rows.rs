@@ -26,6 +26,7 @@ use crate::recording::events::{Event, Flow, Sample};
 use crate::recording::perfetto_export::{Signpost, signposts_of};
 use crate::recording::{Attachment, Manifest, touch};
 use crate::timeline::Track;
+use crate::timeline::client::Said;
 use crate::timeline::lanes::{Data, FLOW_ROWS, PERF_METRICS};
 use crate::untrusted::{self, Error, MAX_FILES, MAX_LINE_BYTES, MAX_ROWS, MAX_TRACE_BYTES, MAX_TRACE_NAME_BYTES, MAX_TRACE_TEXT_BYTES};
 use crate::untrusted::{MAX_TRACES_BYTES, MAX_TRACK_BYTES, MAX_TRACKS_BYTES};
@@ -94,6 +95,8 @@ impl File {
 #[derive(Debug, Default)]
 pub struct Kept {
     bytes: Vec<u8>,
+    /// What the lines of a client's track say, the last one first.
+    said: Vec<(Place, Said)>,
     signposts: Vec<Signpost>,
     problem: Option<Error>,
 }
@@ -101,6 +104,16 @@ pub struct Kept {
 impl From<Vec<u8>> for Kept {
     fn from(bytes: Vec<u8>) -> Kept {
         Kept { bytes, ..Kept::default() }
+    }
+}
+
+impl Kept {
+    /// The file came whole again, as `bytes`. What its lines say is kept up to the first that is another now: a client's
+    /// track mostly has new rows at its end, and its texts take a while to redact.
+    pub fn anew(mut self, bytes: Vec<u8>) -> Kept {
+        let same = self.bytes.iter().zip(&bytes).take_while(|(a, b)| a == b).count();
+        self.said.retain(|(at, _)| at.start as usize + at.len as usize <= same);
+        Kept { bytes, said: self.said, ..Kept::default() }
     }
 }
 
@@ -146,6 +159,8 @@ struct Text {
     /// How many of them were read into rows, and up to where there is no line's end after that.
     read: usize,
     seen: usize,
+    /// [`Kept::said`] of the lines that aren't read yet.
+    said: Vec<(Place, Said)>,
 }
 
 /// One row, for showing it.
@@ -255,11 +270,7 @@ impl Loader {
             }
             files.push(File { path: untrusted::path(path)?.to_owned(), count, skipped: 0, problem: None, kind });
         }
-        let out = Rows {
-            clients: vec![Vec::new(); t.client.len()],
-            client_names: t.client.iter().map(|c| c.name.clone()).collect(),
-            ..Rows::default()
-        };
+        let out = Rows { clients: vec![Vec::new(); t.client.len()], client_names: client::names(&t.client), ..Rows::default() };
         let mut loader = Loader {
             texts: files.iter().map(|_| Text::default()).collect(),
             files,
@@ -277,6 +288,7 @@ impl Loader {
             out,
         };
         loader.out.data.set_clients(m);
+        loader.out.data.clients.iter_mut().for_each(|lane| lane.partial = true);
         // The attachments are rows of the manifest itself.
         for a in &m.attachments {
             loader.out.data.push_attachment(a);
@@ -330,7 +342,7 @@ impl Loader {
             return self.feed(file, &kept.bytes);
         }
         self.bytes = fits(f, text, self.bytes, kept.bytes.len())?;
-        text.bytes = kept.bytes;
+        (text.bytes, text.said) = (kept.bytes, kept.said);
         self.read(file, false)
     }
 
@@ -354,6 +366,16 @@ impl Loader {
 
     /// File `file` has come whole. A last line without its line break counts when it is a row.
     pub fn end(&mut self, file: usize) -> Result<()> {
+        if let Some(Kind::Client(i)) = self.files.get(file).map(|f| f.kind)
+            && let Some(lane) = self.out.data.clients.get_mut(i)
+        {
+            lane.partial = false;
+        }
+        self.end_kept(file)
+    }
+
+    /// [`Loader::end`] for what was kept of a file that hasn't come again: there may be more of it by now.
+    pub fn end_kept(&mut self, file: usize) -> Result<()> {
         if self.files.get(file).is_some_and(|f| f.kind == Kind::Signposts) {
             let bytes = std::mem::take(&mut self.texts[file].bytes);
             if self.files[file].problem.is_none() {
@@ -386,7 +408,12 @@ impl Loader {
             if !line.trim_ascii().is_empty() {
                 // A file has at most `MAX_TRACK_BYTES`, so both fit.
                 let at = Place { file: file as u32, start: text.read as u32, len: line.len() as u32 };
-                if line.len() <= MAX_LINE_BYTES && self.row(kind, line, at).is_some() {
+                while text.said.last().is_some_and(|(of, _)| of.start < at.start) {
+                    text.said.pop();
+                }
+                // A row that went on since is no row now: what it said isn't asked for.
+                let said = text.said.pop_if(|(of, _)| of.start == at.start).map(|(_, said)| said);
+                if line.len() <= MAX_LINE_BYTES && self.row(kind, line, at, said).is_some() {
                     done = self.counted();
                 } else {
                     // One that is no row; an `end` of nothing is one.
@@ -413,8 +440,8 @@ impl Loader {
         Ok(())
     }
 
-    /// Puts one line into its lane; `None` when it isn't a row.
-    fn row(&mut self, kind: Kind, line: &[u8], at: Place) -> Option<()> {
+    /// Puts one line into its lane; `None` when it isn't a row. `said` is what a client's says, when that is known.
+    fn row(&mut self, kind: Kind, line: &[u8], at: Place, said: Option<Said>) -> Option<()> {
         let out = &mut self.out;
         let (track, t) = match kind {
             Kind::Events => {
@@ -459,7 +486,7 @@ impl Loader {
                 let r: ClientRow = serde_json::from_slice(line).ok()?;
                 let lane = out.clients.get_mut(i)?;
                 // The timeline's lane joins them the same way, in the same order.
-                out.data.push_client(i, &r);
+                out.data.push_said(i, &r, said);
                 // As `client::join` pairs them; it joins the two when the row is shown.
                 if r.kind == "end" {
                     let started = r.id.and_then(|id| self.open.remove(&(i, id))).and_then(|n| lane.get_mut(n));
@@ -575,9 +602,18 @@ impl Rows {
     /// What is kept of the files, by their number: a recording that has grown is read again from this and what
     /// came after it.
     pub fn into_kept(self) -> Vec<Kept> {
-        let Rows { texts, problems, signposts, .. } = self;
+        let Rows { texts, problems, signposts, clients, data, .. } = self;
         let mut kept: Vec<Kept> =
-            texts.into_iter().zip(problems).map(|(bytes, problem)| Kept { bytes, problem, signposts: Vec::new() }).collect();
+            texts.into_iter().zip(problems).map(|(bytes, problem)| Kept { bytes, problem, ..Kept::default() }).collect();
+        // A lane's rows and the spans here have the same numbers.
+        for ((own, end), span) in data.clients.into_iter().zip(clients).flat_map(|(lane, spans)| lane.into_said().zip(spans)) {
+            let said = &mut kept[span.at.file as usize].said;
+            said.push((span.at, own));
+            if let (Some(text), Some(at)) = (end, span.end) {
+                said.push((at, Said { text, id: None }));
+            }
+        }
+        kept.iter_mut().for_each(|k| sort_by_key(&mut k.said, |(at, _)| (u64::from(u32::MAX - at.start), 0)));
         for (file, s) in signposts {
             kept[file].signposts.push(s);
         }
@@ -726,7 +762,9 @@ impl Rows {
         let rows = [Some(span.at), span.end].into_iter().flatten().filter_map(read);
         let joined = client::join(rows, self.end_ns).into_iter().next()?;
         let json = serde_json::to_string(&joined.row).ok()?;
-        Some(Detail { t_ns: ns(joined.t), end_ns: joined.end.map(ns), summary, json: json.into() })
+        // At most the recording's end, as in the lane: one that was closed after it has its length in the row.
+        let end = joined.end.map(|end| ns(end.min(self.end_ns.max(joined.t))));
+        Some(Detail { t_ns: ns(joined.t), end_ns: end, summary, json: json.into() })
     }
 
     fn bytes(&self, at: Place) -> Option<&[u8]> {
@@ -873,6 +911,73 @@ mod tests {
         let spots = [0, 1, 2].map(|row| whole.spot(Track::Client(0), row).map(|s| (s.t, s.end, s.row, s.rows)).unwrap());
         assert_eq!(spots, [(10, 50, 1, 4), (20, 25, 2, 4), (22, 22, 0, 4)]);
         assert_eq!(whole.spot(Track::Client(0), 9), None);
+    }
+
+    /// A track that comes whole again costs the redaction of its new lines, and says what it does when it is read for the
+    /// first time.
+    #[test]
+    fn what_the_lines_of_a_client_say_is_redacted_once() {
+        use crate::timeline::client::tests::SAID;
+        let mut m = Manifest::new("rec-1".into(), Device::default(), Origin::default(), Clock::start("x", 0, 0));
+        m.span.t1_ns = 1_000;
+        m.tracks.client = vec![ClientTrack { name: "c0".into(), file: "client/c0.jsonl".into(), ..Default::default() }];
+        let read = |kept: Kept| {
+            let before = SAID.get();
+            let mut l = Loader::new(&m).unwrap();
+            l.keep(0, kept).unwrap();
+            l.end(0).unwrap();
+            (l.finish(), SAID.get() - before)
+        };
+        let shown = |rows: &Rows| format!("{:?} {:?}", rows.data.clients, rows.clients);
+        let lines = [
+            r#"{"t":50,"kind":"span","id":"token=abc","open":true,"title":"password=hunter2"}"#,
+            r#"{"t":20,"kind":"call","d":5,"title":"tap","ok":false,"error":"no"}"#,
+            "not a row",
+            r#"{"t":10,"kind":"text","role":"user","body":"hello"}"#,
+            r#"{"t":60,"kind":"end","id":"token=abc","error":"late"}"#,
+            r#"{"t":70,"kind":"point","title":"last"}"#,
+        ];
+        let file = |lines: &[&str]| lines.iter().flat_map(|l| [l.as_bytes(), b"\n"]).flatten().copied().collect::<Vec<u8>>();
+        let (whole, said) = read(file(&lines).into());
+        assert_eq!(said, 5);
+        // As it is, in the order of the file again although the lane's is another, and with more rows than before.
+        assert_eq!(read(read(file(&lines).into()).0.into_kept().remove(0)).1, 0);
+        for n in 0..=lines.len() {
+            let (rows, first) = read(file(&lines[..n]).into());
+            let (rows, more) = read(rows.into_kept().remove(0).anew(file(&lines)));
+            assert_eq!((first + more, shown(&rows)), (5, shown(&whole)), "{n}");
+            // And once more, from what was kept of both.
+            let (rows, none) = read(rows.into_kept().remove(0).anew(file(&lines)));
+            assert_eq!((none, shown(&rows)), (0, shown(&whole)), "{n}");
+        }
+        // Another file: nothing of the old one is said of it, wherever the two part.
+        let old = file(&lines);
+        for at in 0..old.len() {
+            let mut new = old.clone();
+            new[at] = if new[at] == b'1' { b'2' } else { b'1' };
+            for new in [new, old[..at].to_vec(), [&old[..at], b" \n".as_slice(), &old[at..]].concat()] {
+                let (rows, _) = read(read(old.clone().into()).0.into_kept().remove(0).anew(new.clone()));
+                assert_eq!(shown(&rows), shown(&read(new.into()).0), "{at}");
+            }
+        }
+    }
+
+    #[test]
+    fn rows_are_missing_only_from_a_track_that_has_come_whole() {
+        let mut m = Manifest::new("rec-1".into(), Device::default(), Origin::default(), Clock::start("x", 0, 0));
+        m.tracks.client = vec![ClientTrack { name: "c0".into(), file: "client/c0.jsonl".into(), count: 3, ..Default::default() }];
+        let note = |fed: &[u8], end: fn(&mut Loader)| {
+            let mut l = Loader::new(&m).unwrap();
+            l.feed(0, fed).unwrap();
+            end(&mut l);
+            l.finish().data.clients.remove(0).note
+        };
+        let row = b"{\"t\":1,\"kind\":\"point\"}\n";
+        assert_eq!((note(b"", |_| ()), note(row, |_| ())), (None, None));
+        assert_eq!(note(row, |l| l.end_kept(0).unwrap()), None, "there may be more by now");
+        assert_eq!(note(row, |l| l.end(0).unwrap()).as_deref(), Some("Can't read 2 of this track's 3 rows"));
+        let torn = [row.as_slice(), b"no row\n"].concat();
+        assert_eq!(note(&torn, |_| ()).as_deref(), Some("Can't read 1 of this track's 2 rows"));
     }
 
     #[test]

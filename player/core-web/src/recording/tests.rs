@@ -249,6 +249,63 @@ fn a_clients_label_and_color_are_what_a_page_may_show() {
 }
 
 #[test]
+fn clients_of_one_name_have_lanes_of_their_own() {
+    let mut r = Recording::new(&manifest(|m| {
+        (m["state"], m["span"]["t1_ns"]) = (json!("complete"), json!(1_000_000_000));
+        m["tracks"]["client"] = json!([
+            {"name": "a", "file": "client/a.jsonl", "count": 2},
+            {"name": "a", "file": "client/b.jsonl", "count": 2},
+            {"name": "later", "file": "client/later.jsonl", "count": 1000},
+        ]);
+    }))
+    .unwrap();
+    for (path, title) in [("client/a.jsonl", "one"), ("client/b.jsonl", "two")] {
+        let i = number(&r, path);
+        r.feed(i, 0, format!("{{\"t\":10,\"kind\":\"span\",\"open\":true,\"id\":\"s\",\"title\":\"{title}\"}}\n{{\"t\":5000000010,\"kind\":\"end\",\"id\":\"s\"}}\n").as_bytes()).unwrap();
+        r.end(i).unwrap();
+    }
+    r.finish().unwrap();
+    for (name, title) in [("client:a", "one"), ("client:a (2)", "two")] {
+        let mut t = crate::timeline::Timeline::new(&r, 100.0);
+        let lanes = parsed(&t.lanes(&r));
+        let lane = lanes.as_array().unwrap().iter().find(|l| l["name"] == name).unwrap().clone();
+        let hit = parsed(&t.hit(&r, 50.0, lane["y"].as_f64().unwrap() as f32 + 2.0).unwrap());
+        assert_eq!((&hit["lane"], &hit["row"]), (&json!(name), &json!(0)));
+        // The pointer and the page say the same of a span that outlasts the recording.
+        assert!(hit["text"].as_str().unwrap().starts_with(title) && hit["text"].as_str().unwrap().ends_with("for 999 ms"), "{hit}");
+        let row = parsed(&r.row(name, 0).unwrap().unwrap());
+        assert_eq!((&row["summary"], &row["endNs"]), (&json!(title), &json!(1_000_000_000)));
+        assert_eq!(row["row"]["d"], 5_000_000_000_u64, "how long it took is in the row");
+        t.hide(&[name.to_owned()]).unwrap();
+        let left = parsed(&t.lanes(&r));
+        let left: Vec<_> =
+            left.as_array().unwrap().iter().filter_map(|l| l["name"].as_str()).filter(|n| n.starts_with("client:a")).collect();
+        assert!(left.len() == 1 && left[0] != name, "{left:?}");
+    }
+    assert_eq!(r.rows().data.clients[2].note, None, "it hasn't come yet");
+}
+
+#[test]
+fn rows_that_an_update_has_yet_to_bring_arent_missing() {
+    let counted = |n: u64| manifest(|m| m["tracks"]["client"][0]["count"] = json!(n));
+    let note = |r: &Recording| r.rows().data.clients[0].note.clone();
+    let mut r = Recording::new(&counted(1)).unwrap();
+    let i = number(&r, AGENT);
+    r.feed(i, 0, said(&["one"]).as_bytes()).unwrap();
+    r.end(i).unwrap();
+    r.finish().unwrap();
+    // The manifest is ahead of the track, which hasn't come again.
+    r.update(&counted(3)).unwrap();
+    r.finish().unwrap();
+    assert_eq!((titles(&r), note(&r)), (vec!["one".to_owned()], None));
+    r.update(&counted(3)).unwrap();
+    r.feed(i, 0, said(&["one", "two"]).as_bytes()).unwrap();
+    r.end(i).unwrap();
+    r.finish().unwrap();
+    assert_eq!(note(&r).as_deref(), Some("Can't read 1 of this track's 3 rows"));
+}
+
+#[test]
 fn a_replaced_track_has_no_row_of_the_old_one() {
     let (mut r, _) = live();
     // Longer than the old one, and begun but not whole at first: nothing of either is mixed.

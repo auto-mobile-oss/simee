@@ -193,7 +193,7 @@ impl List {
     pub fn draw_over(&mut self, view: &View, over: &Over, lanes: &[Lane], theme: &Theme) {
         let [w, h] = self.begin(view, lanes, theme);
         if let Some((a, b)) = over.range {
-            let (x0, x1) = (view.x_of(a).clamp(0.0, w), view.x_of(b).clamp(0.0, w));
+            let (x0, x1) = (view.x_of(a).max(0.0).min(w), view.x_of(b).max(0.0).min(w));
             if x1 > x0 {
                 self.rect([x0, 0.0, (x1 - x0).max(1.0), h], Role::Range);
             }

@@ -10,6 +10,11 @@ use crate::timeline::list::{List, Role, Shape, Theme};
 const S: u64 = 1_000_000_000;
 const AGENT: Track = Track::Client(0);
 
+thread_local! {
+    /// How many lines were redacted on this thread.
+    pub(crate) static SAID: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn track(name: &str) -> ClientTrack {
     ClientTrack { name: name.into(), file: client::file(name), ..ClientTrack::default() }
 }
@@ -280,7 +285,7 @@ fn names_and_texts_are_redacted_as_the_rows_a_program_reads() {
         d.finish();
         let c = d.clients.remove(0);
         let texts: Vec<_> = c.items.items.iter().map(|i| i.text.clone()).collect();
-        (c.label.clone(), texts, c.ids.clone())
+        (c.label.clone(), texts, c.own.iter().map(|own| own.id.clone()).collect::<Vec<_>>())
     };
     let once = shown(false);
     assert!(!format!("{once:?}").contains("sekret"), "{once:?}");
@@ -371,5 +376,57 @@ fn client_draw_cost() {
         let start = std::time::Instant::now();
         (0..200).for_each(|_| list.draw(&view, &d, &lanes, &theme));
         println!("100,000 client rows, {width} columns: {:?} per draw, {} shapes", start.elapsed() / 200, list.shapes.len());
+    }
+}
+
+#[test]
+fn a_rows_text_is_redacted_as_it_is_read() {
+    let rows = [
+        (json!({"kind": "text", "body": "the pass\u{1}word=hunter2"}), "the password=[redacted]"),
+        (json!({"kind": "text", "body": "to\u{202e}ken: hunter2 \u{2066}x"}), "token: [redacted] x"),
+        (json!({"kind": "text", "body": "password:\n\n hunter2"}), "password: [redacted]"),
+        (json!({"kind": "point", "title": "open /Us\u{7}ers/ann/x"}), "open ~/x"),
+        (json!({"kind": "text", "role": "password", "body": "hunter2"}), "password: [redacted]"),
+        (json!({"kind": "log", "level": "info", "source": "api_key", "body": "hunter2"}), "info api_key: [redacted]"),
+        (json!({"kind": "text", "role": "Bearer", "level": "hunter2", "body": "x"}), "Bearer [redacted] x"),
+        (json!({"kind": "text", "role": "tokenizer", "body": "ready"}), "tokenizer: ready"),
+        (json!({"kind": "call", "title": "log in", "error": "secret\u{200b}:\nhunter2"}), "log in · failed: secret: [redacted]"),
+        (json!({"kind": "call", "title": "\u{1}\u{202e}", "body": "said"}), "said"),
+    ];
+    let d = agent(rows.iter().enumerate().map(|(i, (row, _))| {
+        let mut row = row.clone();
+        row["t"] = json!(i);
+        row
+    }));
+    let want: Vec<_> = rows.iter().map(|(_, text)| *text).collect();
+    assert_eq!(placed(&d).iter().map(|p| p.0).collect::<Vec<_>>(), want);
+}
+
+#[test]
+fn a_label_that_shows_nothing_gives_way_to_the_name() {
+    let named = |name: &str, label: &str| label_of(ClientTrack { label: Some(label.into()), ..track(name) });
+    fn label_of(track: ClientTrack) -> String {
+        label(&track)
+    }
+    assert_eq!(named("agent", "\u{1}\u{202e} \n"), "agent");
+    assert_eq!(named("a\nb\u{202e}\u{0}", ""), "a b", "nor is a name shown as a manifest from elsewhere has it");
+    assert_eq!(named("\u{1}", "\u{1}"), "client");
+    assert_eq!(named("agent", "to\u{1}ken=\nhunter2"), "token= [redacted]");
+}
+
+/// A manifest from elsewhere may name two tracks alike: each is hidden, hit and read as its own.
+#[test]
+fn tracks_of_one_name_are_told_apart() {
+    let mut d = Data::default();
+    d.set_clients(&manifest(["a", "a", "a (3)", "a", "b"].map(track).into(), 10 * S));
+    for i in 0..5 {
+        d.push_client(i, &row(json!({"t": S, "kind": "point", "title": format!("row {i}")})));
+    }
+    d.finish();
+    let names: Vec<_> = (0..5).map(|i| d.lane_name(Track::Client(i)).into_owned()).collect();
+    assert_eq!(names, ["client:a", "client:a (2)", "client:a (3)", "client:a (4)", "client:b"]);
+    for (i, name) in names.iter().enumerate() {
+        let track = Track::Client(i as u8);
+        assert_eq!((d.lane_named(name), d.items(track).unwrap().items[0].text.as_str()), (Some(track), format!("row {i}").as_str()));
     }
 }
