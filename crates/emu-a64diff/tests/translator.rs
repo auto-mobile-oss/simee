@@ -20,10 +20,13 @@ use emu_a64cpu::{CpuState, class};
 use emu_a64dec::{Feature, decode};
 use emu_a64gen::{Features, Mode};
 use emu_a64interp::{Env, Mmu, Step};
+use emu_a64interp::{Tlbi, Vector};
 use emu_a64run::Translator;
 use emu_hvf::{GuestRam, RamRange};
 use simee_emu_a64diff::corpus::{Report, compare_all, faults, fp, stack};
 use simee_emu_a64diff::flow;
+use simee_emu_a64diff::system::run::{Machine as SystemMachine, Plant, Reached, Slice};
+use simee_emu_a64diff::system::scenario::{Group, compare, generate, shrink};
 use simee_emu_a64diff::{
     Access, BASE, CODE, DATA, Executor, Flow, Image, Interpreter, MEMORY, Outcome, Random, Run, State, TABLE, refusal, run_of,
 };
@@ -61,14 +64,22 @@ struct Translated {
     mmu: Box<Mmu>,
     /// The page permissions the tables say.
     access: Vec<Access>,
+    /// What a program's run answers with: the first, which makes the blocks, links them and
+    /// fills the TLB, or the second, on what the first left.
+    second: bool,
 }
 
 impl Translated {
+    /// One whose runs of a program are the first, from an empty cache and TLB.
+    fn first() -> Translated {
+        Translated { second: false, ..Translated::new() }
+    }
+
     fn new() -> Translated {
         let ram = Arc::new(GuestRam::new(0, RAM).expect("guest RAM"));
         let mut translator = Translator::new().expect("a translator");
         translator.map(0, Arc::new(RamRange::new(ram.clone(), 0, RAM as usize).expect("all of it")));
-        Translated { translator, machine: Machine(ram), mmu: Box::new(Mmu::new()), access: Vec::new() }
+        Translated { translator, machine: Machine(ram), mmu: Box::new(Mmu::new()), access: Vec::new(), second: true }
     }
 
     /// The tables `Guest::paged` answers with, in memory.
@@ -140,13 +151,13 @@ impl Translated {
         after.fpcr = cpu.fp.fpcr;
         after.fpsr = cpu.fp.fpsr;
         after.nzcv = u64::from(cpu.pstate.nzcv) << 28;
-        (Run { outcome, state: after }, memory)
+        (Run { outcome, state: after, end: Some((cpu.pc, cpu.x[30])) }, memory)
     }
 }
 
 impl Executor for Translated {
     fn name(&self) -> String {
-        "translator".into()
+        if self.second { "translator".into() } else { "translator, first run".into() }
     }
 
     fn run(&mut self, words: &[u32], state: &State, image: &mut Image) -> Run {
@@ -163,9 +174,13 @@ impl Flow for Translated {
         for (i, word) in words.iter().enumerate() {
             self.machine.0.write(CODE + 4 * i as u64, &word.to_le_bytes()).expect("in RAM");
         }
-        self.translator.code_changed(Some(CODE));
-        self.once(steps, state, image);
-        let (run, memory) = self.once(steps, state, image);
+        // Whatever the last program left: the first run of this one makes its blocks, links them
+        // and misses in the TLB.
+        self.translator.code_changed(None);
+        let (mut run, mut memory) = self.once(steps, state, image);
+        if self.second {
+            (run, memory) = self.once(steps, state, image);
+        }
         image.bytes = memory;
         run
     }
@@ -178,16 +193,35 @@ fn translated_most(report: &Report, translated: &Translated) {
     assert!(stats.translated > stats.interpreted, "{stats:?}");
 }
 
+/// What a program test has to have reached, or it says little: translated code, blocks made,
+/// TLB misses, and the interpreter taking what the translator leaves it.
+fn reached(translated: &Translated, what: &str) {
+    let stats = translated.translator.stats();
+    println!("{what}: {stats:?}\n{}", translated.translator.report());
+    assert!(stats.translated > stats.interpreted, "{stats:?}");
+    assert!(stats.misses > 100, "{what}: {} TLB misses, too few programs fill one: {stats:?}", stats.misses);
+    assert!(stats.left > 100, "{what}: {} exits for an instruction the translator doesn't, too few: {stats:?}", stats.left);
+    assert!(stats.blocks > 1000, "{what}: {} blocks: {stats:?}", stats.blocks);
+}
+
 /// Programs of branches of every kind, forward and back, run for as many steps as a random budget:
-/// blocks that end, link, loop and are cut in the middle by the budget.
+/// blocks that end, link, loop and are cut in the middle by the budget. The first run of each
+/// program, from an empty cache and TLB, is the one that makes and links the blocks.
 #[test]
-fn branching_programs_are_what_the_interpreter_does() {
-    let (seed, rounds) = run_of("translator, branching programs", 300);
+fn branching_programs_are_what_the_interpreter_does_on_their_first_run() {
+    let (seed, rounds) = run_of("translator, branching programs, first run", 300);
+    let mut translated = Translated::first();
+    flow::compare_flows(&mut Interpreter::new(), &mut translated, seed, rounds.min(20_000)).assert_clean(seed, rounds);
+    reached(&translated, "first run");
+}
+
+/// The same, each program's second run: what is left of the first, linked and filled.
+#[test]
+fn branching_programs_are_what_the_interpreter_does_when_warm() {
+    let (seed, rounds) = run_of("translator, branching programs, second run", 300);
     let mut translated = Translated::new();
     flow::compare_flows(&mut Interpreter::new(), &mut translated, seed, rounds.min(20_000)).assert_clean(seed, rounds);
-    let stats = translated.translator.stats();
-    println!("{stats:?}");
-    assert!(stats.translated > stats.interpreted, "{stats:?}");
+    reached(&translated, "second run");
 }
 
 #[test]
@@ -281,4 +315,177 @@ fn the_host_refuses_nothing_that_is_copied() {
     println!("A64DIFF_SEED={seed}: {ran} copied words ran on the host");
     assert!(ran > 20_000, "{ran}");
     assert!(refused.is_empty(), "A64DIFF_SEED={seed}: {} refused, first:\n{}", refused.len(), refused[..refused.len().min(40)].join("\n"));
+}
+
+/// The memory as the CPU's `Env`, noting what the instructions ask of other vCPUs.
+struct Bus<'a> {
+    ram: &'a GuestRam,
+    tlbi: Vec<Tlbi>,
+    code: Vec<Option<u64>>,
+}
+
+impl Env for Bus<'_> {
+    fn read(&mut self, address: u64, into: &mut [u8]) -> bool {
+        self.ram.read(address, into).is_ok()
+    }
+
+    fn write(&mut self, address: u64, from: &[u8]) -> bool {
+        self.ram.write(address, from).is_ok()
+    }
+
+    fn compare_exchange(&mut self, address: u64, size: u8, current: u128, new: u128) -> Option<bool> {
+        self.ram.compare_exchange(address, size, current, new)
+    }
+
+    fn read_register(&mut self, _: u16) -> Option<u64> {
+        None
+    }
+
+    fn write_register(&mut self, _: u16, _: u64) -> bool {
+        false
+    }
+
+    fn tlbi(&mut self, what: Tlbi, broadcast: bool) {
+        if broadcast {
+            self.tlbi.push(what);
+        }
+    }
+
+    fn invalidate_code(&mut self, address: Option<u64>) {
+        self.code.push(address);
+    }
+}
+
+/// The translator as a `Machine`: a translator and a TLB of the interpreter's for each vCPU, over
+/// one memory. What it is given at each `load` is the scenario's: the code cache and the TLBs are
+/// emptied, as a guest that has just started has them.
+struct Translating {
+    ram: Arc<GuestRam>,
+    translators: Vec<Translator>,
+    mmus: Vec<Box<Mmu>>,
+    plant: Option<Plant>,
+}
+
+impl Translating {
+    fn new() -> Translating {
+        let ram = Arc::new(GuestRam::new(0, simee_emu_a64diff::system::layout::RAM as u64).expect("guest RAM"));
+        Translating { ram, translators: Vec::new(), mmus: Vec::new(), plant: None }
+    }
+}
+
+impl SystemMachine for Translating {
+    fn name(&self) -> String {
+        match self.plant {
+            Some(plant) => format!("translator with a fault planted: {plant:?}"),
+            None => "translator".into(),
+        }
+    }
+
+    fn load(&mut self, ram: &[u8], vcpus: usize) {
+        self.ram.write(0, ram).expect("in RAM");
+        while self.translators.len() < vcpus {
+            let mut translator = Translator::new().expect("a translator");
+            translator.map(0, Arc::new(RamRange::new(self.ram.clone(), 0, ram.len()).expect("all of it")));
+            self.translators.push(translator);
+        }
+        self.mmus = (0..vcpus).map(|_| Box::new(Mmu::new())).collect();
+        for translator in &mut self.translators {
+            translator.code_changed(None);
+            translator.flush_tlb();
+        }
+    }
+
+    fn run(&mut self, vcpu: usize, cpu: &mut CpuState, pending: bool, budget: u64) -> Slice {
+        let mut bus = Bus { ram: &self.ram, tlbi: Vec::new(), code: Vec::new() };
+        let came = self.translators[vcpu].run(cpu, &mut self.mmus[vcpu], &mut bus, pending.then_some(Vector::Irq), budget);
+        Slice { instructions: came.instructions, interrupted: came.interrupted, step: came.step, tlbi: bus.tlbi, code: bus.code }
+    }
+
+    fn tlbi(&mut self, vcpu: usize, what: Tlbi) {
+        if self.plant != Some(Plant::BroadcastsIgnored) {
+            self.mmus[vcpu].flush(what);
+            self.translators[vcpu].flush_tlb();
+        }
+    }
+
+    fn code_changed(&mut self, vcpu: usize, address: Option<u64>) {
+        self.translators[vcpu].code_changed(address);
+    }
+
+    fn ram(&mut self) -> Vec<u8> {
+        let mut bytes = vec![0; simee_emu_a64diff::system::layout::RAM];
+        self.ram.read(0, &mut bytes).expect("in RAM");
+        bytes
+    }
+}
+
+/// Whole machines, a group at a time: page tables, exceptions, interrupts, cache maintenance and a
+/// second vCPU, over the programs of the branching test (`system::scenario`).
+fn machines(group: Group, default_rounds: u64) {
+    let (seed, rounds) = run_of(&format!("translator, whole machines, {}", group.name()), default_rounds);
+    let mut reference = simee_emu_a64diff::system::run::Interpreters::new();
+    let mut translating = Translating::new();
+    // `scripts/a64-plant.sh`: the second vCPU's broadcasts don't reach the first (the fault of the `cores` group).
+    if group == Group::Cores && simee_emu_a64diff::setting("A64DIFF_PLANT", 0) != 0 {
+        translating.plant = Some(Plant::BroadcastsIgnored);
+    }
+    let mut random = Random::of(seed, group.name());
+    let mut failures = Vec::new();
+    // `A64DIFF_ONLY=<round>` runs that one round of the seed, and `A64DIFF_SHRINK=0` leaves what differs as it is.
+    let only = simee_emu_a64diff::setting("A64DIFF_ONLY", u64::MAX);
+    let shrinking = simee_emu_a64diff::setting("A64DIFF_SHRINK", 1) != 0;
+    for round in 0..rounds {
+        let scenario = generate(&mut random, group);
+        if only != u64::MAX && only != round {
+            continue;
+        }
+        if let Some(found) = compare(&mut reference, &mut translating, &scenario) {
+            let small = if shrinking { shrink(&mut reference, &mut translating, &scenario) } else { scenario.clone() };
+            let again = compare(&mut reference, &mut translating, &small).unwrap_or_default();
+            failures.push(format!("round {round}:\n{found}shrunk:\n{}{again}", small.describe()));
+            if failures.len() >= 3 {
+                break;
+            }
+        }
+    }
+    let Reached { exceptions, interrupts, .. } = &reference.reached;
+    println!(
+        "{}: {rounds} scenarios, exceptions by class {exceptions:?}, {interrupts} interrupts; {:?}",
+        group.name(),
+        translating.translators[0].stats()
+    );
+    assert!(
+        failures.is_empty(),
+        "A64DIFF_SEED={seed} A64DIFF_ROUNDS={rounds}: {} scenarios differ in group {}:\n{}",
+        failures.len(),
+        group.name(),
+        failures.join("\n")
+    );
+    let stats = translating.translators[0].stats();
+    assert!(stats.translated > stats.interpreted, "{stats:?}");
+}
+
+#[test]
+fn machines_faults() {
+    machines(Group::Faults, 200);
+}
+
+#[test]
+fn machines_tables() {
+    machines(Group::Tables, 200);
+}
+
+#[test]
+fn machines_rewrites() {
+    machines(Group::Rewrites, 200);
+}
+
+#[test]
+fn machines_privilege() {
+    machines(Group::Privilege, 200);
+}
+
+#[test]
+fn machines_cores() {
+    machines(Group::Cores, 200);
 }

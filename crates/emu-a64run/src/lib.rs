@@ -46,6 +46,9 @@ use counts::{Class, Counts};
 const RECENT: usize = 1 << 16;
 const FETCHES: usize = 1024;
 
+/// `DAIF`'s I bit, in the register's own position (the layout of the area).
+const IRQ_MASKED: u64 = 1 << 7;
+
 /// How many sets of translation registers are told apart before what was learned under them is
 /// forgotten: what a tag has bits for.
 const REGIMES: usize = 511;
@@ -741,6 +744,11 @@ impl Translator {
             }
             let target = self.area.get(area::PC);
             cpu.branch_to(target);
+            // A block that unmasked interrupts while one waits left after the instruction that did:
+            // the interpreter is the one to take it, before the next.
+            if pending && self.area.get(area::DAIF) & IRQ_MASKED == 0 {
+                break reason;
+            }
             let site = self.area.get(area::DETAIL) as usize;
             let Some(found) = self.find(cpu, view) else { break reason };
             entry = found;
