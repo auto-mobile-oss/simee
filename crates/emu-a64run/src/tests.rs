@@ -79,12 +79,13 @@ fn machine(program: &[u32]) -> Machine {
     machine_for(program, false)
 }
 
-/// The same, with the RAM EL0's as well when `user`.
+/// The same, with the RAM EL0's as well when `user`: read only, since EL1 doesn't run what EL0
+/// can write.
 fn machine_for(program: &[u32], user: bool) -> Machine {
     let ram = Arc::new(GuestRam::new(BASE, SIZE).unwrap());
     // TTBR0 names a level 1 table (39-bit addresses) with one 1 GiB block over the RAM: Normal
     // memory, inner shareable, accessed, for EL1.
-    let block: u64 = BASE | (1 << 10) | (3 << 8) | 1 | (u64::from(user) << 6);
+    let block: u64 = BASE | (1 << 10) | (3 << 8) | 1 | (u64::from(user) * (3 << 6));
     ram.write(BASE + 8, &block.to_le_bytes()).unwrap();
     for (i, word) in program.iter().enumerate() {
         ram.write(CODE + 4 * i as u64, &word.to_le_bytes()).unwrap();
