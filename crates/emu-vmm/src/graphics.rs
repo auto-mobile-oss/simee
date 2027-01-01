@@ -496,7 +496,7 @@ fn blob_window(place: GpuPlace, large: bool, renderer: &Arc<emu_gfxstream::Rende
     Arc::new(BlobWindow::new(window, export, pages).in_large_pages(large).with_unmappable_hint(Box::new(unmappable_hint)))
 }
 
-/// What a blob descriptor emu can't map means, for [`BlobWindow::with_unmappable_hint`]: the driver's opaque descriptors are memory
+/// What a blob descriptor emu can't map means, for [`virtio::blob_window::BlobWindow::with_unmappable_hint`]: the driver's opaque descriptors are memory
 /// only where it makes them from dma-bufs (Mesa's do, NVIDIA's proprietary driver's may not), and the fix is to leave the GPU.
 fn unmappable_hint() -> String {
     let device = emu_gfxstream::device::selected().map_or_else(|| "the Vulkan driver".to_owned(), |d| d.name);
