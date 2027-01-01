@@ -6729,7 +6729,7 @@ class RecordTrackAppendResult(_RecordTrackAppendResult, total=False):
 
 class RecordingAttachResult(TypedDict):
     attached: RecordingAttachResultAttached
-    attachments: List[Dict[str, Any]]
+    attachment_count: int
     id: str
 
 

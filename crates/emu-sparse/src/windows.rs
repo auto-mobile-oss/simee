@@ -1,12 +1,14 @@
 //! Windows's hole punch: `FSCTL_SET_SPARSE` then `FSCTL_SET_ZERO_DATA` through `DeviceIoControl`.
-//! `allocated_bytes` reads the file's allocation size with `GetFileInformationByHandleEx`. This
-//! file's two `unsafe` functions are the crate's only ones on Windows.
+//! `allocated_bytes` reads the file's allocation size with `GetFileInformationByHandleEx`, and `file_id` which file it is
+//! with `GetFileInformationByHandle`. This file's three `unsafe` functions are the crate's only ones on Windows.
 use std::fs::File;
 use std::io;
 use std::os::windows::io::AsRawHandle;
 
 use windows_sys::Win32::Foundation::HANDLE;
-use windows_sys::Win32::Storage::FileSystem::{FILE_STANDARD_INFO, FileStandardInfo, GetFileInformationByHandleEx};
+use windows_sys::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, FILE_STANDARD_INFO, FileStandardInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+};
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::{FILE_ZERO_DATA_INFORMATION, FSCTL_SET_SPARSE, FSCTL_SET_ZERO_DATA};
 
@@ -57,4 +59,18 @@ pub(crate) fn allocated_bytes(file: &File) -> io::Result<u64> {
         return Err(io::Error::last_os_error());
     }
     Ok(u64::try_from(info.AllocationSize).unwrap_or(0))
+}
+
+/// The serial number of the volume `file` is on, and its index there: what `st_dev` and `st_ino` are on unix.
+/// On ReFS and some network drives the index may not be unique.
+#[allow(unsafe_code)]
+pub(crate) fn file_id(file: &File) -> io::Result<(u64, u64)> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is the live one `AsRawHandle` returned for a `File` the caller borrows for the whole call, which
+    // writes one BY_HANDLE_FILE_INFORMATION into `info`, a live local of that type.
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle() as HANDLE, &raw mut info) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((u64::from(info.dwVolumeSerialNumber), (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow)))
 }

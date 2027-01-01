@@ -27,7 +27,7 @@ use sim_recording::recording::track::TrackReader;
 
 use super::attach::{MAX_BYTES, SIGNPOSTS, SOURCE};
 use super::client_tracks::end_of;
-use super::export_bundle::write_bundle;
+use super::export_bundle::{attachments_omitted, write_bundle};
 use super::export_mp4::write_mp4;
 use super::export_webm::write_webm;
 use super::read::{client_tracks, inside, log_tracks, redact_flow_row};
@@ -335,8 +335,13 @@ fn write_perfetto(job: &Job<'_>) -> Result<Report, String> {
     let range = job.range.map_or_else(Range::default, |(from_ns, to_ns)| Range { from_ns, to_ns });
     let signposts = signposts(dir, m, range, &mut warnings);
     let rows = json!({"events": events.len(), "logs": logs.iter().map(|l| l.1.len()).sum::<usize>(), "flows": flows.len(), "samples": samples.len(), "signposts": signposts.len(), "client": client.iter().map(|c| c.1.len()).sum::<usize>()});
+    let device = if m.device.name.is_empty() { &m.device.id } else { &m.device.name };
+    // As in a bundle.
+    if redacted && !m.attachments.is_empty() {
+        warnings.push(attachments_omitted(m.attachments.len()));
+    }
     let input = Input {
-        device: if m.device.name.is_empty() { m.device.id.clone() } else { m.device.name.clone() },
+        device: if redacted { redact::mask_home(device, redact::Home::host()) } else { device.clone() },
         recording_id: m.id.clone(),
         clock: Some(m.clock.clone()),
         events,
@@ -345,7 +350,7 @@ fn write_perfetto(job: &Job<'_>) -> Result<Report, String> {
         samples,
         signposts,
         client,
-        attachments: m.attachments.clone(),
+        attachments: if redacted { Vec::new() } else { m.attachments.clone() },
         segments: segments(dir),
     };
     let trace = perfetto_export::write_noting(&input, range, &mut warnings);

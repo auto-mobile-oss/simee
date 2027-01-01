@@ -28,5 +28,3 @@ auto	recentApps	always	recent apps overview could not be verified	AutoMobile doe
 
 # A phone in a container (docs/android.md, "Container backend"): it has none of the hardware emu gives a virtual machine.
 container	biometricAuth --action match --modality fingerprint	always	does not support 'emu finger' commands	no fingerprint reader in a container (#210)
-container	captureAudio --seconds 1	always	audio_capture_unsupported	no gRPC service for a container yet (#210)
-container	injectAudioInput --tone {"frequencyHz":440,"durationMs":500}	always	audio_injection_unsupported	no gRPC service for a container yet (#210)

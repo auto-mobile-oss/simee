@@ -1660,7 +1660,7 @@ device's files (`<avd>/simee/container`, removed by `-wipe-data`). The device is
 needs the host's key, is among the running instances, and has a console that answers `avd name|id|status`, `event`
 (keys, text and the wheel), `geo` (a test provider of Android's location service, so an app that looks sees that the
 fix is a mock), `ping`, `help` and `kill`. Every other console command says it isn't available, as a container has no battery or camera
-of its own. `sensor` and `rotate` set the sensors a virtual machine has, `gsm` and `sms` its modem. `-memory` and `-cores` limit what the container takes of the host (its control group's `memory.max` and
+of its own. `sensor` and `rotate` set the sensors a virtual machine has, `gsm` and `sms` its modem, `audio` its sound. `-memory` and `-cores` limit what the container takes of the host (its control group's `memory.max` and
 `cpu.max`); without them it has no limit, whatever the AVD says, and Android sees the host's memory and processors either way.
 `-dry-run` prints what a boot would run, what it would download first and what the host lacks.
 AutoMobile's harness drives it on both architectures (`.github/workflows/container-launch.yml`, weekly): what fails there is
@@ -1683,6 +1683,14 @@ A value crosses when it changes; the HAL repeats a continuous sensor's at the ra
 (`crates/emu-container/native/SimeeRadio.java`, version 3 of the AIDL interfaces), which speaks AT commands over a Unix socket with
 the modem emu gives a virtual machine. Android registers for voice, and calls and text messages go both ways. It has no mobile
 data: the network is the container's Ethernet, which `gsm data off` cuts all the same.
+
+**Sound.** The image has no sound card, so a program of simee's in the container (`crates/emu-container/native/SimeeAudio.java`,
+run by Android's init as the shell user once Android has booted) records Android's own mix while something listens, and an audio
+policy of its own gives apps that record what emu sends. (Android has that policy's microphone only while a track plays into
+it, so one plays for as long as something is injected; otherwise apps hear the image's silent microphone.) In emu both ends are a virtual machine's
+(`apps/emu/src/container_audio.rs`), so gRPC's `streamAudio` and `injectAudio` (`-grpc`) and the console's `audio` work as they do
+there. Three differences: a capture is at full volume whatever the device's, it holds the silence between sounds too, and nothing plays on the host. When a call starts or ends, Android
+switches its audio mode, and what is injected can have a gap of a few hundred milliseconds.
 
 **Graphics** are drawn on the CPU by a Vulkan driver inside the guest: the image's SwiftShader, or with `-gpu lavapipe`
 simee's own build of Mesa's lavapipe for Android, which `-container-pull` downloads (about 21 MB, pinned by

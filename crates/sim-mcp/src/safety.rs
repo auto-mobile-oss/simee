@@ -96,7 +96,7 @@ const CONFIRMED_BY_SERVER: &[&str] = &[
 /// The tools that confirm only for some arguments: `prefs_batch` when an op deletes a key,
 /// `console` for a command that stops the emulator or deletes a snapshot, `network_flows`
 /// with `reveal: true` (decrypted bodies and credential headers as sent), `recording_events`
-/// with `reveal: true` (a recording's rows unredacted), `recording_export` with `reveal: true`
+/// with `reveal: true` (a recording's rows unredacted), `recording` with `reveal: true` (its manifest unredacted), `recording_export` with `reveal: true`
 /// (the same, written to a file), `recording_files` with `reveal: true` (its `url` opens them), `network_har` with
 /// `bodies: true` or `reveal: true` (the same, written to a file), and `farm_ceiling` setting the
 /// host's ceiling for a client limited to some devices (it limits every device), and
@@ -121,6 +121,7 @@ pub const CONFIRM_SOMETIMES: &[&str] = &[
     "prefs_batch",
     "console",
     "network_flows",
+    "recording",
     "recording_events",
     "recording_export",
     "recording_files",
@@ -154,6 +155,7 @@ pub fn confirm_sentence(tool: &str) -> String {
         "keychain_items" => "with `action: delete` (the app's saved passwords, tokens and keys are gone)",
         "console" => "for a command that stops the emulator (`kill`, `avd stop`) or deletes a snapshot, unless this client booted it",
         "network_flows" => "with `reveal: true` (decrypted bodies and credential headers as sent; a read-only client can't ask for it)",
+        "recording" => "with `reveal: true` (attachments, and labels and paths as recorded; a read-only client can't ask for it)",
         "recording_events" => {
             "with `reveal: true` (typed text, tokens and credential headers as recorded; a read-only client can't ask for it)"
         }
@@ -1539,6 +1541,22 @@ fn what_it_does(
         ),
         "network_flows" => {
             format!("read the decrypted HTTPS of {on} unredacted: request and response bodies, bearer tokens, cookies and API keys")
+        }
+        "recording" => {
+            let mut also = match args.get("keep").and_then(Value::as_bool) {
+                Some(true) => ", and pin it against pruning".to_owned(),
+                Some(false) => ", and let it be pruned".to_owned(),
+                None => String::new(),
+            };
+            match args.get("label").and_then(Value::as_str).map(str::trim) {
+                Some("") => also.push_str(", and clear its label"),
+                Some(label) => also.push_str(&format!(", and set its label to {label:?}")),
+                None => {}
+            }
+            format!(
+                "read the manifest of recording `{}` unredacted: its attachments, and its labels, warnings and paths as they were recorded{also}",
+                text("id")
+            )
         }
         "recording_events" => format!(
             "read the `{}` track of recording `{}` unredacted: text typed on the device, tokens, passwords and credential headers as they were recorded",
