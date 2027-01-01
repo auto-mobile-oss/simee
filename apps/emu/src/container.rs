@@ -238,8 +238,16 @@ fn plan_text(avd: &emu_avd::Avd, opts: &args::Opts, rootfs: &Path, step: (image:
 
 /// What tools read to know the device is an emulator and which one: AutoMobile turns its accessibility service on
 /// through settings only there, and the image, made for servers, says neither.
-fn props(name: &str) -> Vec<String> {
+fn props(name: &str, asked: &[(String, String)]) -> Vec<String> {
     let mut props = vec!["ro.kernel.qemu=1".to_owned()];
+    // `-prop`: init turns `ro.*` and `androidboot.*` arguments into properties; another name can't be set that way.
+    for (key, value) in asked {
+        if key.starts_with("ro.") || key.starts_with("androidboot.") {
+            props.push(format!("{key}={value}"));
+        } else {
+            eprintln!("emu: -prop {key}: in a container only ro.* and androidboot.* properties can be set at the start; ignored");
+        }
+    }
     // An argument of `/init` holds no spaces, which a name made by hand may have.
     if !name.contains(char::is_whitespace) {
         props.push(format!("androidboot.qemu.avd_name={name}"));
@@ -307,7 +315,7 @@ pub fn boot(
         entrypoint: img.entrypoint.iter().map(|s| (*s).to_owned()).collect(),
         display: display(&avd),
         gpu: GpuMode::Guest,
-        props: props(&avd.name),
+        props: props(&avd.name, &opts.props),
         adb_port,
         adb_auth: AdbAuth::host_keys(&keys)?,
         // To compare with: whatever tool the host has.
@@ -484,7 +492,10 @@ mod tests {
         assert!(c.command(&["geo", "fix", "1", "2"]).contains("starting"));
         assert!(c.command(&["event", "send", "EV_KEY:nope:1"]).contains("unknown key"));
         assert_eq!(c.command(&["frobnicate"]), "KO: unknown command, try 'help'");
-        assert_eq!((props("box").len(), props("my box").len()), (2, 1), "a name with a space is left out");
+        assert_eq!((props("box", &[]).len(), props("my box", &[]).len()), (2, 1), "a name with a space is left out");
+        let asked = [("ro.hwui.use_vulkan".to_owned(), "false".to_owned()), ("debug.x".to_owned(), "1".to_owned())];
+        assert!(props("box", &asked).contains(&"ro.hwui.use_vulkan=false".to_owned()));
+        assert_eq!(props("box", &asked).len(), 3, "a name init can't take from its arguments is left out");
         let help = c.command(&["help"]);
         assert!(help.contains("avd") && help.contains("sensor") && !help.contains("finger"), "{help}");
         c.kill();
