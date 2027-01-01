@@ -1757,7 +1757,7 @@ fn item_line(i: &Value) -> String {
 }
 
 /// Bytes in decimal units, as `du -h --si` and Finder print them.
-fn size(b: u64) -> String {
+pub fn size(b: u64) -> String {
     match b {
         b if b >= 1_000_000_000 => format!("{:.1} GB", b as f64 / 1e9),
         b if b >= 1_000_000 => format!("{:.1} MB", b as f64 / 1e6),

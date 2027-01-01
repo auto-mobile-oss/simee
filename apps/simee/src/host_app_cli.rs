@@ -10,12 +10,19 @@ use std::path::Path;
 use anyhow::{Context as _, Result};
 use serde_json::{Value, json};
 
-/// `simee host-app`'s arguments.
+use crate::host_app_move_cli::HostAppCmd;
+
+/// `simee host-app`'s arguments: an app to run here, or one of its commands (`host_app_move_cli.rs`). An app in a file
+/// called `push` or `setup` is given as `./push`.
 #[derive(clap::Args)]
+#[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
 pub struct HostAppArgs {
+    #[command(subcommand)]
+    pub command: Option<HostAppCmd>,
     /// The app. Android: its APK, or its bundle (an `.apkm`, `.xapk` or `.apks` file, or a directory of its base and splits). iOS: the
     /// `.app` that Xcode built for the simulator, only one of your own.
-    pub app: String,
+    #[arg(required = true)]
+    pub app: Option<String>,
     /// iOS: the version to run on, such as 26.5 (default: the newest installed one that host_app was walked on).
     #[arg(long)]
     pub runtime: Option<String>,
@@ -94,8 +101,9 @@ pub fn params(a: &HostAppArgs) -> Result<Value> {
             *step = format!("screenshot {}", abs(path));
         }
     }
-    let kind = if is_ios(&a.app) { "app" } else { "apk" };
-    let mut p = json!({kind: abs(&a.app)});
+    let app = a.app.as_deref().context("name the app to run")?;
+    let kind = if is_ios(app) { "app" } else { "apk" };
+    let mut p = json!({kind: abs(app)});
     if !steps.is_empty() {
         p["steps"] = json!(steps);
     }
@@ -190,7 +198,8 @@ mod tests {
 
     fn args() -> HostAppArgs {
         HostAppArgs {
-            app: "app.apk".into(),
+            command: None,
+            app: Some("app.apk".into()),
             runtime: None,
             force: false,
             network: false,
@@ -242,7 +251,7 @@ mod tests {
     #[test]
     fn a_directory_called_app_is_an_ios_app() {
         let cwd = std::env::current_dir().expect("cwd");
-        let a = HostAppArgs { app: "X.app".into(), runtime: Some("26.5".into()), force: true, network: true, ..args() };
+        let a = HostAppArgs { app: Some("X.app".into()), runtime: Some("26.5".into()), force: true, network: true, ..args() };
         assert_eq!(params(&a).expect("params"), json!({"app": cwd.join("X.app"), "runtime": "26.5", "force": true, "network": true}));
         let r = json!({"status": "done", "ok": true, "bundle_id": "a.b", "start_ms": 700, "duration_ms": 900, "exact": false, "pid": 7,
             "runtime": {"release": "26.5"}, "steps": [], "stood_in": []});

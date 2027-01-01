@@ -865,6 +865,12 @@ class Methods:
         params.update(extra)
         return self.call("build_app", {k: v for k, v in params.items() if v is not None})
 
+    def host_app_push(self, *, app: str, device: Optional[str] = None, dry_run: Optional[bool] = None, platform: Optional[Literal["ios", "android"]] = None, **extra: Any) -> _r.HostAppPushResult:
+        """Put an app on an emulator or simulator and open it (#6468, docs/host-app.md): from `host_app` to a whole device in one call. `app` is what `host_app` takes: an .apk or a directory of splits, or a .app built for the simulator. Boots `device` when it is off, installs the app unless that build is there, and opens it. What can be known with the device off (platform, OS version, CPU libraries) is checked before it boots. An app there with another signature is refused, never uninstalled. `dry_run` changes nothing and answers for `device`, or for every device of the app's platform: `devices: [{device, name, state, supported, reason?}]`. Not for physical devices yet. Long-running Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"app": app, "device": device, "dry_run": dry_run, "platform": platform}
+        params.update(extra)
+        return self.call("host_app_push", {k: v for k, v in params.items() if v is not None})
+
     def host_app_setup(self, *, platform: Literal["android", "ios"], accept_android_sdk_license: Optional[bool] = None, confirm: Optional[bool] = None, dry_run: Optional[bool] = None, renderer: Optional[bool] = None, runtime: Optional[str] = None, **extra: Any) -> _r.HostAppSetupResult:
         """Whether this computer can run an app in `host_app`, what is missing for it, and, without `dry_run`, getting that (#6466, docs/host-app.md). `supported: false` with a `reason` is a computer that can't (Android: Linux x86_64 with Linux 6.2's sandbox, or an Apple silicon Mac; iOS: an Apple silicon Mac) and costs nothing. Else `items` in order, each `{id, name, status, reason?, action?, optional?, without?: what is lost without it, archive_bytes?, source?: the host it comes from, license?: {title, url}}`: Android's `c-compiler`, `host-art` and `layoutlib` (pinned by simee), `system-image` (API 36, `default`), `simee-renderer` (optional: OpenGL; `renderer: false` leaves it out) and `boot-image` (optional, made here); iOS's `xcode`, `ios-runtime` (`runtime` picks one of `host_app`'s list, default the newest installed, else the newest) and `native-library` (made here). `status` is `have`, `installed`, `made`, `would_install` or `would_make` (`dry_run`), `needs_confirmation`, `needs_license`, `needs_action` (a compiler or Xcode, which simee doesn't install: `action` says how), `waits`, `skipped`, `refused`, `failed` or `canceled`. `ready` is that nothing required is missing. Downloads go through `tooling_install`'s path, or `tooling_stage`'s and `tooling_apply`'s for an iOS runtime (several GB): the policy's `download` class (`ask` needs `confirm: true`), the free-space check and the Android SDK license, which is never accepted unless the call says `accept_android_sdk_license: true` after a person read it. A canceled download resumes. Names no device. Long-running Platforms: Android, iOS."""
         params: Dict[str, Any] = {"platform": platform, "accept_android_sdk_license": accept_android_sdk_license, "confirm": confirm, "dry_run": dry_run, "renderer": renderer, "runtime": runtime}
@@ -2461,6 +2467,7 @@ METHOD_NAMES = (
     "demo_list",
     "demo_render",
     "build_app",
+    "host_app_push",
     "host_app_setup",
     "host_app",
     "android_test",
@@ -2854,6 +2861,7 @@ METHOD_HASHES: Dict[str, int] = {
     "demo_list": 0xa69ad70598eea3d8,
     "demo_render": 0x3cbc03afb6538dc3,
     "build_app": 0x2845a08e8ba02a00,
+    "host_app_push": 0xc1da837a8673162a,
     "host_app_setup": 0x66b57691a60e84cf,
     "host_app": 0x6269b5ef1117ab9f,
     "android_test": 0xd56814cb357f3a6d,
