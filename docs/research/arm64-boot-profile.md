@@ -41,6 +41,14 @@ the loop's own rate (83 ns against 63 ns), so compare them with each other only.
 they are no use at all: one `TLBI` step of 0.75 ms, probably a preempted thread, scaled up to 2.5% of a boot's time.
 "Activity" groups functions by their names, so it is a rough cut; "context" and the function tables are not.
 
+### The sampler
+
+It is off by default: `emu` samples only when `EMU_ARM_SAMPLE` names a file, only on the software arm64 CPU, and
+not under `EMU_ARM_TRANSLATE`. It writes a text file for each vCPU (the named file, then `.1`, `.2`, ...), replacing
+what is there, and adds to it every 30 s. Each line is one stack of what ran: a count, host nanoseconds, exception
+level, kind and word of the instruction, and guest code addresses. The file holds no guest data beyond those
+instruction words and addresses. `EMU_ARM_SAMPLE_EVERY` sets the mean distance between samples (16384 instructions).
+
 ## Where the instructions go
 
 By what the kernel was doing (shares of all interpreted instructions):
