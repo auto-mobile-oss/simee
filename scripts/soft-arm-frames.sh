@@ -76,7 +76,7 @@ measure() {
   snap before
   from=$(now_ms)
   local hostperf='' guestperf='' simp=''
-  if [ "$v" = "${FRAMES_PROFILE:-default}" ] && [ -z "$profiled" ]; then
+  if [ "$v" = "${FRAMES_PROFILE:-default}" ] && [ -z "$profiled" ] && [ "${FRAMES_PROFILE:-}" != off ]; then
     profiled=1
     if command -v perf >/dev/null; then
       perf record -a -e cpu-clock -F 99 -o "$out/perf-frames.data" >"$out/perf-frames.log" 2>&1 &

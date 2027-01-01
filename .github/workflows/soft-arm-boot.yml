@@ -213,12 +213,12 @@ jobs:
           for entry in $ORDER; do
             n=$((n + 1))
             # An entry may end in "@" and comma-separated knobs for that boot alone: NAME=value is set in emu's environment
-            # (CORES=n is the vCPU count), anything else is an argument of emu.
+            # (CORES=n is the vCPU count; a + in a value is a comma), anything else is an argument of emu.
             knobs=
             if [[ $entry == *@* ]]; then knobs=${entry#*@} entry=${entry%%@*}; fi
             cores=$CORES benv=$BOOT_ENV bargs=$BOOT_ARGS
             for knob in ${knobs//,/ }; do
-              case $knob in CORES=*) cores=${knob#CORES=} ;; *=*) benv="$benv $knob" ;; *) bargs="$bargs $knob" ;; esac
+              case $knob in CORES=*) cores=${knob#CORES=} ;; *=*) benv="$benv ${knob//+/,}" ;; *) bargs="$bargs $knob" ;; esac
             done
             tag=$entry${knobs:+-${knobs//[^A-Za-z0-9]/_}}
             emu=target/dist/emu native=$EMU_ARM_NATIVE translate=$entry
