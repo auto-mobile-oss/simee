@@ -3,18 +3,18 @@
     {
       "name": "arm-a",
       "os": "ubuntu-24.04-arm",
-      "order": "new@SETTLE=2,WINDOW=2 new:-prop,ro.surface_flinger.prime_shader_cache.ultrahdr=0@SETTLE=2,WINDOW=2 new:-prop,debug.renderengine.backend=skiagl@SETTLE=2,WINDOW=2 new:-prop,debug.renderengine.backend=skiavk@SETTLE=2,WINDOW=2"
+      "order": "new@SETTLE=2,WINDOW=2 base@SETTLE=2,WINDOW=2 new@SETTLE=2,WINDOW=2 base@SETTLE=2,WINDOW=2"
     },
     {
       "name": "arm-b",
       "os": "ubuntu-24.04-arm",
-      "order": "new:-prop,debug.renderengine.backend=skiavk@SETTLE=2,WINDOW=2 new:-prop,debug.renderengine.backend=skiagl@SETTLE=2,WINDOW=2 new:-prop,ro.surface_flinger.prime_shader_cache.ultrahdr=0@SETTLE=2,WINDOW=2 new@SETTLE=2,WINDOW=2"
+      "order": "base@SETTLE=2,WINDOW=2 new@SETTLE=2,WINDOW=2 base@SETTLE=2,WINDOW=2 new@SETTLE=2,WINDOW=2"
     }
   ],
   "base": "6fbdd5d5464fb476f2d4b2d599b9cd68d13627bb",
   "new_args": "",
   "base_args": "",
-  "boots": "2",
+  "boots": "1",
   "apps": "0",
-  "note": "late-init props, backends, ultrahdr"
+  "note": "gunzip in the helper against tar --gzip"
 }
