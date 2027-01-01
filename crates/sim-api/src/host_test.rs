@@ -220,8 +220,13 @@ impl Host {
         self.quiet(emu_sdk::Sdk::at(&self.sdk_root))
     }
 
+    /// layoutlib's directory when it is installed.
+    pub(crate) fn installed_layoutlib(&self, profile: &ApiProfile) -> Option<PathBuf> {
+        self.sdk().installed_layoutlib(profile)
+    }
+
     /// The SDK to install into; its progress goes to the call, never to stdout.
-    fn install_into(&self) -> Result<emu_sdk::Sdk, String> {
+    pub(crate) fn install_into(&self) -> Result<emu_sdk::Sdk, String> {
         emu_sdk::Sdk::new(&self.sdk_root).map(|s| self.quiet(s)).map_err(|e| e.to_string())
     }
 

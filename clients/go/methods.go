@@ -2873,6 +2873,25 @@ func (c *Client) BuildApp(ctx context.Context, params BuildAppParams) (result Bu
 	return result, err
 }
 
+// HostAppSetupParams is what Client.HostAppSetup takes.
+type HostAppSetupParams struct {
+	// One of "android", "ios".
+	Platform                string  `json:"platform"`
+	AcceptAndroidSDKLicense *bool   `json:"accept_android_sdk_license,omitzero"`
+	Confirm                 *bool   `json:"confirm,omitzero"`
+	DryRun                  *bool   `json:"dry_run,omitzero"`
+	Renderer                *bool   `json:"renderer,omitzero"`
+	Runtime                 *string `json:"runtime,omitzero"`
+	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
+	Extra map[string]any `json:"-"`
+}
+
+// HostAppSetup calls `host_app_setup`: Whether this computer can run an app in `host_app`, what is missing for it, and, without `dry_run`, getting that (#6466, docs/host-app.md). `supported: false` with a `reason` is a computer that can't (Android: Linux x86_64 with Linux 6.2's sandbox, or an Apple silicon Mac; iOS: an Apple silicon Mac) and costs nothing. Else `items` in order, each `{id, name, status, reason?, action?, optional?, without?: what is lost without it, archive_bytes?, source?: the host it comes from, license?: {title, url}}`: Android's `c-compiler`, `host-art` and `layoutlib` (pinned by simee), `system-image` (API 36, `default`), `simee-renderer` (optional: OpenGL; `renderer: false` leaves it out) and `boot-image` (optional, made here); iOS's `xcode`, `ios-runtime` (`runtime` picks one of `host_app`'s list, default the newest installed, else the newest) and `native-library` (made here). `status` is `have`, `installed`, `made`, `would_install` or `would_make` (`dry_run`), `needs_confirmation`, `needs_license`, `needs_action` (a compiler or Xcode, which simee doesn't install: `action` says how), `waits`, `skipped`, `refused`, `failed` or `canceled`. `ready` is that nothing required is missing. Downloads go through `tooling_install`'s path, or `tooling_stage`'s and `tooling_apply`'s for an iOS runtime (several GB): the policy's `download` class (`ask` needs `confirm: true`), the free-space check and the Android SDK license, which is never accepted unless the call says `accept_android_sdk_license: true` after a person read it. A canceled download resumes. Names no device. Long-running Platforms: Android, iOS.
+func (c *Client) HostAppSetup(ctx context.Context, params HostAppSetupParams) (result HostAppSetupResult, err error) {
+	err = c.do(ctx, "host_app_setup", params, params.Extra, false, &result)
+	return result, err
+}
+
 // HostAppParams is what Client.HostApp takes.
 type HostAppParams struct {
 	Activity   *string `json:"activity,omitzero"`
