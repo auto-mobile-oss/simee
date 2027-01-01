@@ -475,6 +475,23 @@ fn a_long_step_stays_clear_of_cancel() {
     assert!(line.rect[0] + line.rect[2] <= cancel.rect[0], "{:?} {:?}", line.rect, cancel.rect);
 }
 
+/// What is made on this computer, or waits for the rest, is no download and isn't called missing.
+#[test]
+fn what_is_made_here_is_not_counted_as_a_download() {
+    let of = |status: &str| {
+        let v = json!({"supported": true, "ready": false, "items": [{"id": "boot-image", "name": "Boot image", "status": status}]});
+        Needs::parse(&v).items.remove(0)
+    };
+    for status in ["made", "would_make", "waits", "skipped", "needs_action"] {
+        let item = of(status);
+        assert!(!item.gettable() && item.says() != "Missing", "{status}: {}", item.says());
+    }
+    assert!(of("made").here());
+    for status in ["canceled", "failed", "would_install", "needs_confirmation", "needs_license"] {
+        assert!(of(status).gettable(), "{status} is got by asking again");
+    }
+}
+
 /// An iOS runtime: its size is the most it can be, and its steps begin with its build.
 #[test]
 fn an_ios_runtime_has_a_size_at_most_and_steps_by_build() {

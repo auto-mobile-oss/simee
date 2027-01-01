@@ -136,12 +136,14 @@ impl Item {
     }
 
     pub fn here(&self) -> bool {
-        matches!(self.status.as_str(), "have" | "installed")
+        matches!(self.status.as_str(), "have" | "installed" | "made")
     }
 
-    /// Whether a yes gets it: not here, not refused, and nothing only the person can do.
+    /// Whether a yes gets it: not here, not refused, nothing only the person can do, and not made on
+    /// this computer once the rest is there.
     pub fn gettable(&self) -> bool {
-        !self.here() && self.status != "refused" && self.action.is_none()
+        let other = matches!(self.status.as_str(), "refused" | "needs_action" | "would_make" | "waits" | "skipped");
+        !self.here() && !other && self.action.is_none()
     }
 
     /// What a progress message says of it, without its prefix: `id:`, or `ios:BUILD:` for an iOS
@@ -158,6 +160,12 @@ impl Item {
     fn says(&self) -> String {
         let state = match self.status.as_str() {
             "have" => "Here",
+            "made" => "Made here",
+            "would_make" => "Will be made here",
+            "waits" => "Waits for the rest",
+            "skipped" => "Skipped",
+            "canceled" => "Canceled",
+            "needs_action" => "For you to do",
             "installed" => "Installed",
             "refused" => "Not allowed",
             "failed" => "Failed",
