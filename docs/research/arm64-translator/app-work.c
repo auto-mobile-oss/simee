@@ -65,7 +65,7 @@ static void *map(size_t len, int prot) {
 static uint64_t work_int(void) {
     static uint64_t table[1 << 14];
     uint64_t x = 1, h = 0;
-    for (int i = 0; i < 3000000; i++) {
+    for (int i = 0; i < 30000000; i++) {
         uint64_t v = next(&x), d = (v >> 40) | 1;
         h = mix(h, v / d);
         h = mix(h, (uint64_t)((int64_t)v / (int64_t)d));
@@ -87,7 +87,7 @@ static uint64_t work_fp(void) {
         fesetround(modes[m]);
         volatile double acc = 1.0;
         volatile float f = 1.0f;
-        for (int i = 0; i < 100000; i++) {
+        for (int i = 0; i < 1000000; i++) {
             uint64_t v = next(&x);
             double a = (double)(int64_t)v / 1e9, b = (double)(v >> 32) + 0.5;
             acc = fma(acc, 0.999999, a / b);
@@ -115,7 +115,7 @@ __attribute__((target("+crc+crypto"))) static uint64_t work_simd(void) {
     uint32x4_t acc = vdupq_n_u32(0), s0 = vdupq_n_u32(0x6a09e667), s1 = vdupq_n_u32(0xbb67ae85);
     float32x4_t f = vdupq_n_f32(1.0f);
     float64x2_t d = vdupq_n_f64(1.0);
-    for (int i = 0; i < 300000; i++) {
+    for (int i = 0; i < 9000000; i++) {
         uint64_t v = next(&x);
         uint8x16_t n = vreinterpretq_u8_u64(vcombine_u64(vcreate_u64(v), vcreate_u64(~v * 3)));
         a = vaddq_u8(a, n);
@@ -148,7 +148,7 @@ static uint64_t work_mem(void) {
         uint64_t v = next(&x);
         memcpy(a + i, &v, 8);
     }
-    for (int i = 0; i < 20000; i++) {
+    for (int i = 0; i < 400000; i++) {
         uint64_t v = next(&x);
         size_t n = v % ((i % 100) ? 600 : 100000), from = (v >> 20) % (len - n), to = (v >> 42) % (len - n);
         memcpy(b + to, a + from, n);
@@ -181,7 +181,7 @@ __attribute__((target("+lse"))) static void lse_add(uint64_t *at, uint64_t n) {
 }
 
 static void *hammer(void *arg) {
-    for (int i = 0; i < 100000; i++) {
+    for (int i = 0; i < 300000; i++) {
         atomic_fetch_add(&added, 1);
         lse_add(&lse_added, 3);
         uint64_t seen = atomic_load(&exchanged);

@@ -169,7 +169,10 @@ jobs:
           gcc -O2 -static -pthread -Wall -o "$RUNNER_TEMP/app-work" docs/research/arm64-translator/app-work.c -lm
           for w in int fp simd mem atomics smc faults syscalls; do "$RUNNER_TEMP/app-work" "$w"; done
           echo "SOFT_ARM_APPS=$RUNNER_TEMP/app-work" >>"$GITHUB_ENV"
-          "$RUNNER_TEMP/sdk/platform-tools/adb" start-server
+          # Google ships no adb for arm64 Linux, and simee's build isn't published yet: the distribution's.
+          sudo apt-get install -yq --no-install-recommends adb
+          echo "ADB=$(command -v adb)" >>"$GITHUB_ENV"
+          adb start-server
       # Each boot is the first one of its own AVD, so that the boots of a job compare.
       - name: Boot Android
         run: |

@@ -14,7 +14,7 @@ set -uo pipefail
 serial=${1:?usage: soft-arm-apps.sh <serial> <app-work> <out-dir>}
 work=${2:?usage: soft-arm-apps.sh <serial> <app-work> <out-dir>}
 out=${3:?usage: soft-arm-apps.sh <serial> <app-work> <out-dir>}
-adb=${ADB:-$ANDROID_HOME/platform-tools/adb}
+adb=${ADB:-adb}
 mkdir -p "$out"
 result=$out/apps.txt
 : >"$result"
