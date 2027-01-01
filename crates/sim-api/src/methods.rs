@@ -12709,6 +12709,10 @@ pub(crate) mod tests {
             "names no device and looks at this host's SDK and Xcode: host_app/setup_tests.rs drives its parameters on a fake host",
         ),
         (
+            "host_app_setup",
+            "names no device and looks at this host's SDK and Xcode: host_app/setup_tests.rs drives its parameters on a fake host",
+        ),
+        (
             "host_app",
             "names no device and runs the app it is given; host_app_tests.rs and host_app_ios_tests.rs drive its parameters on fakes",
         ),
