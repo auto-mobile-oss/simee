@@ -297,6 +297,17 @@ fn install_into(root: &Path, p: &Value) -> Result<Value, String> {
     with_install_view(root, |view| install::run(view, &o))?
 }
 
+/// Installs one download that simee pins itself into the SDK at `root` (#6466), by the rules [`install`] has for Google's.
+pub fn install_pinned(
+    root: &Path,
+    item: &install::Pinned<'_>,
+    dry_run: bool,
+    confirm: bool,
+    get: &dyn Fn() -> Result<PathBuf, String>,
+) -> Result<Value, String> {
+    with_install_view(root, |view| install::pinned(view, item, dry_run, confirm, get))
+}
+
 /// Runs `f` on the install view of the SDK at `root`.
 fn with_install_view<T>(root: &Path, f: impl FnOnce(&install::InstallView) -> T) -> Result<T, String> {
     let state = state_dir()?;

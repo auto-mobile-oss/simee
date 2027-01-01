@@ -25,6 +25,20 @@ An Apple silicon Mac or Linux x86_64, with the runtime, layoutlib and system ima
 [host_test](host-test.md)'s `framework` takes; `--install` fetches the first two, checked against their pins. The
 first run also builds a small C library, which needs a C compiler (`xcode-select --install`, or gcc or clang).
 
+### Getting it in one call
+
+`host_app_setup` says whether this computer can run an app at all, what is missing, and gets it (#6466):
+
+```bash
+simee call host_app_setup '{"platform": "android", "dry_run": true}'   # what is missing, and how large; changes nothing
+simee call host_app_setup '{"platform": "android", "confirm": true}'   # gets it
+simee call host_app_setup '{"platform": "ios", "runtime": "26.5", "dry_run": true}'
+```
+
+`ready: true` means that an app can start. Each of `items` has a `status`. `needs_license` names a license to read: nothing
+under it is downloaded until a call says `accept_android_sdk_license: true`. `needs_action` is for you to do, such as
+installing a C compiler or Xcode. Without the optional `renderer` an app has no OpenGL ES, and without the `boot-image` it starts slower.
+
 ## Boot image
 
 On a Mac and on Linux, simee compiles the part of Android that every app uses at its start, once, on the user's own machine, and later runs
