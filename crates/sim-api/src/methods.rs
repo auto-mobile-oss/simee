@@ -1658,7 +1658,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "host_app_push",
-        "app, device?, dry_run?",
+        "app, device?, dry_run?; iOS: set?",
         "Put an app on an emulator or simulator and open it (#6468, docs/host-app.md): from `host_app` to a whole device in one call. `app` is what `host_app` takes: an \
          .apk or a directory of splits, or a .app built for the simulator. Boots `device` when it is off, installs the app unless that build is there, \
          and opens it. What can be known with the device off (platform, OS version, CPU libraries) is checked before it boots. An app there with another signature is refused, \

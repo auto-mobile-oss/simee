@@ -131,9 +131,14 @@ fn push(s: &mut dyn Methods, p: &Value, ios: CheckIos) -> Result<Value, String> 
                 .into(),
         );
     }
-    let named = named.map(|name| s.resolve(&json!({"device": name}))).transpose()?;
+    let set = str_param(p, "set");
+    // The device before the app: a name that matches nothing is the first thing to say.
+    let found = named.map(|name| one(s, name, set)).transpose()?;
     let app = App::read(path, ios)?;
-    let devices = candidates(s, &app, named)?;
+    let devices = match found {
+        Some(device) => vec![device],
+        None => devices(s, app.platform(), set)?,
+    };
     if dry_run {
         let about = json!({"platform": app.platform(), "bundle_id": app.id, "version": app.version});
         let devices: Vec<Value> = devices.iter().map(|d| row(&app, d)).collect();
@@ -143,21 +148,30 @@ fn push(s: &mut dyn Methods, p: &Value, ios: CheckIos) -> Result<Value, String> 
     if let Some(why) = app.refused(device) {
         return Err(format!("{} can't take this app: {why}", device.name));
     }
-    send(s, &app, device)
+    send(s, &app, device, set)
 }
 
-/// The devices to answer about: the one named, whatever its platform, or every one of the app's platform.
-fn candidates(s: &mut dyn Methods, app: &App, named: Option<(Platform, String)>) -> Result<Vec<DeviceInfo>, String> {
-    let platform = named.as_ref().map_or(app.platform(), |(platform, _)| *platform);
-    let listed = s.call("devices", &json!({"platform": platform, "brief": true}))?;
-    let mut devices: Vec<DeviceInfo> = serde_json::from_value(listed).map_err(|e| format!("devices: {e}"))?;
-    if let Some((_, id)) = named {
-        devices.retain(|d| d.udid == id);
-        if devices.is_empty() {
-            return Err(format!("{id} isn't an emulator or simulator of this computer"));
-        }
+/// The emulators or simulators of this computer; `set` is another iOS device set than the default.
+fn devices(s: &mut dyn Methods, platform: Platform, set: Option<&str>) -> Result<Vec<DeviceInfo>, String> {
+    let listed = s.call("devices", &in_set(platform, set, json!({"platform": platform, "brief": true})))?;
+    serde_json::from_value(listed).map_err(|e| format!("devices: {e}"))
+}
+
+/// The device `name` names, whatever its platform.
+fn one(s: &mut dyn Methods, name: &str, set: Option<&str>) -> Result<DeviceInfo, String> {
+    let mut asked = json!({"device": name});
+    if let Some(set) = set {
+        asked["set"] = json!(set);
     }
-    Ok(devices)
+    let (platform, id) = s.resolve(&asked)?;
+    devices(s, platform, set)?.into_iter().find(|d| d.udid == id).ok_or_else(|| format!("no device matches `{name}`"))
+}
+
+fn in_set(platform: Platform, set: Option<&str>, mut p: Value) -> Value {
+    if let (Platform::Ios, Some(set)) = (platform, set) {
+        p["set"] = json!(set);
+    }
+    p
 }
 
 fn row(app: &App, d: &DeviceInfo) -> Value {
@@ -170,13 +184,14 @@ fn row(app: &App, d: &DeviceInfo) -> Value {
 }
 
 /// Boots the device when it is off, installs the app and opens it.
-fn send(s: &mut dyn Methods, app: &App, device: &DeviceInfo) -> Result<Value, String> {
+fn send(s: &mut dyn Methods, app: &App, device: &DeviceInfo, set: Option<&str>) -> Result<Value, String> {
     let (id, name) = (&device.udid, &device.name);
     let step = |n, what: String| crate::progress::call_step("push", n, 3, what);
+    let on = |p: Value| in_set(device.platform, set, p);
     let boots = device.state != DeviceState::Booted;
     if boots {
         step(0, format!("booting {name}"));
-        let booted = s.call("boot", &json!({"device": id})).map_err(|e| format!("{name} didn't boot: {e}"))?;
+        let booted = s.call("boot", &on(json!({"device": id}))).map_err(|e| format!("{name} didn't boot: {e}"))?;
         if booted["question"].is_object() {
             return Err(format!("{name} didn't boot: {}", booted["question"]["question"].as_str().unwrap_or("boot it first")));
         }
@@ -192,11 +207,11 @@ fn send(s: &mut dyn Methods, app: &App, device: &DeviceInfo) -> Result<Value, St
         }
     }
     step(1, format!("installing {} on {name}", app.id));
-    let installed = s.call("install", &json!({"device": id, "path": app.path, "if_changed": true}))?;
+    let installed = s.call("install", &on(json!({"device": id, "path": app.path, "if_changed": true})))?;
     canceled()?;
     step(2, format!("opening {} on {name}", app.id));
     let launched = s
-        .call("launch", &json!({"device": id, "bundle_id": app.id}))
+        .call("launch", &on(json!({"device": id, "bundle_id": app.id})))
         .map_err(|e| format!("{} is installed on {name} but didn't open: {e}", app.id))?;
     let mut out = json!({
         "device": id,

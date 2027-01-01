@@ -107,6 +107,9 @@ fn an_ios_app_goes_to_a_simulator() {
     let v = run(&mut f, json!({"app": "/b/Demo.app", "device": "iphone"})).expect("pushes");
     assert_eq!((&v["bundle_id"], &v["booted"], &v["activity"]), (&json!("com.example.ios"), &json!(true), &Value::Null));
     assert_eq!(f.did(), ["boot", "install", "launch"]);
+    f.asked.clear();
+    run(&mut f, json!({"app": "/b/Demo.app", "device": "iphone", "set": "/s"})).expect("pushes in a set");
+    assert!(f.asked.iter().all(|(_, p)| p["set"] == "/s"), "{:?}", f.asked);
 }
 
 #[test]
