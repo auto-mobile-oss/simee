@@ -88,7 +88,7 @@ impl Gic {
 }
 
 impl Shared {
-    pub(super) fn new(count: usize) -> Shared {
+    pub(super) fn new(count: usize, live: bool) -> Shared {
         let cpus = (0..count).map(|i| Cpu::new(i as u16, i as u32, i == count - 1)).collect();
         let vcpu = |_| Vcpu {
             wake: Condvar::new(),
@@ -103,6 +103,7 @@ impl Shared {
             slots: (0..count).map(|i| CpuSlot::new(if i == 0 { Power::On } else { Power::Off })).collect(),
             shootdown: Shootdown::new(count),
             mapped: HostMap::default(),
+            live,
         }
     }
 
@@ -193,7 +194,11 @@ impl Shared {
         let mut waits = [0; super::MAX_CPUS as usize];
         for (to, vcpu) in self.of(others) {
             waits[to] = self.shootdown.post(to, |inbox| inbox.add(asked));
-            Self::tap(vcpu);
+            if self.live {
+                Self::tap(vcpu);
+            } else {
+                Self::interrupt(vcpu);
+            }
         }
         for (to, _) in self.of(others) {
             let mut looks = 0u32;

@@ -37,20 +37,13 @@ mod smp;
 
 use board::{Board, TAKEN};
 use native_el0::{Control, Native, NativeRam, Ran};
-pub use native_options::{AROUND_VAR, HYBRID_VAR, NATIVE_VAR, Options, SPIN_VAR};
+pub use native_options::{NATIVE_VAR, Options};
 use smp::{Caches, Inbox};
 
 /// What `EMU_ARM_NATIVE` and its companion say: `None` to interpret all of the guest.
 #[cfg_attr(not(hv), allow(dead_code))]
 pub fn native_options() -> anyhow::Result<Option<Options>> {
-    let var = |name| std::env::var_os(name);
-    let options = native_options::options(
-        var(NATIVE_VAR).as_deref(),
-        var(SPIN_VAR).as_deref(),
-        var(HYBRID_VAR).as_deref(),
-        var(AROUND_VAR).as_deref(),
-    )
-    .map_err(anyhow::Error::msg)?;
+    let options = native_options::options(|name| std::env::var_os(name)).map_err(anyhow::Error::msg)?;
     anyhow::ensure!(options.is_none() || native_el0::available(), "{NATIVE_VAR}: native user code needs an arm64 Linux host");
     Ok(options)
 }
@@ -134,6 +127,8 @@ struct Shared {
     shootdown: Shootdown<Inbox>,
     /// Host memory mapped into the guest beside its RAM (the GPU's blobs).
     mapped: HostMap,
+    /// Whether a shootdown leaves a stub's thread running when it can (`EMU_ARM_NATIVE_LIVE`).
+    live: bool,
 }
 
 /// Host memory at guest addresses: what a hypervisor's stage 2 holds for it.
@@ -230,7 +225,7 @@ impl Hypervisor {
     /// `native` says.
     pub fn with(native: Option<Options>, cpus: u32) -> Hypervisor {
         Hypervisor {
-            shared: Arc::new(Shared::new(cpus.clamp(1, MAX_CPUS) as usize)),
+            shared: Arc::new(Shared::new(cpus.clamp(1, MAX_CPUS) as usize, native.is_some_and(|o| o.live))),
             ram: Mutex::new(Vec::new()),
             gic_at: OnceLock::new(),
             native,
