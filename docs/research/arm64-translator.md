@@ -701,7 +701,8 @@ Translated code itself is about 13 % of host samples with native off. The levers
 
 1. **Translate floating point and SIMD.** Two of three interpreted instructions, and the one kind of work the translator
    did slower than the interpreter: each left translated code and looked a block up again. Done since, by #6449
-   ([above](#floating-point-and-simd-translated-6235)); the runs in this section are from before it.
+   ([above](#floating-point-and-simd-translated-6235)); apps with it are
+   [below](#apps-with-floating-point-and-simd-translated-6449).
 2. **Turn KPTI off for the guest** ([#6475](https://github.com/auto-mobile-oss/simee/issues/6475)), measured below.
 3. **Keep TLB entries and recent blocks across a change of address space**, tagged by ASID. Loads after a miss are the
    second kind left to the interpreter, and `find` is the largest symbol of the host's profile.
@@ -730,14 +731,73 @@ branch) booted with 64 and with 127 MiB, both orders on two runners. Full flushe
 and 276 to 270 s, `dex2oat` slower on both (136 to 148 s, 84 to 90 s). Not changed: it could take up to 63 MiB more
 host memory for each vCPU. Reusing the space of a dropped page's blocks may buy the same without it.
 
+### Apps with floating point and SIMD translated (#6449)
+
+Run [53092271628](https://github.com/auto-mobile-oss/simee/actions/runs/53092271628) (2026-12-31 and 2027-01-01, shared
+runners, so not publishable): the same app tests with `base`, so that each of two runners boots the `emu` from before
+#6449 and the one after, in opposite orders. Translated, native off, 4 vCPUs. Before is `a839d3ed1`; after is
+`bc106be71` (`main` at `46e8e447d`), which differs on arm64 by #6449, #6388 (the interpreter's sampling profile) and
+#6442 (Vulkan extension lists) and has not got #6478. A cell is `first runner / second runner`.
+
+| | before | after |
+|---|---|---|
+| boot to `boot completed`, s | 447 / 431 | 253 / 282 |
+| first start of an app ever (median of 9 apps), s | 10.9 / 9.47 | 6.14 / 6.19 |
+| cold start, Settings, s | 8.87 / 8.86 | 7.06 / 7.85 |
+| cold start, Clock, s | 9.48 / 9.20 | 6.62 / 6.99 |
+| cold start, Calendar, s | 6.10 / 5.78 | 4.52 / 4.80 |
+| cold start, Phone, s | 7.23 / 6.79 | 5.55 / 5.91 |
+| cold start, Messaging, s | 6.78 / 6.69 | 5.27 / 5.53 |
+| cold start, Files, s | 7.40 / 7.08 | 5.50 / 5.61 |
+| cold start, Gallery, s | 6.65 / 5.98 | 4.54 / 4.82 |
+| cold start, Camera, s | 8.50 / 8.17 | 6.53 / 6.81 |
+| cold start, WebView shell, s | 9.84 / 9.45 | 7.49 / 7.68 |
+| floating point work, s | 15.0 / 15.0 | 0.19 / 0.19 |
+| SIMD, CRC32, AES, SHA-256 work, s | 37.8 / 37.8 | 0.29 / 0.28 |
+| copies (`memcpy`, `memmove`), s | 4.36 / 4.35 | 0.51 / 0.52 |
+| integer work, s | 0.94 / 0.95 | 0.95 / 0.97 |
+| code rewritten while it runs, s | 0.48 / 0.45 | 0.47 / 0.46 |
+| page faults, s | 0.78 / 0.79 | 0.76 / 0.76 |
+| system calls, pipe, `fork`, s | 3.89 / 3.83 | 3.71 / 3.76 |
+| toybox `sh`, 100,000 rounds, s | 25.4 / 24.9 | 18.2 / 18.9 |
+| `gzip` and back, 16 MiB, s | 4.35 / 4.78 | 4.17 / 3.63 |
+| 50 `service check` (binder), s | 17.8 / 17.2 | 13.5 / 13.5 |
+| 10 `settings put` and `get`, s | 14.1 / 13.6 | 10.6 / 10.8 |
+| 20 swipes in Settings, s | 29.7 / 29.0 | 22.8 / 24.2 |
+| `screencap`, s | 8.66 / 8.89 | 5.04 / 5.12 |
+| `uiautomator dump`, s | 13.7 / 13.4 | 10.2 / 10.7 |
+| `dex2oat` of Settings, s | 141 / 140 | 93.3 / 101 |
+| the one Settings start after it, s | 16.5 / 15.0 | 11.1 / 12.0 |
+| Settings frame latency, 50th percentile, ms (bucket) | 150 / 150 | 85 / 93 |
+| Settings frame latency, 90th percentile, ms (bucket) | 200 / 200 | 117 / 150 |
+| Settings frame latency, 99th percentile, ms (bucket) | 450 / 300 | 300 / 400 |
+
+- **Results.** All 40 checks were right in each of the four boots, with no Java crash, fatal signal, ANR, watchdog or
+  kernel complaint.
+- **What a user sees.** Cold starts take 11 % to 32 % less time, 50 `service check` 22 % to 24 % less, `dex2oat` 28 % to
+  34 % less, swipes 17 % to 23 % less, and the boot 35 % to 43 % less.
+- **As above.** The guest's one-minute load average was 12 to 21 when the tests began, and the one Settings start after
+  `dex2oat` was slower than the boot's median cold start in all four.
+- **Left to the interpreter.** 10.2 to 10.3 G instructions before, 3.0 to 3.1 G after, of which floating point and SIMD
+  are 7.0 to 7.1 G before and 65 M after. Loads, mostly after a TLB miss, are 1.7 G of what is left, more than half.
+  `Translator::find` is still 14 % of host samples, and the code cache still fills about a thousand times a run.
+
+So after #6449 the levers are, in order: KPTI (#6475, measured on the older build), TLB entries and recent blocks kept
+across a change of address space (loads after a miss, and `find`), and the code cache.
+
 ### Translation as the default
 
-The measurements support it, for native user code off: every same-runner comparison of app starts, binder, system calls,
-faults, UI, compiling and boot was faster translated, integer code 40 times, and no checked result was wrong.
-The one crash is a timeout that nothing ties to translation, though nothing clears it either. Against: floating point and SIMD code is no faster (up to 20 %
-slower), and what was run is one image, one page size, about half an hour of use for each boot and no soak. The software
-CPU itself is still asked for by name (`EMU_ARM_CPU=interpreter`), so the default would reach only those who chose it.
-Recommendation: make it the default and keep `EMU_ARM_TRANSLATE=0`; keep native user code opt-in.
+The measurements support it, for native user code off. Before #6449, every same-runner comparison of app starts, binder,
+system calls, faults, UI latency, compiling and boot was faster translated than interpreted, integer code 40 times, and
+the one thing against was floating point and SIMD code, up to 20 % slower. #6449 removed that: the same work takes 0.19 s
+and 0.29 s where the interpreter took 12.5 to 12.6 s and 36.7 to 36.9 s (different runs, so not the same runner). No
+checked result was wrong in any boot. The one crash, before #6449 and with native user code on, is a timeout that nothing
+ties to translation, though nothing clears it either.
+
+Against it: one image, one page size, about half an hour of use for each boot and no soak, and only four boots with the
+floating point and SIMD translation. The software CPU itself is still asked for by name (`EMU_ARM_CPU=interpreter`), so
+the default would reach only those who chose it. Recommendation: make it the default and keep `EMU_ARM_TRANSLATE=0`;
+keep native user code opt-in.
 
 ## Not measured
 
