@@ -1,7 +1,7 @@
-// The home page's loops. The page draws each as a box with a still (#loop-switch, #loop-tour:
+// The home page's loops. The page draws each as a box with a still (#loop-fold, #loop-inspect:
 // Rune's canvas can't hold a video); this lays a muted video over the box and follows it through
 // layout, resize and Rune's hand-over, as live.js does. Under reduced motion the stills stay.
-const loops = [["loop-switch", "switch"], ["loop-tour", "tour"]]
+const loops = [["loop-fold", "fold"], ["loop-inspect", "inspect"]]
 
 function start() {
   if (matchMedia("(prefers-reduced-motion: reduce)").matches) return

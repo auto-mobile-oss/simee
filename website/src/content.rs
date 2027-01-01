@@ -97,7 +97,7 @@ pub const TURN_BODIES: [(&str, &str); 6] = [
 ];
 pub const TURN_VIEWS: [&str; 4] = ["front", "three-quarter", "side", "back"];
 /// The loops' posters: their first frames.
-pub const POSTERS: [&str; 2] = ["poster-switch.webp", "poster-tour.webp"];
+pub const POSTERS: [&str; 2] = ["poster-fold.webp", "poster-inspect.webp"];
 
 /// The still of `body` at `view`, as served at `/img/{name}`.
 pub fn turn_still(body: &str, view: &str) -> String {

@@ -14,7 +14,7 @@ for body in iphone-17-pro android-foldable-open apple-watch android-tablet apple
     magick "$assets/stills/$body-$view.webp" -resize 360x -background '#111314' -flatten -quality 80 "$out/turn-$body-$view.webp"
   done
 done
-for loop in switch tour; do
+for loop in fold inspect; do
   ffmpeg -v error -y -i "$assets/loops/$loop.mp4" -frames:v 1 "$tmp/$loop.png"
   cwebp -quiet -q 80 "$tmp/$loop.png" -o "$out/poster-$loop.webp"
 done

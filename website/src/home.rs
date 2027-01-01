@@ -269,14 +269,20 @@ fn devices(s: &State, cx: &Cx<State>, bp: Bp) -> El {
         )));
     }
     part("devices", "2", "Devices", "Phones, foldables, watches, tablets, TVs and cars.", bp)
-        .child(loop_box(s, cx, "loop-switch", "poster-switch.webp", "A device turning in the desktop's 3D view, then another"))
+        .child(loop_box(s, cx, "loop-fold", "poster-fold.webp", "An iPhone Duo, then a Pixel Fold, folding closed and opening again"))
         .child(strip)
         .child(link_text("devices-more", "Every form factor", "/devices/", SMALL).mt(10.0))
 }
 
 fn inside(s: &State, cx: &Cx<State>, bp: Bp) -> El {
     part("inside", "3", "See inside", "Processes, sockets, files and preferences. Slow one device's network without root.", bp)
-        .child(loop_box(s, cx, "loop-tour", "poster-tour.webp", "An iPhone turning in the desktop's 3D view"))
+        .child(loop_box(
+            s,
+            cx,
+            "loop-inspect",
+            "poster-inspect.webp",
+            "The desktop's inspector: network requests, a database table, preferences and logs, with sample data",
+        ))
         .child(link_text("inside-more", "What simee shows that the stock tools don't", "/debugging/", SMALL).mt(10.0))
 }
 

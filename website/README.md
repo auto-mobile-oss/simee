@@ -16,9 +16,9 @@ column (680 pt); tables and figures use half again that width where the browser 
 - `/`: the landing page. A claim, the install line and the desktop window, then a section per
   thing simee does, a line of text and a moving figure each: charts of four rows of the README's
   Performance table (`STATS` in `src/home.rs`, read at build time; a test fails when a row
-  changes), a device loop and a strip of turning devices, an inspector loop, the commands typing,
+  changes), a loop of two foldables folding and a strip of turning devices, a loop of the inspector's panes, the commands typing,
   and where the stock tools are still ahead. `public/motion.js` plays the loops in
-  `assets/loops/` over their posters; `scripts/motion-assets.sh` makes the stills and posters in
+  `assets/loops/` (`scripts/media/loops.sh fold|inspect`, then `encode.sh`) over their posters; `scripts/motion-assets.sh` makes the stills and posters in
   `assets/motion/`. Reduced motion keeps everything still.
 - `/benchmarks/`: the README's Performance table and its comparison with the stock tools.
 - `/debugging/`: `docs/debugging.md`'s iOS debug surface.

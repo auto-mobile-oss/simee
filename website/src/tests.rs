@@ -546,7 +546,7 @@ fn the_home_page_links_to_pages_that_exist() {
 fn every_moving_figure_has_its_files_and_its_loop() {
     let script = include_str!("../public/motion.js");
     let rt = page(Route::Home, 1400.0);
-    for name in ["switch", "tour"] {
+    for name in ["fold", "inspect"] {
         assert!(script.contains(&format!("\"loop-{name}\"")), "motion.js plays no {name}");
         assert!(rt.elements().iter().any(|e| !e.exiting && e.path.ends_with(&format!("/loop-{name}"))), "no box for {name}");
         for ext in ["mp4", "webm"] {
