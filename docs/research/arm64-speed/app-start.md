@@ -16,7 +16,7 @@ runners, so none of these numbers are publishable; compare only within one job (
 | `knobs` | framework restarts with zygote settings (USAP pool, JIT thresholds, heap, JIT off, GC), three settled cold starts each; the first and last set are the image's own, to show drift |
 | `install` | `adb install -r` and `pm install -r` of Settings' own APK, and the cold starts after |
 
-Starts are labelled `early` (load average still high) or measured after the one-minute load average is under 2.
+Starts are labeled `early` (load average still high) or measured after the one-minute load average is under 2.
 `boots` entries take `parts` and `knobs` (`a|b|c`, see the script) to choose what runs.
 
 ## Results

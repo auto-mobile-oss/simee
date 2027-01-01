@@ -88,12 +88,12 @@ timeout 120 "$adb" -s "$serial" root </dev/null >>"$result" 2>&1
 sleep 5
 timeout 600 "$adb" -s "$serial" wait-for-device
 sh_ 60 "logcat -G 16M; settings put system screen_off_timeout 2147483647; svc power stayon true; wm dismiss-keyguard; input keyevent 82"
-# Right after adb answers, with the boot's own work still running: Messaging's and Settings' first starts, labelled `early`.
+# Right after adb answers, with the boot's own work still running: Messaging's and Settings' first starts, labeled `early`.
 phase early
 sh_ 60 "cat /proc/loadavg" | sed 's/^/GUEST loadavg-early /' | tee -a "$result"
 for pkg in com.android.messaging $settings; do
   component=$(sh_ 120 "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER $pkg" | tail -1)
-  case $component in */*) cold "early-${pkg##*.}" "$component" ;; *) ;; esac
+  case $component in */*) cold "early-${pkg##*.}" "$component" ;; *) say "SKIP $pkg no-launcher-activity" ;; esac
 done
 sh_ 900 "am wait-for-broadcast-idle" >/dev/null 2>&1 || say "FAIL broadcast-idle"
 # Settled: the one-minute load average under 2, at most 30 minutes.
@@ -177,7 +177,7 @@ CFG
   traced_start settings-first "$settings_main" 20
   traced_start settings-cold "$settings_main" 20
   msg=$(sh_ 120 "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.android.messaging" | tail -1)
-  case $msg in */*) traced_start messaging-first "$msg" 20 ;; esac
+  case $msg in */*) traced_start messaging-first "$msg" 20 ;; *) say "SKIP messaging no-launcher-activity" ;; esac
 fi
 
 if has filters; then
