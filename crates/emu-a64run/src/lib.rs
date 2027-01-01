@@ -162,8 +162,16 @@ impl Translator {
             gate,
             blocks: HashMap::new(),
             pages: HashMap::new(),
-            recent: vec![Recent { pc: 0, mode: Mode { view: 0, memory: false, check_sp: false, host }, generation: 0, at: None }; RECENT]
-                .into(),
+            recent: vec![
+                Recent {
+                    pc: 0,
+                    mode: Mode { view: 0, memory: false, check_sp: false, host, el0_zva: false, el0_cache: false },
+                    generation: 0,
+                    at: None
+                };
+                RECENT
+            ]
+            .into(),
             fetches: vec![Fetch::default(); FETCHES].into(),
             generation: 1,
             ram: Vec::new(),
@@ -370,7 +378,15 @@ impl Translator {
 
     fn mode(&self, cpu: &CpuState, view: u32) -> Mode {
         let check = if view == 0 { sctlr::SA0 } else { sctlr::SA };
-        Mode { view, memory: cpu.sys.sctlr & sctlr::A == 0, check_sp: cpu.sys.sctlr & check != 0, host: self.host }
+        let el0 = view == 0;
+        Mode {
+            view,
+            memory: cpu.sys.sctlr & sctlr::A == 0,
+            check_sp: cpu.sys.sctlr & check != 0,
+            host: self.host,
+            el0_zva: el0 && cpu.sys.sctlr & sctlr::DZE != 0,
+            el0_cache: el0 && cpu.sys.sctlr & sctlr::UCI != 0,
+        }
     }
 
     fn ram(&self, physical: u64, len: u64) -> Option<(&Ram, u64)> {

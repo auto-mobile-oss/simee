@@ -192,7 +192,7 @@ fn compare_in(program: &[u32], mut cpu: CpuState, translator: &mut Translator, w
 
 /// Whether the generator takes `word` alone.
 fn taken(word: u32) -> bool {
-    let mode = Mode { view: 1, memory: true, check_sp: true, host: host_features() };
+    let mode = Mode { view: 1, memory: true, check_sp: true, host: host_features(), el0_zva: false, el0_cache: false };
     emu_a64gen::block(CODE, &[word], mode, 4096, &emu_a64gen::gate()).is_some()
 }
 
@@ -402,6 +402,29 @@ fn forward_branches_are_what_the_interpreter_does() {
         compare(&program, cpu, &mut translator, &format!("case {case}"));
     }
     assert!(translator.stats().translated > 10_000 && translator.stats().interpreted < 4000, "{:?}", translator.stats());
+}
+
+/// Cache maintenance by address and `DC ZVA` fault where the interpreter's do and change what
+/// its do, in the level the test runs at and with the bits of `SCTLR_EL1` that allow them at EL0.
+#[test]
+fn cache_maintenance_is_what_the_interpreter_does() {
+    // dc cvau, cvac, civac and zva, each of x20 and x21.
+    let dc = [0xd50b_7b34, 0xd50b_7b35, 0xd50b_7a34, 0xd50b_7a35, 0xd50b_7e34, 0xd50b_7e35, 0xd50b_7434, 0xd50b_7435];
+    let mut translator = Translator::new().unwrap();
+    let mut random = Random(0xdc);
+    for case in 0..1500 {
+        let mut program: Vec<u32> = (0..12)
+            .map(|_| if random.below(3) == 0 { data_processing(&mut random) } else { dc[random.below(dc.len() as u64) as usize] })
+            .collect();
+        program.push(HVC);
+        let mut cpu = cpu(&mut random);
+        for r in [20, 21] {
+            cpu.x[r] = if random.below(8) == 0 { random.value() } else { MIDDLE + random.below(0x8000) };
+        }
+        compare(&program, cpu, &mut translator, &format!("case {case}"));
+    }
+    let stats = translator.stats();
+    assert!(stats.translated > 5000 && stats.interpreted < 4000, "{stats:?}");
 }
 
 /// What `SVC` and `ERET` do with the flags, the mask, the stacks and the syndrome registers, at

@@ -231,7 +231,7 @@ fn the_host_refuses_nothing_that_is_copied() {
     .into_iter()
     .filter(|&feature| host_has(feature))
     .fold(Features::NONE, Features::with);
-    let mode = Mode { view: 0, memory: true, check_sp: false, host };
+    let mode = Mode { view: 0, memory: true, check_sp: false, host, el0_zva: false, el0_cache: false };
     let gate = emu_a64gen::gate();
     let mut random = Random(seed);
     let mut cpu = Host::new();

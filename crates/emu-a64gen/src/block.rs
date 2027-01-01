@@ -604,9 +604,15 @@ impl Generator {
                 }
             }
             Args::Sys { op1, crn, crm, op2, rt } => {
-                // DC ZVA; at EL0 SCTLR_EL1.DZE decides.
-                (self.mode.view != 0 && self.mode.memory && (op1, crn, crm, op2) == (3, 7, 4, 1)).then_some(())?;
-                self.zero(rt, index);
+                self.mode.memory.then_some(())?;
+                match (op1, crn, crm, op2) {
+                    // DC ZVA; at EL0 SCTLR_EL1.DZE decides.
+                    (3, 7, 4, 1) if self.mode.view != 0 || self.mode.el0_zva => self.zero(rt, index),
+                    // DC CVAC, CVAU and CIVAC, by address: a fault if a read would, else nothing
+                    // but a fence, PAN not counting; at EL0 SCTLR_EL1.UCI decides.
+                    (3, 7, 10 | 11 | 14, 1) if self.mode.view != 0 || self.mode.el0_cache => self.clean(rt, index),
+                    _ => return None,
+                }
             }
             Args::Imm { imm } if insn.op == Op::Svc && self.mode.view == 0 => {
                 // The runtime takes the exception, which needs only its immediate.
@@ -885,6 +891,19 @@ impl Generator {
         for at in (0..ZVA_BYTES).step_by(16) {
             self.push(asm::stp(ZR, ZR, T0, at as i32));
         }
+    }
+
+    /// A cache maintenance instruction by address, which only has to fault as a read of the
+    /// address would.
+    fn clean(&mut self, rt: Reg, index: usize) {
+        let value = self.value(rt, T0);
+        if value != T0 {
+            self.push(asm::mov(T0, value));
+        }
+        // PAN doesn't apply to it: at EL1 the view without it.
+        let view = if self.mode.view == 0 { 0 } else { 1 };
+        self.translate(view, false, 1, 1, index);
+        self.push(asm::dmb(0xb));
     }
 
     /// Leaves after the instruction when an interrupt waits, which it may have unmasked.

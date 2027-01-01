@@ -39,6 +39,10 @@ pub struct Mode {
     pub check_sp: bool,
     /// The optional instructions the host's CPU runs.
     pub host: Features,
+    /// At EL0 only (clear at EL1): `SCTLR_EL1.DZE` lets `DC ZVA` run, and `UCI` the data cache
+    /// maintenance by address.
+    pub el0_zva: bool,
+    pub el0_cache: bool,
 }
 
 /// A set of extensions of the architecture.

@@ -27,7 +27,7 @@ const fn every() -> Features {
     features
 }
 
-const MODE: Mode = Mode { view: 1, memory: true, check_sp: true, host: every() };
+const MODE: Mode = Mode { view: 1, memory: true, check_sp: true, host: every(), el0_zva: false, el0_cache: false };
 
 fn gate_at_the_start() -> Gate {
     Gate { code: Vec::new(), exit: 80, load: 40 }
@@ -167,7 +167,7 @@ fn words(count: usize) -> impl Iterator<Item = u32> {
 fn whatever_the_words_every_instruction_written_is_one() {
     let mut translated = 0;
     for word in words(2_000_000) {
-        for mode in [MODE, Mode { view: 0, memory: false, check_sp: false, host: Features::NONE }] {
+        for mode in [MODE, Mode { view: 0, memory: false, check_sp: false, host: Features::NONE, el0_zva: true, el0_cache: true }] {
             let Some(made) = block(0xffff_ffc0_0801_2340, &[word, word], mode, 4096, &gate_at_the_start()) else { continue };
             translated += 1;
             for &host in &made.code {
