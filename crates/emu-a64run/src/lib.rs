@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use emu_a64cpu::{CpuState, Vector, sctlr};
+use emu_a64cpu::{CpuState, Pstate, Vector, sctlr};
 #[cfg(target_arch = "aarch64")]
 use emu_a64gen::Feature;
 use emu_a64gen::{Features, Gate, Mode, Reason, area};
@@ -439,7 +439,7 @@ impl Translator {
         // The budget's sign says it is spent.
         let budget = budget.min(i64::MAX as u64);
         self.load(cpu, pending, budget);
-        let view = view(cpu).unwrap_or(0);
+        let mut view = view(cpu).unwrap_or(0);
         let mut entry = entry;
         // The instruction and budget of the last miss that was filled and tried again: the same
         // miss with nothing run in between is one a filled entry doesn't cure (an access across
@@ -475,6 +475,22 @@ impl Translator {
                 }
                 break reason;
             }
+            if matches!(reason, Reason::Svc | Reason::Eret) {
+                // The exception or the return is made on the area, and the code at the new
+                // level goes on at once unless the caller has something to do first.
+                let Some(target) = self.exception(cpu, reason) else { break reason };
+                cpu.pc = target;
+                let unmasked = pending && (self.area.get(area::DAIF) >> 6) & 3 != 3;
+                let next = crate::view(cpu).filter(|_| !unmasked && !(self.leaves_at_el0 && cpu.pstate.el == 0));
+                if let Some(new) = next {
+                    view = new;
+                    if let Some(found) = self.find(cpu, view) {
+                        entry = found;
+                        continue;
+                    }
+                }
+                break Reason::Next;
+            }
             if !matches!(reason, Reason::Next | Reason::Link) {
                 break reason;
             }
@@ -507,7 +523,7 @@ impl Translator {
             Reason::Next | Reason::Link => Outcome::Look,
             // The block at the PC is longer than what is left: the interpreter runs those.
             Reason::Budget => Outcome::Interpret,
-            Reason::Interpret => {
+            Reason::Interpret | Reason::Svc | Reason::Eret => {
                 self.stats.left += 1;
                 Outcome::Interpret
             }
@@ -517,6 +533,60 @@ impl Translator {
                 Outcome::Interpret
             }
         }
+    }
+
+    /// `SVC` from EL0 or `ERET` from EL1 made as the interpreter makes them, on the CPU's own
+    /// state and the registers in the area (the stack pointers, `NZCV` and `DAIF`, which the
+    /// area holds while code runs). The guest's PC there, or `None` for a case the interpreter
+    /// takes: a return to EL1 with the thread's stack pointer, to another state, or one
+    /// that is illegal.
+    fn exception(&mut self, cpu: &mut CpuState, reason: Reason) -> Option<u64> {
+        let s = &mut cpu.sys;
+        let (nzcv, daif) = (((self.area.get(area::NZCV) >> 28) & 15) as u8, ((self.area.get(area::DAIF) >> 6) & 15) as u8);
+        let sp_slot = area::X + 8 * 31;
+        if reason == Reason::Svc && cpu.pstate.el == 0 {
+            let from = Pstate { nzcv, daif, el: 0, sp_sel: false, pan: cpu.pstate.pan, il: false };
+            s.esr = u64::from((0x15 << 26) | (1 << 25) | (self.area.get(area::DETAIL) as u32 & 0xffff));
+            s.spsr = from.spsr();
+            s.elr = self.area.get(area::PC).wrapping_add(4);
+            let pan = from.pan || s.sctlr & sctlr::SPAN == 0;
+            cpu.pstate = Pstate { nzcv, daif: 0xf, el: 1, sp_sel: true, pan, il: false };
+            // The kernel runs on its own stack; `SP_EL0` is the user's.
+            let user = self.area.get(sp_slot);
+            self.area.set(area::SP_EL0, user);
+            cpu.sp_el0 = user;
+            self.area.set(sp_slot, cpu.sp_el1);
+            self.area.set(area::DAIF, 0xf << 6);
+            cpu.monitor = None;
+            return Some((s.vbar & !0x7ff).wrapping_add(0x400));
+        }
+        if reason == Reason::Eret && cpu.pstate.el == 1 && cpu.pstate.sp_sel {
+            let spsr = s.spsr;
+            let el = match spsr & 0x1f {
+                0b00000 => 0,
+                0b00101 => 1,
+                _ => return None,
+            };
+            if spsr & (1 << 20) != 0 {
+                return None;
+            }
+            let (nzcv, daif) = (((spsr >> 28) & 15) as u8, ((spsr >> 6) & 15) as u8);
+            if el == 0 {
+                // Back to the user's stack, and the kernel's is kept for the next entry.
+                cpu.sp_el1 = self.area.get(sp_slot);
+                let user = self.area.get(area::SP_EL0);
+                self.area.set(sp_slot, user);
+                cpu.sp_el0 = user;
+            }
+            cpu.pstate = Pstate { nzcv, daif, el, sp_sel: el == 1, pan: spsr & (1 << 22) != 0, il: false };
+            self.area.set(area::NZCV, u64::from(nzcv) << 28);
+            self.area.set(area::DAIF, u64::from(daif) << 6);
+            cpu.monitor = None;
+            let target = cpu.sys.elr;
+            cpu.branch_to(target);
+            return Some(cpu.pc);
+        }
+        None
     }
 
     /// Puts the page of `va` in a view's table, when an access like the one that missed may use

@@ -43,6 +43,8 @@ pub(crate) enum Exit {
     Next,
     Link,
     Budget,
+    Svc,
+    Eret,
     /// The interpreter ran this kind of instruction (`Class`'s name, a system register's number).
     Interpret(&'static str, u16),
     Miss {
@@ -59,6 +61,8 @@ impl Exit {
             Reason::Next => Exit::Next,
             Reason::Link => Exit::Link,
             Reason::Budget => Exit::Budget,
+            Reason::Svc => Exit::Svc,
+            Reason::Eret => Exit::Eret,
             Reason::Interpret => Exit::Interpret("", 0),
             Reason::Miss { view, write } => Exit::Miss { view, write },
         }
@@ -69,6 +73,8 @@ impl Exit {
             Exit::Next => "next".into(),
             Exit::Link => "link".into(),
             Exit::Budget => "budget".into(),
+            Exit::Svc => "svc".into(),
+            Exit::Eret => "eret".into(),
             Exit::Interpret(class, 0) => format!("interpret-{class}"),
             Exit::Interpret(class, r) => {
                 format!("interpret-{class}-{}:{}:{}:{}:{}", r >> 14, (r >> 11) & 7, (r >> 7) & 15, (r >> 3) & 15, r & 7)

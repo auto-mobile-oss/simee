@@ -76,10 +76,15 @@ impl Random {
 }
 
 fn machine(program: &[u32]) -> Machine {
+    machine_for(program, false)
+}
+
+/// The same, with the RAM EL0's as well when `user`.
+fn machine_for(program: &[u32], user: bool) -> Machine {
     let ram = Arc::new(GuestRam::new(BASE, SIZE).unwrap());
     // TTBR0 names a level 1 table (39-bit addresses) with one 1 GiB block over the RAM: Normal
     // memory, inner shareable, accessed, for EL1.
-    let block: u64 = BASE | (1 << 10) | (3 << 8) | 1;
+    let block: u64 = BASE | (1 << 10) | (3 << 8) | 1 | (u64::from(user) << 6);
     ram.write(BASE + 8, &block.to_le_bytes()).unwrap();
     for (i, word) in program.iter().enumerate() {
         ram.write(CODE + 4 * i as u64, &word.to_le_bytes()).unwrap();
@@ -137,9 +142,13 @@ fn vector(random: &mut Random) -> u128 {
 }
 
 /// Runs both to the first step that isn't the next instruction, and compares them.
-fn compare(program: &[u32], mut cpu: CpuState, translator: &mut Translator, what: &str) {
-    let mut theirs = machine(program);
-    let mut ours = machine(program);
+fn compare(program: &[u32], cpu: CpuState, translator: &mut Translator, what: &str) {
+    compare_in(program, cpu, translator, what, false);
+}
+
+fn compare_in(program: &[u32], mut cpu: CpuState, translator: &mut Translator, what: &str, user: bool) {
+    let mut theirs = machine_for(program, user);
+    let mut ours = machine_for(program, user);
     let mut their_cpu = cpu.clone();
     let mut mmu = Box::new(Mmu::new());
     let mut steps = 0u64;
@@ -328,6 +337,50 @@ fn a_miss_is_filled_and_run_again_without_the_interpreter() {
     compare(&program, cpu, &mut translator, "the misses");
     let stats = translator.stats();
     assert!(stats.misses >= 700 && stats.interpreted < 20, "{stats:?}");
+}
+
+/// What `SVC` and `ERET` do with the flags, the mask, the stacks and the syndrome registers, at
+/// the levels the runtime takes them at, with `SPAN` and the PAN bit both ways.
+#[test]
+fn svc_and_eret_are_what_the_interpreter_does() {
+    const VECTORS: u64 = CODE + 0x1000;
+    let mut program = vec![0; 0x1500 / 4];
+    program[0] = 0xd69f_03e0; // eret, to EL0 at CODE + 0x100
+    let user = [
+        0x9100_0400, // add x0, x0, #1
+        0xd400_00e1, // svc #7
+        0x9100_0442, // add x2, x2, #1
+        0xd400_0121, // svc #9
+        0x9100_0463, // add x3, x3, #1
+        0xd402_4681, // svc #0x1234
+        0x1400_0000, // b .
+    ];
+    program[0x100 / 4..0x100 / 4 + user.len()].copy_from_slice(&user);
+    let handler = [
+        0x9100_0673, // add x19, x19, #1
+        0xd538_5205, // mrs x5, esr_el1
+        0xd538_4026, // mrs x6, elr_el1
+        0xd538_4007, // mrs x7, spsr_el1
+        0xf100_0e7f, // cmp x19, #3
+        0x5400_0041, // b.ne +2
+        HVC,
+        0xd69f_03e0, // eret
+    ];
+    program[0x1400 / 4..0x1400 / 4 + handler.len()].copy_from_slice(&handler);
+    let mut translator = Translator::new().unwrap();
+    let mut random = Random(0x5c);
+    for case in 0..200 {
+        let mut cpu = cpu(&mut random);
+        cpu.sys.vbar = VECTORS;
+        cpu.sys.elr = CODE + 0x100;
+        // EL0t, with flags, mask and PAN as the case has them.
+        cpu.sys.spsr = (random.below(16) << 28) | (random.below(16) << 6) | (random.below(2) << 22);
+        cpu.x[19] = 0;
+        cpu.sys.sctlr = if random.below(2) == 0 { cpu.sys.sctlr | sctlr::SPAN } else { cpu.sys.sctlr & !sctlr::SPAN };
+        compare_in(&program, cpu, &mut translator, &format!("case {case}"), true);
+    }
+    let stats = translator.stats();
+    assert!(stats.translated > 1000 && stats.interpreted < 2500, "{stats:?}");
 }
 
 #[test]

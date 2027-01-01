@@ -379,6 +379,12 @@ impl Generator {
                 self.either(pc, offset, |words| asm::test_branch(set, host, u32::from(bit), words));
                 return Some(Emitted::Ended);
             }
+            Args::BranchReg { .. } if insn.op == Op::Eret && self.mode.view != 0 => {
+                // The runtime takes the return, which changes the level the code runs at.
+                self.set_pc(pc);
+                self.leave(Reason::Eret);
+                return Some(Emitted::Ended);
+            }
             Args::BranchReg { rn, .. } => {
                 matches!(insn.op, Op::Br | Op::Blr | Op::Ret).then_some(())?;
                 let host = self.value(rn, T0);
@@ -481,6 +487,14 @@ impl Generator {
                 // DC ZVA; at EL0 SCTLR_EL1.DZE decides.
                 (self.mode.view != 0 && self.mode.memory && (op1, crn, crm, op2) == (3, 7, 4, 1)).then_some(())?;
                 self.zero(rt, index);
+            }
+            Args::Imm { imm } if insn.op == Op::Svc && self.mode.view == 0 => {
+                // The runtime takes the exception, which needs only its immediate.
+                self.set_pc(pc);
+                self.immediate(T1, u64::from(imm));
+                self.push(asm::str(T1, SP, area::DETAIL));
+                self.leave(Reason::Svc);
+                return Some(Emitted::Ended);
             }
             Args::Imm { imm } => match insn.op {
                 Op::Dmb => self.push(asm::dmb(imm)),
