@@ -23,6 +23,7 @@ use emu_rammap::Windows;
 
 use super::mirror::{self, Fault, Host, Mapping, Pages, Translated};
 use super::native_options::Options;
+use super::native_stints::{BOUNDS, bucket};
 
 /// Address spaces that keep a stub, over all vCPUs, and the fewest one vCPU keeps. The least
 /// lately run is ended for another.
@@ -90,9 +91,12 @@ struct Counts {
     faults: u64,
     guest_faults: u64,
     elsewhere: u64,
+    /// Stints by how they ended (system call, fault, interrupt) and [`bucket`].
+    stints: [[u64; BOUNDS.len() + 1]; 3],
     interrupts: u64,
     others: u64,
     stubs: u64,
+    forked: u64,
     ended: u64,
     invalidations: u64,
     wholes: u64,
@@ -102,6 +106,8 @@ struct Counts {
     checking: Duration,
     spawning: Duration,
     checks: Checks,
+    /// The mapping requests made for faults.
+    faulting: Requests,
 }
 
 /// What invalidations cost, by what asked and by what was done.
@@ -124,6 +130,7 @@ struct Checks {
 /// The mapping requests made of stubs when pages were looked up again.
 #[derive(Default)]
 struct Requests {
+    mapped: u64,
     unmapped: u64,
     protected: u64,
     made: u64,
@@ -161,7 +168,14 @@ impl Stubbed<'_> {
 impl Host for Stubbed<'_> {
     fn map(&mut self, address: u64, len: u64, mapping: Mapping) -> bool {
         self.coherent(len, mapping);
-        self.stub.map(address, len, u64::from(mapping.prot), mapping.offset).is_ok()
+        let began = Instant::now();
+        let done = self.stub.map(address, len, u64::from(mapping.prot), mapping.offset).is_ok();
+        if let Some(requests) = &mut self.requests {
+            requests.made += 1;
+            requests.mapped += len / mirror::PAGE;
+            requests.took += began.elapsed();
+        }
+        done
     }
 
     fn protect(&mut self, address: u64, len: u64, mapping: Mapping) -> bool {
@@ -255,6 +269,9 @@ pub(super) struct Native {
     keep: usize,
     turn: u64,
     counts: Counts,
+    /// A stub with no mappings that never runs guest code, for the others to be forked from (`EMU_ARM_NATIVE_SEED`).
+    seed: Option<Stub>,
+    seeding: bool,
 }
 
 impl Native {
@@ -269,7 +286,18 @@ impl Native {
             high_top: task_top - layout::MAP_MAX,
         };
         let keep = (SPACES / vcpus.max(1)).max(FEWEST_SPACES);
-        Ok(Native { ram, mem, config, windows, spaces: Vec::new(), keep, turn: 0, counts: Counts::default() })
+        Ok(Native {
+            ram,
+            mem,
+            config,
+            windows,
+            spaces: Vec::new(),
+            keep,
+            turn: 0,
+            counts: Counts::default(),
+            seed: None,
+            seeding: options.seed,
+        })
     }
 
     /// Whether the CPU is where native code can take over.
@@ -291,7 +319,7 @@ impl Native {
                     self.spaces.swap_remove(oldest);
                 }
                 let start = Instant::now();
-                let stub = Stub::spawn(&self.ram.0, self.config)?;
+                let stub = self.new_stub()?;
                 self.counts.spawning += start.elapsed();
                 self.counts.stubs += 1;
                 self.spaces.push(Space { ttbr, asid, stub, pages: Pages::default(), stale: Stale::new(), code: false, used: 0 });
@@ -300,6 +328,36 @@ impl Native {
         };
         self.spaces[at].used = self.turn;
         Ok(at)
+    }
+
+    /// A stub for a new address space. The first of a vCPU's makes the seed, which has no mappings and never runs guest
+    /// code: a stub is forked from it in the time of a small process's fork, not the emulator's.
+    fn new_stub(&mut self) -> Result<Stub, Error> {
+        if self.seeding {
+            if self.seed.is_none() {
+                self.seed = Some(Stub::spawn(&self.ram.0, self.config)?);
+            }
+            if let Some(seed) = &mut self.seed {
+                #[cfg(test)]
+                if tests::BREAK_SEED.load(Ordering::SeqCst) {
+                    seed.kill_for_test();
+                }
+                match seed.fork() {
+                    Ok(stub) => {
+                        self.counts.forked += 1;
+                        return Ok(stub);
+                    }
+                    Err(e) => {
+                        eprintln!("emu: native user code: no stub from the seed: {e}");
+                        #[cfg(test)]
+                        tests::FALLBACKS.fetch_add(1, Ordering::SeqCst);
+                        self.seed = None;
+                        self.seeding = false;
+                    }
+                }
+            }
+        }
+        Stub::spawn(&self.ram.0, self.config)
     }
 
     /// Ends the stubs whose whole ASID was invalidated and that have nothing left when looked up:
@@ -351,12 +409,22 @@ impl Native {
                 store(cpu, &regs);
                 return Ran::Look;
             }
+            let began = Instant::now();
             self.spaces[at].stub.resume(0, &regs);
             let event = match self.stopped(at, changed, &due) {
                 Ok(event) => event,
                 Err(e) => return self.end(at, cpu, &e),
             };
             regs = event.regs;
+            let took = began.elapsed();
+            if let Some(kind) = match event.signal {
+                libc::SIGSYS => Some(0),
+                libc::SIGSEGV => Some(1),
+                libc::SIGUSR1 => Some(2),
+                _ => None,
+            } {
+                self.counts.stints[kind][bucket(took)] += 1;
+            }
             if event.sve {
                 // It ran an instruction it was told it doesn't have.
                 store(cpu, &regs);
@@ -380,7 +448,7 @@ impl Native {
                     let started = Instant::now();
                     let tables = Tables::of(&self.mem, cpu, self.spaces[at].ttbr, self.windows);
                     let space = &mut self.spaces[at];
-                    let mut host = Stubbed { stub: &mut space.stub, ram: &self.ram.0, requests: None };
+                    let mut host = Stubbed { stub: &mut space.stub, ram: &self.ram.0, requests: Some(&mut self.counts.faulting) };
                     let address = event.address & !(0xff << 56);
                     let fault = space.pages.fault(&mut host, address, &mut |va| tables.translate(va));
                     self.counts.mapping += started.elapsed();
@@ -566,8 +634,9 @@ impl Native {
         let c = &self.counts;
         format!(
             "native user code: vcpu{idx}: {} entries, {} system calls, {} faults mapped, {} the guest's, {} elsewhere, {} interrupts, \
-             {} other stops; {} stubs made, {} alive, {} ended for failing; {} invalidations ({} of everything); \
-             {:.2} s in all, {:.2} s mapping, {:.2} s looking again, {:.2} s making stubs",
+             {} other stops; {} stubs made ({} forked), {} alive, {} ended for failing; {} requests to map ({} pages) for faults in {:.2} s; {} invalidations ({} of everything); \
+             {:.2} s in all, {:.2} s mapping, {:.2} s looking again, {:.2} s making stubs; stints under {:?} us and longer, \
+             by system call / fault / interrupt: {}; making stubs (all vCPUs, s): {:.2} preparing, {:.2} in fork and exec, {:.2} until the stub answered, {:.2} tracing its threads",
             c.entries,
             c.calls,
             c.faults,
@@ -576,16 +645,30 @@ impl Native {
             c.interrupts,
             c.others,
             c.stubs,
+            c.forked,
             self.spaces.len(),
             c.ended,
+            c.faulting.made,
+            c.faulting.mapped,
+            c.faulting.took.as_secs_f64(),
             c.invalidations,
             c.wholes,
             c.ran.as_secs_f64(),
             c.mapping.as_secs_f64(),
             c.checking.as_secs_f64(),
             c.spawning.as_secs_f64(),
+            BOUNDS,
+            c.stints.map(|row| row.map(|n| n.to_string()).join("/")).join(" | "),
+            secs(&stub::SPAWN.made),
+            secs(&stub::SPAWN.forked),
+            secs(&stub::SPAWN.ran),
+            secs(&stub::SPAWN.started),
         )
     }
+}
+
+fn secs(nanos: &AtomicU64) -> f64 {
+    nanos.load(Ordering::Relaxed) as f64 / 1e9
 }
 
 fn registers(cpu: &CpuState) -> Regs {
@@ -620,4 +703,13 @@ fn store(cpu: &mut CpuState, regs: &Regs) {
     }
     // An exception return and a signal both clear the host's monitor.
     cpu.monitor = None;
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+    /// A test's way to make every seed die before the fork asked of it, and the forks that then fell back to `spawn`.
+    pub(in crate::hv::soft_arm) static BREAK_SEED: AtomicBool = AtomicBool::new(false);
+    pub(in crate::hv::soft_arm) static FALLBACKS: AtomicUsize = AtomicUsize::new(0);
 }

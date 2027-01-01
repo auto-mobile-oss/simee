@@ -16,7 +16,8 @@ on:
         description: >-
           The boots, as JSON: native ("0": guest user code interpreted, "1": native), trims (EMU_ARM_TRIMS: default, none, or
           names), cores (the vCPU count), order (EMU_ARM_TRANSLATE values to boot with one after another on one runner,
-          space-separated; "+native-0" or "+native-1" after one overrides native for that boot), name (the artifact's), seq (instead of
+          space-separated; "+native-0" or "+native-1" after one overrides native for that boot, "+set-NAME=VALUE" sets a variable for that boot),
+          name (the artifact's), seq (instead of
           order: steps of scripts/soft-arm-boot-seq.sh, such as "fresh again clone", with EMU_ARM_TRANSLATE in "translate", and "kernel": "0" boots without -show-kernel). Several run
           side by side, on a runner each
         default: '[{"name":"native-1-cores-4","native":"1","cores":"4","trims":"default","order":"0 1"},{"name":"native-0-cores-4","native":"0","cores":"4","trims":"default","order":"0 1"}]'
@@ -214,8 +215,22 @@ jobs:
           fi
           for entry in $ORDER; do
             n=$((n + 1))
-            emu=target/dist/emu native=$EMU_ARM_NATIVE translate=$entry
-            if [[ $translate == *+native-* ]]; then native=${translate##*+native-} translate=${translate%+native-*}; fi
+            emu=target/dist/emu native=$EMU_ARM_NATIVE translate=${entry%%+*} extra=()
+            IFS=+ read -ra parts <<<"${entry#"$translate"}"
+            for part in "${parts[@]}"; do
+              case $part in
+                native-*) native=${part#native-} ;;
+                set-*)
+                  # A name, `=`, and a value with no `/`: nothing else goes into the environment of a boot.
+                  if [[ ${part#set-} =~ ^[A-Za-z_][A-Za-z0-9_]*=[^/]*$ ]]; then
+                    extra+=("${part#set-}")
+                  else
+                    echo "order entry '$entry': '$part' is not set-NAME=VALUE" >&2
+                    exit 1
+                  fi
+                  ;;
+              esac
+            done
             if [[ $translate == base-* ]]; then emu=target/base/dist/emu translate=${translate#base-}; fi
             target/dist/emu -provision 36 -tag default -abi arm64-v8a -create-avd "soft$n" -no-golden
             boot=$PWD/target/soft-arm-boot/$n-translate-$entry-native-$native
@@ -225,10 +240,10 @@ jobs:
               unset EMU_ARM_SAMPLE
             fi
             ok=booted
-            EMU_ARM_NATIVE=$native EMU_ARM_TRANSLATE=$translate SOFT_ARM_DIR=$boot SOFT_ARM_PERF=1 \
+            env "${extra[@]}" EMU_ARM_NATIVE="$native" EMU_ARM_TRANSLATE="$translate" SOFT_ARM_DIR="$boot" SOFT_ARM_PERF=1 \
               scripts/soft-arm-android.sh "$emu" "soft$n" "$SECONDS_A_BOOT" -cores "$CORES" | tee out.txt || { ok=FAILED status=1; }
             ran=$(sed -n 's/^soft-arm-android: ran \([0-9]*\) s$/\1/p' out.txt)
-            echo "boot $n: translate=${entry%+*} native=$native cores=$CORES: $ok after $ran s" | tee -a results.txt
+            echo "boot $n: $entry translate=$translate native=$native ${extra[*]} cores=$CORES: $ok after $ran s" | tee -a results.txt
             # Each vCPU's last counts: instructions translated and interpreted.
             grep -aE 'software CPU: vcpu[0-9]+: ([0-9]|Stats)|(translator|native user code|native invalidations): vcpu[0-9]+:' out.txt >>results.txt || true
             [ ! -f "$boot/apps.txt" ] || grep -aE '^(MS|CHECK|FAIL|SEEN-COUNT|START|GFX) ' "$boot/apps.txt" >>results.txt || true

@@ -444,6 +444,25 @@ fn send(socket: &OwnedFd, fds: [RawFd; 3]) -> io::Result<()> {
     }
 }
 
+/// Where [`Stub::spawn`]'s time goes, in nanoseconds over every call, for measuring.
+#[derive(Default)]
+pub struct SpawnTimes {
+    /// The links, the stub's file and its command; `fork` and `exec` in the host's kernel; the stub's first acknowledgement;
+    /// and tracing its threads.
+    pub made: AtomicU64,
+    pub forked: AtomicU64,
+    pub ran: AtomicU64,
+    pub started: AtomicU64,
+}
+
+pub static SPAWN: SpawnTimes =
+    SpawnTimes { made: AtomicU64::new(0), forked: AtomicU64::new(0), ran: AtomicU64::new(0), started: AtomicU64::new(0) };
+
+fn spent(into: &AtomicU64, since: &mut Instant) {
+    into.fetch_add(u64::try_from(since.elapsed().as_nanos()).unwrap_or(u64::MAX), Ordering::Relaxed);
+    *since = Instant::now();
+}
+
 /// `SIGUSR1` to a stub's thread ([`Stub::thread`]).
 pub fn kick(pid: u32, tid: i32) -> io::Result<()> {
     // SAFETY: integers only. `tgkill` reaches `tid` only while it is a thread of `pid`.
@@ -511,6 +530,7 @@ impl Stub {
         if hwcaps().1 & (1 << 23) != 0 {
             return Err(Error::Refused);
         }
+        let mut began = Instant::now();
         let Link { channel, channel_fd, ack, control, theirs } = Link::new(config, task_top)?;
         // The stub's first message, waiting for it when it starts.
         send(&control, [ram.fd.as_raw_fd(), ack.as_raw_fd(), channel_fd.as_raw_fd()])?;
@@ -532,14 +552,18 @@ impl Stub {
                 Ok(())
             });
         }
+        spent(&SPAWN.made, &mut began);
         let child = command.spawn()?;
+        spent(&SPAWN.forked, &mut began);
         // With the command goes the last of the supervisor's hold on the stub's end of the socket.
         drop(command);
         let process = Process::Spawned(child);
         let vcpus = vec![Vcpu::default(); vcpus as usize];
         let mut stub = Stub { process, channel, ack, control, config, task_top, vcpus, mapper_seq: 0, requests: Requests::default() };
         stub.acked(Duration::from_secs(10))?;
+        spent(&SPAWN.ran, &mut began);
         stub.started()?;
+        spent(&SPAWN.started, &mut began);
         Ok(stub)
     }
 
@@ -679,6 +703,12 @@ impl Stub {
     pub fn fork_given_up(&mut self) -> Result<Option<i32>, Error> {
         let child = self.ask_fork()?;
         Ok(child.give_up(self.pid()))
+    }
+
+    /// Ends the stub's process at once, leaving the value as a stub that died, for testing what a caller does then.
+    #[doc(hidden)]
+    pub fn kill_for_test(&mut self) {
+        self.process.kill();
     }
 
     pub fn pid(&self) -> u32 {

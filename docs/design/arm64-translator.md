@@ -273,6 +273,15 @@ on the request page; `rt_sigprocmask` to the empty set, `gettid`, `prctl(PR_SET_
 starts, and the forker writes it again each time; a guest that wins that race redirects or loses its own process's
 descriptors, which it has no call to use.
 
+
+**Seed.** A new guest address space gets a stub that is a fork of a seed, not a new `spawn`: each vCPU's first stub is
+the seed, which has no mappings and never runs guest code (`Native::new_stub`, `EMU_ARM_NATIVE_SEED=0` for the old way).
+`spawn` forks and executes the whole emulator, which took 8 ms on average and tens on a busy host; the forker's copy is a
+small process's (0.15 ms on a quiet host, docs/research/arm64-translator.md "A forked stub"). Every stub of a vCPU then holds the seed's keys, and shares them: native user code turns the instruction and data keys
+off (`no_pac`), but not the generic key that `PACGA` uses, so guest processes on one vCPU can compute each other's
+`PACGA` values, which separate stubs could not. The keys are the seed's own, made when it was executed, and no guest code
+ever ran in the seed, so they hold nothing of the host's or a guest's. The protocol is the same fork the guest's own `fork` needs. `NativeStub.tla` models one fork of one stub, not hundreds from one seed; what repeats is the same call on a seed that runs no guest code, so each is that one.
+
 ### Vector registers
 
 A guest thread keeps `V0` to `V31`, `FPSR` and `FPCR` (`Regs`), and a supervisor that moves guest threads between stub
