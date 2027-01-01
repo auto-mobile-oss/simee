@@ -3057,7 +3057,7 @@ mod sealed {
         attach("first");
         let live = files(&rig, &id);
         assert!(live.state.is_live() && !live.complete && is_sealed(&live, "attachments/first"), "{live:#?}");
-        assert!(!live.files.iter().any(|f| f.path.starts_with("video")), "{live:#?}");
+        assert!(is_sealed(&live, "video/init.mp4"), "no transcode will replace the video: {live:#?}");
 
         std::thread::scope(|scope| {
             let stop = scope.spawn(|| rig.call("record_stop", json!({"id": id})).unwrap());
