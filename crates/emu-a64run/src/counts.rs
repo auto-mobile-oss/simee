@@ -129,6 +129,8 @@ pub struct Counts {
     pub flushed_registers: u64,
     pub flushed_tlbi: u64,
     pub flushed_asked: u64,
+    /// Pages whose lookups an address's `TLBI` dropped.
+    pub flushed_pages: u64,
     /// Times the code cache was emptied: full, `IC IVAU` of a page with blocks, `IC IALLU`.
     pub code_full: u64,
     pub code_page: u64,
@@ -142,6 +144,22 @@ pub struct Counts {
     pub recent_hits: u64,
     pub found: u64,
     pub regimes: u64,
+    /// Times a block was wanted and the cache had no chunk to give, blocks another vCPU made
+    /// first, blocks refused because code changed or the region was evicted, and links made and
+    /// left for later.
+    pub no_chunk: u64,
+    pub made_twice: u64,
+    pub refused_dropped: u64,
+    pub refused_evicted: u64,
+    pub refused_full: u64,
+    pub linked: u64,
+    pub link_later: u64,
+    /// Blocks found after an `IC IALLU` whose page was as it was, and whose page was not.
+    /// Times translated code came out, by reason: next block (not linked), link, budget, the interpreter's, a TLB miss on a read, on a write.
+    pub exits: [u64; 6],
+    pub hash_ticks: u64,
+    pub verified: u64,
+    pub changed: u64,
 }
 
 impl Counts {
@@ -169,13 +187,15 @@ impl Counts {
         }
         let _ = write!(
             out,
-            "; untranslated-state={}; tlb flushes: registers={} tlbi={} asked={}; code flushes: full={} page={} all={}; \
+            "; untranslated-state={}; tlb flushes: registers={} tlbi={} asked={} of an address={}; code flushes: full={} page={} all={}; \
              making blocks {:.1} s; unfilled misses={}; \
-             lookups: recent={} table={} regimes={}",
+             lookups: recent={} table={} regimes={}; \
+             no chunk={} made twice={} refused dropped={} evicted={} full={}; links made={} later={}; after IC IALLU: verified={} changed={}; exits next={} link={} budget={} interpret={} read miss={} write miss={}",
             self.untranslated_state,
             self.flushed_registers,
             self.flushed_tlbi,
             self.flushed_asked,
+            self.flushed_pages,
             self.code_full,
             self.code_page,
             self.code_all,
@@ -184,6 +204,21 @@ impl Counts {
             self.recent_hits,
             self.found,
             self.regimes,
+            self.no_chunk,
+            self.made_twice,
+            self.refused_dropped,
+            self.refused_evicted,
+            self.refused_full,
+            self.linked,
+            self.link_later,
+            self.verified,
+            self.changed,
+            self.exits[0],
+            self.exits[1],
+            self.exits[2],
+            self.exits[3],
+            self.exits[4],
+            self.exits[5],
         );
         out
     }
