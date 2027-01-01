@@ -45,7 +45,7 @@ use counts::{Class, Counts};
 const RECENT: usize = 1 << 16;
 const FETCHES: usize = 1024;
 
-/// How many sets of translation registers are told apart before what was learnt under them is
+/// How many sets of translation registers are told apart before what was learned under them is
 /// forgotten: what a tag has bits for.
 const REGIMES: usize = 511;
 
@@ -134,7 +134,7 @@ pub struct Translator {
     /// A change of the translation registers doesn't: see `regime`.
     generation: u64,
     /// Which of the sets of registers seen is the CPU's now, so that a guest switching between
-    /// address spaces (every kernel entry with KPTI does) finds what it learnt under each when it
+    /// address spaces (every kernel entry with KPTI does) finds what it learned under each when it
     /// comes back. What the area holds is not tagged, and is emptied at each switch.
     regime: u32,
     regimes: HashMap<[u64; 5], u32, Quickly>,
@@ -215,7 +215,7 @@ impl Translator {
         self.empty_tlb();
     }
 
-    /// Forgets what was learnt of where addresses lead.
+    /// Forgets what was learned of where addresses lead.
     fn forget_lookups(&mut self) {
         self.generation += 1;
         // A tag keeps the generation's low bits: when they come round to nothing, so does every
@@ -376,7 +376,7 @@ impl Translator {
             return known;
         }
         if self.regimes.len() >= REGIMES {
-            // Forgetting them all leaves what was learnt under the numbers no number.
+            // Forgetting them all leaves what was learned under the numbers no number.
             self.regimes.clear();
             self.forget_lookups();
         }
@@ -417,7 +417,7 @@ impl Translator {
 
     /// Holds the cache at its eviction count while this translator looks at it and runs what it
     /// has: a region is written again only when no one holds it at an older count. What was
-    /// learnt at another count is forgotten.
+    /// learned at another count is forgotten.
     fn pin(&mut self) {
         let epoch = self.cache.pin(&self.cpu);
         if epoch != self.seen {
