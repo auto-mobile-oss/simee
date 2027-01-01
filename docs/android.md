@@ -1680,7 +1680,7 @@ of its own. `sensor` and `rotate` set the sensors a virtual machine has, `gsm` a
 `-dry-run` prints what a boot would run, what it would download first and what the host lacks.
 AutoMobile's harness drives it on both architectures (`.github/workflows/container-launch.yml`, weekly): what fails there is
 the missing hardware, listed in `scripts/ci/x86-harness-expected.tsv`.
-**Not yet:** app firewall and data usage rules, and choosing it without being asked.
+**Not yet:** metered network limits (Data Saver), VPN lockdown and data usage by traffic tag, and choosing it without being asked.
 
 **The screen** is on `display.sock`, as a virtual machine's is, for simee's window, `simee` and any other client. A
 program of simee's in the container (`crates/emu-container/native/SimeeScreen.java`) mirrors the main display and copies
@@ -1815,8 +1815,12 @@ The research, environment matrix and the cited Redroid numbers are in
   5.11): it is root of the container's user namespace and outside its pid namespace, and `become-root`
   starts it, for a user's container and for root's. An APEX's loop device mounts as the directory its
   image was unpacked to under `/simee/apex`: the helper's `unpack-apexes` reads each package's ext4
-  itself while the image is unpacked, so nothing is mounted and no host root is needed. BPF maps and programs live in the supervisor and no program ever runs:
-  Android's per-app firewall rules and data usage do nothing in a container. Raised limits and socket
+  itself while the image is unpacked, so nothing is mounted and no host root is needed. BPF maps and programs live in the supervisor and no program ever runs.
+  Android's per-app firewall (app standby, battery saver, doze, background) and data usage work all the same: the supervisor
+  reads the rules from Android's maps and has the kernel's nftables apply them in the container's own network namespace, and adds
+  what nftables counted to the maps Android reads (`rules.rs`, `nft.rs`, `usage.rs`). nftables knows a packet's app only on the
+  way out, so a connection's first packet out says whose the packets in are; before that, and after a minute of silence, they
+  count as the system's. A host without nftables (`CONFIG_NF_TABLES_INET`) boots the container without both, and the log says so. Raised limits and socket
   buffers stop at the user's own, and a raised priority or real time is accepted and ignored. Android's video
   codecs take their buffers from a DMA-BUF heap, which only host root may open: with software graphics `/dev/dma_heap/system`
   is an empty file and the supervisor answers its requests with shared memory; an init rule of simee's

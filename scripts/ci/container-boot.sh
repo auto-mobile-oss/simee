@@ -103,6 +103,7 @@ sleep 3
 shot settings
 python3 -I scripts/ci/container-display.py "$s" "$avd/simee/display.sock"
 python3 -I scripts/ci/container-net.py "$s"
+python3 -I scripts/ci/container-app-rules.py "$s" "$out"
 # Android's own recorder, whose encoder takes its buffers from the supervisor's heap.
 ash screenrecord --time-limit 4 /data/local/tmp/r.mp4 >"$out/record.txt" &
 recorder=$!

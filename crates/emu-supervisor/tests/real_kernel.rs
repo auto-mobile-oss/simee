@@ -14,6 +14,8 @@ use std::process::Command;
 use rustix::mount::{MountFlags, UnmountFlags, mount, mount_bind_recursive, unmount};
 
 const ROLE: &str = "SIMEE_SUPERVISOR_TEST";
+/// Set for the part about apps' traffic.
+const APPS: &str = "SIMEE_SUPERVISOR_TEST_APPS";
 
 fn role(name: &str) -> bool {
     std::env::var(ROLE).is_ok_and(|r| r == name)
@@ -36,6 +38,21 @@ fn android_gets_its_answers_from_a_real_kernel() {
     assert!(out.status.success() && text.contains("EVERY ANSWER CHECKED"), "{text}");
 }
 
+/// The same with a range of uids, so that there are apps, for the firewall and data usage. Needs `newuidmap` too.
+#[test]
+fn apps_are_blocked_and_counted_by_a_real_kernel() {
+    if std::env::var_os("SIMEE_E2E_CONTAINER").is_none() || std::env::var_os(ROLE).is_some() {
+        return;
+    }
+    let mut c = Command::new("unshare");
+    c.args(["--user", "--map-root-user", "--map-auto", "--net", "--"]).arg(std::env::current_exe().expect("this program"));
+    this_test_as(&mut c, "launcher", "launcher");
+    let out = c.env(APPS, "1").output().expect("unshare");
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success() && text.contains("EVERY APP CHECKED"), "{text}");
+    println!("{text}");
+}
+
 /// Starts the supervisor, then becomes the program whose calls it answers, as the helper does.
 #[test]
 fn launcher() {
@@ -45,7 +62,8 @@ fn launcher() {
     let args = ["supervisor", "--exact", "--nocapture", "--test-threads=1"].map(String::from);
     let (name, socket) = simee_emu_supervisor::start(&args).expect("a supervisor");
     let mut c = Command::new("/proc/self/exe");
-    this_test_as(&mut c, "container", "container");
+    let part = if std::env::var_os(APPS).is_some() { "apps" } else { "container" };
+    this_test_as(&mut c, part, part);
     panic!("{}", c.env(name, socket).exec());
 }
 
@@ -256,4 +274,143 @@ fn buffers_from_a_heap() {
     buffer.read_at(&mut read, 1 << 20).expect("readable");
     assert_eq!(&read, b"a frame");
     assert_eq!(errno(alloc(0).0), libc::EINVAL);
+}
+
+fn android_map(name: &str, kind: u64, key: u64, value: u64) -> OwnedFd {
+    let mut words = vec![(0, kind), (4, key), (8, value), (12, 100)];
+    words.extend(name.bytes().take(15).enumerate().map(|(i, b)| (28 + i / 4 * 4, u64::from(b) << (i % 4 * 8))));
+    let fd = ok(name, bpf(0, &words));
+    // SAFETY: the call just returned this descriptor, which nothing else owns.
+    unsafe { OwnedFd::from_raw_fd(fd as i32) }
+}
+
+fn set(map: &OwnedFd, key: u32, value: &[u32]) {
+    ok("an update", bpf(2, &[(0, map.as_raw_fd() as u64), (8, at(&key)), (16, value.as_ptr() as u64)]));
+}
+
+/// Packets and bytes received, then sent.
+fn usage<K>(map: &OwnedFd, key: &K) -> [u64; 4] {
+    // Older counts are good enough for a reader in a hurry.
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    let mut value = [0u64; 4];
+    let rc = bpf(1, &[(0, map.as_raw_fd() as u64), (8, at(key)), (16, value.as_mut_ptr() as u64)]);
+    if rc < 0 { [0; 4] } else { value }
+}
+
+/// Runs `work` on a thread whose sockets belong to `uid`.
+fn as_app<T: Send>(uid: u32, work: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|s| {
+        let app = s.spawn(move || {
+            // SAFETY: the bare call changes this thread alone, which ends with `work`.
+            ok("setresuid", unsafe { libc::syscall(libc::SYS_setresuid, uid, uid, uid) });
+            work()
+        });
+        app.join().expect("the app")
+    })
+}
+
+const ANSWER: usize = 100_000;
+
+/// What an app gets from the server at `to`.
+fn fetch(uid: u32, to: std::net::SocketAddr) -> io::Result<usize> {
+    as_app(uid, move || {
+        let wait = std::time::Duration::from_millis(1500);
+        let mut stream = std::net::TcpStream::connect_timeout(&to, wait)?;
+        stream.set_read_timeout(Some(wait))?;
+        io::Read::read_to_end(&mut stream, &mut Vec::new())
+    })
+}
+
+#[test]
+fn apps() {
+    if !role("apps") {
+        return;
+    }
+    assert!(Command::new("ip").args(["link", "set", "lo", "up"]).status().expect("ip").success());
+    simee_emu_supervisor::hand_over().expect("the filter");
+    let config = android_map("configuration_map", 2, 4, 4);
+    let owners = android_map("uid_owner_map", 1, 4, 8);
+    let stats = [android_map("stats_map_A", 1, 16, 32), android_map("stats_map_B", 1, 16, 32)];
+    let by_app = android_map("app_uid_stats_map", 1, 4, 32);
+    let by_interface = android_map("iface_stats_map", 1, 4, 32);
+    let _foreground = android_map("uid_counterset_map", 1, 4, 1);
+
+    let servers = ["127.0.0.1:0", "[::1]:0"].map(|a| std::net::TcpListener::bind(a).expect("a server"));
+    let [v4, v6] = [&servers[0], &servers[1]].map(|s| s.local_addr().expect("its address"));
+    for server in servers {
+        std::thread::spawn(move || {
+            for mut client in server.incoming().flatten() {
+                let _ = io::Write::write_all(&mut client, &[7; ANSWER]);
+            }
+        });
+    }
+
+    // Counted, over both versions of IP.
+    assert_eq!(fetch(10_100, v4).expect("IPv4"), ANSWER);
+    assert_eq!(fetch(10_101, v6).expect("IPv6"), ANSWER);
+    for uid in [10_100u32, 10_101] {
+        let [in_packets, received, out_packets, sent] = usage(&by_app, &uid);
+        assert!(in_packets > 0 && (ANSWER as u64..ANSWER as u64 * 11 / 10).contains(&received), "{uid} received {received}");
+        assert!(out_packets > 0 && (100..10_000).contains(&sent), "{uid} sent {sent}");
+    }
+    let key = |uid: u32| [uid, 0, 0, 1];
+    assert_eq!(usage(&stats[0], &key(10_100)), usage(&by_app, &10_100u32));
+    assert!(usage(&by_interface, &1u32)[1] > 2 * ANSWER as u64);
+
+    // UDP, and the other usage map.
+    set(&config, 1, &[1]);
+    let server = std::net::UdpSocket::bind("127.0.0.1:0").expect("a UDP server");
+    let to = server.local_addr().expect("its address");
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let (_, from) = server.recv_from(&mut [0; 9]).expect("a question");
+            server.send_to(&[1; 1000], from).expect("answered");
+        });
+        let got = as_app(10_102, || {
+            let socket = std::net::UdpSocket::bind("127.0.0.1:0")?;
+            socket.set_read_timeout(Some(std::time::Duration::from_secs(3)))?;
+            socket.send_to(b"?", to)?;
+            socket.recv(&mut [0; 2000])
+        });
+        assert_eq!(got.expect("UDP"), 1000);
+    });
+    assert_eq!(usage(&stats[1], &key(10_102)), [1, 1028, 1, 29]);
+    assert_eq!(usage(&stats[0], &key(10_102)), [0; 4]);
+
+    // App standby stops the apps on its list, once it is in force.
+    const STANDBY: u32 = 1 << 3;
+    const POWERSAVE: u32 = 1 << 4;
+    const BACKGROUND: u32 = 1 << 12;
+    set(&owners, 10_100, &[0, STANDBY]);
+    assert_eq!(fetch(10_100, v4).expect("not in force"), ANSWER);
+    set(&config, 0, &[STANDBY]);
+    let before = usage(&by_app, &10_100u32);
+    assert!(fetch(10_100, v4).is_err() && fetch(10_100, v6).is_err(), "blocked");
+    assert_eq!(usage(&by_app, &10_100u32)[3], before[3], "what is blocked isn't counted as sent");
+    assert_eq!(fetch(10_101, v4).expect("another app"), ANSWER);
+    assert_eq!(fetch(0, v4).expect("root"), ANSWER);
+
+    // Battery saver stops every app but the ones on its list.
+    set(&owners, 10_101, &[0, POWERSAVE]);
+    set(&config, 0, &[POWERSAVE]);
+    assert_eq!(fetch(10_101, v6).expect("on the list"), ANSWER);
+    assert!(fetch(10_100, v4).is_err() && fetch(10_999, v6).is_err(), "not on it");
+    assert_eq!(fetch(1000, v4).expect("the system"), ANSWER);
+
+    // Background rules leave loopback alone, and everything ends with its rule.
+    set(&config, 0, &[BACKGROUND]);
+    assert_eq!(fetch(10_999, v4).expect("loopback"), ANSWER);
+    set(&config, 0, &[STANDBY]);
+    assert!(fetch(10_100, v4).is_err());
+    ok("a deletion", bpf(3, &[(0, owners.as_raw_fd() as u64), (8, at(&10_100u32))]));
+    assert_eq!(fetch(10_100, v4).expect("free again"), ANSWER);
+
+    // Many apps at once, and what one change costs.
+    let started = std::time::Instant::now();
+    for uid in 11_000..11_050 {
+        set(&owners, uid, &[0, STANDBY]);
+    }
+    println!("{:?} for each rule changed", started.elapsed() / 50);
+    assert!(fetch(11_049, v4).is_err());
+    println!("EVERY APP CHECKED");
 }
