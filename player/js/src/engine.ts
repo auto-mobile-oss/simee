@@ -12,7 +12,7 @@ import { Flat, openScene } from "./scene.js";
 import { Stage } from "./stage.js";
 import type {
   CameraMode, Display, ErrorCode, Hover, LaneInfo, Ns, Player, PlayerEvents, PlayerOptions, PlayerState, PlayerStats,
-  Theme, Tick, Track, VideoPart, View,
+  SelectedRow, Theme, Tick, Track, VideoPart, View,
 } from "./types.js";
 
 const MANIFEST = "manifest.json";
@@ -37,6 +37,8 @@ interface Info {
   displays: { name: string; width: number; height: number }[];
   video: {
     state: string;
+    width: number;
+    height: number;
     pictures: { tNs: Ns; display: string | null; width: number; height: number; rect: [number, number, number, number] | null }[];
   } | null;
 }
@@ -208,8 +210,16 @@ class Engine implements Player {
     const displays = own.size > 0 ? [...own.keys()] : shown;
     const pictures = info.video?.pictures ?? [];
     const video = pictures.map(({ tNs, display, width, height }, i): VideoPart => ({
-      t0: tNs, t1: pictures[i + 1]?.tNs ?? Math.max(tNs, r.durationNs), display: isDisplay(display) ? display : shown[0], width, height,
+      t0: tNs, t1: pictures[i + 1]?.tNs ?? Math.max(tNs, r.durationNs), display: isDisplay(display) ? display : null, width, height,
     }));
+    // One without a fold needs no list of what it shows.
+    if (info.video && video.length === 0) video.push({ t0: 0, t1: r.durationNs, display: null, width: info.video.width, height: info.video.height });
+    // All of a running recording, over and over, stays all of it.
+    const { range, durationNs: was } = this.#state;
+    if (range?.loop && range.t0 === 0 && range.t1 === was && r.durationNs > was) {
+      r.selectRange(0, r.durationNs);
+      this.#rangeChanged();
+    }
     this.#lanes.parts = video;
     this.#set({ title: visible(info.label ?? info.device), live: info.live, durationNs: r.durationNs, displays, video });
     this.#spanChanged();
@@ -707,6 +717,7 @@ class Engine implements Player {
   #drag(tNs: Ns, phase: "start" | "move" | "end" | "cancel") {
     const r = this.#recording;
     if (!r) return;
+    this.#elsewhere();
     if (phase === "start") {
       const resume = r.playing || this.#resuming !== null;
       this.#dragged = r.tNs;
@@ -814,6 +825,17 @@ class Engine implements Player {
     return nearest;
   }
 
+  /** The row before or after one in its lane; at the lane's end the nearest row in time of the lane above or below. */
+  #besideRow(r: InstanceType<CoreModule["Recording"]>, at: SelectedRow, by: 1 | -1): { track: Track; row: number } {
+    const row = at.row + by;
+    if (row >= 0 && row < r.count(at.track)) return { track: at.track, row };
+    const drawn = this.#state.lanes.filter((l) => l.place && l.count > 0 && l.name !== "video").sort((a, b) => a.place!.y - b.place!.y);
+    const lane = drawn.findIndex((l) => l.name === at.track);
+    const track = lane < 0 ? undefined : (drawn[lane + by]?.name as Track | undefined);
+    const nearest = track ? r.nearest(track, at.tNs) : undefined;
+    return track && nearest !== undefined ? { track, row: nearest } : { track: at.track, row: at.row };
+  }
+
   /** `inLanes`: the timeline has the focus. */
   #ownKey(key: string, r: InstanceType<CoreModule["Recording"]>, inLanes: boolean): boolean {
     const { selected, range } = this.#state;
@@ -825,7 +847,7 @@ class Engine implements Player {
           if (nearest) this.select(nearest);
           return nearest !== null;
         }
-        this.select({ track: selected.track, row: selected.row + (key === "ArrowUp" ? -1 : 1) });
+        this.select(this.#besideRow(r, selected, key === "ArrowUp" ? -1 : 1));
         return true;
       case "Escape":
         if (!selected && !range) return false;
@@ -864,6 +886,7 @@ class Engine implements Player {
       return true;
     }
     if (r.playing !== was) {
+      this.#elsewhere();
       if (r.playing) this.#started();
       else this.#halt();
     }
@@ -971,9 +994,11 @@ class Engine implements Player {
     if (!video?.current || this.#ended || this.#turn !== turn) return;
     this.pause();
     const from = this.#stepped;
+    // Not the frame on screen: a seek's may still be on its way.
+    const playhead = this.#scrub ?? this.#recording!.tNs;
     // One key press after another: each goes on from where the last one goes, whose picture may still be on its way.
     const next = (async () => {
-      const at = (await from?.catch(() => null))?.tNs ?? video.current?.tNs ?? 0;
+      const at = (await from?.catch(() => null))?.tNs ?? playhead;
       const tNs = await video.beside(at, by);
       return { tNs: tNs ?? at, moves: tNs !== null };
     })();

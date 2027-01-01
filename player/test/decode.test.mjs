@@ -125,13 +125,14 @@ async function play({ video, codecs }, t, { frames, ms = 1000 / 60, rate = 1, ga
   let now = 1000;
   const clock = t.mock.method(performance, "now", () => now);
   await video.seek(0);
+  release?.(-1, now);
   video.play();
   await settle();
   let [tNs, most, held] = [0, 0, false];
   for (let i = 0; i < frames; i++) {
     const passed = ms + gap(i);
     now += passed / 2;
-    release?.(i);
+    release?.(i, now);
     await settle(3);
     now += passed / 2;
     if (!held) tNs += passed * 1e6 * rate;
@@ -172,9 +173,110 @@ test("frames that no animation frame came for are told apart from ones decoded t
   assert.deepEqual([fast.video.missed, fast.video.late], [0, 0], "at 4x most frames are passed over, which is nobody's fault");
 });
 
+/** A decoder that takes `each` ms for a frame: for as many at a time as it is given, or for one after the other. */
+function slow(codecs, each, inTurn = false) {
+  const under = [];
+  let free = 0;
+  const release = (_, now) => {
+    codecs.auto = false;
+    for (const give of codecs.waiting.splice(0)) under.push([(free = (inTurn ? Math.max(free, now) : now) + each), give]);
+    while (under[0]?.[0] <= now) under.shift()[1]();
+  };
+  return Object.assign(release, { under });
+}
+
+for (const [rate, each, limit] of [[1, 200, 14], [2, 100, 14], [4, 50, 18]]) {
+  test(`a decoder that takes ${each} ms for each frame is fed further ahead at ${rate}x, up to a limit`, async (t) => {
+    /** What it shows after the first second, in which it turns out to be slow. */
+    const run = async (o, release) => {
+      let [late, shown] = [0, 0];
+      const most = await play(o, t, {
+        frames: 300, rate,
+        release: (i, now) => {
+          release?.(i, now);
+          if (i === 60) [late, shown] = [o.video.late, o.video.shown];
+        },
+      });
+      return { late: o.video.late - late, shown: o.video.shown - shown, most };
+    };
+    const quick = await run(await open(t, { index: new Index(1000) }));
+    const o = await open(t, { index: new Index(1000) });
+    const all = await run(o, slow(o.codecs, each));
+    assert.ok(all.late <= 5, `${all.late} late`);
+    assert.ok(all.shown >= 0.95 * quick.shown, `${all.shown} shown, and ${quick.shown} by a quick one`);
+    assert.ok(all.most <= limit, `${all.most} open`);
+  });
+}
+
+test("a decoder that was slow and is quick again has no more frames open than any other after a while", async (t) => {
+  const o = await open(t, { index: new Index(1000) });
+  const release = slow(o.codecs, 200);
+  let after = 0;
+  const most = await play(o, t, {
+    frames: 900,
+    release: (i, now) => {
+      release(i, i > 200 ? Infinity : now);
+      o.codecs.auto = i > 200;
+      if (i > 700) after = Math.max(after, o.codecs.openFrames);
+    },
+  });
+  assert.ok(most > 8 && most <= 14, `${most} open`);
+  assert.ok(after <= 8, `${after} open in the end`);
+});
+
+test("a decoder that takes one frame after the other and is too slow isn't given a longer queue", async (t) => {
+  const o = await open(t, { index: new Index(1000) });
+  const release = slow(o.codecs, 50, true);
+  let queue = 0;
+  await play(o, t, {
+    frames: 400,
+    release: (i, now) => {
+      release(i, now);
+      if (i > 150) queue = Math.max(queue, release.under.length);
+    },
+  });
+  assert.ok(queue <= 7, `${queue} fed`);
+});
+
+test("bytes that hang while playing hold the clock, and the next seek plays on elsewhere", async (t) => {
+  let hangs = true;
+  const { video, seen, errors } = await open(t, {
+    read: (file, signal) => hangs && file === "c1" && new Promise((_, fail) => signal?.addEventListener("abort", () => fail(new Error("gone")))),
+  });
+  await video.seek(0);
+  video.play();
+  await settle();
+  const tick = (n) => video.tick(at(n), { rate: 1, now: 0, gap: false });
+  assert.equal(tick(22), "buffering");
+  await video.seek(at(45));
+  await settle();
+  assert.deepEqual([tick(46), seen], ["ok", [0, 45, 46]]);
+  // Paused and played again, once the host answers.
+  await video.seek(at(19));
+  await settle();
+  assert.equal(tick(20), "buffering");
+  hangs = false;
+  video.pause();
+  video.play();
+  await settle();
+  assert.deepEqual([tick(20), errors], ["ok", []]);
+});
+
+test("closing while bytes hang leaves nothing", async (t) => {
+  const { video, codecs, errors } = await open(t, { read: (file, signal) => file === "c1" && new Promise((_, fail) => signal?.addEventListener("abort", () => fail(new Error("gone")))) });
+  await video.seek(0);
+  video.play();
+  video.tick(at(19), { rate: 1, now: 0, gap: false });
+  await settle();
+  video.dispose();
+  await settle();
+  assert.deepEqual([codecs.openFrames, codecs.openDecoders, errors], [0, 0, []]);
+});
+
 test("the clock is held while bytes are on their way", async (t) => {
   let let2;
-  const { video, errors } = await open(t, { read: (file) => file === "c1" && new Promise((done) => (let2 = done)) });
+  const second = new Promise((done) => (let2 = done));
+  const { video, errors } = await open(t, { read: (file) => file === "c1" && second });
   await video.seek(0);
   await settle();
   video.play();
@@ -287,6 +389,57 @@ test("a slow drag shows a picture now and then, and not only where it ends", asy
   }
   assert.ok(seen.length >= 1, "while it moves");
   assert.equal((await last).shown.tNs, at(975));
+});
+
+test("a seek whose bytes never come holds no newer one, whose own bytes are there or not", async (t) => {
+  const hang = (file, signal) => (file === "c3" || file === "c4") && new Promise((_, fail) => signal?.addEventListener("abort", () => fail(new Error("gone"))));
+  const { video, seen } = await open(t, { read: hang });
+  await video.seek(0);
+  const lost = video.seek(at(70));
+  await new Promise((done) => setTimeout(done, 1000));
+  const before = performance.now();
+  const near = await video.seek(at(3));
+  assert.ok(performance.now() - before < 200, "it is in memory");
+  assert.deepEqual([near.shown.tNs, (await lost).superseded, seen], [at(3), true, [0, 3]]);
+  // Two that hang, and then one that doesn't.
+  void video.seek(at(70));
+  await new Promise((done) => setTimeout(done, 800));
+  void video.seek(at(90));
+  await new Promise((done) => setTimeout(done, 100));
+  assert.equal((await video.seek(at(5))).shown.tNs, at(5));
+});
+
+test("a decoder that is silent for a while isn't fed ever more meanwhile, and what it gives at once is held up to a limit", async (t) => {
+  const { video, codecs, seen, errors } = await open(t);
+  await video.seek(0);
+  codecs.auto = false;
+  video.play();
+  const silent = async (ms) => {
+    // As the engine does, once a frame: each of these ends a wait of the decoder's.
+    for (const end = performance.now() + ms; performance.now() < end; await new Promise((done) => setTimeout(done, 16))) {
+      video.tick(at(0), { rate: 1, now: 0, gap: false });
+    }
+  };
+  await silent(180);
+  assert.ok(codecs.waiting.length <= 7, `${codecs.waiting.length} fed`);
+  await silent(700);
+  assert.ok(codecs.waiting.length >= 10, `${codecs.waiting.length} fed: it may keep that many`);
+  codecs.auto = true;
+  codecs.release();
+  await settle();
+  assert.ok(codecs.openFrames <= 9, `${codecs.openFrames} open`);
+  for (let n = 1; n < 50; n++) {
+    await settle(10);
+    assert.equal(video.tick(at(n), { rate: 1, now: 0, gap: false }), "ok", `frame ${n}`);
+    assert.ok(codecs.openFrames <= 9, `${codecs.openFrames} open at ${n}`);
+  }
+  assert.deepEqual([seen, errors], [Array.from({ length: 50 }, (_, n) => n), []]);
+  // And a seek to a frame that was let go.
+  codecs.auto = false;
+  await silent(900);
+  codecs.auto = true;
+  codecs.release();
+  assert.equal((await video.seek(at(62))).shown.tNs, at(62));
 });
 
 test("a frame that is larger than its file says is a limit", async (t) => {

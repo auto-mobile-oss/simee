@@ -128,7 +128,7 @@ function layer(): { canvas: HTMLCanvasElement; g: CanvasRenderingContext2D } {
 
 /** Tells a video's screens apart, where it has several: the inner one's parts are darker, and each says which it is. */
 export function paintParts(g: CanvasRenderingContext2D, parts: VideoPart[], band: LanePlace, xOf: (tNs: Ns) => number, width: number, t: Theme) {
-  if (new Set(parts.map((p) => p.display)).size < 2) return;
+  if (new Set(parts.map((p) => p.display).filter((d) => d !== null)).size < 2) return;
   for (const { t0, t1, display } of parts) {
     const [a, b] = [Math.max(0, xOf(t0)), Math.min(width, xOf(t1))];
     if (b <= a) continue;
@@ -140,6 +140,7 @@ export function paintParts(g: CanvasRenderingContext2D, parts: VideoPart[], band
     g.fillStyle = t.background;
     if (a > 0) g.fillRect(a, band.y + 2, 1, band.height - 4);
     g.fillStyle = t.foreground;
+    if (!display) continue;
     const name = cut(g, display === "inner" ? "Inner" : "Outer", b - a - 12);
     if (name.length > 1) g.fillText(name, a + 6, band.y + band.height / 2 + 0.5);
   }
@@ -174,7 +175,7 @@ export class Lanes {
     // Its keys are the player's: whoever clicks a row goes on from there with them.
     root.tabIndex = 0;
     root.setAttribute("role", "group");
-    root.setAttribute("aria-label", "The recording's tracks over time. The down and up arrow keys select a row and go to the next.");
+    root.setAttribute("aria-label", "The recording's tracks over time. The down and up arrow keys select a row and go from one to the next, lane after lane.");
     root.append(this.#under.canvas, this.#over.canvas);
     this.#sizes = new ResizeObserver(([e]) => {
       const width = Math.floor(e.contentRect.width);
