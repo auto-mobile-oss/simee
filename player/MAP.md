@@ -7,12 +7,12 @@ The web player for recordings (#6293): Rust compiled to wasm under a React and s
 - `build.sh`: both wasm modules, then the package's JavaScript, into `js/`; refuses a module that builds Rune's interface code; ends with the size check. `--wasm` needs no npm package
 - `core-web/`: the core wasm module, without 3D; [core-web/MAP.md](core-web/MAP.md)
 - `js/`: the npm package. Its name is in `js/package.json` alone (and the lock file npm writes from it): scripts and tests read it from there. `src/` is TypeScript that `tsc` compiles to `dist/`; `wasm/` is what `build.sh` leaves; git ignores both
-- `js/src/decode.ts`: the video as decoded frames, WebCodecs over the core module's index: seeks that become one, frames decoded ahead, frames that came too late told apart from ones the browser gave no animation frame for, the still for the glass that is off
+- `js/src/decode.ts`: the video as decoded frames, WebCodecs over the core module's index: seeks that become one, frames decoded ahead (more for a decoder that is slow but works on many at a time), frames that came too late told apart from ones the browser gave no animation frame for, the still for the glass that is off
 - `js/src/element.ts`: `<simee-player>`, for a page without React
 - `js/src/engine.ts`: the player behind the `Player` interface: opening, the one animation-frame loop, seeking, keys, the state, a recording that grows or was replaced, `dispose`
 - `js/src/errors.ts`: `PlayerError` with its codes, and `visible`, which writes out the characters that hide or turn around text
 - `js/src/events.ts`: listeners
-- `js/src/files.ts`: a recording's files over HTTP or a page's own `RecordingSource`: ranges in blocks, retries, abort, tracks as they come in, a file that changed; `signedSource`
+- `js/src/files.ts`: a recording's files over HTTP or a page's own `RecordingSource`: ranges in blocks, retries, a request that hangs made again, abort, tracks as they come in, a file that changed; `signedSource`
 - `js/src/index.ts`: the public entry; `js/src/react.tsx`: the React one (`SimeePlayer`, `usePlayer`, `usePlayerState`, `useTick`)
 - `js/src/lanes.ts`: the timeline's two canvases, painted from the core module's drawing, and the pointer over them
 - `js/src/modules.ts`: loads the two wasm modules, once

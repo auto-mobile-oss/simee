@@ -79,6 +79,32 @@ test("a file that is another one now is `changed`, until `forget`", async () => 
   equal((await files.read("a", 0, 5)).bytes, s.files.a.slice(0, 5));
 });
 
+test("a request for which nothing comes is made again until something does, and one whose bytes trickle in isn't", async () => {
+  const v = bytes(BLOCK);
+  let hangs = 3;
+  const hung = open({ a: v, b: v }, { answer: (_, range, signal) => hangs-- > 0 && new Promise((done) => (hangs === 1 ? 0 : signal.addEventListener("abort", done))) }, { silent: 20 });
+  equal((await hung.files.read("a", 0, 5)).bytes, v.slice(0, 5));
+  assert.equal(hung.log.length, 4, "also when the source doesn't heed the signal");
+  // The headers come, and then nothing.
+  let first = true;
+  const cut = open({ a: v }, { answer: () => first && (first = false, new Response(new ReadableStream({}))) }, { silent: 20 });
+  equal((await cut.files.read("a", 0, null)).bytes, v);
+  assert.equal(cut.log.length, 2);
+  const trickle = open({}, {
+    answer: () => new Response(new ReadableStream({
+      async start(c) {
+        for (let i = 0; i < 10; i++) {
+          await new Promise((done) => setTimeout(done, 40));
+          c.enqueue(v.slice(i * 10, i * 10 + 10));
+        }
+        c.close();
+      },
+    })),
+  }, { silent: 200 });
+  equal((await trickle.files.read("a", 0, null)).bytes, v.slice(0, 100));
+  assert.equal(trickle.log.length, 1);
+});
+
 test("a read that is given up stops its request unless another waits for it", async () => {
   let aborted = 0;
   const hang = (path, range, signal) => new Promise((_, fail) => signal.addEventListener("abort", () => (aborted++, fail(signal.reason))));

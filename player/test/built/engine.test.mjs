@@ -37,6 +37,25 @@ test("the clock waits for the picture of a seek made while playing, and says so"
   assert.equal(p.getState().buffering, false);
 });
 
+test("playing that runs out of bytes on a host that hangs says so, and goes on by itself once the host answers", async (t) => {
+  let hangs = false;
+  const { p, events } = await player(t, "fold-duo-segments", {
+    answer: (file, _, signal) => (hangs && file.endsWith(".m4s") ? new Promise((_, fail) => signal.addEventListener("abort", () => fail(signal.reason))) : undefined),
+  });
+  await p.seek(0);
+  hangs = true;
+  p.play();
+  await until(() => p.getState().buffering);
+  const { tNs } = p.getState();
+  const { shown } = p.stats();
+  await sleep(300);
+  assert.deepEqual([p.getState().tNs, p.stats().shown, p.getState().playing], [tNs, shown, true]);
+  hangs = false;
+  await until(() => p.stats().shown > shown + 20);
+  assert.equal(p.getState().buffering, false);
+  assert.deepEqual(events.filter(([type]) => type === "error"), []);
+});
+
 test("after a jump while playing, the screen that is off has its picture of that time", async (t) => {
   const { p } = await player(t, "fold-duo");
   const unfolded = manifest(files("fold-duo")).video.pictures[1].t_ns + 5e8;

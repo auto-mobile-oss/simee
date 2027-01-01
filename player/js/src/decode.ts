@@ -59,8 +59,23 @@ export interface Sought { shown: Shown | null; superseded: boolean }
 
 interface Waiter { done(s: Sought): void; fail(e: PlayerError): void; superseded: boolean }
 
-/** Frames decoded ahead while playing. With the one shown and one in the decoder's hands at most 8 are open. */
+/**
+ * Frames fed ahead while playing. With the one shown and one in the decoder's hands at most 8 are open. A decoder that
+ * takes long for each frame, but works on many at a time, gets more while its frames come too late: `widest`.
+ */
 const AHEAD = 6;
+/**
+ * At most 14 frames are open then, and 18 above 2x. The largest screens (2853x2007) take 8.6 MB a frame: 120 and 155 MB.
+ * That many are open only when such a decoder turns quick; else most of them are still in its hands.
+ */
+const widest = (rate: number) => (rate > 2 ? 16 : 12);
+/** Pictures that came too late within a second before more is fed. */
+const LATE_MOST = 3;
+/** How often it is asked whether fewer would do: when this many were always ready. */
+const JUDGE_MS = 1000;
+const SPARE = 4;
+/** A decoder that more frames only made slower isn't given more again for this long. */
+const SERIAL_MS = 10_000;
 /** The most frames that a decoder may keep to itself before it gives the first: H.264 has at most 16 waiting for their turn. */
 const MOST_KEPT = 24;
 /** A decoder that took all it was fed and gives nothing for this long keeps them; a shorter wait may be a busy machine. */
@@ -71,8 +86,6 @@ const KEEPS_MS = 250;
  */
 const PATIENCE_MS = 700;
 const LAST_MS = 2000;
-/** Decoded frames held for later. More come only when a decoder was silent and then gives all at once. */
-const MOST_READY = 7;
 /** How much recording is fetched ahead while playing. */
 const FETCH_AHEAD_NS = 4e9;
 /** A decoder that says nothing for this long is told that no more comes. */
@@ -111,7 +124,7 @@ export class Video {
   /** It was told that no more comes: the next frame it is fed must be a keyframe. */
   #flushed = false;
   /** Fed and not out yet, by the number they carry as their timestamp. */
-  readonly #fed = new Map<number, Rec>();
+  readonly #fed = new Map<number, Rec & { at: number }>();
   #stamp = 0;
   /** Decoded frames after `current`, in order. */
   #ready: Held[] = [];
@@ -132,6 +145,26 @@ export class Video {
   #feeding: Promise<void> | null = null;
   /** How many frames the decoder keeps before it gives one, as far as it has shown. */
   #keeps = 0;
+  /** How many frames are fed ahead, and how many decoded ones are held: more come when a decoder gives many at once. */
+  #ahead = AHEAD;
+  #most = AHEAD + 1;
+  /** Since `#ahead` changed, of the frames fed from then on: how many came out, and how long the last ones took. */
+  #changed = 0;
+  #outs = 0;
+  #took = 0;
+  /** What it was before it grew, and how long a frame took then. */
+  #was: { ahead: number; took: number } | null = null;
+  #serial = -Infinity;
+  /** Within the second that began at `#judged`: pictures too late with none ready, and the fewest that were ready. */
+  #judged = 0;
+  #behind = 0;
+  #spare = Infinity;
+  /** When the feeding began to wait for a frame's bytes; null when it doesn't. */
+  #awaits: number | null = null;
+  /** Gives up what a seek reads, whichever is at work. */
+  readonly #closed = new AbortController();
+  /** Gives up what playing reads. */
+  #reading = new AbortController();
   /** When the decoder last gave a frame, or was last given one while it had none. */
   #given = 0;
   /** It gave more than is held: decoding goes on after the last one that is, from its keyframe. */
@@ -171,6 +204,7 @@ export class Video {
     return new Promise((done, fail) => {
       if (this.#disposed) return done({ shown: null, superseded: true });
       this.#now = tNs;
+      this.#stopReading();
       for (const w of this.#next?.waiters ?? []) w.superseded = true;
       this.#next = { tNs, waiters: [...(this.#next?.waiters ?? []), { done, fail, superseded: false }] };
       if (!this.#seeking) this.#pictured = performance.now();
@@ -205,6 +239,8 @@ export class Video {
   play() {
     if (this.#disposed) return;
     this.#playing = true;
+    this.#measure();
+    this.#judge(performance.now());
     this.#feeding ??= this.#feedLoop()
       .catch((e: unknown) => {
         const error = asPlayerError(e, "decode");
@@ -222,7 +258,14 @@ export class Video {
 
   pause() {
     this.#playing = false;
+    this.#stopReading();
     this.#notify();
+  }
+
+  /** What playing waits for may never come, and is of no use once the playhead is elsewhere. */
+  #stopReading() {
+    this.#reading.abort();
+    this.#reading = new AbortController();
   }
 
   /**
@@ -234,7 +277,10 @@ export class Video {
     this.#rate = rate;
     if (this.#disposed) return "ok";
     // The clock waits for the picture that was sought.
-    if (this.#seeking) return "buffering";
+    if (this.#seeking) {
+      this.#measure();
+      return "buffering";
+    }
     const want = this.#find((i) => i.frameAt(tNs));
     if (Array.isArray(want)) {
       this.#notify();
@@ -261,8 +307,61 @@ export class Video {
       this.shown++;
       this.#show(show, false);
     }
+    const behind = this.#order() !== want.order;
+    this.#resize(performance.now(), behind);
     this.#notify();
-    return this.#order() === want.order ? "ok" : "late";
+    if (!behind) return "ok";
+    // Bytes are missing, and not only time. A decoder may keep what it has until it is fed more.
+    const waits = this.#ready.length === 0 && this.#awaits !== null && (this.#fed.size === 0 || performance.now() - this.#awaits > KEEPS_MS);
+    return waits ? "buffering" : "late";
+  }
+
+  /** Feeds further ahead while pictures come too late and that helps, and less far again when it isn't needed. */
+  #resize(now: number, behind: boolean) {
+    const ready = this.#ready.length;
+    if (ready + this.#fed.size <= this.#ahead + this.#keeps) this.#most = this.#ahead + 1;
+    this.#spare = Math.min(this.#spare, ready);
+    if (behind && ready === 0 && this.#fed.size > 0) this.#behind++;
+    const took = this.#outs >= this.#ahead / 2 ? this.#took : null;
+    if (took !== null && this.#was) {
+      const { ahead, took: before } = this.#was;
+      this.#was = null;
+      // One that decodes a frame after the other only has a longer queue, and its pictures are older when they come.
+      if (took > before * (1 + (this.#ahead / ahead - 1) / 2)) {
+        this.#serial = now;
+        return this.#feedAhead(ahead, now);
+      }
+    }
+    if (took !== null && this.#behind >= LATE_MOST && now - this.#serial > SERIAL_MS && this.#ahead < widest(this.#rate)) {
+      this.#was = { ahead: this.#ahead, took };
+      this.#feedAhead(widest(this.#rate), now);
+    } else if (now - this.#judged > JUDGE_MS) {
+      if (this.#spare >= SPARE && this.#ahead > AHEAD) return this.#feedAhead(this.#ahead - 1, now);
+      this.#judge(now);
+    }
+  }
+
+  #feedAhead(n: number, now: number) {
+    const was = this.#was;
+    this.#ahead = n;
+    // Never fewer than are on their way already.
+    this.#most = Math.max(this.#most, n + 1);
+    this.#measure();
+    this.#was = was;
+    this.#judge(now);
+  }
+
+  #judge(now: number) {
+    this.#judged = now;
+    this.#behind = 0;
+    this.#spare = Infinity;
+  }
+
+  /** Counts frames from the next one fed on: those of a seek say nothing about playing. */
+  #measure() {
+    this.#changed = this.#stamp;
+    this.#outs = this.#took = 0;
+    this.#was = null;
   }
 
   /** When the frame after or before the one of a time starts; null when there is none. */
@@ -346,8 +445,9 @@ export class Video {
     this.current = null;
     const waiting = this.#next?.waiters ?? [];
     this.#next = null;
-    this.#giveUp?.abort();
+    this.#closed.abort();
     this.#newer?.abort();
+    this.#reading.abort();
     for (const w of waiting) w.done({ shown: null, superseded: true });
     this.#notify();
   }
@@ -402,12 +502,12 @@ export class Video {
     }));
   }
 
-  async #encoded(r: Rec, timestamp: number): Promise<EncodedVideoChunk> {
+  async #encoded(r: Rec, timestamp: number, signal?: AbortSignal): Promise<EncodedVideoChunk> {
     const file = this.#ask(() => this.#o.index.file(r.chunk))!;
     // A segment is kept whole, as it was needed; a WebM in blocks.
     const data = file.endsWith(".m4s")
-      ? (await this.#o.files.read(file, 0, null)).bytes.subarray(r.offset, r.offset + r.length)
-      : (await this.#o.files.read(file, r.offset, r.offset + r.length)).bytes;
+      ? (await this.#o.files.read(file, 0, null, signal)).bytes.subarray(r.offset, r.offset + r.length)
+      : (await this.#o.files.read(file, r.offset, r.offset + r.length, signal)).bytes;
     return new EncodedVideoChunk({ type: r.key ? "key" : "delta", timestamp, data: data as BufferSource });
   }
 
@@ -454,6 +554,7 @@ export class Video {
     this.#flushed = false;
     this.#failed = null;
     this.#config = -1;
+    this.#measure();
     if (this.#decoder?.state === "configured") this.#decoder.reset();
   }
 
@@ -465,8 +566,9 @@ export class Video {
     this.#fed.clear();
   }
 
-  async #feed(r: Rec): Promise<void> {
-    const chunk = await this.#encoded(r, ++this.#stamp);
+  async #feed(r: Rec, signal: AbortSignal): Promise<void> {
+    this.#awaits = performance.now();
+    const chunk = await this.#encoded(r, ++this.#stamp, signal).finally(() => (this.#awaits = null));
     if (this.#config !== r.config) {
       const config = await this.#settings(r.config);
       // What the old settings still owe comes out first.
@@ -482,15 +584,15 @@ export class Video {
     this.#last = r;
     if (r.key) this.#flushed = false;
     if (this.#fed.size === 0) this.#given = performance.now();
-    this.#fed.set(chunk.timestamp, r);
+    this.#fed.set(chunk.timestamp, { ...r, at: performance.now() });
     if (this.#decoder?.state === "configured") this.#decoder.decode(chunk);
   }
 
   /** What to feed after the last one; the keyframe before it when the decoder starts anew. */
-  async #following(last: Rec): Promise<Rec | null> {
-    const r = await this.#found((i) => i.next(last.chunk, last.index));
+  async #following(last: Rec, signal: AbortSignal): Promise<Rec | null> {
+    const r = await this.#found((i) => i.next(last.chunk, last.index), signal);
     if (!r || r.key || !this.#flushed) return r;
-    return this.#found((i) => i.keyframeOf(r.chunk, r.index));
+    return this.#found((i) => i.keyframeOf(r.chunk, r.index), signal);
   }
 
   #make(): VideoDecoder {
@@ -502,12 +604,16 @@ export class Video {
         for (const k of this.#fed.keys()) if (k <= frame.timestamp) this.#fed.delete(k);
         this.decoded++;
         this.#given = performance.now();
+        if (frame.timestamp > this.#changed) {
+          this.#outs++;
+          this.#took += (this.#given - r.at - this.#took) / Math.min(this.#outs, 4);
+        }
         // It was only slow when it has fewer left than it was taken to keep. A flush says nothing: that gives all.
         if (!this.#flushed) this.#keeps = Math.min(this.#keeps, this.#fed.size);
         const large = tooLarge(frame);
         if (large) this.#failed ??= large;
         if (large || r.order < this.#from) frame.close();
-        else if (this.#dropped || this.#ready.length >= MOST_READY) {
+        else if (this.#dropped || this.#ready.length >= this.#most) {
           this.#dropped = true;
           frame.close();
         }
@@ -601,24 +707,28 @@ export class Video {
     const giveUp = (this.#giveUp = new AbortController());
     // A host that never answers holds no newer seek for longer.
     const late = setInterval(() => this.#next && giveUp.abort(), PATIENCE_MS + LAST_MS);
-    let want: Rec | null;
+    const closed = () => giveUp.abort();
+    this.#closed.signal.addEventListener("abort", closed);
     try {
-      want = await this.#locate(tNs, giveUp.signal);
+      const want = await this.#locate(tNs, giveUp.signal);
+      // From here on a newer one waits for this picture, but not for ever.
+      this.#giveUp = null;
+      return want && (await this.#alone(() => this.#decodeTo(want, giveUp.signal)));
     } catch (e) {
       if (giveUp.signal.aborted && this.#next) return "superseded";
       throw e;
     } finally {
       clearInterval(late);
+      this.#closed.signal.removeEventListener("abort", closed);
       this.#giveUp = null;
     }
-    return want && this.#alone(() => this.#decodeTo(want));
   }
 
-  async #decodeTo(want: Rec): Promise<Shown> {
+  async #decodeTo(want: Rec, signal: AbortSignal): Promise<Shown> {
     this.#check();
     if (this.#failed || this.#dropped) this.#reset();
     if (this.#order() === want.order) return this.current!;
-    const key = (await this.#found((i) => i.keyframeOf(want.chunk, want.index))) ?? want;
+    const key = (await this.#found((i) => i.keyframeOf(want.chunk, want.index), signal)) ?? want;
     // Carrying on is right when the frame is still to come and its keyframe isn't: that one was fed.
     const has = this.#ready.some((h) => h.order === want.order) || [...this.#fed.values()].some((r) => r.order === want.order);
     const carryOn = this.#last !== null && !this.#flushed && this.#last.order < want.order && key.order <= this.#last.order;
@@ -626,10 +736,11 @@ export class Video {
     this.#from = want.order;
     while (this.#ready.length > 0 && this.#ready[0].order < want.order) this.#ready.shift()!.frame.close();
     if (!has) {
-      let r = this.#last ? await this.#following(this.#last) : key;
+      let r = this.#last ? await this.#following(this.#last, signal) : key;
       while (r && r.order <= want.order) {
-        await this.#feed(r);
-        r = await this.#following(r);
+        await this.#feed(r, signal);
+        // Not a frame further: its bytes may be in a file that isn't here.
+        r = r.order < want.order ? await this.#following(r, signal) : null;
       }
     }
     for (let quiet = 0; ; ) {
@@ -664,8 +775,17 @@ export class Video {
         broke = Math.max(this.#last?.order ?? 0, this.#order());
         this.#reset();
       }
-      if (this.#dropped && !this.#seeking && this.#ready.length < MOST_READY / 2) this.#rewind();
-      if (this.#seeking || this.#dropped || this.#ready.length + this.#fed.size >= AHEAD + this.#keeps) {
+      if (this.#dropped && !this.#seeking && this.#ready.length < this.#most / 2) this.#rewind();
+      const { signal } = this.#reading;
+      if (this.#seeking || this.#dropped || this.#ready.length + this.#fed.size >= this.#ahead + this.#keeps) {
+        // The clock may be past what is known of the video, with older frames ready: it waits for this, and they for it.
+        const lacks = this.#seeking ? null : this.#find((i) => i.frameAt(this.#now));
+        if (Array.isArray(lacks)) {
+          await this.#fetch(lacks, signal).catch((e: unknown) => {
+            if (!signal.aborted) throw e;
+          });
+          continue;
+        }
         const starved = !this.#seeking && this.#ready.length === 0 && this.#keeps < MOST_KEPT && !this.#decoder?.decodeQueueSize;
         // `tick` ends a wait in every frame: only the clock says how long the decoder has been silent.
         const left = this.#given + KEEPS_MS - performance.now();
@@ -675,28 +795,37 @@ export class Video {
         } else await this.#change(starved ? left : undefined);
         continue;
       }
-      const now = this.#now;
-      const want = await this.#found((i) => i.frameAt(now));
-      if (!want) return void (this.#playing = false);
-      this.#fetchAhead(now + FETCH_AHEAD_NS * Math.max(1, this.#rate));
-      const key = await this.#found((i) => i.keyframeOf(want.chunk, want.index));
-      const last = this.#last;
-      let r = key;
-      if (last && !(key && key.order > last.order)) r = await this.#following(last);
-      else if (last && key) this.late += this.#between(last, key);
-      if (!r) {
-        // The end: let the decoder give what it holds, and wait for a seek, or for more of a running recording.
-        if (!ended && this.#fed.size > 0) await this.#flush();
-        ended = true;
-        await this.#change();
-        continue;
+      try {
+        ended = await this.#feedNext(ended, signal);
+      } catch (e) {
+        // Given up: it goes on from where the playhead is now.
+        if (!signal.aborted) throw e;
       }
-      ended = false;
-      await this.#alone(async () => {
-        // Not when a seek moved the decoder while this waited its turn.
-        if (!this.#seeking && this.#last === last && !this.#disposed) await this.#feed(r);
-      });
     }
+  }
+
+  /** Feeds one frame; the answer says that there is none. `ended` says that there was none before. */
+  async #feedNext(ended: boolean, signal: AbortSignal): Promise<boolean> {
+    const now = this.#now;
+    const want = await this.#found((i) => i.frameAt(now), signal);
+    if (!want) return (this.#playing = false);
+    this.#fetchAhead(now + FETCH_AHEAD_NS * Math.max(1, this.#rate), signal);
+    const key = await this.#found((i) => i.keyframeOf(want.chunk, want.index), signal);
+    const last = this.#last;
+    let r = key;
+    if (last && !(key && key.order > last.order)) r = await this.#following(last, signal);
+    else if (last && key) this.late += this.#between(last, key);
+    if (!r) {
+      // The end: let the decoder give what it holds, and wait for a seek, or for more of a running recording.
+      if (!ended && this.#fed.size > 0) await this.#flush();
+      await this.#change();
+      return true;
+    }
+    await this.#alone(async () => {
+      // Not when a seek moved the decoder while this waited its turn.
+      if (!this.#seeking && this.#last === last && !this.#disposed) await this.#feed(r, signal);
+    });
+    return false;
   }
 
   /** How many frames are passed over when decoding goes on from a later keyframe. */
@@ -709,13 +838,13 @@ export class Video {
     return Math.max(0, n - 1);
   }
 
-  #fetchAhead(tNs: Ns) {
+  #fetchAhead(tNs: Ns, signal: AbortSignal) {
     if (this.#fetching) return;
     const need = this.#find((i) => i.frameAt(tNs));
     if (!Array.isArray(need)) return;
     this.#fetching = true;
     // Its failure is told when the frame's turn comes.
-    this.#fetch(need).catch(() => {}).finally(() => {
+    this.#fetch(need, signal).catch(() => {}).finally(() => {
       this.#fetching = false;
     });
   }
