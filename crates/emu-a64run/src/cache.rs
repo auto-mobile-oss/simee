@@ -78,6 +78,13 @@ impl Hasher for Quick {
 
 pub(crate) type Quickly = BuildHasherDefault<Quick>;
 
+/// What a mode adds to a key: its view, and whether accesses are translated and SP is checked. Not
+/// the host's features: they are the same for every translator of a process.
+pub(crate) fn mode_bits(mode: &Mode) -> u64 {
+    u64::from(mode.view & 3) | u64::from(mode.memory) << 2 | u64::from(mode.check_sp) << 3
+}
+
+/// What a block is made for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Key {
     pub pc: u64,
@@ -86,12 +93,23 @@ pub(crate) struct Key {
     pub mode: Mode,
 }
 
-impl Hash for Key {
+impl Key {
+    fn packed(&self) -> Packed {
+        Packed { pc: self.pc, place: self.page | mode_bits(&self.mode) }
+    }
+}
+
+/// A key as the index compares it: the page's number has room below it for the mode.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Packed {
+    pc: u64,
+    place: u64,
+}
+
+impl Hash for Packed {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        // Equal keys have equal addresses and views, which is all a hash needs; the rest of the
-        // mode tells keys apart when the table compares them.
         state.write_u64(self.pc);
-        state.write_u64(self.page ^ u64::from(self.mode.view));
+        state.write_u64(self.place);
     }
 }
 
@@ -132,15 +150,15 @@ struct Region {
     next: usize,
     end: usize,
     /// What was put in the index while it was filling.
-    keys: Vec<Key>,
+    keys: Vec<Packed>,
     /// The branches in other regions that lead to blocks here.
     incoming: Vec<u32>,
 }
 
 struct Books {
-    index: HashMap<Key, Entry, Quickly>,
+    index: HashMap<Packed, Entry, Quickly>,
     /// The physical pages `index` has something of, and the keys of each.
-    pages: HashMap<u64, Vec<Key>, Quickly>,
+    pages: HashMap<u64, Vec<Packed>, Quickly>,
     regions: Vec<Region>,
     filling: usize,
     /// The branches that lead into another region: where, and the word they had.
@@ -328,7 +346,7 @@ impl Cache {
 
     /// What the index has for `key`: `None` if nothing.
     pub(crate) fn lookup(&self, key: &Key) -> Option<Option<Found>> {
-        self.read().index.get(key).map(|e| e.found())
+        self.read().index.get(&key.packed()).map(|e| e.found())
     }
 
     /// A chunk to put blocks in, or `None` if there is none yet: the oldest region is waiting
@@ -388,7 +406,7 @@ impl Cache {
         for key in keys {
             if b.index.get(&key).is_some_and(|e| usize::from(e.region) == r) {
                 b.index.remove(&key);
-                pages.push(key.page);
+                pages.push(key.place & !0xfff);
             }
         }
         pages.sort_unstable();
@@ -424,10 +442,11 @@ impl Cache {
     /// (`None`), for `key`. `drops` is what [`Cache::drops`] said before its bytes were read.
     pub(crate) fn publish(&self, key: Key, at: Option<usize>, drops: u64) -> Result<Published, Refused> {
         let mut b = self.write();
+        let packed = key.packed();
         if self.drops.load(SeqCst) != drops {
             return Err(Refused::Dropped);
         }
-        if let Some(e) = b.index.get(&key) {
+        if let Some(e) = b.index.get(&packed) {
             return Ok(Published::Had(e.found()));
         }
         let region = at.map_or(b.filling, |at| self.region_of(at));
@@ -435,9 +454,9 @@ impl Cache {
             return Err(Refused::Evicted);
         }
         let seq = self.published.load(SeqCst) + 1;
-        b.index.insert(key, Entry { at: at.unwrap_or(0) as u32, region: region as u16, seq });
-        b.regions[region].keys.push(key);
-        b.pages.entry(key.page).or_default().push(key);
+        b.index.insert(packed, Entry { at: at.unwrap_or(0) as u32, region: region as u16, seq });
+        b.regions[region].keys.push(packed);
+        b.pages.entry(key.page).or_default().push(packed);
         self.published.store(seq, SeqCst);
         Ok(Published::Added(at.map(|at| Found { at, seq })))
     }
@@ -445,7 +464,7 @@ impl Cache {
     /// Makes the branch at `site` go to the block `target` that the index has for `key`.
     pub(crate) fn link(&self, site: usize, key: &Key, target: Found) -> Linked {
         let mut b = self.write();
-        let alive = b.index.get(key).is_some_and(|e| e.found() == Some(target));
+        let alive = b.index.get(&key.packed()).is_some_and(|e| e.found() == Some(target));
         let (from, to) = (self.region_of(site), self.region_of(target.at));
         if !alive || matches!(b.regions[from].state, State::Draining(_)) || b.linked.contains_key(&(site as u32)) {
             return Linked::Not;

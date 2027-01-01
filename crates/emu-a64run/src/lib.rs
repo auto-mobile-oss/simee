@@ -40,13 +40,17 @@ use cache::{Cache, Chunk, Cpu, Found, Key, Linked, Published, Quickly, Refused};
 use code::Area;
 use counts::{Class, Counts};
 
-/// How many lookups of a block, and of a fetch's page, are remembered.
-const RECENT: usize = 4096;
-const FETCHES: usize = 64;
+/// How many lookups of a block, and of a fetch's page, are remembered (`EMU_ARM_RECENT` sets the
+/// first, a power of two).
+const RECENT: usize = 1 << 16;
+const FETCHES: usize = 1024;
 
 /// How many sets of translation registers are told apart before what was learnt under them is
-/// forgotten.
-const REGIMES: usize = 256;
+/// forgotten: what a tag has bits for.
+const REGIMES: usize = 511;
+
+/// A tag is the generation's low 19 bits, the regime's 9 and the mode's 4. Tag 0 is no lookup.
+const GENERATION_BITS: u32 = 19;
 
 /// How often a block is made again when code changes as it is made, before giving up.
 const TRIES: usize = 4;
@@ -85,17 +89,14 @@ pub struct Stats {
     pub misses: u64,
 }
 
-/// What a lookup of the block at an address came to, good for as long as `generation` is the
-/// translator's and the translation registers are the ones `regime` names.
+/// What a lookup of the block at an address came to: good while the tag says the generation,
+/// the registers and the mode are the translator's. `at` is 0 where the first instruction isn't
+/// translated.
 #[derive(Clone, Copy)]
 struct Recent {
     pc: u64,
-    mode: Mode,
-    generation: u64,
-    regime: u32,
-    /// The physical page of `pc`.
-    page: u64,
-    found: Option<Found>,
+    tag: u32,
+    at: u32,
 }
 
 /// The physical page a fetch from a virtual page goes to, good for the same time.
@@ -126,8 +127,6 @@ pub struct Translator {
     seen: u64,
     synced: u64,
     area: Area,
-    /// The block the last [`Translator::find`] came to, and its key.
-    found: Option<(Key, Found)>,
     /// In front of the cache's index and the page walk, which cost more than the code they lead to.
     recent: Box<[Recent]>,
     fetches: Box<[Fetch]>,
@@ -171,19 +170,7 @@ impl Translator {
             seen: 0,
             synced: 0,
             area: Area::new()?,
-            found: None,
-            recent: vec![
-                Recent {
-                    pc: 0,
-                    mode: Mode { view: 0, memory: false, check_sp: false, host },
-                    generation: 0,
-                    regime: 0,
-                    page: 0,
-                    found: None,
-                };
-                RECENT
-            ]
-            .into(),
+            recent: vec![Recent { pc: 0, tag: 0, at: 0 }; recent_entries()].into(),
             fetches: vec![Fetch::default(); FETCHES].into(),
             generation: 1,
             regime: 0,
@@ -231,6 +218,12 @@ impl Translator {
     /// Forgets what was learnt of where addresses lead.
     fn forget_lookups(&mut self) {
         self.generation += 1;
+        // A tag keeps the generation's low bits: when they come round to nothing, so does every
+        // tag that may still say one.
+        if self.generation & ((1 << GENERATION_BITS) - 1) == 0 {
+            self.recent.fill(Recent { pc: 0, tag: 0, at: 0 });
+            self.generation += 1;
+        }
     }
 
     fn empty_jumps(&mut self) {
@@ -451,8 +444,7 @@ impl Translator {
         self.chunk.filter(|c| c.end - c.next >= words).map(|c| c.next)
     }
 
-    /// The block at the PC, made if it has to be, and the key and number of the block in
-    /// `self.found`.
+    /// The block at the PC, made if it has to be.
     fn find(&mut self, cpu: &CpuState, view: u32) -> Option<usize> {
         let pc = cpu.pc;
         // With the MMU off, or a PC the fetch would fault for, the interpreter runs.
@@ -460,13 +452,13 @@ impl Translator {
             return None;
         }
         let mode = self.mode(cpu, view);
+        let tag = ((self.generation as u32 & ((1 << GENERATION_BITS) - 1)) << 13) | (self.regime << 4) | cache::mode_bits(&mode) as u32;
         // The regime spreads one address of several address spaces over several entries.
-        let slot = ((pc >> 2) as usize ^ (self.regime as usize).wrapping_mul(0x9e5)) % RECENT;
+        let slot = ((pc >> 2) as usize ^ (self.regime as usize).wrapping_mul(0x9e5)) & (self.recent.len() - 1);
         let known = self.recent[slot];
-        if known.generation == self.generation && known.regime == self.regime && known.pc == pc && known.mode == mode {
+        if known.tag == tag && known.pc == pc {
             self.counts.recent_hits += 1;
-            self.found = known.found.map(|found| (Key { pc, page: known.page, mode }, found));
-            return known.found.map(|f| f.at);
+            return (known.at != 0).then_some(known.at as usize);
         }
         let physical = self.fetch(cpu, pc)?;
         let key = Key { pc, page: physical & !0xfff, mode };
@@ -477,10 +469,26 @@ impl Translator {
             }
             None => self.make(key, physical)?,
         };
-        // The generation is read here: making the block may have emptied what it counts.
-        self.recent[slot] = Recent { pc, mode, generation: self.generation, regime: self.regime, page: key.page, found };
-        self.found = found.map(|found| (key, found));
+        // The tag is made again: making the block may have emptied what it counts.
+        let tag = ((self.generation as u32 & ((1 << GENERATION_BITS) - 1)) << 13) | (self.regime << 4) | cache::mode_bits(&mode) as u32;
+        let at = found.map_or(0, |f| f.at as u32);
+        self.recent[slot] = Recent { pc, tag, at };
         found.map(|f| f.at)
+    }
+
+    /// Makes the branch at `site` go to the block at `at`, the one at the PC.
+    fn link(&mut self, cpu: &CpuState, view: u32, site: usize, at: usize) {
+        let Some(physical) = self.fetch(cpu, cpu.pc) else { return };
+        let key = Key { pc: cpu.pc, page: physical & !0xfff, mode: self.mode(cpu, view) };
+        let Some(Some(found)) = self.cache.lookup(&key) else { return };
+        if found.at != at {
+            return;
+        }
+        match self.cache.link(site, &key, found) {
+            Linked::Made => self.counts.linked += 1,
+            Linked::Later => self.counts.link_later += 1,
+            Linked::Not => {}
+        }
     }
 
     /// Makes the block for `key`, whose first instruction is at `physical`, and puts it in the
@@ -565,13 +573,7 @@ impl Translator {
             let Some(found) = self.find(cpu, view) else { break reason };
             entry = found;
             if reason == Reason::Link {
-                if let Some((key, block)) = self.found {
-                    match self.cache.link(site, &key, block) {
-                        Linked::Made => self.counts.linked += 1,
-                        Linked::Later => self.counts.link_later += 1,
-                        Linked::Not => {}
-                    }
-                }
+                self.link(cpu, view, site, found);
             } else if cpu.pc == target {
                 let slot = area::jump_cache(view) + 16 * area::jump_index(target);
                 self.area.set(slot, target);
@@ -683,6 +685,15 @@ enum Outcome {
     /// Look again: at the interrupt, the budget and the block at the PC.
     Look,
     Interpret,
+}
+
+/// How many lookups of a block are remembered: `EMU_ARM_RECENT` if it is a power of two of at least 1024.
+fn recent_entries() -> usize {
+    std::env::var("EMU_ARM_RECENT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|n: &usize| n.is_power_of_two() && *n >= 1024)
+        .unwrap_or(RECENT)
 }
 
 /// The view of memory the CPU has, when its code is translated in this state.
