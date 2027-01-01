@@ -273,6 +273,7 @@ pub mod media_session;
 #[cfg(not(target_family = "wasm"))]
 pub mod mem_artifacts;
 pub mod mic;
+pub mod motion;
 pub mod motion_inject;
 #[cfg(not(target_family = "wasm"))]
 pub mod mounts;

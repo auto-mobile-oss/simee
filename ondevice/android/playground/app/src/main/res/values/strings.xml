@@ -23,4 +23,6 @@
   <string name="notifications_posted">Posted: %1$s</string>
   <string name="notifications_reply">Reply: %1$s</string>
   <string name="notifications_opened">Opened: %1$s</string>
+  <string name="motion_name">AutoMobile Motion</string>
+  <string name="motion_field">Message</string>
 </resources>

@@ -76,6 +76,7 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "recording",
     "recording_events",
     "recording_frame",
+    "recording_motion",
     "recording_attach",
     "recording_track_import",
     "recording_export",

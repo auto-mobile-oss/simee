@@ -70,3 +70,13 @@ A page for `fold_stress` (#6421) that fits a foldable's screen, or breaks as it 
 
 `Playground/test-plans/` has a plan that searches the Playground's list and opens what it finds, and a
 control that must fail at its second step (docs/development.md "On-device projects").
+
+## Motion
+
+A list over a text field for `recording_motion` (#6418). Open it with `automobile://playground/demos/motion?mode=good`:
+
+| Mode | What it does |
+| --- | --- |
+| `good` | The list goes with the finger, and the page with the keyboard |
+| `lag` | The list goes where the finger took it, 180 ms later |
+| `jump` | The page is at its new place at once when the keyboard comes, instead of moving with it |

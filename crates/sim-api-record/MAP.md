@@ -34,6 +34,7 @@
 - `lib.rs` (the process's take registry, leases and the methods, #1040, and the routing of the owner's methods)
 - `live.rs` (A device's live log sources and its guest clock pair (#1043; design: docs/design/record-playback.md, "One clock", section 2): what the recorder starts for a take or ring that wants its logs, in place of #1042's empty default)
 - `logs.rs` (The log tap (#1042; design: docs/design/record-playback.md, "The files" and "One clock"): a [`LogSource`] (a device's `adb logcat` or `log stream`, a fake in tests) read on a thread of its own into a bounded in-memory staging queue, and drained by the recorder into `logs/<source>.jsonl` with each line's own stamp mapped onto the recording clock)
+- `motion.rs`, `motion_tests.rs` (`recording_motion`, #6418: every frame of two recordings through the player's decoder, cut down for `sim_core::motion`, and the gestures they pair up by; the answer and its refusals, tested on the corpus)
 - `network.rs` (The capture proxy's tap on a recording (#1044): each flow the proxy completes becomes a line of `network/flows.jsonl`, through [`super::feed_line`] so one path serves a recorder in this process and one in another (`record_feed`; design: "Flows"))
 - `owner.rs` (the device's recorder owner, #1064 (`owner.lock`, `owner.json`, `owner.sock`, who owns a device, the owner cache))
 - `perf_window.rs` (`perf/samples.jsonl`: the 1 Hz frame samples of a take, and the perf store's gaps filled at stop)

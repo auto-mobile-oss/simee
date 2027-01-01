@@ -841,6 +841,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "{width: number, height: number, png?: string, jpeg?: string, path?: string, format?: string, image_width?: number, image_height?: number, t_ns: integer, requested_t_ns: integer, source: \"segments\"|\"webm\", display?: string}",
     ),
     (
+        "recording_motion",
+        r#"{same: boolean, steps: [{step: integer, what: "tap"|"long_press"|"swipe",
+            before?: {first_moved_ms: integer|null, off_finger_pt: number, at_lift_pt: number, moved_pt: number, settled_ms: integer},
+            after?: {first_moved_ms: integer|null, off_finger_pt: number, at_lift_pt: number, moved_pt: number, settled_ms: integer},
+            before_began_ms?: integer, after_began_ms?: integer,
+            divergence?: {top_pt: number, bottom_pt: number, from_ms: integer, worst_ms: integer, before_pt: number, after_pt: number, before: [[number]], after: [[number]]}}],
+            tolerance: {points: number, ms: integer}, rows: integer, diverged_step?: integer, frames?: {before_t_ns: integer, after_t_ns: integer}}"#,
+    ),
+    (
         "recording_attach",
         "{id: string, attached: {name: string, path: string, kind: string, t0_ns: integer, t1_ns: integer, record_id?: string, source?: string}, attachment_count: integer}",
     ),

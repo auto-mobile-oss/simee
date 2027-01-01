@@ -3287,6 +3287,14 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   in the process, so stepping through a GOP decodes it once. A one-shot call costs a GOP's decode
   (up to a second of frames), plus an ffmpeg start for a WebM; a viewer that scrubs keeps its own
   decoder.
+- **Motion.** `recording_motion {before, after}` compares two recordings of the same steps (#6418). Record each build while the same plan
+  runs: `simee record start <device> --detach`, `simee plan-run <device> plan.yaml`, `simee record stop <id>`, then
+  `simee recording motion <before> <after>`, which exits non-zero when a step moved differently. Positions come from the frames: the
+  screen's height is cut in twelve, and each part is followed from a gesture's start to the next one, or 2.5 s past its end. Two parts
+  that are over `tolerance_pt` (12 points) apart, even `tolerance_ms` (50) earlier or later, for 48 ms, are a divergence. A drag also says
+  when the content first moved, how far it strayed from the finger, and how long it took to settle. It follows vertical motion, not
+  a page swiped sideways, a fade or a change of size, and names a part of the screen, not an element. Content that is replaced from one
+  frame to the next has no motion. `frames` has the two times to give `recording_frame`.
 - **Perf window and attachments.** While a take runs, `perf/samples.jsonl` gets `frames.fps` and
   `frames.long` once a second, one `{"t","m","v"}` row each on the recording clock (#1045): a
   thread of the recording process reads the frame rollup of each device a take records, apart

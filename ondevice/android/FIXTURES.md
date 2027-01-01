@@ -90,3 +90,13 @@ bazel build --config=android //ondevice/android/wear-fixture
 
 CI builds and uploads every APK (`ondevice-android-apks`). The fixtures' own unit tests
 (Robolectric) are not part of `scripts/ondevice-build.sh --test`.
+
+## Motion
+
+A list over a text field for `recording_motion` (#6418). Open it with `automobile://motion?mode=good`:
+
+| Mode | What it does |
+| --- | --- |
+| `good` | The list goes with the finger, and the page with the keyboard |
+| `lag` | The list goes where the finger took it, 180 ms later |
+| `jump` | The page is at its new place at once when the keyboard comes, instead of moving with it |

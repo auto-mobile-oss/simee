@@ -65,6 +65,7 @@ mod frame;
 mod host;
 mod live;
 pub(crate) mod logs;
+mod motion;
 #[cfg(any(feature = "inspect", test))]
 pub mod network;
 mod owner;
@@ -121,7 +122,7 @@ use owner::{Guard, OwnerCache, Role, Server};
 use take::{Setup, Take};
 
 /// The record methods, in the table's order.
-pub const METHODS: [&str; 18] = [
+pub const METHODS: [&str; 19] = [
     "record_start",
     "record_stop",
     "record_status",
@@ -133,6 +134,7 @@ pub const METHODS: [&str; 18] = [
     "recording",
     "recording_events",
     "recording_frame",
+    "recording_motion",
     "recording_attach",
     client_tracks::IMPORT,
     "recording_export",
@@ -202,6 +204,7 @@ pub use export_bundle::is_plain_file;
 pub use files::{Body, ReadableFile, hold_ttl_s, open_file_in};
 pub use frame::cut_out;
 pub use logs::{Format as LogFormat, LogSource, LogSources};
+pub use motion::tolerance as motion_tolerance;
 pub use ring::RingUsage;
 pub use sim_recording::recording::client::rows_of as client_rows;
 pub use stock::SHUTDOWN_WAIT;
@@ -946,6 +949,7 @@ impl Recorders {
             "recording" => self.recording(p),
             "recording_events" => self.events(p),
             "recording_frame" => self.frame(p),
+            "recording_motion" => self.motion(p),
             "recording_attach" => self.attach(p),
             client_tracks::APPEND => self.track_append(p),
             client_tracks::IMPORT => self.track_import(p),
