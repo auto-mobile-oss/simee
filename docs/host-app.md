@@ -15,6 +15,9 @@ only had a default answer it says so. Use it to see a screen quickly; use a devi
 simee host-app app-debug.apk --install                      # start the launcher's activity and list its elements
 simee host-app app-debug.apk --step 'tap Settings' --step 'screenshot settings.png' --step back
 simee host-app app-debug.apk --steps-file login.steps --strict
+simee host-app --from "Pixel 9"                              # the app in front of a running emulator or simulator
+simee host-app push app-debug.apk --to "Pixel 9"            # the other way: onto a device, booted if it is off
+simee host-app setup                                        # what this computer needs for it, and getting it
 ```
 
 The method is `host_app` (`simee call host_app '{...}'`, and an MCP tool, a task there). It takes an APK, [an iOS app](#ios-apps) or
@@ -99,6 +102,9 @@ Linux), English and the density nearest to the screen's 420 dpi. It unpacks them
 `host_app` also takes the app from a running emulator or simulator, in place of a file:
 
 ```bash
+simee host-app --from                                     # the app in front of the one device that runs
+simee host-app --from "Pixel 9" --app com.example.shop --step observe
+simee host-app --from "Pixel 9" --dry-run                 # would the app in front run here, and if not, why?
 simee call host_app '{"from_device": "emulator-5554", "bundle_id": "com.example.shop", "steps": ["observe"]}'
 simee call host_app '{"from_device": "emulator-5554", "dry_run": true}'   # the app in front: would it run here?
 ```

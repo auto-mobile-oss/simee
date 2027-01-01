@@ -576,9 +576,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("farm_ceiling", "{ceiling: integer|null, android: integer|null, ios: integer|null, android_vcpus: integer|null, android_boots: integer|null, ios_boots: integer|null, by_form_factor: {*: integer}, sleep_hold: string}"),
     (
         "device_lease",
-        "{device: string, action: string, held: boolean, holder?: {owner: string, expires_in_s: integer, persist: boolean}|null,
+        "{device: string, action: string, held?: boolean, holder?: {owner: string, expires_in_s: integer, persist: boolean}|null,
             previous?: {owner: string, expires_in_s: integer, persist: boolean}|null, released?: boolean, observers?: integer, observing?: boolean,
-            restored?: [{device: string, restored: [string], unfollowed: boolean, error?: string, diverged?: integer}]}",
+            restored?: [{device: string, restored: [string], unfollowed: boolean, error?: string, diverged?: integer}],
+            quiet?: boolean, waited_ms?: integer, last_action_ms_ago?: integer|null}",
     ),
     (
         "journal",
@@ -1236,6 +1237,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("ca_debug_state", "[{id: integer, option: string, label: string, on: any}]"),
     ("reset_keychain", "null"),
     (
+        "device_diagnose",
+        r#"{device: string, name: string, state: string, status: "ok"|"warn"|"fail",
+            findings: [{id: string, status: "ok"|"info"|"warn"|"fail", finding: string, evidence: any,
+                fix: {kind: "command", command: string} | {kind: "method", method: string, params: object} | {kind: "doc", doc: string}|null}]}"#,
+    ),
+    (
         "keychain_items",
         r#"{bundle_id: string, groups: [string], items?: [{class: string, group: string|null, account?: string, service?: string,
             server?: string, label?: string, tag?: string, port?: integer, accessible: string|null, synchronizable: boolean,
@@ -1452,6 +1459,14 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             holds?: integer, transitions?: [{id: integer, from: string, to: string, holds: boolean, ended: string|null, error?: string}],
             dry_run?: boolean, found?: integer,
             plan?: [{method: string, params: object, label: string|null, score: number, leads_to: string|null}]}"#,
+    ),
+    (
+        "fold_stress",
+        r#"{app: string, seed: integer, cycles: integer, passed: boolean, canceled?: boolean, steps: integer, checks: integer,
+            screens: {closed: {width: integer, height: integer}|null, open: {width: integer, height: integer}}, hinge: number, duration_ms: integer,
+            failure?: {step: integer, cycle: integer, kind: "sweep"|"stop"|"reversal", moves: [{to: number, ms: integer, rest: boolean}], angle: number,
+            id: "not_running"|"not_in_front"|"wrong_screen"|"no_window"|"window_size"|"other_screen"|"outside", finding: string, evidence: object,
+            crash: object|null, screenshot: string|null}, again?: {bundle_id: string, seed: integer, cycles: integer}}"#,
     ),
     (
         "share_sheet",
@@ -1857,6 +1872,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             process_exit?: {code: integer|null, signal?: string}, output_tail?: string, output_unavailable?: "adopted", last_adb_state?: string,
             last_frame?: string, session?: {session: string, state: "recovering"|"active"|"awaiting_device"|"released", last_heartbeat_ms: integer,
             has_received_heartbeat: boolean, heartbeat_timeout_ms: integer}, replacement_device?: string,
+            runtime?: {identifier: string, root?: string, root_there?: boolean},
             recovery: {policy: {on_loss: boolean, max_attempts: integer}, attempts: [{attempt: integer, outcome: "failed"|"succeeded"}],
             outcome?: "recovered"|"exhausted"|"not_attempted"}}], note?: string}"#,
     ),
@@ -1963,7 +1979,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "fold",
         "{angle?: number|null, angle_source?: string, target?: number, posture?: string, device_state?: string, springboard_posture?: string, folded?: boolean, display?: string, display_source?: string, \
          width?: number, height?: number, postures?: [string], motion?: string, profile?: string|null, band?: string|null, \
-         duration?: number|null, orientation?: string|null, seconds?: number}",
+         duration?: number|null, orientation?: string|null, seconds?: number, continuous?: boolean, held_s?: integer}",
     ),
     ("xr", "[string]"),
     ("touchpad", "null"),
