@@ -41,6 +41,7 @@ impl Asked {
 /// How a run is recorded when the call doesn't say: 60 a second in the size its platform draws that often. Android's
 /// pictures are drawn on a CPU, where a whole phone screen takes more than a frame's time, and the hardware encoder takes as long
 /// for a whole iPhone's (docs/host-app.md).
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 fn usual_video(platform: Platform) -> Value {
     match platform {
         Platform::Android => json!({"fps": 60, "max_size": 1280, "bitrate": 6_000_000}),

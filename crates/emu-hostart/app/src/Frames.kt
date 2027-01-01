@@ -20,9 +20,11 @@ import java.nio.ByteOrder
 /** This process's standard input, which is a socket of simee's. The app finds nothing where it was. */
 fun takeInput(): FileDescriptor {
   val socket = Os.dup(FileDescriptor.`in`)
-  val nothing = Os.open("/dev/null", OsConstants.O_RDONLY, 0)
+  // A pipe that is at its end: the sandbox lets nobody open /dev/null.
+  val (nothing, end) = Os.pipe()
   Os.dup2(nothing, 0)
   Os.close(nothing)
+  Os.close(end)
   return socket
 }
 
@@ -45,6 +47,9 @@ class Frames {
 
   /** Whether the app's newest frame is still to be drawn. */
   private var late = false
+
+  /** Whether [again] is called when the next frame is [due]. */
+  private var waiting = false
 
   /** When the next frame is to be drawn. */
   private var due = 0L
@@ -125,7 +130,12 @@ class Frames {
     // The app's own frames may come more often: of 100 a second 60 are drawn, and not every other one.
     val each = 1_000_000_000L / rate
     val now = System.nanoTime()
-    if (now < due - each / 5) return
+    if (now < due - each / 5) {
+      // The app may have nothing more to do: this one is drawn when its time comes.
+      if (!waiting) main.postDelayed({ waiting = false; if (owed && !busy) again() }, (due - now) / 1_000_000 + 1)
+      waiting = true
+      return
+    }
     // No room for the one before this either: that one is never drawn.
     if (changed && late) dropped++
     val scale = minOf(1f, side.toFloat() / maxOf(w, h))
