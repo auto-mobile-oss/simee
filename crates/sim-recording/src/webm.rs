@@ -19,6 +19,8 @@
 use std::fmt;
 use std::io::{self, Read, Seek, SeekFrom};
 
+use crate::order::sort_by_key;
+
 const ID_EBML: u32 = 0x1A45_DFA3;
 const ID_DOCTYPE: u32 = 0x4282;
 const ID_SEGMENT: u32 = 0x1853_8067;
@@ -420,7 +422,7 @@ pub fn parse<R: Read + Seek>(mut r: R) -> Result<Info> {
     r.seek(SeekFrom::Start(0))?;
     let mut p = Parser::new(r, len);
     p.run()?;
-    p.info.cues.sort_by_key(|c| c.time_ns);
+    sort_by_key(&mut p.info.cues, |c| (c.time_ns, 0));
     Ok(p.info)
 }
 
@@ -490,7 +492,7 @@ pub fn index<R: Read + Seek>(mut r: R) -> Result<Index> {
             Err(e) => return Err(e),
         }
     }
-    p.info.cues.sort_by_key(|c| c.time_ns);
+    sort_by_key(&mut p.info.cues, |c| (c.time_ns, 0));
     let end = head.listed.iter().filter_map(|&(id, at)| after(at).filter(|_| id != ID_CLUSTER)).min();
     Ok(Index { info: p.info, media: first..end.unwrap_or(head.end) })
 }

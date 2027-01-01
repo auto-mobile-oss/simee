@@ -629,9 +629,9 @@ pub fn for_carplay(px: (u32, u32)) -> Option<Arc<Body>> {
     })
 }
 
-/// A generic body for a profile's screen (its density, shape and fold), cached by its key; the
-/// reference profiles' bodies are rows of the table. A foldable's hinge is a vertical one turning
-/// through 0-180°: see [`for_profile_hinge`] for any other.
+/// A generic body for a profile's screen (its density, shape and fold), cached by its key, none for a screen of no
+/// device's size (`SCREEN_MM`); the reference profiles' bodies are rows of the table. A foldable's hinge is a vertical
+/// one turning through 0-180°: see [`for_profile_hinge`] for any other.
 pub fn for_profile(profile: &Profile) -> Option<Arc<Body>> {
     for_profile_hinge(profile, None)
 }
@@ -685,11 +685,20 @@ fn generic(
         return Some(b);
     }
     static GENERIC: OnceLock<Mutex<HashMap<String, Arc<Body>>>> = OnceLock::new();
-    let mut map = GENERIC.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(b) = map.get(&id) {
+    let map = || GENERIC.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(b) = map().get(&id) {
         return Some(Arc::clone(b));
     }
-    let body = Arc::new(table::generic(&id, platform, form_factor, px, density, shape, folded, hinge, image_tag)?);
-    map.insert(id, Arc::clone(&body));
-    Some(body)
+    // Made with the map unlocked, as `mesh::cached_mesh_at` says.
+    let body = table::generic(&id, platform, form_factor, px, density, shape, folded, hinge, image_tag)?;
+    if !body.screens.iter().all(|s| s.size().iter().all(|mm| SCREEN_MM.contains(mm))) {
+        return None;
+    }
+    Some(Arc::clone(map().entry(id).or_insert(Arc::new(body))))
 }
+
+/// The sides a screen of a device can have, mm: from smaller than any watch's or flip phone's cover to a television of
+/// 110 inches. A
+/// recording or a profile can claim any size, and a body round a screen past these is no device's: it has no room for
+/// its parts, or a mesh of millions of points.
+const SCREEN_MM: std::ops::RangeInclusive<f32> = 5.0..=2500.0;

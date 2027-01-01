@@ -50,7 +50,8 @@ pub fn version() -> String {
 }
 
 /// `{roles, displays, postures, screens, metrics}`: what the numbers in a drawing and in `Recording.stateAt` stand
-/// for, each a list by number. A role is `{role, track?, tone?, metric?}`.
+/// for, each a list by number. A role is `{role, track?, client?, tone?, metric?}`; `client` is a number of `Recording.lanes`, whose
+/// `color` that lane's dots and bars of the tone `plain` have.
 #[wasm_bindgen]
 #[must_use]
 pub fn names() -> String {
@@ -128,7 +129,9 @@ impl Recording {
         self.0.reach(ns(t_ns));
     }
 
-    /// `[{name, label, color, count}]`: every lane of rows, `state` and the clients' own (`client:<name>`) too.
+    /// `[{name, label, color, client, count}]`: every lane of rows, `state` and the clients' own (`client:<name>`) too. Those
+    /// have a `client`, the number that `names`' roles call them by, and `color` as `#rrggbb` when the track has one; both are
+    /// null for the others.
     pub fn lanes(&self) -> String {
         self.0.lanes()
     }
@@ -358,7 +361,8 @@ impl Timeline {
         self.0.set_theme(sizes).map_err(thrown)
     }
 
-    /// The lanes not to show, by name; the ones hidden before are shown again.
+    /// The lanes not to show, by name; the ones hidden before are shown again. A client's (`client:<name>`) stays hidden when
+    /// its track comes later.
     pub fn hide(&mut self, lanes: Vec<String>) -> Result<()> {
         self.0.hide(&lanes).map_err(thrown)
     }

@@ -1721,17 +1721,25 @@ purple, a failed call in red), network flows (bars colored by status as the Netw
 them, overlapping flows in three rows), logs (density on a log scale, an error or fatal line as a
 red tick), signposts (iOS, #3305: the intervals and events of a `signposts` collection stopped while it
 recorded, overlapping ones in three rows; no lane without one), perf sparklines (`frames.fps`, `frames.long`, `cpu.pct`, `mem.footprint`, each scaled to
-the values on screen), attachments (bars) and markers.
+the values on screen), attachments (bars), markers, and the tracks of the program that drove the device.
+
+A track added with `record_track_append` or `recording_track_import` (#6296) is a lane of its own, under the
+others, with the label and the color the program gave it; without a color it has the timeline's. Messages, log
+lines and points are dots in its first row. Spans and calls are bars, one inside another a row lower, in up to
+four rows; how many are deeper is a number under them (`+12`). A failed call or an error is red. A span that was
+never closed runs to the recording's end. When a track, or some of its lines, can't be read, its lane says so.
 
 - **The pointer's item** is named in a tooltip: an event's type and arguments, a flow's method, URL
-  and status, the lines and errors under the pointer, a sample's value, an attachment's span.
+  and status, the lines and errors under the pointer, a sample's value, an attachment's span, a message or a
+  call of the driving program and why it failed.
 - **Click** a lane to move the cursor there; **drag** across lanes to select a range; press or drag
   on the **ruler** to scrub. Both clear the cursor's anchor (`Cursor::seek`).
 - **The wheel** zooms about the pointer (down to 1 ms across the lanes) and pans sideways; **Fit**
   shows the whole recording again.
 - **Double-click** an attachment with a perf record to open it with `perf_record_open`.
 - **Press a lane's name** to hide it; the hidden lanes are chips under the lanes that bring them
-  back. They are kept in the settings (`tool_layout.timeline_hidden`).
+  back. They are kept in the settings (`tool_layout.timeline_hidden`), a program's track by its name
+  (`client:<name>`).
 
 The tracks are read once, on a thread of their own, through `recording` (with `reveal: true`: the
 attachments have a lane) and `recording_events` pages (redacted, as the API pages them); the hinge's and screens' states are read from the recording's
@@ -1742,7 +1750,8 @@ canvas that a hover or a cursor move doesn't rebuild. The cursor is the playback
 timeline, the scrubber and the transport all move the same one. Scenes: `timeline`,
 `timeline-light`.
 
-Not yet: filmstrip thumbnails (the player supplies them).
+Not yet: filmstrip thumbnails (the player supplies them), and rows that come while a recording is made: the
+tracks are read once, when it is opened.
 
 ## Storyboard pane (#2161)
 

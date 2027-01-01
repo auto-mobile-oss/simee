@@ -97,6 +97,9 @@
 #ifndef NETSHAPE_NO_NAME // what getaddrinfo answers for a name the profile fails
 #define NETSHAPE_NO_NAME EAI_NONAME
 #endif
+#ifndef NETSHAPE_CUT_ERRNO // what I/O fails with on a stream that going offline ended
+#define NETSHAPE_CUT_ERRNO ECONNRESET
+#endif
 #ifndef NETSHAPE_CLOSED // a descriptor's number is free
 #define NETSHAPE_CLOSED(fd) ((void)0)
 #endif
@@ -754,7 +757,7 @@ static void fd_release(int fd) { atomic_fetch_and_explicit(&g_fd[fd], ~(uint32_t
 /// Whether going offline ended the stream on `fd` (errno set).
 static int is_cut(int fd) {
     if (!(fd_get(fd) & FD_CUT)) return 0;
-    errno = ECONNRESET;
+    errno = NETSHAPE_CUT_ERRNO;
     return 1;
 }
 
@@ -889,6 +892,7 @@ out:
 /// Whether a connection to `sa` is refused: TCP, or HTTP/3's UDP, which a client races with it.
 static int refused(const struct sockaddr *sa, int dgram) {
     if (atomic_load_explicit(&g_fail_kind, memory_order_relaxed) != FAIL_REFUSED) return 0;
+    sa = NETSHAPE_ADDR(sa); // `fail` names an IPv4 host as IPv4, however the socket writes it
     in_port_t port = sa->sa_family == AF_INET ? ((const struct sockaddr_in *)sa)->sin_port : ((const struct sockaddr_in6 *)sa)->sin6_port;
     if (dgram && ntohs(port) != 443) return 0;
     char part[INET6_ADDRSTRLEN + 4] = "udp ", *addr = part + 4;
@@ -1163,9 +1167,7 @@ static void check_open(int fd) {
         if (rule != fd_rule(st)) fd_update(fd, FD_RULE, (uint32_t)rule << FD_RULE_SHIFT);
         // A connected datagram socket (HTTP/3) needs no ending: send_gate refuses its sends under the right rule.
         if (!(st & FD_DGRAM) && effective(rule).offline) {
-#ifndef NETSHAPE_HOST_APP // there a cut stream ends as one does on a phone in flight mode: a read sees its end
             fd_update(fd, 0, FD_CUT); // first, so a call the shutdown wakes sees it
-#endif
 #ifdef SO_NOSIGPIPE
             int on = 1; // a write we don't hook, or one blocked now, mustn't kill the app
             setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
