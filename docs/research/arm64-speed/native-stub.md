@@ -1,47 +1,76 @@
-# Native user code: trap cost and the hybrid (#6502, #6430)
+# Native user code: where its time goes, and what helped (#6502, #6430)
 
 One file for the lane that owns `EMU_ARM_NATIVE=1` (`emu-arm64stub`, `hv/soft_arm/native_el0.rs`) in the arm64 speed
-campaign. Shared hosted runners, so none of these numbers is publishable (docs/benchmarks.md, docs/research/bench-protocol.md):
-read them against the native-off or base boot of the same job only.
+campaign. Every number is from shared hosted `ubuntu-24.04-arm` runners (4 vCPUs, API 36 `default`, `EMU_ARM_CPU=interpreter`,
+`EMU_ARM_TRANSLATE=1`, 4 guest vCPUs, `soft-arm-boot.yml` by hand), so none is publishable (docs/benchmarks.md,
+docs/research/bench-protocol.md): compare only the columns of one runner, and read each pair in both orders. Runners
+come in two speeds (a boot of 150-170 s and one of 280-320 s), so two runners are never averaged.
 
-## The hybrid: a thread that traps at once runs translated for a while
+## Where a native vCPU's time goes
 
-Native code computes far faster than the translator (shell 11 times, dex2oat 1.7 times, before #6449 and #6478), and a trap
-out of it costs a stop and a resume of the stub thread (about 33 µs for a system call, about 300 µs for a first touch of a
-page, measured in the guest). The translator pays neither: a guest system call there is a function call into the
-interpreted kernel. So neither mode is better for every thread.
+Counters `native user code: vcpuN` and `stints under ...` (`native_el0.rs`), first boot, 4 vCPUs, vCPU 0, slow runner
+(runs 53108048805 and 53109380114, main before any change here):
 
-`native_hybrid.rs` decides per address space, from what it measures at each stop of a stub: the time from resume to a stop
-that is a system call or a mapped fault. Two short stints in a row (under `EMU_ARM_NATIVE_HYBRID` microseconds, 150 by
-default) send the thread to the translator for a burst of instructions (the guest's kernel's included): 4096 first, doubling
-for each return that again traps at once, 262,144 at most. One stint of the limit or more puts it back to native for good
-and starts the bursts over. Interrupts say nothing about the thread and leave the run as it was. Nothing is shared between
-modes: both already run on the guest's registers, and a burst ends where a native stint would have begun (`Ran::Interpret`).
+| | |
+|---|---|
+| time in `Native::run` | 93-98 s of about 300 s of boot |
+| of it, asking stubs to map pages | 27-29 s: 0.49 M requests for 0.23 M faults (2.1 each, 2.5 pages each), 55 µs a request |
+| of it, looking pages up again after invalidations | 8 s |
+| of it, making stubs | 3.2 s: 10.5 s of fork and exec over the 4 vCPUs, 0.9 s waiting for the stub's first answer, 0.13 s tracing |
+| stints (resume to stop) of a system call | 0.46 M of 10-30 µs, 0.13 M of 30-100 µs, 0.03 M of 100-300 µs, 7,000 longer |
+| waiting at `DSB` for the other vCPUs | 101 s of 1830 s (vCPU 0, app run) against 34 s with native off |
 
-Counters: `native user code: vcpuN: ... B bursts of translated code (I instructions)`.
+A system call's hand-over is mostly the guest's own kernel, interpreted; the stub's stop and resume are 10 to 30 µs.
+Over the app run, for process creation (`service check` 50 times, `settings`, `cmd package`, `adb shell true`) native
+user code was 1.8 to 2 times as slow as translating, and `making stubs` alone was 37 s of the 119 s the binder phase had
+over native off: 40 ms for each of 933 stubs on a busy runner, against 0.4 ms on a quiet one.
 
-Measure with `soft-arm-boot.yml`: `order` `1+native-1+hybrid-0` is today's native, `1+native-1` the hybrid, `1+native-0`
-native off, `base-1+native-1` a base commit's emu (see the `boots` input).
+## What helped
 
-### Results
+**A seed for new stubs.** A stub's `fork` and `exec` of the whole emulator blocked the vCPU for milliseconds, tens on a
+busy runner. The first stub of a vCPU is now a seed that has no mappings and never runs guest code, and each address space
+gets a `Stub::fork` of it: the fork of a small process, which `emu-arm64stub` already had for a guest's own `fork`. The
+stub protocol is unchanged (`NativeStub.tla` models a stub and its fork). `EMU_ARM_NATIVE_SEED=0` is the old way.
+Making stubs: 3.2 s to 0.25 s a vCPU over a boot. Run 53109308795 (app run, both orders on two runners; native, live
+serving on in every boot; seed off / seed on, slow runner first order off-on, fast runner on-off):
 
-**First try: a threshold of 150 µs and bursts of 4096 to 262,144 instructions is much worse** (run
-[53094611493](https://github.com/auto-mobile-oss/simee/actions/runs/53094611493), two runners, each booting three times in
-opposite orders, API 36 `default`, 4 vCPUs, translated; one boot each, shared runners). Seconds to `boot completed`:
+| | slow: off | slow: on | fast: on | fast: off |
+|---|---|---|---|---|
+| `service check` 50 times, s | 23.6 | 18.2 | 8.7 | 11.8 |
+| `settings put` and `get` 10 times, s | 20.9 | 14.1 | 6.9 | 10.2 |
+| `cmd package list packages`, s | 1.05 | 0.71 | 0.36 | 0.48 |
+| 20 swipes, s | 41.8 | 31.4 | 19.7 | 24.2 |
+| `screencap`, s | 11.1 | 9.3 | 4.4 | 5.3 |
+| `adb shell true`, ms | 677 | 488 | 219 | 239 |
+| cold start of an app, median, s | 6.40 | 5.94 | 2.99 | 3.16 |
 
-| | native, hybrid off | native, hybrid on | native off |
+It is faster on both runners in either order, 7 to 34 % on what creates processes and 2 to 7 % on a cold start.
+
+## What did not help
+
+**Running a thread that traps at once in the translator for a while** (a hybrid, per address space, moved at a trap by
+the time since the last resume). Tried twice:
+
+- A stint under 150 µs counted as trapping at once, and two in a row sent the thread to the translator for 4096
+  instructions, doubling to 262,144. Run 53094611493, boot to `boot completed`: 520 and 526 s against 175 and 155 s
+  with it off (native off: 166 and 145 s). 53,931 bursts with 10.8 G translated instructions. What translating saves is
+  a hand-over of 10 to 30 µs; what it costs is 10 or more times the guest's own compute, so a stint of 100 µs that
+  is mostly compute is a loss when translated, and a stint's time includes the hand-over itself.
+- Under 20 µs, with bursts of 2048 to 32,768 (so only the stints that are nearly all hand-over): run 53099158732, app
+  run against the same boot with it off, one runner each order not available, so read loosely: the cold start median was
+  7.8 s against 6.5 s, and `service check` 28.0 against 25.6 s, `sha256sum` 1.9 against 1.2 s. Not better, and
+  every stint of 10 to 30 µs was a hand-over with no compute in it, for which the translator's system call (19.5 µs
+  interpreted, less translated) is the comparison, and it is not much cheaper than 30 µs.
+
+**More pages around a fault** (`EMU_ARM_NATIVE_AROUND`, 16 pages by default). Boots at 16, 64 and 256 pages, two runners in
+opposite orders (run 53109380114), faults mapped by vCPU 0, slow runner / fast runner:
+
+| pages | faults mapped | mapping requests | time in requests |
 |---|---|---|---|
-| runner a | 175 | 520 | 166 |
-| runner b | 155 | 526 | 145 |
+| 16 | 247,939 / 230,889 | 520,733 / 469,740 | 26.5 s / 14.0 s |
+| 64 | 207,434 / 220,544 | 497,669 / 546,290 | 22.2 s / 14.3 s |
+| 256 | 209,908 / 189,941 | 561,841 / 564,978 | 23.1 s / 13.3 s |
 
-Hybrid on made 53,931 bursts on vCPU 0 of the first runner with 10.8 G translated instructions in them, about 200,000
-each. Two causes: the stint limit is far above what a trap costs (a thread that computes 100 µs between system calls
-is 10 times slower translated, and it is *not* trapping at once), and a burst that is long is paid in full when the
-thread turns out to compute. What translating saves is the hand-over, about 11 µs a system call and 49 µs a first touch
-(docs/research/arm64-translator.md "Native user code on the board"), against 10 or more times the compute time of a
-stint that is mostly native work: it pays only below a few microseconds of work, and a stint's time (resume to stop)
-includes the hand-over itself. So the threshold has to be near the hand-over, and the bursts short. The default is off
-until a measured threshold is not worse than both.
-
-The same boots: native off is 6 to 7 % faster than native on at 4 vCPUs here (166 against 175, 145 against 155), a smaller
-gap than #6502's, whose runs were before #6478.
+Faults fall by 5 to 20 % and requests rise: pages that are present in the guest's tables are scattered in guest RAM
+(2.5 pages to a request), so each extra page is nearly another request, and a fault on a page the guest has not mapped yet
+cannot be avoided. Boot time did not move beyond the runner's noise (170, 160 and 165 s; 280, 295 and 306 s). Not shipped.

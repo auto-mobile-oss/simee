@@ -187,16 +187,3 @@ fn a_global_page_is_told_apart() {
     assert_eq!(held.fault(&mut stub, AT, &mut of(&tables)), Fault::Mapped);
     assert!(held.holds_global());
 }
-
-#[test]
-fn a_fault_looks_up_as_many_pages_as_it_is_told_to() {
-    let tables: Tables = (0..256).map(|i| (AT + i * PAGE, page(i * PAGE, READ | WRITE))).collect();
-    for (around, held_after) in [(1, 1), (16, 16), (64, 64), (100, 64), (0, 1)] {
-        let (mut stub, mut held) = (Fake::default(), Pages::around(around));
-        assert_eq!(held.fault(&mut stub, AT + 70 * PAGE, &mut of(&tables)), Fault::Mapped);
-        assert_eq!((held.len(), stub.requests), (held_after, 1), "around {around}");
-        // Aligned to the number of pages: the fault's page is among them.
-        assert!(stub.pages.contains_key(&(AT + 70 * PAGE)));
-        agrees(&stub, &held, &tables);
-    }
-}
