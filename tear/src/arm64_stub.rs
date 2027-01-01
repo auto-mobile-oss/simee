@@ -77,21 +77,53 @@ pub enum Word {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Act {
-    Spawn { bad: Option<u32> },
-    Trap { vcpu: usize, signal: i32 },
-    GroupStop { vcpu: usize },
-    Exit { vcpu: usize },
-    Killed { vcpu: usize },
-    Vanish { vcpu: usize },
-    Doom { vcpu: usize },
-    Kick { vcpu: usize },
-    Wait { vcpu: usize },
-    Tick { late: bool },
+    Spawn {
+        bad: Option<u32>,
+    },
+    Trap {
+        vcpu: usize,
+        signal: i32,
+    },
+    GroupStop {
+        vcpu: usize,
+    },
+    Exit {
+        vcpu: usize,
+    },
+    Killed {
+        vcpu: usize,
+    },
+    Vanish {
+        vcpu: usize,
+    },
+    Doom {
+        vcpu: usize,
+    },
+    Kick {
+        vcpu: usize,
+    },
+    Wait {
+        vcpu: usize,
+    },
+    Tick {
+        late: bool,
+    },
     /// Another vCPU's `Wake::post` while the wait is in its call.
     Wake,
-    Resume { vcpu: usize, fails: bool },
-    Stray { vcpu: usize, result: i32, status: i32 },
-    Guest { vcpu: usize, word: Word, value: u32 },
+    Resume {
+        vcpu: usize,
+        fails: bool,
+    },
+    Stray {
+        vcpu: usize,
+        result: i32,
+        status: i32,
+    },
+    Guest {
+        vcpu: usize,
+        word: Word,
+        value: u32,
+    },
     Drop,
 }
 
