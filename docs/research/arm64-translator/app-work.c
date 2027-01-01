@@ -332,6 +332,7 @@ static uint64_t work_syscalls(void) {
         die("fork");
     uint32_t v = 0;
     if (child == 0) {
+        close(there[1]); /* so that the parent's close ends the read */
         while (read(there[0], &v, 4) == 4) {
             v = v * 3 + 1;
             if (v == 0 || write(back[1], &v, 4) != 4)
