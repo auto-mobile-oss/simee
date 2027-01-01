@@ -118,9 +118,10 @@ fn ensure_pinned(img: &image::Pinned, pin: &image::ArchPin, req: &ImageRequest, 
         // Unpack inside the container's user namespace, so file owners land as the container sees
         // them (script: wait for the id maps, then tar, then the APEX packages in what it wrote).
         let words = |argv: Vec<String>| argv.iter().map(|a| launch::quote(a)).collect::<Vec<_>>().join(" ");
-        let tar = words(image::unpack_command(&layer, &paths.rootfs));
+        let gunzip = words(req.helper.argv(&["gunzip".into(), layer.display().to_string()]));
+        let tar = words(image::unpack_command(&paths.rootfs));
         let apexes = words(req.helper.argv(&["unpack-apexes".into(), paths.rootfs.display().to_string()]));
-        let script = format!("set -eu\nread -r _go\n{tar}\nexec {apexes}\n");
+        let script = format!("set -eu\nread -r _go\n{gunzip} | {tar}\nexec {apexes}\n");
         let reach = [layer.as_path(), &paths.rootfs, &req.helper.program];
         took("prepared");
         let child = launch::spawn_isolated(req.idmap, &script, helper, &reach, Stdio::null(), Stdio::piped())?;

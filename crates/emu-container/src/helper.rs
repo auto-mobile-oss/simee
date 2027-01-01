@@ -33,6 +33,8 @@
 //!   which is stdin and which the launcher keeps open for the container's lifetime: a hung-up
 //!   pipe means the launcher died.
 //! - `netns <pid>`: the container's `eth0` and the way to its adbd, from inside its namespaces ([`crate::tap`]).
+//! - `gunzip <file>`: the file, gunzipped, on standard output: the image's layer for `tar`, which with its own `gzip` is
+//!   the slowest part of the first boot (docs/research/arm64-speed/container.md).
 //! - `unpack-apexes <root>`: the image's APEX packages into directories of their own
 //!   ([`crate::apex`]), as root of the container's user namespace.
 //!
@@ -49,6 +51,7 @@ pub enum Request {
     Supervise,
     Netns { pid: u32 },
     UnpackApexes { root: String },
+    Gunzip { file: String },
     Pivot { root: String, init: Vec<String> },
 }
 
@@ -89,6 +92,7 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
         [cmd] if cmd == "supervise" => Ok(Request::Supervise),
         [cmd, pid] if cmd == "netns" => Ok(Request::Netns { pid: pid.parse().map_err(|_| format!("netns {pid}: not a pid"))? }),
         [cmd, root] if cmd == "unpack-apexes" && root.starts_with('/') => Ok(Request::UnpackApexes { root: root.clone() }),
+        [cmd, file] if cmd == "gunzip" && file.starts_with('/') => Ok(Request::Gunzip { file: file.clone() }),
         [cmd, root, sep, rest @ ..] if cmd == "pivot" && sep == "--" => {
             if !root.starts_with('/') {
                 return Err(format!("pivot root {root} must be an absolute path"));
@@ -96,10 +100,20 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
             Ok(Request::Pivot { root: root.clone(), init: split(rest)? })
         }
         _ => {
-            Err("usage: die-with-parent --parent <pid> -- <command…> | become-root --parent <pid> [--supervise] [--reach </path>]… -- <command…> | supervise | netns <pid> | unpack-apexes </root> | pivot <root> -- <init…>"
+            Err("usage: die-with-parent --parent <pid> -- <command…> | become-root --parent <pid> [--supervise] [--reach </path>]… -- <command…> | supervise | netns <pid> | unpack-apexes </root> | gunzip </file> | pivot <root> -- <init…>"
                 .into())
         }
     }
+}
+
+/// `file` gunzipped into `out`, with zlib-rs's inflate (about twice what `gzip(1)` manages).
+pub fn gunzip(file: &std::path::Path, out: &mut impl std::io::Write) -> Result<(), String> {
+    use std::io::{BufReader, BufWriter};
+    let input = std::fs::File::open(file).map_err(|e| format!("opening {}: {e}", file.display()))?;
+    let mut reader = flate2::read::MultiGzDecoder::new(BufReader::with_capacity(1 << 20, input));
+    let mut writer = BufWriter::with_capacity(1 << 20, out);
+    std::io::copy(&mut reader, &mut writer).map_err(|e| format!("gunzipping {}: {e}", file.display()))?;
+    std::io::Write::flush(&mut writer).map_err(|e| format!("writing the unpacked layer: {e}"))
 }
 
 /// Runs the helper: returns only on failure (success replaces the process).
@@ -152,6 +166,10 @@ fn run(req: &Request) -> Result<(), String> {
             Err(e) => Err(e),
         },
         Request::Netns { pid } => crate::tap::serve(*pid).map(|()| std::process::exit(0)),
+        Request::Gunzip { file } => {
+            gunzip(std::path::Path::new(file), &mut std::io::stdout().lock())?;
+            std::process::exit(0)
+        }
         Request::UnpackApexes { root } => {
             let n = crate::apex::unpack_all(std::path::Path::new(root))?;
             println!("{n} APEX packages");
@@ -258,6 +276,8 @@ mod tests {
         assert_eq!(parse(&a("supervise")), Ok(Request::Supervise));
         assert_eq!(parse(&a("netns 7")), Ok(Request::Netns { pid: 7 }));
         assert_eq!(parse(&a("unpack-apexes /r")), Ok(Request::UnpackApexes { root: "/r".into() }));
+        assert_eq!(parse(&a("gunzip /l/blob")), Ok(Request::Gunzip { file: "/l/blob".into() }));
+        assert!(parse(&a("gunzip blob")).is_err());
         assert_eq!(parse(&a("pivot /r -- /init qemu=1")), Ok(Request::Pivot { root: "/r".into(), init: a("/init qemu=1") }));
     }
 
@@ -291,5 +311,27 @@ mod tests {
         ] {
             assert!(parse(&a(bad)).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn gunzip_gives_back_what_gzip_made_of_it_and_refuses_a_missing_file() {
+        use std::io::Write;
+        let data: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+        let dir = std::env::temp_dir().join(format!("simee-gunzip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let file = dir.join("layer.gz");
+        // Two members, as `cat a.gz b.gz` makes: a layer need not be one.
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        enc.write_all(&data[..100_000]).expect("write");
+        let mut bytes = enc.finish().expect("finish");
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        enc.write_all(&data[100_000..]).expect("write");
+        bytes.extend(enc.finish().expect("finish"));
+        std::fs::write(&file, bytes).expect("write file");
+        let mut out = Vec::new();
+        gunzip(&file, &mut out).expect("gunzip");
+        assert_eq!(out, data);
+        assert!(gunzip(&dir.join("none"), &mut Vec::new()).expect_err("missing").contains("opening"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

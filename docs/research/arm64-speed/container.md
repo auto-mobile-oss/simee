@@ -33,6 +33,61 @@ and does not read the config, so it follows. The pinned image needs a 4 KiB page
 Owner decision 2026-12-01 (#210): the container is used only where the kernel already has binderfs; no module shipping.
 The step above is the user's.
 
+## 2. What it costs on an arm64 runner
+
+GitHub's hosted `ubuntu-24.04-arm` (4 vCPUs, 16 GB, no `/dev/kvm`, kernel 7.0.0-1020-azure). Two kinds of machine came up:
+Neoverse-N2 (`N2`) and Neoverse-V3 (`V3`). Every run is two runners per dispatch, with variants run in both orders on
+the two (`.github/container-bench.json` in the history of this branch names each dispatch). 2027-01-01. Shared machines:
+the numbers are for comparing options on one runner, not for publishing. Boots are `emu`'s start to `sys.boot_completed`,
+polled every 0.2 s; "home" is the launcher resumed; "cold" is empty data (`-wipe-data`), "warm" is kept data. Each cell is
+the median of the boots of one job; ranges are across jobs (six on N2, four on V3).
+
+| Measure (Android 15, 720x1280, 4 cores, SwiftShader) | N2 | V3 |
+| --- | --- | --- |
+| Boot to `boot_completed`, empty data | 10.9 to 12.6 s | 8.1 to 8.9 s |
+| Boot to `boot_completed`, kept data | 10.6 to 12.0 s | 7.7 to 8.5 s |
+| Launcher in front | 0.2 to 0.6 s after that | 0.1 to 0.5 s after that |
+| `emu`'s own start (image ready, container running) | 0.2 s | 0.2 s |
+| First boot on a host that never had the image (download, verify, unpack, boot) | 25 to 28 s | 22.5 to 25 s |
+| Of that, image: `skopeo` pull / hash check / `tar` and APEX unpack | 5.3 / 0.5 / 8.5 s | not timed |
+| Cold start (`am start -W` total), Settings / Clock / Calendar / Files / Gallery / WebView shell | 0.49 / 0.64 / 0.52 / 0.46 / 0.39 / 0.58 s | 0.31 / 0.44 / 0.36 / 0.30 / 0.29 / 0.38 s |
+| Frames of Settings over 20 swipes: count, 50th / 90th / 99th percentile | 427, 5 / 9 / 19 ms, 1 janky | 439, 5 / 16 / 17 ms, 1 janky |
+| Memory of the control group: after boot / 60 s later / peak after the apps run | 0.71 to 0.86 / 0.89 to 0.94 / 1.6 GB | 0.79 to 0.82 / 0.90 / 1.6 GB |
+| CPU once settled (60 s window after 60 s) | 0.007 to 0.009 cores | 0.003 to 0.004 cores |
+| `dex2oat` of Settings / 16 MiB pushed / `uiautomator dump` / `screencap` | 4.1 s / 0.56 s / 2.1 s / 0.21 s | 2.8 s / 0.55 s / 2.0 s / 0.12 s |
+
+Checked work (`app-work`, the program whose results the software CPU's run compares with the host's) came out right every
+time, in every round, and took 0.53 s of integer work, 0.05 s of floating point, 0.06 s of SIMD, 0.17 s of atomics, 0.1 s
+of system calls: it is the host's own CPU. The same row for simee's own arm64 CPU on the same runner type is in
+[arm64-translator.md](../arm64-translator.md#apps-after-the-boot-6235) (different runs, so only the size of the gap is
+meant): boot 419 to 1356 s, Settings cold start 5.4 to 22 s, `dex2oat` of Settings 85 to 579 s, frame time 50th percentile
+85 to 200 ms. The container is about 35 to 110 times faster to a booted device and 10 to 40 times faster to start an app,
+and it has no results to check, since the guest's instructions are the host's.
+
+What it does not do well: the boot is not instant (8 to 12 s), memory is 0.7 to 0.9 GB for an idle phone, and the
+image's camera app exits at start (4 of 4 starts; no camera HAL), and the Bluetooth stack aborts in a loop (no
+controller; the same 14 `Fatal signal` lines in every run, none of it in apps the user starts).
+
+### Where the boot's 8 to 12 seconds go
+
+`logcat -b all` of a warm boot, with `boot_progress_*` events (`results/*/logcat-warm-1.txt`), on N2, in seconds from
+the container's `init`:
+
+| Time | What |
+| --- | --- |
+| 0.0 | `init`; `zygote` at 0.8 |
+| 1.6 to 2.2 | `system_server` starts; packages (no scan needed: the image is preoptimized) |
+| 3.8 | `ActivityManager` ready |
+| 4.8 | screen enabled; `FallbackHome` drawn (0.23 s) |
+| **4.8 to 11.0** | **System UI's main thread is inside one binder call to SurfaceFlinger (`getGpuContextPriority`)**; the window manager waits for the keyguard (`Keyguard drawn timeout`, its 5 s limit) |
+| 10 to 11 | SurfaceFlinger says `RenderEngine: Shader cache generated 120 shaders in 9.3 s` and `Boot is finished`; the boot animation stops, the user unlocks, `sys.boot_completed` is set |
+
+Stacks of System UI taken at 3 s, 4 s and 5 s into that wait (`debuggerd -b`) all show `SystemUIApplication.onCreate` in
+`SurfaceControl.getGPUContextPriority` in a binder transaction. The call is answered by the render engine's thread, which
+is priming SurfaceFlinger's shader cache at its start: 120 shaders compiled by SwiftShader's JIT on the CPU, 7.0 to 7.2 s
+on V3 and 9.3 to 9.9 s on N2, whatever else is done. So **a software-rendered Android spends most of its boot compiling
+shaders for a GPU that is a CPU**. The next section says what was tried against it.
+
 ## 3. Which backend is chosen, and what the user is told
 
 `select.rs` orders KVM, container, software mode (`tcg` there), and every row of the order is a unit test over fake
