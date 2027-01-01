@@ -27,6 +27,10 @@ on:
       seed:
         description: The first seed; empty for 100 times the run's number
         default: ""
+      plants:
+        description: Also plant a fault in each group and check the comparison finds it (scripts/a64-plant.sh)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -78,3 +82,23 @@ jobs:
               cargo test --locked --release --no-fail-fast -p simee-emu-a64diff -- --nocapture --test-threads=1 || rc=$?
           done
           exit "$rc"
+
+  # A check that can't fail says nothing: one fault planted in the translator for each group of the
+  # whole-machine comparison, which must find it and shrink the scenario.
+  plants:
+    name: planted faults
+    if: github.event_name == 'workflow_dispatch' && inputs.plants
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - name: Plant and find
+        run: scripts/a64-plant.sh | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: planted-faults
+          path: target/a64-plants

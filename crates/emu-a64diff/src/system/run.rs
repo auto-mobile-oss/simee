@@ -55,6 +55,9 @@ pub struct Ended {
     /// Instructions each vCPU ran.
     pub instructions: Vec<u64>,
     pub interrupts: u64,
+    /// vCPU 0's registers every `A64DIFF_CHUNK` instructions, when that is set: to find where two
+    /// runs first differ.
+    pub checkpoints: Vec<(u64, CpuState)>,
 }
 
 /// Runs the scenario to its end.
@@ -64,6 +67,10 @@ pub fn run(machine: &mut dyn Machine, scenario: &Scenario) -> Ended {
     let mut instructions = vec![0u64; cpus.len()];
     let (mut next_irq, mut next_step, mut pending, mut interrupts) = (0, 0, false, 0);
     let mut stalled = 0;
+    // `A64DIFF_TRACE=1`: each call of the machine, for reading two runs side by side.
+    let trace = crate::rng::setting("A64DIFF_TRACE", 0) != 0;
+    let chunk = crate::rng::setting("A64DIFF_CHUNK", 0);
+    let mut checkpoints = Vec::new();
     while instructions[0] < scenario.budget {
         let done = instructions[0];
         // What is due at this count happens first.
@@ -82,8 +89,32 @@ pub fn run(machine: &mut dyn Machine, scenario: &Scenario) -> Ended {
         if !pending && let Some(&at) = scenario.irqs.get(next_irq) {
             limit = limit.min(at);
         }
+        let before = (cpus[0].pc, cpus[0].pstate);
+        if chunk > 0 {
+            limit = limit.min((done / chunk + 1) * chunk);
+        }
         let slice = machine.run(0, &mut cpus[0], pending, limit - done);
+        if trace {
+            println!("   from pc {:#x} {:?} spsr {:#x} elr {:#x}", before.0, before.1, cpus[0].sys.spsr, cpus[0].sys.elr);
+            println!(
+                "{}: after {done} asked {} pending {pending}: ran {} interrupted {}, {:?}, pc {:#x} EL{} daif {:#x}",
+                machine.name(),
+                limit - done,
+                slice.instructions,
+                slice.interrupted,
+                slice.step,
+                cpus[0].pc,
+                cpus[0].pstate.el,
+                cpus[0].pstate.daif
+            );
+        }
         instructions[0] += slice.instructions;
+        if chunk > 0 && instructions[0] % chunk == 0 && checkpoints.last().is_none_or(|(at, _)| *at != instructions[0]) {
+            if trace {
+                println!("   checkpoint {}: pc {:#x} {:?}", instructions[0], cpus[0].pc, cpus[0].pstate);
+            }
+            checkpoints.push((instructions[0], cpus[0].clone()));
+        }
         if slice.interrupted {
             pending = false;
             interrupts += 1;
@@ -92,7 +123,7 @@ pub fn run(machine: &mut dyn Machine, scenario: &Scenario) -> Ended {
         stalled = if slice.instructions == 0 && !slice.interrupted { stalled + 1 } else { 0 };
         assert!(stalled < 1000, "{} made no progress", machine.name());
     }
-    Ended { cpus, ram: machine.ram(), instructions, interrupts }
+    Ended { cpus, ram: machine.ram(), instructions, interrupts, checkpoints }
 }
 
 /// One step of the second vCPU: it runs until its `WFI`.
@@ -145,6 +176,13 @@ impl Reached {
 pub fn differences(one: (&str, &Ended), two: (&str, &Ended)) -> Option<String> {
     let mut out = String::new();
     let (a, b) = (one.1, two.1);
+    if let Some(((at, x), (_, y))) = a.checkpoints.iter().zip(&b.checkpoints).find(|((_, x), (_, y))| x != y) {
+        let _ = writeln!(out, "  the first checkpoint that differs is after {at} instructions:");
+        let (p, q) = (format!("{x:#?}"), format!("{y:#?}"));
+        for (l, r) in p.lines().zip(q.lines()).filter(|(l, r)| l != r) {
+            let _ = writeln!(out, "    {}: {} | {}: {}", one.0, l.trim(), two.0, r.trim());
+        }
+    }
     for (n, (x, y)) in a.cpus.iter().zip(&b.cpus).enumerate() {
         if x != y {
             let _ = writeln!(out, "  vCPU {n}:");

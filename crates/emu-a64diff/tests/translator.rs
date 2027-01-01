@@ -425,12 +425,22 @@ fn machines(group: Group, default_rounds: u64) {
     let (seed, rounds) = run_of(&format!("translator, whole machines, {}", group.name()), default_rounds);
     let mut reference = simee_emu_a64diff::system::run::Interpreters::new();
     let mut translating = Translating::new();
+    // `scripts/a64-plant.sh`: the second vCPU's broadcasts don't reach the first (the fault of the `cores` group).
+    if group == Group::Cores && simee_emu_a64diff::setting("A64DIFF_PLANT", 0) != 0 {
+        translating.plant = Some(Plant::BroadcastsIgnored);
+    }
     let mut random = Random::of(seed, group.name());
     let mut failures = Vec::new();
+    // `A64DIFF_ONLY=<round>` runs that one round of the seed, and `A64DIFF_SHRINK=0` leaves what differs as it is.
+    let only = simee_emu_a64diff::setting("A64DIFF_ONLY", u64::MAX);
+    let shrinking = simee_emu_a64diff::setting("A64DIFF_SHRINK", 1) != 0;
     for round in 0..rounds {
         let scenario = generate(&mut random, group);
+        if only != u64::MAX && only != round {
+            continue;
+        }
         if let Some(found) = compare(&mut reference, &mut translating, &scenario) {
-            let small = shrink(&mut reference, &mut translating, &scenario);
+            let small = if shrinking { shrink(&mut reference, &mut translating, &scenario) } else { scenario.clone() };
             let again = compare(&mut reference, &mut translating, &small).unwrap_or_default();
             failures.push(format!("round {round}:\n{found}shrunk:\n{}{again}", small.describe()));
             if failures.len() >= 3 {
