@@ -27,6 +27,7 @@ fn fresh() -> MutexGuard<'static, ()> {
 
 #[test]
 fn a_call_needs_a_script_or_a_demo_and_not_both() {
+    crate::table::register_table();
     let _g = fresh();
     let mut s = session();
     let e = dispatch(&mut s, "scene_play", &json!({})).expect_err("none");
@@ -43,6 +44,7 @@ fn a_call_needs_a_script_or_a_demo_and_not_both() {
 
 #[test]
 fn a_dry_run_returns_the_timeline_and_changes_nothing() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, _root) = session_with_avds(&["fold"]);
     let before = crate::scene::snapshot();
@@ -59,6 +61,7 @@ fn a_dry_run_returns_the_timeline_and_changes_nothing() {
 
 #[test]
 fn a_dry_run_refuses_a_device_that_does_not_exist() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, _root) = session_with_avds(&["fold"]);
     let e = dispatch(&mut s, "scene_play", &json!({"demo": "foldable_tour", "device": "ghost", "dry_run": true})).expect_err("no device");
@@ -67,6 +70,7 @@ fn a_dry_run_refuses_a_device_that_does_not_exist() {
 
 #[test]
 fn a_script_plays_on_its_clock_and_leaves_the_scene_where_it_ends() {
+    crate::table::register_table();
     let _g = fresh();
     let mut s = session();
     let script = json!([
@@ -86,6 +90,7 @@ fn a_script_plays_on_its_clock_and_leaves_the_scene_where_it_ends() {
 
 #[test]
 fn a_run_can_be_watched_and_stopped_and_only_one_runs() {
+    crate::table::register_table();
     let _g = fresh();
     let player = std::thread::spawn(|| {
         let mut s = session();
@@ -111,6 +116,7 @@ fn a_run_can_be_watched_and_stopped_and_only_one_runs() {
 
 #[test]
 fn a_step_that_fails_names_itself_and_ends_the_run() {
+    crate::table::register_table();
     let _g = fresh();
     let mut s = session();
     let e = dispatch(
@@ -125,6 +131,7 @@ fn a_step_that_fails_names_itself_and_ends_the_run() {
 
 #[test]
 fn a_run_started_after_a_stop_is_the_one_status_and_stop_see() {
+    crate::table::register_table();
     let _g = fresh();
     let long = json!({"script": [{"yaw": 10, "duration_ms": 10}, {"wait_ms": 8000}]});
     let spawn = |v: Value| {
@@ -158,6 +165,7 @@ fn a_run_started_after_a_stop_is_the_one_status_and_stop_see() {
 /// #2157: a dry run lists a step's studio, environment and finish as calls of their own methods.
 #[test]
 fn a_dry_run_lists_the_light_and_the_look_as_their_own_calls() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, _root) = session_with_avds(&["d"]);
     let script = json!({"device": "d", "steps": [

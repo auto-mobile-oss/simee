@@ -43,7 +43,7 @@
 //! the app's code or Instruments. Each update's own cause, the classes it had joined by `+`, is
 //! counted in [`View::by_cause`].
 //!
-//! Type names carry no module. The tracer in the app (`crates/sim-api/native/uitrace.c`) lists, at
+//! Type names carry no module. The tracer in the app (`crates/sim-api-engine/native/uitrace.c`) lists, at
 //! `stop`, the nominal types its own images declare with their modules (read from each image's
 //! `__swift5_types`), and the SwiftUI types that share a name with one of them: [`Modules`]. With
 //! that list a view is the app's (its module named) or a framework's, and two types of one name
