@@ -55,19 +55,25 @@ pub fn wait_ms(p: &Value) -> Result<Option<Duration>, String> {
 /// The processes that crashed, from `log show --style compact`'s lines for [`IOS_PREDICATE`]. A
 /// message can go on over several lines (a termination context does).
 pub fn ios_ended(lines: &[String]) -> Vec<Ended> {
-    let mut messages: Vec<String> = Vec::new();
+    ios_ended_at(lines).into_iter().map(|(_, _, ended)| ended).collect()
+}
+
+/// [`ios_ended`] with the log's stamp of each (`2026-12-31 21:43:11.123 Df`) and whether it is an app.
+pub fn ios_ended_at(lines: &[String]) -> Vec<(String, bool, Ended)> {
+    let mut messages: Vec<(String, String)> = Vec::new();
     for line in lines {
-        match line.split_once(" launchd_sim[").and_then(|(_, rest)| rest.split_once("] ")) {
-            Some((_, message)) => messages.push(message.to_owned()),
+        match line.split_once(" launchd_sim[").and_then(|(at, rest)| Some((at, rest.split_once("] ")?.1))) {
+            Some((at, message)) => messages.push((at.to_owned(), message.to_owned())),
             None => {
-                if let Some(last) = messages.last_mut() {
+                if let Some((_, last)) = messages.last_mut() {
                     last.push('\n');
                     last.push_str(line);
                 }
             }
         }
     }
-    messages.iter().filter_map(|m| ios_message(m)).collect()
+    let app = |m: &str| m.split("]:] ").next().is_some_and(|job| job.contains("UIKitApplication:"));
+    messages.into_iter().filter_map(|(at, m)| Some((at, app(&m), ios_message(&m)?))).collect()
 }
 
 fn ios_message(message: &str) -> Option<Ended> {
