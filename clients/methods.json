@@ -27374,7 +27374,7 @@
     },
     {
       "deprecated": null,
-      "description": "The devices this host lost, newest first (#2469): one incident for each emulator simee booted that went away without simee stopping it (a crash, an out-of-memory kill, a stop from outside simee), kept across restarts, the newest 50. Each has id, observed_at_ms, device, detection (watched_process_exit: the process that booted it saw it exit; discovery_miss: it was found gone by a later listing), process_exit {code, signal} when the exit was seen, output_tail (the end of its log), last_frame (a host PNG of the last thumbnail kept during that run, absent when none was) and session when a broker session held it. `shutdown` leaves none, and an emulator simee didn't boot isn't followed. Needs no device",
+      "description": "The devices this host lost, newest first (#2469): one incident for each emulator or simulator simee booted that went away without simee stopping it (a crash, an out-of-memory kill, a stop from outside simee), kept across restarts, the newest 50. Each has id, observed_at_ms, device, detection (watched_process_exit: the process that booted it saw it exit; discovery_miss: it was found gone by a later listing), process_exit {code, signal} when the exit was seen, output_tail (the end of its log), last_frame (a host PNG of the last thumbnail kept during that run, absent when none was) and session when a broker session held it. `shutdown` leaves none, and a device simee didn't boot isn't followed. A simulator's has `runtime` {identifier, root, root_there}: whether its runtime's folder was still there (#6422). Needs no device",
       "input_schema": {
         "properties": {
           "device": {
@@ -27389,6 +27389,10 @@
               "ios",
               "android"
             ],
+            "type": "string"
+          },
+          "set": {
+            "description": "iOS only",
             "type": "string"
           }
         },
@@ -27511,6 +27515,23 @@
                 "replacement_device": {
                   "type": "string"
                 },
+                "runtime": {
+                  "properties": {
+                    "identifier": {
+                      "type": "string"
+                    },
+                    "root": {
+                      "type": "string"
+                    },
+                    "root_there": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "identifier"
+                  ],
+                  "type": "object"
+                },
                 "session": {
                   "properties": {
                     "has_received_heartbeat": {
@@ -27569,7 +27590,7 @@
         ],
         "type": "object"
       },
-      "parameters": "device?, limit?",
+      "parameters": "device?, limit?; iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -38550,6 +38571,165 @@
     },
     {
       "deprecated": null,
+      "description": "Why this simulator is slow, hangs as it boots or went away (#6422): `status`, the worst of its findings (ok, warn or fail), and `findings`, each {id, status (ok|info|warn|fail), finding, evidence, fix}, as `doctor` gives a host's. It looks at the runtime (installed, usable, its image still mounted), daemons that keep crashing (`daemon_crash_loop`: 3 times or more in the last 5 minutes by the device's own log, with the rate and whether simee knows the problem on this runtime build; apps don't count, `failures_watch` has those), the boot (the stage it reached and what it waits for; over 3 minutes is a failure), the host's verdict (`host`) and whether the device went away by itself in the last day (`shut_itself_down`, from `device_incidents`). It only reads: a fix is a command or a method to call. Simulators only: an emulator's losses are in `device_incidents`, its host's checks in `doctor`",
+      "input_schema": {
+        "properties": {
+          "device": {
+            "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
+          "set": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "name": "device_diagnose",
+      "output_schema": {
+        "properties": {
+          "device": {
+            "type": "string"
+          },
+          "findings": {
+            "items": {
+              "properties": {
+                "evidence": {},
+                "finding": {
+                  "type": "string"
+                },
+                "fix": {
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "command": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "enum": [
+                            "command"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "command"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "kind": {
+                          "enum": [
+                            "method"
+                          ],
+                          "type": "string"
+                        },
+                        "method": {
+                          "type": "string"
+                        },
+                        "params": {
+                          "type": "object"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "method",
+                        "params"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "doc": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "enum": [
+                            "doc"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "doc"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "id": {
+                  "type": "string"
+                },
+                "status": {
+                  "enum": [
+                    "ok",
+                    "info",
+                    "warn",
+                    "fail"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "status",
+                "finding",
+                "evidence",
+                "fix"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "warn",
+              "fail"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "device",
+          "name",
+          "state",
+          "status",
+          "findings"
+        ],
+        "type": "object"
+      },
+      "parameters": "device, set?",
+      "platforms": [
+        "iOS"
+      ],
+      "toolsets": [
+        "debug"
+      ]
+    },
+    {
+      "deprecated": null,
       "description": "One app's keychain items on a booted iOS simulator (#2518), with no code in the app. list (the default) answers {bundle_id, groups, items}: the keychain access groups the app's entitlements name (keychain-access-groups, its application identifier, its app groups) and every item in them: class, group, account, service, server, label, tag, port, accessible (when_unlocked, after_first_unlock and so on), synchronizable, created and modified. No item's secret is read or answered. class, account, service, server and group pick items: each one given must match exactly. delete needs one of them, or all: true for every item of the app, and answers {bundle_id, groups, deleted}, the items it deleted: none when nothing matched. An item in a group other apps share is deleted for them too. An account or tag that isn't UTF-8 reads as 0x and hex. An app whose entitlements name no group has no keychain (SecItemAdd answers -34018): a note says so. Items stay when an app is uninstalled. simee builds a small program with the app's own groups, once per set of groups (about a second; it needs Xcode), and runs it in the device, where securityd serves it those groups only. native starts it through CoreSimulator, stock with `simctl spawn` (`simctl keychain` itself can only empty the whole keychain: `reset_keychain`). Android: `keystore`",
       "input_schema": {
         "properties": {
@@ -44882,6 +45062,247 @@
         "type": "object"
       },
       "parameters": "device, bundle_id?, max_interactions?(50, at most 1000), timeout_ms?(300000, at most 3600000), strategy?(weighted|breadth-first|depth-first), mode?(hybrid|discover|validate), reset?, reset_every?, dry_run?; iOS: set?",
+      "platforms": [
+        "Android",
+        "iOS"
+      ],
+      "toolsets": [
+        "input"
+      ]
+    },
+    {
+      "deprecated": null,
+      "description": "Closes and opens a foldable over and over with the app bundle_id in front, on the screen it shows (launched when it isn't in front), and stops at the first thing that breaks. A cycle is one close and one open, each a whole sweep, a sweep with a stop partway, or one turned around before it ends, at speeds from 0.12 to 1 s: a seeded sequence, the same for the same seed. After each rest the app must be the same process, in front, its window filling the screen in use, its content not the size of the other screen, and nothing that can be pressed off the screen (a list's items aside); each gets 5 s to settle. Takes about 1 to 3 s a rest. Answers {app, seed, cycles, passed, steps: how many ran, checks, screens: {closed, open}, hinge: where it was put back, duration_ms, failure? {step, cycle, kind: sweep|stop|reversal, moves: [{to, ms, rest}], angle, id: not_running|not_in_front|wrong_screen|no_window|window_size|other_screen|outside, finding, evidence, crash?, screenshot?}, again?: the parameters that reach it again, from the same screen of the app}. An app that is wrong before the first fold is an error. Android's lock screen, which closing brings up, is taken away first. Simulated foldables only: an iPhone Duo and Android's foldable AVDs, both natively; there is no stock path",
+      "input_schema": {
+        "properties": {
+          "bundle_id": {
+            "description": "Android: or `package`",
+            "type": "string"
+          },
+          "cycles": {
+            "description": "10, at most 1000",
+            "type": "integer"
+          },
+          "device": {
+            "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "package": {
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
+          "seed": {
+            "type": "integer"
+          },
+          "set": {
+            "description": "iOS only",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device",
+          "bundle_id"
+        ],
+        "type": "object"
+      },
+      "name": "fold_stress",
+      "output_schema": {
+        "properties": {
+          "again": {
+            "properties": {
+              "bundle_id": {
+                "type": "string"
+              },
+              "cycles": {
+                "type": "integer"
+              },
+              "seed": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "bundle_id",
+              "seed",
+              "cycles"
+            ],
+            "type": "object"
+          },
+          "app": {
+            "type": "string"
+          },
+          "canceled": {
+            "type": "boolean"
+          },
+          "checks": {
+            "type": "integer"
+          },
+          "cycles": {
+            "type": "integer"
+          },
+          "duration_ms": {
+            "type": "integer"
+          },
+          "failure": {
+            "properties": {
+              "angle": {
+                "type": "number"
+              },
+              "crash": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "cycle": {
+                "type": "integer"
+              },
+              "evidence": {
+                "type": "object"
+              },
+              "finding": {
+                "type": "string"
+              },
+              "id": {
+                "enum": [
+                  "not_running",
+                  "not_in_front",
+                  "wrong_screen",
+                  "no_window",
+                  "window_size",
+                  "other_screen",
+                  "outside"
+                ],
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "sweep",
+                  "stop",
+                  "reversal"
+                ],
+                "type": "string"
+              },
+              "moves": {
+                "items": {
+                  "properties": {
+                    "ms": {
+                      "type": "integer"
+                    },
+                    "rest": {
+                      "type": "boolean"
+                    },
+                    "to": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "to",
+                    "ms",
+                    "rest"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "screenshot": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "step": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "step",
+              "cycle",
+              "kind",
+              "moves",
+              "angle",
+              "id",
+              "finding",
+              "evidence",
+              "crash",
+              "screenshot"
+            ],
+            "type": "object"
+          },
+          "hinge": {
+            "type": "number"
+          },
+          "passed": {
+            "type": "boolean"
+          },
+          "screens": {
+            "properties": {
+              "closed": {
+                "properties": {
+                  "height": {
+                    "type": "integer"
+                  },
+                  "width": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "width",
+                  "height"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "open": {
+                "properties": {
+                  "height": {
+                    "type": "integer"
+                  },
+                  "width": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "width",
+                  "height"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "closed",
+              "open"
+            ],
+            "type": "object"
+          },
+          "seed": {
+            "type": "integer"
+          },
+          "steps": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "app",
+          "seed",
+          "cycles",
+          "passed",
+          "steps",
+          "checks",
+          "screens",
+          "hinge",
+          "duration_ms"
+        ],
+        "type": "object"
+      },
+      "parameters": "device, bundle_id, cycles?(10, at most 1000), seed?; iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -55258,7 +55679,7 @@
     },
     {
       "deprecated": null,
-      "description": "Set a foldable's hinge. Android: as the console's fold, unfold and posture do (the hinge sensor, the posture and, folded, the outer screen); rear-display puts an open one on its outer screen when the device's states offer it (`cmd device_state`), until the next fold. iOS: an iPhone Duo's (0-180°, inward only: closed, half-opened is the 100° book posture, laptop the book turned hinge-level, tent 70° hinge-level, on the cover screen when it comes from closed and the inner one from open, opened), which SpringBoard moves to, moving the content to the inner screen when it opens past its swap boundary. motion sweep (default) is SpringBoard's synthetic sweep: duration in seconds (default: SpringBoard's median hand fold per direction, faster opening than closing; 0 is the instant swap, only from closed) and profile (default continuous, as the real device: the inner screen lights mid-fold; fade cross-fades; default is SpringBoard's selected one). motion hand replays one whole sweep of SpringBoard's 100 Hz hand recording of the real device to closed or opened, of a band's speed (default medium, about 0.6 s). orientation (iOS) names what the screen the fold leaves in use shows, as rotate's does (laptop and tent stand hinge-level, the hinge on top: landscape-right on the inner screen, landscape-left on the cover, where a tent from closed stands; the other landscape makes either the book). Returns angle (where SpringBoard left the hinge when it says, else the target), angle_source (iOS: springboard, this fold's logged end; springboard_sweep, the target of a sweep SpringBoard finished without logging a pose, as it does for one that moves no content to the other screen; springboard_current, the hinge was there already by SpringBoard's log; screen, at closed or opened, the screen alone lit; requested: nothing read confirms the angle), target, posture (Android: closed, half-opened, opened, flipped or tent, or unknown when the guest reports none of them; iOS: closed, half-opened, opened, and laptop and tent by name unless an orientation other than the hinge-level one turns them into the book, half-opened; iOS posture by angle is SpringBoard's own boundaries: closed below 5°, opened from 176°, half-opened between; iOS only: springboard_posture, SpringBoard's own name for the angle), folded, the size the guest lays out for (iOS: of the screen in use, named in display), and on iOS display_source (what says which screen display and folded name: settled, that screen was read as the only one lit; springboard, SpringBoard logged the move to it; both are reads. fallback, neither within 3 s: check with screen before relying on it), motion, profile, band, duration, orientation and seconds (the fold's time). iOS: a new set of fold options first parses SpringBoard's settings, about 4 s once before the hinge moves and not in seconds; the 32 most recent sets are kept. iOS continuous (with angle alone, iOS 27.2) moves the hinge as Xcode's hinge slider does, through the runtime's device-state relay, which takes it there over 0.3 s while SpringBoard's continuous fold follows; it returns once the angle is sent, with angle (the whole degrees sent, 0-180), target and posture. Send angles as a slider moves, every 1/30 s or so: SpringBoard settles a hinge held mid-way to one screen. The first call starts the device's relay program, kept until shutdown, erase or delete",
+      "description": "Set a foldable's hinge. Android: as the console's fold, unfold and posture do (the hinge sensor, the posture and, folded, the outer screen); rear-display puts an open one on its outer screen when the device's states offer it (`cmd device_state`), until the next fold. iOS: an iPhone Duo's (0-180°, inward only: closed, half-opened is the 100° book posture, laptop the book turned hinge-level, tent 70° hinge-level, on the cover screen when it comes from closed and the inner one from open, opened), which SpringBoard moves to, moving the content to the inner screen when it opens past its swap boundary. motion sweep (default) is SpringBoard's synthetic sweep: duration in seconds (default: SpringBoard's median hand fold per direction, faster opening than closing; 0 is the instant swap, only from closed) and profile (default continuous, as the real device: the inner screen lights mid-fold; fade cross-fades; default is SpringBoard's selected one). motion hand replays one whole sweep of SpringBoard's 100 Hz hand recording of the real device to closed or opened, of a band's speed (default medium, about 0.6 s). orientation (iOS) names what the screen the fold leaves in use shows, as rotate's does (laptop and tent stand hinge-level, the hinge on top: landscape-right on the inner screen, landscape-left on the cover, where a tent from closed stands; the other landscape makes either the book). Returns angle (where SpringBoard left the hinge when it says, else the target), angle_source (iOS: springboard, this fold's logged end; springboard_sweep, the target of a sweep SpringBoard finished without logging a pose, as it does for one that moves no content to the other screen; springboard_current, the hinge was there already by SpringBoard's log; screen, at closed or opened, the screen alone lit; requested: nothing read confirms the angle), target, posture (Android: closed, half-opened, opened, flipped or tent, or unknown when the guest reports none of them; iOS: closed, half-opened, opened, and laptop and tent by name unless an orientation other than the hinge-level one turns them into the book, half-opened; iOS posture by angle is SpringBoard's own boundaries: closed below 5°, opened from 176°, half-opened between; iOS only: springboard_posture, SpringBoard's own name for the angle), folded, the size the guest lays out for (iOS: of the screen in use, named in display), and on iOS display_source (what says which screen display and folded name: settled, that screen was read as the only one lit; springboard, SpringBoard logged the move to it; both are reads. fallback, neither within 3 s: check with screen before relying on it), motion, profile, band, duration, orientation and seconds (the fold's time). iOS: a new set of fold options first parses SpringBoard's settings, about 4 s once before the hinge moves and not in seconds; the 32 most recent sets are kept. iOS continuous (with angle alone, iOS 27.2) moves the hinge as Xcode's hinge slider does, through the runtime's device-state relay, which takes it there over 0.3 s while SpringBoard's continuous fold follows; it returns once the angle is sent, with angle (the whole degrees sent, 0-180), target and posture, and held_s while a fold of the other kind before it still holds the pose: the angle has no effect until so many seconds later, and then only if it is another than the last one sent. Send angles as a slider moves, every 1/30 s or so: SpringBoard settles a hinge held mid-way to one screen. The first call starts the device's relay program, kept until shutdown, erase or delete",
       "input_schema": {
         "properties": {
           "angle": {
@@ -55374,6 +55795,9 @@
               "null"
             ]
           },
+          "continuous": {
+            "type": "boolean"
+          },
           "device_state": {
             "type": "string"
           },
@@ -55394,6 +55818,9 @@
           },
           "height": {
             "type": "number"
+          },
+          "held_s": {
+            "type": "integer"
           },
           "motion": {
             "type": "string"

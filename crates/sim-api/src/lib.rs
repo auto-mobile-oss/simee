@@ -58,6 +58,7 @@ use sim_api_engine::doctor;
 use sim_api_engine::duo;
 use sim_api_engine::failure;
 use sim_api_engine::focus_navigate;
+use sim_api_engine::fold_stress;
 use sim_api_engine::forward;
 pub use sim_api_engine::frames;
 use sim_api_engine::highlight;

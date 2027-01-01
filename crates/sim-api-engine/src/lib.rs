@@ -79,6 +79,7 @@ pub mod doctor;
 pub mod duo;
 pub mod failure;
 pub mod focus_navigate;
+pub mod fold_stress;
 pub mod forward;
 pub mod frames;
 pub mod highlight;
