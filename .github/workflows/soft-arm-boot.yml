@@ -223,6 +223,8 @@ jobs:
           gh release download "$tag" --repo auto-mobile-oss/mesa --dir "$RUNNER_TEMP/lvp-dl" --pattern "$tag-linux-arm64-symbols.tar.gz" --pattern SHA256SUMS
           (cd "$RUNNER_TEMP/lvp-dl" && grep -F -e " $tag-linux-arm64-symbols.tar.gz" SHA256SUMS | sha256sum --check)
           tar -xzf "$RUNNER_TEMP/lvp-dl/$tag-linux-arm64-symbols.tar.gz" -C "$RUNNER_TEMP/lvp-base-sym" --strip-components=1
+          mkdir -p "$RUNNER_TEMP/lvp-base-sym/lib64/vulkan"
+          mv "$RUNNER_TEMP/lvp-base-sym/libvulkan_lvp.so" "$RUNNER_TEMP/lvp-base-sym/lib64/vulkan/"
           # This artifact is the unstripped library itself, with no archive around it.
           gh run download "$NEW_RUN" --repo auto-mobile-oss/mesa --name lavapipe-symbols-linux-arm64 --dir "$RUNNER_TEMP/lvp-new-sym/lib64/vulkan"
           find "$RUNNER_TEMP/lvp-base-sym" "$RUNNER_TEMP/lvp-new-sym" -name libvulkan_lvp.so -exec ls -l {} +
