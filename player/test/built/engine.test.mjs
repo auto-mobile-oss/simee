@@ -263,7 +263,96 @@ test("when rows were read the page hears it, and a client's new rows and lane ar
   await until(() => ticks > before);
   const { selected, lanes } = p.getState();
   assert.deepEqual([selected.row, selected.count, selected.endNs, selected.client.ok, selected.client.open], [1, 2, 3e8, true, undefined]);
-  assert.deepEqual([events, lanes.find((l) => l.name === "client:later").place], [[], null]);
+  assert.deepEqual([events, lanes.find((l) => l.name === "client:later").place], [[selected], null], "its number is another");
+});
+
+/** A recording that is still being made and is read again every 300 ms, with client tracks `a` and `b` and one log. */
+async function growing(t, rows) {
+  const real = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (f, ms, ...a) => real(f, ms >= 9000 ? 300 : ms, ...a));
+  const own = files("segments");
+  const whole = manifest(own);
+  const all = { a: [], b: [], log: [], ...rows };
+  const write = (now, tracks = ["a", "b"]) => {
+    Object.assign(all, now);
+    const line = (list) => new TextEncoder().encode(list.map((r) => `${JSON.stringify(r)}\n`).join(""));
+    for (const name of ["a", "b"]) own[`client/${name}.jsonl`] = line(all[name]);
+    own["logs/log.jsonl"] = line(all.log);
+    const client = tracks.map((name) => ({ name, label: name, file: `client/${name}.jsonl`, count: 0 }));
+    const logs = [{ source: "log", file: "logs/log.jsonl", count: 0 }];
+    own["manifest.json"] = encoded({ ...whole, state: "recording", tracks: { ...whole.tracks, client, logs } });
+  };
+  write({});
+  const { p, events } = await player(t, "segments", { own });
+  const told = [];
+  p.on("select", (e) => told.push(e && e.row));
+  const choose = async (track, row) => {
+    p.select({ track, row });
+    await until(() => p.getState().selected?.row === row);
+    told.length = 0;
+  };
+  /** The next reading, whose rows are as many as `count`. */
+  const reads = (track, count) => until(() => (p.getState().lanes.find((l) => l.name === track)?.count ?? null) === count);
+  return { p, events, told, write, choose, reads };
+}
+
+test("the chosen row stays the same one among others of its time when rows come before it", async (t) => {
+  const log = (at, msg) => ({ t: at, lvl: "I", tag: "x", msg });
+  const call = (n) => ({ t: 5e8, kind: "call", title: "tap", open: true, args: { data: n } });
+  const [logs, calls] = [["one", "two", "three"].map((msg) => log(5e8, msg)), [1, 2, 3].map(call)];
+  const { p, told, write, choose, reads } = await growing(t, { log: logs, a: calls });
+  await choose("logs", 2);
+  // The file only grows, and the rows are by their time.
+  write({ log: [...logs, log(1e8, "early")] });
+  await reads("logs", 4);
+  assert.deepEqual([p.getState().selected.row, p.getState().selected.json.msg, told], [3, "three", [3]]);
+  await choose("client:a", 1);
+  write({ a: [...calls, { t: 6e8, at: 1e8, kind: "point", title: "early" }] });
+  await reads("client:a", 4);
+  assert.deepEqual([p.getState().selected.row, p.getState().selected.client.args, told], [2, { data: 2 }, [2]]);
+});
+
+test("a chosen row that is gone, or whose lane is, isn't chosen any more, and the player goes on", async (t) => {
+  const point = (n) => ({ t: n * 1e8, kind: "point", title: `r${n}` });
+  const { p, events, told, write, choose, reads } = await growing(t, { a: [1, 2, 3].map(point), b: [point(1)] });
+  await choose("client:a", 1);
+  write({ a: [1, 3, 4, 5].map(point) });
+  await reads("client:a", 4);
+  assert.deepEqual([p.getState().selected, told], [null, [null]]);
+  await choose("client:a", 0);
+  write({}, ["b"]);
+  await reads("client:a", null);
+  assert.deepEqual([p.getState().selected, told], [null, [null]]);
+  p.play();
+  await until(() => p.getState().playing && p.getState().tNs > 2e8);
+  assert.deepEqual([p.getState().status, events], ["ready", ["ready"]]);
+});
+
+test("among thousands of one time the chosen row is found at once where it was, and looked for only so long", async (t) => {
+  const many = (word) => Array.from({ length: 5000 }, (_, n) => ({ t: 5e8, kind: "point", title: `${word} ${n}` }));
+  const { p, told, write, choose, reads } = await growing(t, { a: many("old") });
+  await choose("client:a", 5);
+  const read = t.mock.method(core.Recording.prototype, "row");
+  const next = { t: 9e8, kind: "point", title: "more" };
+  write({ a: [...many("old"), next] });
+  await reads("client:a", 5001);
+  assert.deepEqual([p.getState().selected.row, p.getState().selected.count, told], [5, 5001, []]);
+  assert.ok(read.mock.callCount() < 10, `${read.mock.callCount()}`);
+  write({ a: many("new") });
+  await reads("client:a", 5000);
+  assert.deepEqual([p.getState().selected, told], [null, [null]]);
+  assert.ok(read.mock.callCount() < 1100, `${read.mock.callCount()}`);
+});
+
+test("only a number that a row has chooses one", async (t) => {
+  const { p } = await player(t, "webm");
+  for (const row of [NaN, 0.5, -1, 2 ** 32, Infinity, 1e9, "0", undefined]) {
+    p.select({ track: "client:agent", row });
+    await sleep(20);
+    assert.equal(p.getState().selected, null, `${row}`);
+  }
+  p.select({ track: "client:agent", row: 0 });
+  await until(() => p.getState().selected?.row === 0);
 });
 
 test("a page can loop, zoom about the playhead and ask for the row at a time", async (t) => {
