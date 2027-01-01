@@ -31,8 +31,8 @@ compiler=(
   "annotations-13.0.jar $maven/org/jetbrains/annotations/13.0/annotations-13.0.jar ace2a10dc8e2d5fd34925ecac03e4988b2c0f851650c94b8cef49ba1bd111478"
 )
 # The test app's own HTTP client, OkHttp and Okio, as ondevice/android/maven_install.json pins them.
-okhttp=okhttp-android-5.5.1.aar
-okio=okio-jvm-3.18.1.jar
+okhttp="okhttp-android-5.5.1.aar"
+okio="okio-jvm-3.18.1.jar"
 fetch_pinned "${compiler[@]}" \
   "$okhttp $maven/com/squareup/okhttp3/okhttp-android/5.5.1/$okhttp ce00fd7751cf7e4f28ba73a0287b3cc0c62b8b83f038e428592eeef189513ee1" \
   "$okio $maven/com/squareup/okio/okio-jvm/3.18.1/$okio b97b640557a650d15411f2be29aef558c4e422a83653cb18ba494311dbed18be" \
