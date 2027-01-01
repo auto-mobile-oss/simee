@@ -1092,7 +1092,6 @@ impl Wake {
 
     /// Ends the wait of whoever took an earlier mark, or the next that takes one before this.
     pub fn post(&self) {
-        self.0.fetch_add(1, Ordering::SeqCst);
         futex_wake(&self.0);
     }
 
