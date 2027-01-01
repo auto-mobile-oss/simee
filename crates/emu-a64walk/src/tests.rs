@@ -193,6 +193,34 @@ fn bit_55_picks_the_half_and_the_bits_above_must_match() {
     assert_eq!(abort(&mut ram, &t, high, READ), (Cause::Translation, 0));
 }
 
+#[test]
+fn e0pd_faults_unprivileged_accesses_to_its_half_alone() {
+    let mut ram = small();
+    let high = VA | 0xffff_0000_0000_0000;
+    let user = Access { reach: Reach::Read, unprivileged: true };
+    let kernel = Access { reach: Reach::Read, unprivileged: false };
+    let t = Translation::new(48, TCR | TCR_E0PD1, L0, L0, 0, false);
+    // A level 0 translation fault, with the tables as they are, for every kind of reach.
+    for reach in [Reach::Read, Reach::Write, Reach::Atomic, Reach::Fetch] {
+        let access = Access { reach, unprivileged: true };
+        assert!(el0_blocked(&t, high, access));
+        ram.reads.clear();
+        assert_eq!(abort(&mut ram, &t, high, access), (Cause::Translation, 0));
+        assert!(ram.reads.is_empty(), "no walk");
+    }
+    // The other half, and privileged accesses to this one, are as before.
+    assert!(!el0_blocked(&t, VA, user));
+    assert!(!el0_blocked(&t, high, kernel));
+    assert_eq!(mapped(&mut ram, &t, VA, user).frame, FRAME);
+    let t = Translation::new(48, TCR | TCR_E0PD0, L0, L0, 0, false);
+    assert!(el0_blocked(&t, VA, user));
+    assert!(!el0_blocked(&t, high, user));
+    assert_eq!(abort(&mut ram, &t, VA, user), (Cause::Translation, 0));
+    assert_eq!(mapped(&mut ram, &t, high, user).frame, FRAME);
+    // Neither bit set: nothing is blocked.
+    assert!(!el0_blocked(&regs(TCR), high, user));
+}
+
 fn page(el0: bool, read_only: bool, uxn: bool, pxn: bool) -> Page {
     Page { frame: 0, shift: 12, level: 3, el0, read_only, uxn, pxn, global: true, attribute: 0, shareability: 0 }
 }

@@ -80,6 +80,32 @@ fn the_tlb_holds_a_translation_until_it_is_invalidated() {
 }
 
 #[test]
+fn e0pd_stops_an_unprivileged_access_the_tlb_holds() {
+    let mut m = Machine::new(&[
+        0xf8400841, // ldtr x1, [x2]
+        0xf9400043, // ldr x3, [x2]
+        0xf8400844, // ldtr x4, [x2]
+        0xf8400845, // ldtr x5, [x2]
+    ]);
+    // Identity map with one block for the code, and the same memory again at 1 GiB, which EL0 may
+    // read and write.
+    m.ram.poke(0x20000, 0x401);
+    m.ram.poke(0x20008, 0x441);
+    m.cpu.sys.tcr = 25 | (1 << 23) | (2 << 32);
+    m.cpu.sys.ttbr0 = 0x20000;
+    m.cpu.sys.mair = 0xff;
+    m.cpu.sys.sctlr |= 1;
+    m.cpu.x[2] = 0x4000_0000 + CODE;
+    assert_eq!([m.step(), m.step()], [Step::Next; 2]);
+    // E0PD0 set: the entries stay in the TLB, and LDTR to the half is a level 0 translation fault;
+    // an ordinary load is not.
+    m.cpu.sys.tcr |= emu_a64walk::TCR_E0PD0;
+    m.step();
+    assert_eq!(m.syndrome(), Some((0x25, 0x04)));
+    assert_eq!(m.cpu.x[4], 0);
+}
+
+#[test]
 fn pan_keeps_the_kernel_off_user_pages() {
     let mut m = Machine::new(&[
         0xd2a80002, // mov x2, #0x40000000 ; =1073741824

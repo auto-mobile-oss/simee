@@ -20,8 +20,9 @@ pub const DCZID: u64 = 4;
 pub const ZVA_BYTES: u64 = 64;
 
 /// EL0 and EL1 in AArch64 only, the GIC's system registers, and floating point and Advanced SIMD
-/// with half precision (both fields 1).
-pub const PFR0: u64 = 0x1 | (0x1 << 4) | (0x1 << 16) | (0x1 << 20) | (1 << 24);
+/// with half precision (both fields 1), and `CSV3` 1: a CPU that runs one instruction at a time
+/// speculates nothing, so EL0 has no data to get from a kernel address it can't read.
+pub const PFR0: u64 = 0x1 | (0x1 << 4) | (0x1 << 16) | (0x1 << 20) | (1 << 24) | (1 << 60);
 
 /// Armv8 debug with two breakpoints and two watchpoints, the least there is; no PMU. The registers
 /// hold what is written and never fire.
@@ -42,6 +43,9 @@ pub const MMFR0: u64 = 0x2 | (0x2 << 4) | (0x1 << 20) | (0xf << 24);
 /// `PAN`.
 pub const MMFR1: u64 = 1 << 20;
 
+/// `E0PD` 1 (`TCR_EL1.E0PD0` and `E0PD1`, which `emu-a64walk` implements).
+pub const MMFR2: u64 = 1 << 60;
+
 /// What a register of the ID space reads (op0 3, op1 0, CRn 0, CRm 1 to 7): one that isn't here is
 /// zero, as the architecture asks of those it hasn't allocated.
 pub fn read(n: u16) -> Option<u64> {
@@ -56,6 +60,7 @@ pub fn read(n: u16) -> Option<u64> {
         reg::ID_AA64ISAR1_EL1 => ISAR1,
         reg::ID_AA64MMFR0_EL1 => MMFR0,
         reg::ID_AA64MMFR1_EL1 => MMFR1,
+        reg::ID_AA64MMFR2_EL1 => MMFR2,
         _ => 0,
     })
 }
