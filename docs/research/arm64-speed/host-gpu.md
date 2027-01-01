@@ -47,10 +47,22 @@ that emu can't map`.
 
 ## Results
 
-Shared GitHub runners, lavapipe as "the host's driver" (`EMU_HOST_GPU_ALLOW_SOFTWARE=1`). Not publishable (docs/research/bench-protocol.md).
+Shared GitHub runners, lavapipe as "the host's driver" (`EMU_HOST_GPU_ALLOW_SOFTWARE=1`), one AVD and one first boot per arm, API 36 google_apis,
+`.github/workflows/host-gpu.yml` ([run 53104309768](https://github.com/auto-mobile-oss/simee/actions/runs/53104309768), 2027-01-01, one round).
+Not publishable (docs/research/bench-protocol.md): one round on a shared machine.
 
-| Date | Runner | Probe | Boot to a drawn launcher | Run |
+| Runner | Arm | Probe | `emu: boot completed` | Launcher drawn (from launch) |
 |---|---|---|---|---|
-| | | | | pending: `.github/workflows/host-gpu.yml` |
+| ubuntu-24.04 (x86_64, KVM) | `-gpu host`, lavapipe through the loader, opaque descriptors only | passed, `OpaqueFd` | 15 s | 38 s, a swipe changed the screen |
+| ubuntu-24.04 (x86_64, KVM) | `-gpu lavapipe` (simee's, shared memory) | n/a | 16 s | 39 s |
+| ubuntu-24.04-arm (simee's own CPU, `EMU_ARM_CPU=interpreter EMU_ARM_TRANSLATE=1`) | `-gpu host`, same | passed, `OpaqueFd` | 280 s | 301 s (console screenshot; no arm64 adb) |
+| ubuntu-24.04-arm | `-gpu lavapipe` | n/a | 265 s | 285 s |
 
-Not tested: any real GPU; a GPU with cache-incoherent exported memory; the display read-back without a copy (#2727).
+What it shows: the probe, the fallback, the loader's driver with no driver named, opaque descriptors exported by the driver and mapped by `emu`
+(no shared memory of the renderer's), and a drawn launcher, on both architectures. The two arms are within the noise of one shared runner each; a
+software driver can't show what a GPU does. Without `EMU_HOST_GPU_ALLOW_SOFTWARE=1` the same host refuses llvmpipe as a GPU and the plan says
+`vulkan    lavapipe (-gpu host: the only Vulkan device the loader offers is llvmpipe ..., which draws on the CPU; ...)`.
+
+Not tested: any real GPU; a GPU with cache-incoherent exported memory ([#6524](https://github.com/auto-mobile-oss/simee/issues/6524)); a
+driver whose opaque descriptors can't be mapped, found by the probe and not only at a blob ([#6523](https://github.com/auto-mobile-oss/simee/issues/6523));
+the display read-back without a copy (#2727, needs the renderer's device); the numbers on real hardware ([#6522](https://github.com/auto-mobile-oss/simee/issues/6522)).
