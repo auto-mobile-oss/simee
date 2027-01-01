@@ -172,27 +172,51 @@ impl Reached {
     }
 }
 
+/// Where two vCPUs' registers differ, a line each, by name.
+fn register_differences(one: &str, x: &CpuState, two: &str, y: &CpuState) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut note = |name: String, a: String, b: String| {
+        if a != b {
+            out.push(format!("{name}: {one} {a}, {two} {b}"));
+        }
+    };
+    for n in 0..31 {
+        note(format!("x{n}"), format!("{:#x}", x.x[n]), format!("{:#x}", y.x[n]));
+    }
+    note("pc".into(), format!("{:#x}", x.pc), format!("{:#x}", y.pc));
+    note("sp_el0".into(), format!("{:#x}", x.sp_el0), format!("{:#x}", y.sp_el0));
+    note("sp_el1".into(), format!("{:#x}", x.sp_el1), format!("{:#x}", y.sp_el1));
+    note("pstate".into(), format!("{:?}", x.pstate), format!("{:?}", y.pstate));
+    note("exclusive monitor".into(), format!("{:?}", x.monitor), format!("{:?}", y.monitor));
+    for n in 0..32 {
+        note(format!("v{n}"), format!("{:#x}", x.fp.v[n]), format!("{:#x}", y.fp.v[n]));
+    }
+    note("fpcr".into(), format!("{:#x}", x.fp.fpcr), format!("{:#x}", y.fp.fpcr));
+    note("fpsr".into(), format!("{:#x}", x.fp.fpsr), format!("{:#x}", y.fp.fpsr));
+    let (p, q) = (format!("{:#?}", x.sys), format!("{:#?}", y.sys));
+    for (l, r) in p.lines().zip(q.lines()).filter(|(l, r)| l != r) {
+        let (name, a) = l.trim().split_once(':').unwrap_or((l.trim(), ""));
+        let b = r.trim().split_once(':').map_or("", |(_, b)| b);
+        note(format!("sys.{name}"), a.trim().to_string(), b.trim().to_string());
+    }
+    out
+}
+
 /// Where two runs differ, as text, or `None`.
 pub fn differences(one: (&str, &Ended), two: (&str, &Ended)) -> Option<String> {
     let mut out = String::new();
     let (a, b) = (one.1, two.1);
     if let Some(((at, x), (_, y))) = a.checkpoints.iter().zip(&b.checkpoints).find(|((_, x), (_, y))| x != y) {
         let _ = writeln!(out, "  the first checkpoint that differs is after {at} instructions:");
-        let (p, q) = (format!("{x:#?}"), format!("{y:#?}"));
-        for (l, r) in p.lines().zip(q.lines()).filter(|(l, r)| l != r) {
-            let _ = writeln!(out, "    {}: {} | {}: {}", one.0, l.trim(), two.0, r.trim());
+        for line in register_differences(one.0, x, two.0, y) {
+            let _ = writeln!(out, "    {line}");
         }
     }
     for (n, (x, y)) in a.cpus.iter().zip(&b.cpus).enumerate() {
         if x != y {
             let _ = writeln!(out, "  vCPU {n}:");
-            let (p, q) = (format!("{x:#?}"), format!("{y:#?}"));
-            let mut shown = 0;
-            for (l, r) in p.lines().zip(q.lines()) {
-                if l != r && shown < 24 {
-                    let _ = writeln!(out, "    {}: {} | {}: {}", one.0, l.trim(), two.0, r.trim());
-                    shown += 1;
-                }
+            for line in register_differences(one.0, x, two.0, y) {
+                let _ = writeln!(out, "    {line}");
             }
         }
     }

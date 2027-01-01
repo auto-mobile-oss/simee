@@ -9,7 +9,7 @@ use emu_a64cpu::{CpuState, sctlr};
 use super::asm::{self, Tlbi};
 use super::kernel::{self, CodeSync, Op};
 use super::layout::*;
-use super::program::{self, Shape};
+use super::program::{self, Shape, Units};
 use super::run::{Machine, differences, run};
 use crate::rng::Random;
 
@@ -54,6 +54,8 @@ pub struct Program {
     pub words: usize,
     /// The address its first word is run at.
     pub at: u64,
+    /// The sequences that rewrite a word, whole or not at all.
+    pub units: Units,
 }
 
 impl Program {
@@ -110,6 +112,17 @@ impl Scenario {
     fn set_word(&mut self, program: usize, index: usize, word: u32) {
         let at = self.programs[program].address(index);
         put_words(&mut self.ram, at, &[word]);
+    }
+
+    /// Whether removing words `range` of program `program` leaves each sequence that rewrites a word
+    /// whole, or removes all of it: a sequence without its cache maintenance is allowed to run stale.
+    fn whole_units(&self, program: usize, range: std::ops::Range<usize>) -> bool {
+        self.programs[program].units.all().into_iter().all(|(start, len)| {
+            let inside = start..start + len;
+            let live = inside.clone().any(|k| self.word(program, k) != asm::NOP);
+            let touched = range.start < inside.end && inside.start < range.end;
+            !live || !touched || (range.start <= inside.start && range.end >= inside.end)
+        })
     }
 
     /// A text that says what the scenario is, with the words of each program that aren't `NOP`.
@@ -203,15 +216,17 @@ pub fn shrink(one: &mut dyn Machine, two: &mut dyn Machine, scenario: &Scenario)
                 changed = true;
             }
         }
+        // A service goes whole: its TLB maintenance with the write of the entry it is for.
         for n in 0..s.services.len() {
-            for i in (0..s.services[n].len()).rev() {
-                let mut t = s.clone();
-                t.services[n].remove(i);
-                t.rebuild_kernel();
-                if differs(&t) {
-                    s = t;
-                    changed = true;
-                }
+            if s.services[n].is_empty() {
+                continue;
+            }
+            let mut t = s.clone();
+            t.services[n].clear();
+            t.rebuild_kernel();
+            if differs(&t) {
+                s = t;
+                changed = true;
             }
         }
         for n in 0..s.programs.len() {
@@ -222,7 +237,7 @@ pub fn shrink(one: &mut dyn Machine, two: &mut dyn Machine, scenario: &Scenario)
                 while i < words {
                     let end = (i + size).min(words);
                     let held: Vec<u32> = (i..end).map(|k| s.word(n, k)).collect();
-                    if held.iter().all(|&w| w == asm::NOP) {
+                    if held.iter().all(|&w| w == asm::NOP) || !s.whole_units(n, i..end) {
                         i = end;
                         continue;
                     }
@@ -294,8 +309,8 @@ pub fn generate(random: &mut Random, group: Group) -> Scenario {
         crossing: true,
         masks: group == Group::Privilege,
     };
-    let program_a = program::program(random, len, &shape);
-    let program_b = if frames_b.is_empty() { Vec::new() } else { program::program(random, len, &shape) };
+    let (program_a, units_a) = program::program(random, len, &shape);
+    let (program_b, units_b) = if frames_b.is_empty() { (Vec::new(), Units::default()) } else { program::program(random, len, &shape) };
     let at = if high { HIGH } else { CODE };
     for (i, w) in program_a.iter().enumerate() {
         put_words(&mut ram, frames_a[i / 1024] + 4 * (i as u64 % 1024), &[*w]);
@@ -303,9 +318,9 @@ pub fn generate(random: &mut Random, group: Group) -> Scenario {
     for (i, w) in program_b.iter().enumerate() {
         put_words(&mut ram, frames_b[i / 1024] + 4 * (i as u64 % 1024), &[*w]);
     }
-    let mut programs = vec![Program { name: "A", frames: frames_a.clone(), words: len, at }];
+    let mut programs = vec![Program { name: "A", frames: frames_a.clone(), words: len, at, units: units_a.clone() }];
     if !frames_b.is_empty() {
-        programs.push(Program { name: "B", frames: frames_b.clone(), words: len, at });
+        programs.push(Program { name: "B", frames: frames_b.clone(), words: len, at, units: units_b });
     }
     // Page tables.
     put_entry(&mut ram, A_L1, 0, table(A_L2));
@@ -443,9 +458,9 @@ pub fn generate(random: &mut Random, group: Group) -> Scenario {
         Group::Rewrites => {
             // The kernel writes code, too, and invalidates the way each service says.
             for n in 0..2 {
-                let index = random.below((len - crate::flow::TAIL) as u64) as usize;
+                let index = units_a.target(random, len);
                 let at = programs[0].address(index);
-                let word = match crate::flow::word(random, index, len).as_slice() {
+                let word = match crate::flow::word(random, index, len, &|s| units_a.interior(s)).as_slice() {
                     [one] => *one,
                     _ => asm::NOP,
                 };
@@ -489,9 +504,9 @@ pub fn generate(random: &mut Random, group: Group) -> Scenario {
                         ops.push(tlbi(random, va, &asids, Some(true)));
                     }
                     _ => {
-                        let index = random.below((len - crate::flow::TAIL) as u64) as usize;
+                        let index = units_a.target(random, len);
                         let at = programs[0].address(index);
-                        let word = match crate::flow::word(random, index, len).as_slice() {
+                        let word = match crate::flow::word(random, index, len, &|s| units_a.interior(s)).as_slice() {
                             [one] => *one,
                             _ => asm::NOP,
                         };
