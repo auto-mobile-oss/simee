@@ -54,10 +54,13 @@ pub fn compare(model: &Model, mode: Mode, bytes: &[u8], pc: u64) -> Verdict {
 /// Compares two instructions, and names the differences looked at one by one against Intel's manual.
 /// Where only the width of a register differs, src/tests.rs checks ours.
 fn both(mode: Mode, i: &Insn, s: &Second) -> Verdict {
-    let (form, name, theirs) = (format!("{:?}", i.form()), name(i), alias(&s.name));
+    let (form, name) = (format!("{:?}", i.form()), name(i));
+    // The second decoder leaves REX.W out of xsave's name; and a model with the feature needs no alias.
+    let theirs = if name == s.name || name.strip_suffix("64") == Some(&s.name) { name.as_str() } else { alias(&s.name) };
     if i.len() != s.len {
         return match mode {
             Mode::Bits32 if form.contains("_rel16") => Verdict::Known("reads a 32-bit displacement after 66 in 32-bit code"),
+            Mode::Bits16 if form.ends_with("_rel32_32") => Verdict::Known("reads a 16-bit displacement after 66 in 16-bit code"),
             _ => Verdict::Differ(format!("{form}: {} bytes, the second decoder {} ({})", i.len(), s.len, s.name)),
         };
     }
@@ -84,6 +87,9 @@ fn both(mode: Mode, i: &Insn, s: &Second) -> Verdict {
     let whole = |list: &[Shape]| -> Vec<Shape> { list.iter().map(whole).collect() };
     if same(&whole(&a), &whole(&b)) && WIDTHS.iter().any(|w| form.starts_with(w)) {
         return Verdict::Known("names a register by another width");
+    }
+    if mode == Mode::Bits16 && same(&whole(&a), &whole(&b)) {
+        return Verdict::Known("names a 32-bit index by 16 bits in 16-bit code");
     }
     match name.as_str() {
         "ins" | "outs" => Verdict::Known("ignores 67 on ins and outs, or names DX by the data's width"),
@@ -120,6 +126,8 @@ const WIDTHS: &[&str] = &[
     "Pmovmskb_",
     "Pop_r",
     "Push_r",
+    "Rdrand_",
+    "Rdseed_",
     "Sldt_",
     "Smsw_",
     "Str_",
@@ -128,13 +136,15 @@ const WIDTHS: &[&str] = &[
     "Verw_",
 ];
 
-/// A general register as the 64-bit one it is part of.
+/// The operand with each general register as the 64-bit one it is part of.
 fn whole(shape: &Shape) -> Shape {
+    let full = |name: &String| {
+        let r = Reg::values().find(|r| r.is_gpr() && reg_name(*r) == *name);
+        r.map_or_else(|| name.clone(), |r| reg_name(r.full_register()))
+    };
     match shape {
-        Shape::Reg(name) => {
-            let r = Reg::values().find(|r| r.is_gpr() && reg_name(*r) == *name);
-            Shape::Reg(r.map_or_else(|| name.clone(), |r| reg_name(r.full_register())))
-        }
+        Shape::Reg(name) => Shape::Reg(full(name)),
+        Shape::Mem { base, index, scale, disp } => Shape::Mem { base: full(base), index: full(index), scale: *scale, disp: *disp },
         _ => shape.clone(),
     }
 }
@@ -272,11 +282,14 @@ fn reg_name(r: Reg) -> String {
 }
 
 fn shapes(i: &Insn) -> Vec<Shape> {
+    // A 16-bit branch wraps in 64 KiB.
+    let near16 = format!("{:?}", i.form()).ends_with("_rel16");
     i.operands()
         .map(|o| match o {
             Operand::Reg(r) => Shape::Reg(reg_name(r)),
             Operand::Imm(v) => Shape::Imm(v as i64, 64),
             // The second decoder leaves a relative branch relative.
+            Operand::Near(to) if near16 => Shape::Imm(i64::from(to.wrapping_sub(i.next_pc()) as i16), 64),
             Operand::Near(to) => Shape::Imm(to.wrapping_sub(i.next_pc()) as i64, 64),
             Operand::Far { selector, offset } => Shape::Imm(i64::from(selector) << 32 | i64::from(offset), 48),
             Operand::Mem(m) => {

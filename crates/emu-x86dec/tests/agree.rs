@@ -2,7 +2,7 @@
 
 mod second;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use second::{Verdict, compare};
 use simee_emu_x86dec::{Mode, Model, decode};
@@ -10,38 +10,56 @@ use simee_emu_x86dec::{Mode, Model, decode};
 /// The forms Android guests executed (docs/research/x86-coverage.md).
 const EXECUTED: &str = include_str!("../../../docs/research/x86-coverage/executed.tsv");
 
+/// The columns of [`EXECUTED`], prefixes left out of the form.
+fn rows() -> impl Iterator<Item = (&'static str, Vec<&'static str>)> {
+    let lines = EXECUTED.lines().filter(|l| !l.starts_with('#')).skip(1);
+    lines.map(|l| l.split('\t').collect::<Vec<_>>()).map(|r| (r[0].rsplit(' ').next().unwrap_or(r[0]), r))
+}
+
+/// What differs: how many encodings, and one of them.
+type Differ = BTreeMap<String, (usize, String)>;
+
 #[test]
 fn agrees_with_a_second_decoder() {
-    // By what differs: how many encodings, and one of them.
-    let mut differ: BTreeMap<String, (usize, String)> = BTreeMap::new();
-    let mut seen = HashSet::new();
-    for mode in [Mode::Bits64, Mode::Bits32] {
-        encodings(mode, |bytes| {
-            if let Ok(i) = decode(&Model::EVERY, mode, bytes, 0x1000) {
-                seen.insert(i.form());
-            }
-            if let Verdict::Differ(why) = compare(&Model::ANDROID, mode, bytes, 0x1000) {
+    let modes = [Mode::Bits64, Mode::Bits32, Mode::Bits16];
+    let (mut differ, mut seen) = (Differ::new(), HashSet::new());
+    std::thread::scope(|s| {
+        for one in modes.map(|mode| s.spawn(move || compare_all(mode))) {
+            let (d, f) = one.join().expect("a mode's comparison");
+            differ.extend(d);
+            seen.extend(f);
+        }
+    });
+    assert!(differ.is_empty(), "{differ:#?}");
+
+    // On x86-64-v2, whose code has no VEX forms.
+    let ran = rows().filter(|(_, r)| r[3] != "0" || r[4] != "0").map(|(form, _)| form);
+    let missed: Vec<&str> = ran.filter(|form| !seen.contains(*form)).collect();
+    assert!(missed.is_empty(), "executed by a guest and not compared here: {missed:?}");
+}
+
+/// Compares every encoding in `mode`. Returns the differences and the forms met.
+fn compare_all(mode: Mode) -> (Differ, HashSet<String>) {
+    let executed: HashSet<&str> = rows().map(|(form, _)| form).collect();
+    let mut differ = Differ::new();
+    // The forms met, and whether a guest executed them.
+    let mut seen = HashMap::new();
+    encodings(mode, |bytes| {
+        let mut check = |model: &Model| {
+            if let Verdict::Differ(why) = compare(model, mode, bytes, 0x1000) {
                 let kind = why.split(" [").next().unwrap_or(&why);
                 differ.entry(format!("{mode:?} {kind}")).or_insert((0, format!("{why} {bytes:02x?}"))).0 += 1;
             }
-        });
-    }
-    assert!(differ.is_empty(), "{differ:#?}");
-
-    let seen: HashSet<String> = seen.into_iter().map(|f| format!("{f:?}")).collect();
-    let missed: Vec<&str> = EXECUTED
-        .lines()
-        .filter(|l| !l.starts_with('#'))
-        .skip(1)
-        .filter_map(|l| {
-            let mut fields = l.split('\t');
-            let (form, places) = (fields.next()?, fields.nth(1)?);
-            // The other vCPUs' real-mode start; src/tests.rs decodes 16-bit code.
-            (places != "Trampoline").then(|| form.rsplit(' ').next().unwrap_or(form))
-        })
-        .filter(|form| !seen.contains(*form))
-        .collect();
-    assert!(missed.is_empty(), "executed by a guest and not compared here: {missed:?}");
+        };
+        check(&Model::ANDROID);
+        // Newer instructions a guest ran when it was offered them.
+        let Ok(i) = decode(&Model::EVERY, mode, bytes, 0x1000) else { return };
+        let ran = *seen.entry(i.form()).or_insert_with(|| executed.contains(format!("{:?}", i.form()).as_str()));
+        if ran && Model::ANDROID.missing(i.form()).is_some() {
+            check(&Model::EVERY);
+        }
+    });
+    (differ, seen.into_keys().map(|f| format!("{f:?}")).collect())
 }
 
 /// Every opcode of the four maps under each prefix set, with every addressing form.
