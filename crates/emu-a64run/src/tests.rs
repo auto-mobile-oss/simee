@@ -646,6 +646,33 @@ fn an_interrupt_that_an_instruction_unmasks_is_taken_after_it() {
     assert!(translator.stats().translated > 0, "{:?}", translator.stats());
 }
 
+/// An `ERET` the runtime leaves to the interpreter (to EL1t here) is one instruction, whatever
+/// the budget: one of 1 runs it, not the block's charge and the interpreter's.
+#[test]
+fn an_eret_left_to_the_interpreter_is_counted_once() {
+    let mut translator = Translator::new().unwrap();
+    let mut random = Random(0xe5);
+    for (program, budget) in [(&[0xd69f_03e0u32][..], 1), (&[NOP, 0xd69f_03e0][..], 2), (&[NOP, 0xd69f_03e0][..], 1)] {
+        let mut cpu = cpu(&mut random);
+        cpu.sys.spsr = 0b00100;
+        cpu.sys.elr = CODE + 0x100;
+        let mut theirs = machine(program);
+        let mut their_cpu = cpu.clone();
+        let mut mmu = Box::new(Mmu::new());
+        for _ in 0..budget {
+            assert_eq!(step(&mut their_cpu, &mut mmu, &mut theirs), Step::Next);
+        }
+        let mut ours = machine(program);
+        translator.ram.clear();
+        translator.code_changed(None);
+        translator.map(BASE, Arc::new(RamRange::new(ours.ram.clone(), BASE, SIZE as usize).unwrap()));
+        let mut mmu = Box::new(Mmu::new());
+        let ran = translator.run(&mut cpu, &mut mmu, &mut ours, None, budget);
+        assert_eq!((ran.instructions, ran.step), (budget, Step::Next), "{program:x?} with {budget}");
+        assert_eq!(cpu, their_cpu, "{program:x?} with {budget}");
+    }
+}
+
 #[test]
 fn a_budget_is_kept_to_the_instruction() {
     let mut translator = Translator::new().unwrap();
