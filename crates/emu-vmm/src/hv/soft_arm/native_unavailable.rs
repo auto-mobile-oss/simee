@@ -72,6 +72,10 @@ impl Native {
         match *self {}
     }
 
+    pub(super) fn invalidation_line(&self, _idx: usize) -> String {
+        String::new()
+    }
+
     pub(super) fn line(&self, _idx: usize) -> String {
         match *self {}
     }

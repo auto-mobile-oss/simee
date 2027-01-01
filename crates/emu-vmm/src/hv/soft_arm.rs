@@ -377,6 +377,7 @@ impl Hypervisor {
         eprintln!("emu: {}, stopped at pc {:#x} (EL{})", done.line(idx, &clock, clock.count() - start), at.0, at.1);
         if let Some(native) = &native {
             eprintln!("emu: {}", native.line(idx));
+            eprintln!("emu: {}", native.invalidation_line(idx));
         }
         if let Some(translator) = &translator {
             eprintln!("emu: software CPU: vcpu{idx}: {:?}", translator.stats());
@@ -412,7 +413,9 @@ impl Hypervisor {
                 board.touched = false;
                 // A read and a write at once: what set it since is seen, or sets it again.
                 this.changed.swap(false, Ordering::AcqRel);
+                let began = board.count();
                 shared.serve(idx, cpu, &mut Caches { mmu: &mut mmu, native: &mut *native, translator: &mut *translator });
+                done.serving += board.count() - began;
                 (pending, due) = board.sample();
             }
             if let Some(native) = native
@@ -425,6 +428,7 @@ impl Hypervisor {
                     report = now + every;
                     eprintln!("emu: {}, at pc {:#x} (EL0)", done.line(idx, &clock, now - start), cpu.pc);
                     eprintln!("emu: {}", native.line(idx));
+                    eprintln!("emu: {}", native.invalidation_line(idx));
                     if let Some(translator) = translator {
                         eprintln!("emu: translator: vcpu{idx}: {}", translator.report());
                     }
@@ -471,6 +475,7 @@ impl Hypervisor {
                     eprintln!("emu: software CPU: vcpu{idx}: interrupts taken by INTID: {}", board.taken_line());
                     if let Some(native) = native {
                         eprintln!("emu: {}", native.line(idx));
+                        eprintln!("emu: {}", native.invalidation_line(idx));
                     }
                     if let Some(translator) = translator {
                         eprintln!("emu: software CPU: vcpu{idx}: {:?}", translator.stats());
@@ -546,6 +551,8 @@ struct Done {
     /// Barriers that waited for other vCPUs to drop translations, and the ticks they took.
     shootdowns: u64,
     shooting: u64,
+    /// Ticks spent dropping what others asked, outside such a wait.
+    serving: u64,
 }
 
 impl Done {
@@ -554,7 +561,7 @@ impl Done {
         let busy = seconds(ticks.saturating_sub(self.idle)).max(1e-9);
         format!(
             "software CPU: vcpu{idx}: {} instructions in {:.1} s ({:.1} s idle), {:.1} million a second, {} interrupts, \
-             {} shootdowns ({:.2} s)",
+             {} shootdowns ({:.2} s), {:.2} s serving others'",
             self.instructions,
             seconds(ticks),
             seconds(self.idle),
@@ -562,6 +569,7 @@ impl Done {
             self.interrupts,
             self.shootdowns,
             seconds(self.shooting),
+            seconds(self.serving),
         )
     }
 }

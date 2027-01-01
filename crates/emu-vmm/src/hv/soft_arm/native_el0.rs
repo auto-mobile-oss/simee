@@ -99,6 +99,31 @@ struct Counts {
     mapping: Duration,
     checking: Duration,
     spawning: Duration,
+    checks: Checks,
+}
+
+/// What invalidations cost, by what asked and by what was done.
+#[derive(Default)]
+struct Checks {
+    /// Of everything, for this vCPU alone or broadcast, of one ASID, and by a user or kernel address.
+    local_all: u64,
+    all: u64,
+    asid: u64,
+    address: u64,
+    kernel: u64,
+    /// Stubs an invalidation was applied to, pages of theirs looked up again, and what became of them.
+    spaces: u64,
+    looked: u64,
+    requests: Requests,
+}
+
+/// The mapping requests made of stubs when pages were looked up again.
+#[derive(Default)]
+struct Requests {
+    unmapped: u64,
+    protected: u64,
+    made: u64,
+    took: Duration,
 }
 
 struct Space {
@@ -113,6 +138,7 @@ struct Space {
 struct Stubbed<'a> {
     stub: &'a mut Stub,
     ram: &'a Ram,
+    requests: Option<&'a mut Requests>,
 }
 
 impl Stubbed<'_> {
@@ -132,11 +158,25 @@ impl Host for Stubbed<'_> {
 
     fn protect(&mut self, address: u64, len: u64, mapping: Mapping) -> bool {
         self.coherent(len, mapping);
-        self.stub.protect(address, len, u64::from(mapping.prot)).is_ok()
+        let began = Instant::now();
+        let done = self.stub.protect(address, len, u64::from(mapping.prot)).is_ok();
+        if let Some(requests) = &mut self.requests {
+            requests.made += 1;
+            requests.protected += len / mirror::PAGE;
+            requests.took += began.elapsed();
+        }
+        done
     }
 
     fn unmap(&mut self, address: u64, len: u64) -> bool {
-        self.stub.unmap(address, len).is_ok()
+        let began = Instant::now();
+        let done = self.stub.unmap(address, len).is_ok();
+        if let Some(requests) = &mut self.requests {
+            requests.made += 1;
+            requests.unmapped += len / mirror::PAGE;
+            requests.took += began.elapsed();
+        }
+        done
     }
 }
 
@@ -311,7 +351,7 @@ impl Native {
                     let started = Instant::now();
                     let tables = Tables::of(&self.mem, cpu, self.spaces[at].ttbr, self.windows);
                     let space = &mut self.spaces[at];
-                    let mut host = Stubbed { stub: &mut space.stub, ram: &self.ram.0 };
+                    let mut host = Stubbed { stub: &mut space.stub, ram: &self.ram.0, requests: None };
                     let address = event.address & !(0xff << 56);
                     let fault = space.pages.fault(&mut host, address, &mut |va| tables.translate(va));
                     self.counts.mapping += started.elapsed();
@@ -383,6 +423,14 @@ impl Native {
     /// ASIDs over: every stub is ended, as each is known by an ASID.
     pub(super) fn invalidate(&mut self, cpu: &CpuState, what: Tlbi, broadcast: bool) {
         self.counts.invalidations += 1;
+        let checks = &mut self.counts.checks;
+        *match what {
+            Tlbi::All if broadcast => &mut checks.all,
+            Tlbi::All => &mut checks.local_all,
+            Tlbi::Asid(_) => &mut checks.asid,
+            Tlbi::Address { va, .. } | Tlbi::EveryAsid { va } if va & (1 << 55) != 0 => &mut checks.kernel,
+            Tlbi::Address { .. } | Tlbi::EveryAsid { .. } => &mut checks.address,
+        } += 1;
         if what == Tlbi::All {
             self.counts.wholes += 1;
             if !broadcast {
@@ -393,13 +441,19 @@ impl Native {
         let start = Instant::now();
         let (mem, windows) = (&self.mem, self.windows);
         let ram = &self.ram.0;
+        let checks = &mut self.counts.checks;
         self.spaces.retain_mut(|space| {
             if matches!(what, Tlbi::Asid(asid) if asid != space.asid) {
                 return true;
             }
+            checks.spaces += 1;
             let tables = Tables::of(mem, cpu, space.ttbr, windows);
-            let mut translate = |va| tables.translate(va);
-            let mut host = Stubbed { stub: &mut space.stub, ram };
+            let looked = &mut checks.looked;
+            let mut translate = |va| {
+                *looked += 1;
+                tables.translate(va)
+            };
+            let mut host = Stubbed { stub: &mut space.stub, ram, requests: Some(&mut checks.requests) };
             let done = match what {
                 Tlbi::Address { va, .. } | Tlbi::EveryAsid { va } => {
                     // A user address has bit 55 clear.
@@ -424,7 +478,8 @@ impl Native {
             }
             None => {
                 let ram = &self.ram.0;
-                self.spaces.retain_mut(|space| space.pages.forget_code(&mut Stubbed { stub: &mut space.stub, ram }).is_ok());
+                self.spaces
+                    .retain_mut(|space| space.pages.forget_code(&mut Stubbed { stub: &mut space.stub, ram, requests: None }).is_ok());
             }
         }
     }
@@ -432,6 +487,25 @@ impl Native {
     /// Ends every stub: the vCPU was turned off.
     pub(super) fn forget(&mut self) {
         self.spaces.clear();
+    }
+
+    pub(super) fn invalidation_line(&self, idx: usize) -> String {
+        let c = &self.counts.checks;
+        format!(
+            "native invalidations: vcpu{idx}: {} of everything broadcast, {} local, {} of an ASID, {} by a user address, {} by a \
+             kernel address; {} stubs looked through, {} pages looked up; {} requests ({} pages unmapped, {} protected) in {:.2} s",
+            c.all,
+            c.local_all,
+            c.asid,
+            c.address,
+            c.kernel,
+            c.spaces,
+            c.looked,
+            c.requests.made,
+            c.requests.unmapped,
+            c.requests.protected,
+            c.requests.took.as_secs_f64(),
+        )
     }
 
     pub(super) fn line(&self, idx: usize) -> String {
