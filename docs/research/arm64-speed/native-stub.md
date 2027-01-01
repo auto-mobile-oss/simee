@@ -23,7 +23,7 @@ with the time making stubs split:
 | of it, making stubs | 3.0 s; over the 4 vCPUs 10.5 s in `fork` and `exec`, 0.9 s waiting for the stub's first answer, 0.13 s tracing (53108048805) |
 | stints (resume to stop) of a system call | 191,000 of 10-30 µs, 136,000 of 30-100 µs, 27,000 of 100-300 µs, 7,700 longer (53106825581) |
 
-An app run on the code before any change of the lane: run 53099158732 dispatched the branch at `ed0fc508e`'s successor
+An app run before any change of the lane that helps: run 53099158732 ran `b86c0ee1c`
 (the counters, the hybrid off), one boot with native on (`apps-a`, hybrid off) and one with native off:
 
 | | native on | native off |
