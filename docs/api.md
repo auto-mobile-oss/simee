@@ -728,6 +728,28 @@ simee explore emulator-5554 com.example.app --mode validate         # do the kno
 Graphs are kept per platform and app under `<state dir>/nav/screens/`. An Apple TV or Android TV app, which moves by
 focus, isn't explored: use `focus_navigate`.
 
+## Folding until it breaks (`fold_stress`)
+
+```bash
+simee fold-stress "iPhone Duo" com.example.app --cycles 30       # a passing run exits 0
+simee fold-stress "iPhone Duo" com.example.app --seed 481516     # the same folds again
+```
+
+Closes and opens a foldable with one app in front: an iPhone Duo or an Android foldable AVD. The hinge is swept an angle at a
+time, as a hand or a slider moves it, at speeds from 0.12 to 1 s a sweep. In any three cycles there is a whole sweep, one with a
+stop partway and one turned around before it ends, each way. Where the hinge rests, the app gets 5 s to be right:
+
+- it is the process it was, and in front (`not_running`, with the crash report when there is one; `not_in_front`);
+- the device shows the screen that belongs to the angle (`wrong_screen`);
+- the app's window fills that screen and nothing in it has the other screen's size (`no_window`, `window_size`, `other_screen`);
+- nothing that can be pressed lies off the screen, but for what a list scrolls to (`outside`).
+
+The first fault ends the run. `failure` says the step, the moves and the angle, and has a screenshot; `again` holds the parameters that
+reach it again, from the screen of the app the run began on. An app meant to be letterboxed, such as a portrait-only one, fails on `window_size`. What the layout checks see is
+the accessibility tree, so a fault that is only drawn isn't found. SwiftUI gives a container the size of what is in it, not its own, so a
+SwiftUI page that kept the other screen's size is found only when something in it says so or lies off the screen. The app is used as it is, on the screen it shows; it is launched only when it isn't in front. Closing an Android
+foldable can lock it: the lock screen is taken away before the app is looked at, and one with a PIN ends the run with an error.
+
 ## Filling in a form (`set_ui_state`)
 
 One call sets a form's fields, switches and pickers (#4776): AutoMobile's `setUIState`. What already has its value is left alone, and

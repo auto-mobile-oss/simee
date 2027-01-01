@@ -89,6 +89,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "strategy" => Str,
         "mode" if method == "explore" => Str,
         "reset" | "dry_run" if method == "explore" => Bool,
+        // A foldable opened and closed over and over (#6421).
+        "cycles" | "seed" if method == "fold_stress" => Int,
         "poll_ms" if method == "wait_for" => Int,
         "selector" | "container" | "look_for" if crate::by_selector::METHODS.contains(&method) => Obj,
         "search" if method == "apps" => Str,
@@ -1658,6 +1660,11 @@ mod tests {
                 Ok((w, crate::ui_trace::top(p)?, crate::perf::keep_trace(p)?, crate::ui_trace::level(p)?, crate::ui_trace::relaunch(p)?))
             })),
             (_, "hang_watch") => text(crate::ios_hang::action(p)),
+            (_, "fold_stress") => text(crate::fold_stress::Request::parse(&{
+                let mut p = p.clone();
+                (p["bundle_id"], p["seed"]) = (json!("com.example"), json!(1));
+                p
+            })),
             // Android's `settle` reads what iOS's does.
             (Platform::Android, "settle") => text(crate::settle::options(p)),
             // It needs a platform to read the rest.

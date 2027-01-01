@@ -2731,12 +2731,14 @@ class FoldResult(TypedDict, total=False):
     angle: Optional[float]  # None or absent: no value
     angle_source: str
     band: Optional[str]  # None or absent: no value
+    continuous: bool
     device_state: str
     display: str
     display_source: str
     duration: Optional[float]  # None or absent: no value
     folded: bool
     height: float
+    held_s: int
     motion: str
     orientation: Optional[str]  # None or absent: no value
     posture: str
@@ -2746,6 +2748,64 @@ class FoldResult(TypedDict, total=False):
     springboard_posture: str
     target: float
     width: float
+
+
+class _FoldStressResult(TypedDict):
+    app: str
+    checks: int
+    cycles: int
+    duration_ms: int
+    hinge: float
+    passed: bool
+    screens: FoldStressResultScreens
+    seed: int
+    steps: int
+
+
+class FoldStressResult(_FoldStressResult, total=False):
+    again: FoldStressResultAgain
+    canceled: bool
+    failure: FoldStressResultFailure
+
+
+class FoldStressResultAgain(TypedDict):
+    bundle_id: str
+    cycles: int
+    seed: int
+
+
+class FoldStressResultFailure(TypedDict):
+    angle: float
+    crash: Optional[Dict[str, Any]]
+    cycle: int
+    evidence: Dict[str, Any]
+    finding: str
+    id: Literal["not_running", "not_in_front", "wrong_screen", "no_window", "window_size", "other_screen", "outside"]
+    kind: Literal["sweep", "stop", "reversal"]
+    moves: List[FoldStressResultFailureMovesItem]
+    screenshot: Optional[str]
+    step: int
+
+
+class FoldStressResultFailureMovesItem(TypedDict):
+    ms: int
+    rest: bool
+    to: float
+
+
+class FoldStressResultScreens(TypedDict):
+    closed: Optional[FoldStressResultScreensClosed]
+    open: FoldStressResultScreensOpen
+
+
+class FoldStressResultScreensClosed(TypedDict):
+    height: int
+    width: int
+
+
+class FoldStressResultScreensOpen(TypedDict):
+    height: int
+    width: int
 
 
 class _ForegroundResult(TypedDict):

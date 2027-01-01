@@ -297,6 +297,7 @@ var methodHashes = [...]uint64{
 	0x0f9333e94926c8ca, // nav_graph
 	0x48e42f8acb68cf68, // navigate_to
 	0xe6f0361ad1a9ab7c, // explore
+	0xffc1976f5cc3f56b, // fold_stress
 	0x2489394f0e6b06c4, // share_sheet
 	0x71dececc6f58c2ee, // set_ui_state
 	0x391829e040b432d8, // foreground
@@ -375,7 +376,7 @@ var methodHashes = [...]uint64{
 	0x0c5442606486fc62, // ctrlproxy
 	0x0f327f3280b896a1, // motion_trace
 	0x6f52c6e906b2ed5d, // rotate
-	0xa907be6c3923e372, // fold
+	0x96ec568aab7f0cc7, // fold
 	0x68ee972feebb5b67, // xr
 	0xce5e8c14964223aa, // select
 	0xb2ee7f4ce5774e97, // touchpad

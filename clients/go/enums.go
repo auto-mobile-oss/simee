@@ -1678,6 +1678,46 @@ func (v FocusNavigateResultStatus) IsKnown() bool {
 	return false
 }
 
+// FoldStressResultFailureID is part of a result.
+type FoldStressResultFailureID string
+
+const (
+	FoldStressResultFailureIDNotRunning  FoldStressResultFailureID = "not_running"
+	FoldStressResultFailureIDNotInFront  FoldStressResultFailureID = "not_in_front"
+	FoldStressResultFailureIDWrongScreen FoldStressResultFailureID = "wrong_screen"
+	FoldStressResultFailureIDNoWindow    FoldStressResultFailureID = "no_window"
+	FoldStressResultFailureIDWindowSize  FoldStressResultFailureID = "window_size"
+	FoldStressResultFailureIDOtherScreen FoldStressResultFailureID = "other_screen"
+	FoldStressResultFailureIDOutside     FoldStressResultFailureID = "outside"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v FoldStressResultFailureID) IsKnown() bool {
+	switch v {
+	case FoldStressResultFailureIDNotRunning, FoldStressResultFailureIDNotInFront, FoldStressResultFailureIDWrongScreen, FoldStressResultFailureIDNoWindow, FoldStressResultFailureIDWindowSize, FoldStressResultFailureIDOtherScreen, FoldStressResultFailureIDOutside:
+		return true
+	}
+	return false
+}
+
+// FoldStressResultFailureKind is part of a result.
+type FoldStressResultFailureKind string
+
+const (
+	FoldStressResultFailureKindSweep    FoldStressResultFailureKind = "sweep"
+	FoldStressResultFailureKindStop     FoldStressResultFailureKind = "stop"
+	FoldStressResultFailureKindReversal FoldStressResultFailureKind = "reversal"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v FoldStressResultFailureKind) IsKnown() bool {
+	switch v {
+	case FoldStressResultFailureKindSweep, FoldStressResultFailureKindStop, FoldStressResultFailureKindReversal:
+		return true
+	}
+	return false
+}
+
 // GymCheckResultResultsItemStatus is part of a result.
 type GymCheckResultResultsItemStatus string
 
