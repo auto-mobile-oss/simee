@@ -1,0 +1,138 @@
+name: lavapipe drawing on arm64
+
+# What Android's kind of drawing costs on simee's lavapipe on an arm64 Linux host with no GPU, apart
+# from the emulated guest (campaign: the fastest Android on arm64 without KVM). The fork's quadbench
+# draws composition, solid fills, rounded rectangles, images, glyphs, masks, the stretch effect and
+# a blur at 1080x2400 and 540x960 under settings that might change the cost (rasterizer threads
+# against busy vCPU-like threads, vector width, shader cache). Hosted runners are shared VMs: the numbers are artifacts and a job summary,
+# labeled "GitHub runner, not publishable", and go in docs/research/arm64-speed/, never in
+# docs/benchmarks.md. On demand and on the pull requests that change this file or its scripts.
+on:
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: Rounds (each runs every config once; the order alternates)
+        default: "4"
+        type: string
+      runners:
+        description: Runners side by side (each its own machine; at most 4)
+        default: "2"
+        type: string
+      lavapipe_tag:
+        description: The auto-mobile-oss/mesa release to measure (empty for the pinned one)
+        default: ""
+        type: string
+      new_run:
+        description: >-
+          A run of auto-mobile-oss/mesa's lavapipe workflow whose linux-arm64 build to draw with as well (the `new`
+          configs), for a change under test against lavapipe_tag; used in this run only, pinned nowhere (empty for none)
+        default: ""
+        type: string
+      configs:
+        description: Configs to run, comma separated (empty for all; default is always run)
+        default: ""
+        type: string
+      mesa_ref:
+        description: The auto-mobile-oss/mesa commit whose simee/bench to use
+        default: 06c7d7d5d063a171c9b283388de6e2825ee1399f
+        type: string
+  pull_request:
+    paths:
+      - .github/workflows/lavapipe-arm-draw.yml
+      - scripts/bench/lavapipe-arm-draw.sh
+
+concurrency:
+  group: lavapipe-arm-draw-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      machines: ${{ steps.m.outputs.machines }}
+    steps:
+      - id: m
+        env:
+          RUNNERS: ${{ github.event.inputs.runners || '2' }}
+        run: |
+          case "$RUNNERS" in 1 | 2 | 3 | 4) ;; *) echo "runners must be 1 to 4"; exit 2 ;; esac
+          echo "machines=$(seq -s, 1 "$RUNNERS" | sed 's/^/[/; s/$/]/')" >>"$GITHUB_OUTPUT"
+
+  draw:
+    name: draw (arm64 runner ${{ matrix.machine }})
+    needs: plan
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: ${{ fromJSON(needs.plan.outputs.machines) }}
+    env:
+      ROUNDS: ${{ github.event.inputs.rounds || '4' }}
+      TAG_INPUT: ${{ github.event.inputs.lavapipe_tag }}
+      CONFIGS: ${{ github.event.inputs.configs }}
+      NEW_RUN: ${{ github.event.inputs.new_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: auto-mobile-oss/mesa
+          ref: ${{ github.event.inputs.mesa_ref || '06c7d7d5d063a171c9b283388de6e2825ee1399f' }}
+          path: mesa
+          sparse-checkout: simee/bench
+          persist-credentials: false
+      - name: Packages
+        run: scripts/ci/apt-install.sh build-essential libvulkan-dev libvulkan1 glslang-tools bc
+      - name: The host
+        run: |
+          lscpu | tee host.txt
+          { nproc; uptime; cat /proc/meminfo | head -2; } | tee -a host.txt
+      - name: lavapipe
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=${TAG_INPUT:-$(sed -n 's/^release=//p' crates/emu-sdk/lavapipe-pin.txt)}
+          echo "lavapipe: $tag" | tee -a host.txt
+          mkdir -p "$RUNNER_TEMP/dl" "$RUNNER_TEMP/lvp"
+          gh release download "$tag" --repo auto-mobile-oss/mesa --dir "$RUNNER_TEMP/dl" \
+            --pattern "$tag-linux-arm64.tar.gz" --pattern SHA256SUMS
+          (cd "$RUNNER_TEMP/dl" && grep -F -e " $tag-linux-arm64.tar.gz" SHA256SUMS | sha256sum --check)
+          tar -xzf "$RUNNER_TEMP/dl/$tag-linux-arm64.tar.gz" -C "$RUNNER_TEMP/lvp" --strip-components=1
+      - name: The build under test
+        if: env.NEW_RUN != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$NEW_RUN" in '' | *[!0-9]*) echo "new_run must be a run id"; exit 2 ;; esac
+          gh api "repos/auto-mobile-oss/mesa/actions/runs/$NEW_RUN" --jq '"new: mesa run \(.id) \(.workflowName) \(.event) \(.conclusion) head \(.head_sha)"' | tee -a host.txt
+          mkdir -p "$RUNNER_TEMP/new-dl" "$RUNNER_TEMP/lvp-new"
+          gh run download "$NEW_RUN" --repo auto-mobile-oss/mesa --name lavapipe-linux-arm64 --dir "$RUNNER_TEMP/new-dl"
+          (cd "$RUNNER_TEMP/new-dl" && sha256sum --check ./*-linux-arm64.tar.gz.sha256)
+          tar -xzf "$RUNNER_TEMP"/new-dl/*-linux-arm64.tar.gz -C "$RUNNER_TEMP/lvp-new" --strip-components=1
+          echo "new: $(jq -c '{version, commit}' "$RUNNER_TEMP/lvp-new/BUILD-INFO.json")" | tee -a host.txt
+      - name: Drawing
+        env:
+          LVP_NEW: ${{ env.NEW_RUN != '' && format('{0}/lvp-new', runner.temp) || '' }}
+        run: scripts/bench/lavapipe-arm-draw.sh "$RUNNER_TEMP/lvp" mesa/simee/bench "$RUNNER_TEMP/out" "$ROUNDS"
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### GitHub runner ${{ matrix.machine }}, not publishable"
+            echo '```'; grep -E 'Model name|^CPU\(s\)|Thread' host.txt; echo '```'
+            cat "$RUNNER_TEMP/out/summary.md"
+          } >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: lavapipe-arm-draw-${{ matrix.machine }}
+          path: |
+            ${{ runner.temp }}/out/*.jsonl
+            ${{ runner.temp }}/out/*.md
+            host.txt
+          if-no-files-found: ignore

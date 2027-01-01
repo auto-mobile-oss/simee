@@ -29,6 +29,17 @@ on:
           A commit to build too, for before and after on one runner: an order value "base-1" (or "base-0") boots with its
           emu
         default: ""
+      apps_script:
+        description: >-
+          With apps "1": the script to run in place of scripts/soft-arm-apps.sh, such as scripts/soft-arm-frames.sh (what app
+          windows draw with, and scrolls with frame times: no starts, binder loops or dex2oat)
+        default: ""
+      lavapipe_run:
+        description: >-
+          A run of auto-mobile-oss/mesa's lavapipe workflow whose linux-arm64 build a boot uses when its order entry ends in
+          "+lvp-new"; the others use the pinned release. Both are the symbols builds (the same code, unstripped, so the host
+          profile names the driver's functions). Used in this run only, pinned nowhere
+        default: ""
       sample:
         description: Sample what the interpreter runs (docs/research/arm64-boot-profile.md)
         type: boolean
@@ -197,6 +208,26 @@ jobs:
           sudo apt-get install -yq --no-install-recommends adb
           echo "ADB=$(command -v adb)" >>"$GITHUB_ENV"
           adb start-server
+      # A lavapipe build under test, beside the pinned release, both unstripped (same code as the release's).
+      - name: Lavapipe builds to swap in
+        if: ${{ inputs.lavapipe_run != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEW_RUN: ${{ inputs.lavapipe_run }}
+        run: |
+          case "$NEW_RUN" in '' | *[!0-9]*) echo "lavapipe_run must be a run id"; exit 2 ;; esac
+          tag=$(sed -n 's/^release=//p' crates/emu-sdk/lavapipe-pin.txt)
+          gh api "repos/auto-mobile-oss/mesa/actions/runs/$NEW_RUN" --jq '"new: mesa run \(.id) \(.workflowName) \(.event) \(.conclusion) head \(.head_sha)"' | tee -a results.txt
+          echo "base: $tag" | tee -a results.txt
+          mkdir -p "$RUNNER_TEMP/lvp-dl" "$RUNNER_TEMP/lvp-base-sym" "$RUNNER_TEMP/lvp-new-sym/lib64/vulkan"
+          gh release download "$tag" --repo auto-mobile-oss/mesa --dir "$RUNNER_TEMP/lvp-dl" --pattern "$tag-linux-arm64-symbols.tar.gz" --pattern SHA256SUMS
+          (cd "$RUNNER_TEMP/lvp-dl" && grep -F -e " $tag-linux-arm64-symbols.tar.gz" SHA256SUMS | sha256sum --check)
+          tar -xzf "$RUNNER_TEMP/lvp-dl/$tag-linux-arm64-symbols.tar.gz" -C "$RUNNER_TEMP/lvp-base-sym" --strip-components=1
+          mkdir -p "$RUNNER_TEMP/lvp-base-sym/lib64/vulkan"
+          mv "$RUNNER_TEMP/lvp-base-sym/libvulkan_lvp.so" "$RUNNER_TEMP/lvp-base-sym/lib64/vulkan/"
+          # This artifact is the unstripped library itself, with no archive around it.
+          gh run download "$NEW_RUN" --repo auto-mobile-oss/mesa --name lavapipe-symbols-linux-arm64 --dir "$RUNNER_TEMP/lvp-new-sym/lib64/vulkan"
+          find "$RUNNER_TEMP/lvp-base-sym" "$RUNNER_TEMP/lvp-new-sym" -name libvulkan_lvp.so -exec ls -l {} +
       # Each boot is the first one of its own AVD, so that the boots of a job compare.
       - name: Boot Android
         run: |
@@ -214,10 +245,17 @@ jobs:
           fi
           for entry in $ORDER; do
             n=$((n + 1))
-            emu=target/dist/emu native=$EMU_ARM_NATIVE translate=$entry
+            emu=target/dist/emu native=$EMU_ARM_NATIVE translate=$entry lvp=
+            if [[ $translate == *+lvp-new ]]; then lvp=new translate=${translate%+lvp-new}; elif [ -n "$LVP_RUN" ]; then lvp=base; fi
             if [[ $translate == *+native-* ]]; then native=${translate##*+native-} translate=${translate%+native-*}; fi
             if [[ $translate == base-* ]]; then emu=target/base/dist/emu translate=${translate#base-}; fi
             target/dist/emu -provision 36 -tag default -abi arm64-v8a -create-avd "soft$n" -no-golden
+            if [ -n "$lvp" ]; then
+              # Files replace the overlay's, never write through its links.
+              so=$(find "$ANDROID_HOME" -path '*renderer-fork*' -name libvulkan_lvp.so | head -1)
+              cp --remove-destination "$RUNNER_TEMP/lvp-$lvp-sym/lib64/vulkan/libvulkan_lvp.so" "$so"
+              echo "boot $n: lavapipe $lvp: $so $(sha256sum "$so" | cut -c1-16)" | tee -a results.txt
+            fi
             boot=$PWD/target/soft-arm-boot/$n-translate-$entry-native-$native
             if [ "$SAMPLE" = true ] && [ "$translate" = 0 ]; then
               export EMU_ARM_SAMPLE=$boot/samples SIMEE_BIN=target/release/simee
@@ -231,7 +269,7 @@ jobs:
             echo "boot $n: translate=${entry%+*} native=$native cores=$CORES: $ok after $ran s" | tee -a results.txt
             # Each vCPU's last counts: instructions translated and interpreted.
             grep -aE 'software CPU: vcpu[0-9]+: ([0-9]|Stats)|(translator|native user code|native invalidations): vcpu[0-9]+:' out.txt >>results.txt || true
-            [ ! -f "$boot/apps.txt" ] || grep -aE '^(MS|CHECK|FAIL|SEEN-COUNT|START|GFX) ' "$boot/apps.txt" >>results.txt || true
+            [ ! -f "$boot/apps.txt" ] || grep -aE '^(MS|CHECK|FAIL|SEEN-COUNT|START|GFX|GUEST) ' "$boot/apps.txt" >>results.txt || true
           done
           { echo '```'; cat results.txt; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
           cat results.txt
@@ -241,6 +279,8 @@ jobs:
           CORES: ${{ matrix.cores }}
           ORDER: ${{ matrix.order || '0 1' }}
           SEQ: ${{ matrix.seq }}
+          LVP_RUN: ${{ inputs.lavapipe_run }}
+          SOFT_ARM_APPS_SCRIPT: ${{ inputs.apps_script }}
           SOFT_ARM_SHOW_KERNEL: ${{ matrix.kernel || '1' }}
           TRANSLATE: ${{ matrix.translate || '1' }}
           EMU_ARM_NATIVE: ${{ matrix.native }}
@@ -263,6 +303,9 @@ jobs:
             target/soft-arm-boot/*/perf.txt
             target/soft-arm-boot/*/perf.log
             target/soft-arm-boot/*/perf-apps.txt
+            target/soft-arm-boot/*/perf-apps-lavapipe.txt
+            target/soft-arm-boot/*/gfxinfo-*.txt
+            target/soft-arm-boot/*/surfaceflinger.txt
             target/soft-arm-boot/*/*.out
             target/soft-arm-boot/*/apps.txt
             target/soft-arm-boot/*/apps-logcat.txt
