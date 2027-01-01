@@ -4,7 +4,7 @@
 
 Not published. Runs the same instructions on two executors from the same random state and compares every bit: the
 host's CPU against `emu-a64interp` (`tests/host_*.rs`, arm64 hosts only, Linux and macOS; elsewhere those tests are
-empty), and, once there is one, the translator against the interpreter, on any host. An executor is anything that
+empty), and the translator against the interpreter and the host's CPU (`tests/translator.rs`, the same hosts). An executor is anything that
 implements `exec::Executor`; the cases, the memory and the comparison don't depend on which two are compared. A
 form the host lacks is left out and named.
 
@@ -33,15 +33,14 @@ form the host lacks is left out and named.
   `FPSR`, flags and memory.
 - `tests/host_general.rs`: random words of every general data processing, load, store (each address form), ordered,
   `CASP` and atomic group the decoder knows.
+- `tests/translator.rs`: the translator (`emu-a64run`) as an `Executor`, on all the corpora, against the interpreter and
+  against the host's CPU (arm64 Linux and macOS).
 
 `A64DIFF_SEED` and `A64DIFF_ROUNDS` change which cases and how many; each test prints both. What the two CPUs may
 differ on is allowed where it arises and says why: `FPCR` and `FPSR` bits that are RES0 on the CPU offered, `FJCVTZS`'s Z flag
 for a flushed denormal, which byte of a split access a fault names, and which bytes of a store that faulted midway were
 written (the 64 around the fault). `.github/workflows/a64-diff-nightly.yml` runs it on a Linux arm64 runner and
 a Mac each night and on a push that touches what is compared (simee#6231).
-
-A translator's test is `corpus::compare_all` and `corpus::faults::compare_all` with `Interpreter` as the reference and
-the translator's `Executor` as the other (docs/design/arm64-translator.md).
 
 Not compared: `SVC` (it reaches the host's kernel), `WFI` and `WFE` (the kernel decides), the counters and ID
 registers (each CPU's own), the pointer authentication hints, a misaligned ordered or atomic access inside 16 bytes

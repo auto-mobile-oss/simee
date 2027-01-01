@@ -17,6 +17,11 @@ for (const name of ["core", "scene"]) {
   });
 }
 
+test("the JavaScript knows the package's version", async () => {
+  const { VERSION } = await import(pathToFileURL(path.join(js, "dist/modules.js")));
+  assert.equal(VERSION, manifest.version);
+});
+
 test("every entry the package names exists, and importing it needs no browser", async () => {
   for (const [entry, { types, default: file }] of Object.entries(manifest.exports)) {
     readFileSync(path.join(js, types));
@@ -29,4 +34,8 @@ test("no path of the machine that built it is in the package", () => {
     const bytes = readFileSync(path.join(js, "wasm", name, `${name}_web_bg.wasm`), "latin1");
     assert.doesNotMatch(bytes, /\/(Users|home)\/[a-z][\w-]*\//);
   }
+});
+
+test("the React entry says that it is for the browser, so a server component can import it", () => {
+  assert.match(readFileSync(new URL("../../js/dist/react.js", import.meta.url), "utf8"), /^"use client";\n/);
 });

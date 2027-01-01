@@ -19,10 +19,13 @@ fn server(serve: impl Fn(usize, TcpStream) + Send + 'static) -> SocketAddr {
     at
 }
 
-/// A server that reads each request's head and answers `answer(number, head)`, then closes.
+/// A server that reads each request and answers `answer(number, head)`, then closes. It reads the body too: closing with
+/// bytes unread resets the connection, and on Windows the client then loses the answer.
 fn answering(answer: impl Fn(usize, &str) -> String + Send + 'static) -> SocketAddr {
     server(move |n, mut c| {
         let head = head_of(&mut c);
+        let length = head.lines().find_map(|l| l.strip_prefix("Content-Length: ")).map_or(0, |v| v.parse().unwrap());
+        let _ = c.read_exact(&mut vec![0; length]);
         let _ = c.write_all(answer(n, &head).as_bytes());
     })
 }

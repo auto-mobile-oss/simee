@@ -27,6 +27,29 @@ pub const TPIDRRO_EL0: u32 = 336;
 pub const TPIDR_EL1: u32 = 344;
 /// `SP_EL0`, while the guest's SP is `SP_EL1`.
 pub const SP_EL0: u32 = 352;
+/// Whether floating point and SIMD may run, and whose V0 to V31 the host's hold: [`FP_TRAPPED`],
+/// [`FP_ALLOWED`] or [`FP_LOADED`].
+pub const FP: u32 = 360;
+/// The host address of the guest's V0 to V31, 16 bytes each.
+pub const V: u32 = 368;
+/// The guest's `FPCR` and `FPSR`. While V0 to V31 are loaded the host's `FPCR` holds the same and
+/// its `FPSR` is the one that is current.
+pub const FPCR: u32 = 376;
+pub const FPSR: u32 = 384;
+/// The host's `FPCR` and its `d8` to `d15`, which the way in's caller wants back.
+pub const HOST_FPCR: u32 = 392;
+pub const HOST_D: u32 = 400;
+
+/// `CPACR_EL1.FPEN` traps them here: such an instruction is the interpreter's.
+pub const FP_TRAPPED: u64 = 0;
+/// They may run, and the guest's registers are not in the host's.
+pub const FP_ALLOWED: u64 = 1;
+/// The host's registers are the guest's.
+pub const FP_LOADED: u64 = 2;
+
+/// The bits of `FPCR` and `FPSR` the CPU offered has; the others read as zero. The interpreter's.
+pub const FPCR_WRITABLE: u64 = 0x07c8_0000;
+pub const FPSR_WRITABLE: u64 = 0x0800_009f;
 
 /// The views of memory whose rights differ: EL0's (also `LDTR` and `STTR`), EL1's with PSTATE.PAN
 /// clear and with it set.
