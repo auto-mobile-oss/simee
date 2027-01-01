@@ -1584,6 +1584,11 @@ impl BootPlan {
             cmdline.push(' ');
             cmdline.push_str(QUIET_CONSOLE);
         }
+        // Experiment only, not for main: what KPTI costs on the software CPU.
+        if let Ok(more) = std::env::var("EMU_EXPERIMENT_CMDLINE") {
+            cmdline.push(' ');
+            cmdline.push_str(&more);
+        }
         let extra = avd.image_cmdline();
         if !extra.is_empty() {
             cmdline.push(' ');
