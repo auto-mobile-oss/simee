@@ -8,7 +8,7 @@ export type CoreModule = typeof import("../wasm/core/core_web.js");
 export type SceneModule = typeof import("../wasm/scene/scene_web.js");
 
 /** The package's own, as `package.json` has it: a test compares them. */
-export const VERSION = "0.0.0";
+export const VERSION = "0.7.1";
 
 let core: Promise<CoreModule> | undefined;
 let scene: Promise<SceneModule> | undefined;

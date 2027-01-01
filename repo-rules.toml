@@ -90,6 +90,17 @@ at = [
 ]
 
 [[agree]]
+id = "player-version"
+why = "the web player's npm package goes out with simee's releases, and refuses a wasm module of another version; scripts/release.sh writes them all"
+at = [
+  { file = "Cargo.toml", pattern = '^version = "(.+)"' },
+  { file = "player/Cargo.toml", pattern = '^version = "(.+)"' },
+  { file = "player/js/package.json", pattern = '^  "version": "(.+)"' },
+  { file = "player/js/package-lock.json", pattern = '^  "version": "(.+)"' },
+  { file = "player/js/src/modules.ts", pattern = '^export const VERSION = "(.+)"' },
+]
+
+[[agree]]
 id = "rune-rev"
 why = "bump every Rune rev together, in desktop/, website/ and player/"
 at = [

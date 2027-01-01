@@ -1394,7 +1394,7 @@ dependencies = [
 
 [[package]]
 name = "simee-player-core-web"
-version = "0.0.0"
+version = "0.7.1"
 dependencies = [
  "js-sys",
  "serde",
@@ -1406,7 +1406,7 @@ dependencies = [
 
 [[package]]
 name = "simee-player-scene-web"
-version = "0.0.0"
+version = "0.7.1"
 dependencies = [
  "js-sys",
  "serde_json",
@@ -1438,7 +1438,7 @@ dependencies = [
 
 [[package]]
 name = "simee-scene"
-version = "0.0.0"
+version = "0.7.1"
 dependencies = [
  "rune",
  "rune-gpu",

@@ -116,6 +116,30 @@ crates, the GitHub release and the image stay as they are, and "Re-run failed jo
 Neither registry lets a version be replaced: a mistake needs a new release.
 A pre-release goes out without the clients: Python writes 0.7.0-rc.1 as 0.7.0rc1, which `clients.sh` refuses.
 
+## Web player
+
+`player` builds the web player (`player/`), packs it with `player/pack.mjs`, and plays a recording with the tarball in two pages that
+are copied out of the repository: one with React and Vite, one with neither (`player/consumer`). It does so on every run that
+isn't skipped, and `publish` waits for it. The tarball is the run's `web-player` artifact for 7 days. It has the release's
+version: `scripts/release.sh` writes it, and repo-rules checks that every file agrees.
+
+`player-npm` publishes that same tarball as [`@simee/player`](https://www.npmjs.com/package/@simee/player), by npm's trusted
+publishing: no token is stored, and npm adds the provenance. A pre-release gets the tag `next`. The job runs only while the repository
+variable `PUBLISH_NPM` is `true`; until then it is skipped, and `player` says so. It can be rerun alone and after it went
+through. npm doesn't take a version twice: a mistake needs a new release.
+
+Setting it up, once. The npm organization `simee` exists since 2026-12-31.
+
+1. npm accepts a trusted publisher only for a package that exists, so the first version is published by hand, signed in as an
+   owner of the organization with two-factor authentication. Take the `web-player` artifact of a green run on `main`, and run
+   `npm publish simee-player-<version>.tgz --access public`. This one version has no provenance.
+2. Make the GitHub environment `npm`, and let it accept only `main`, as `pypi` does.
+3. On npmjs.com, in the package's Settings, Trusted publishing, GitHub Actions: organization `auto-mobile-oss`, repository
+   `simee`, workflow `release.yml`, environment `npm`, and allow `npm publish`. **npm drops a publisher that hasn't published within
+   2 days**, so do this on the day of a release.
+4. `gh variable set PUBLISH_NPM --body true`.
+5. After the first release that went out this way, in Publishing access: "Require two-factor authentication and disallow tokens".
+
 ## Signing
 
 Every signing step runs only when its secrets exist (repository secrets, read by the `build`

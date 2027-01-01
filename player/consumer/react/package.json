@@ -1,0 +1,22 @@
+{
+  "name": "player-consumer-react",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A plain Vite and React page that plays a simee recording with the packed player, as somebody else's app would.",
+  "type": "module",
+  "scripts": {
+    "check": "tsc",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.4.0",
+    "typescript": "7.1.2",
+    "vite": "8.4.6"
+  }
+}

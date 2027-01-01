@@ -274,7 +274,7 @@ map names; its baseline lists those that predate it and only shrinks). A new cra
 - `clients`: official API clients; `methods.json` and each client's wrappers are generated from the method table by `cargo xtask docs`, the connection and errors are written by hand; [docs/clients.md](docs/clients.md).
 - `ondevice`: what runs inside a device: the Android modules, built with Bazel (CtrlProxy and the modules imported with it from AutoMobile) and the iOS xcodegen project; Apache-2.0 like the rest of simee (`ondevice/android` imported from AutoMobile, `ondevice/NOTICE`); modules in [ondevice/MAP.md](ondevice/MAP.md).
 - `desktop`: the Rune desktop app, one window for both platforms (separate workspace); modules in [desktop/MAP.md](desktop/MAP.md).
-- `player`: the web player for recordings (#6293): Rust in wasm under React and shadcn, one npm package that isn't published (separate workspace; CI's `player.yml`); map in [player/MAP.md](player/MAP.md).
+- `player`: the web player for recordings (#6293): Rust in wasm under React and shadcn, one npm package, `@simee/player` (separate workspace; CI's `player.yml`); map in [player/MAP.md](player/MAP.md).
 - `player/core-web`: the player's core wasm module, without 3D; modules in [player/core-web/MAP.md](player/core-web/MAP.md).
 - `player/scene`: the 3D device scene on Rune's GPU layer, one copy for the desktop, the website and the player; modules in [player/scene/MAP.md](player/scene/MAP.md).
 - `player/scene-web`: the player's 3D wasm module; modules in [player/scene-web/MAP.md](player/scene-web/MAP.md).

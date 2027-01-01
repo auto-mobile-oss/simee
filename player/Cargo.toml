@@ -1,12 +1,13 @@
 # simee's web player for recordings (docs/recording-format.md): Rust compiled to wasm under a React and shadcn
 # interface (#6293). A workspace of its own, like desktop/ and website/: the 3D scene draws with Rune's GPU layer,
 # a large git dependency the root workspace never fetches. Nothing here is published to crates.io.
+# The version is simee's, and the npm package's (repo-rules.toml's `player-version`; scripts/release.sh writes all of them).
 [workspace]
 members = ["core-web", "scene", "scene-web"]
 resolver = "3"
 
 [workspace.package]
-version = "0.0.0"
+version = "0.7.1"
 edition = "2024"
 rust-version = "1.99"
 license = "Apache-2.0"
