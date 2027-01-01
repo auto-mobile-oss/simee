@@ -366,13 +366,17 @@ fn an_app_decodes_video() {
     }
 }
 
-/// A web server over TLS on 127.0.0.1 that answers each request with "hello", with a certificate of an authority made for
-/// this run, which nobody else trusts. The tests have no TLS of their own: aws-lc's C would come with it.
+/// Web servers over TLS on 127.0.0.1 that answer each request with "hello", with certificates of an authority made for
+/// this run, which nobody else trusts: the good one, and for each fault of a certificate one that has it. The tests have no TLS of their own: aws-lc's C would come with it.
 struct Tls {
     server: std::process::Child,
     port: u16,
+    /// Of the servers whose certificate is expired, self-signed, for another name, and of another key than is pinned.
+    faulty: Vec<u16>,
     /// The authority's certificate.
     authority: PathBuf,
+    /// The SHA-256 of the good server's public key, as a pin-set names it.
+    pin: String,
 }
 
 impl Drop for Tls {
@@ -383,24 +387,30 @@ impl Drop for Tls {
 }
 
 const HELLO: &str = "
-import socket, ssl, sys
-tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-tls.load_cert_chain(sys.argv[1], sys.argv[2])
-old = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-old.load_cert_chain(sys.argv[3], sys.argv[2])
-tls.sni_callback = lambda c, name, _: setattr(c, 'context', old) if str(name).startswith('expired.') else None
-server = socket.create_server(('127.0.0.1', 0))
-print(server.getsockname()[1], flush=True)
-while True:
-    try:
-        with tls.wrap_socket(server.accept()[0], server_side=True) as c:
-            f = c.makefile('rwb')
-            while f.readline().strip():
-                pass
-            f.write(b'HTTP/1.1 200 OK\\r\\nContent-Length: 5\\r\\nConnection: close\\r\\n\\r\\nhello')
-            f.flush()
-    except OSError:
-        pass
+import socket, ssl, sys, threading
+def context(cert, key):
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(cert, key)
+    return tls
+def serve(server, tls):
+    while True:
+        try:
+            with tls.wrap_socket(server.accept()[0], server_side=True) as c:
+                f = c.makefile('rwb')
+                while f.readline().strip():
+                    pass
+                f.write(b'HTTP/1.1 200 OK\\r\\nContent-Length: 5\\r\\nConnection: close\\r\\n\\r\\nhello')
+                f.flush()
+        except OSError:
+            pass
+good, old = context('server.pem', 'server.key'), context('old.pem', 'server.key')
+good.sni_callback = lambda c, name, _: setattr(c, 'context', old) if str(name).startswith('expired.') else None
+all = [good] + [context(*pair.split(':')) for pair in sys.argv[1:]]
+servers = [socket.create_server(('127.0.0.1', 0)) for _ in all]
+for server, tls in zip(servers[1:], all[1:]):
+    threading.Thread(target=serve, args=(server, tls), daemon=True).start()
+print(*(s.getsockname()[1] for s in servers), flush=True)
+serve(servers[0], good)
 ";
 
 impl Tls {
@@ -409,11 +419,23 @@ impl Tls {
         let openssl = |args: &str| {
             let out = Command::new("openssl").current_dir(dir).args(args.split(' ')).output().expect("openssl runs");
             assert!(out.status.success(), "openssl {args}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
         };
-        std::fs::write(dir.join("names"), "subjectAltName=DNS:localhost,DNS:expired.simee.invalid,IP:127.0.0.1\n").expect("written");
+        let names = "subjectAltName=DNS:localhost,DNS:expired.simee.invalid,DNS:api.simee.invalid,IP:127.0.0.1\n";
+        std::fs::write(dir.join("names"), names).expect("written");
+        std::fs::write(dir.join("elsewhere"), "subjectAltName=DNS:elsewhere.simee.invalid\n").expect("written");
         openssl("req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.pem -days 2 -subj /CN=simee-fixture");
         openssl("req -newkey rsa:2048 -nodes -keyout server.key -out server.csr -subj /CN=localhost");
-        openssl("x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 -extfile names -out server.pem");
+        openssl("req -newkey rsa:2048 -nodes -keyout other.key -out other.csr -subj /CN=localhost");
+        let signed = |csr: &str, names: &str, out: &str| {
+            openssl(&format!("x509 -req -in {csr} -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 -extfile {names} -out {out}"));
+        };
+        signed("server.csr", "names", "server.pem");
+        signed("server.csr", "elsewhere", "elsewhere.pem");
+        signed("other.csr", "names", "other.pem");
+        openssl(
+            "req -x509 -newkey rsa:2048 -nodes -keyout self.key -out self.pem -days 2 -subj /CN=localhost -addext subjectAltName=DNS:localhost",
+        );
         // The same, two days of 2020: `ca` is what every openssl takes dates from.
         let ca = "[ca]\ndefault_ca=a\n[a]\ndatabase=index\nnew_certs_dir=.\nrand_serial=yes\ndefault_md=sha256\npolicy=p\nunique_subject=no\n[p]\ncommonName=supplied\n";
         std::fs::write(dir.join("ca.cnf"), ca).expect("written");
@@ -421,14 +443,20 @@ impl Tls {
         openssl(
             "ca -config ca.cnf -batch -notext -cert ca.pem -keyfile ca.key -startdate 200101000000Z -enddate 200103000000Z -extfile names -in server.csr -out old.pem",
         );
+        openssl("x509 -in server.pem -pubkey -noout -out public.pem");
+        openssl("pkey -pubin -in public.pem -outform der -out public.der");
+        openssl("dgst -sha256 -binary -out public.sha public.der");
+        let pin = openssl("base64 -in public.sha");
         let mut python = Command::new("python3");
-        python.args(["-I", "-c", HELLO]).arg(dir.join("server.pem")).arg(dir.join("server.key")).arg(dir.join("old.pem"));
-        let mut server = python.stdout(std::process::Stdio::piped()).spawn().expect("python3 runs");
+        python.args(["-I", "-c", HELLO, "old.pem:server.key", "self.pem:self.key", "elsewhere.pem:server.key", "other.pem:other.key"]);
+        let mut server = python.current_dir(dir).stdout(std::process::Stdio::piped()).spawn().expect("python3 runs");
         let mut line = String::new();
         let said = BufReader::new(server.stdout.take().expect("piped")).read_line(&mut line);
-        let mut tls = Tls { server, port: 0, authority: dir.join("ca.pem") };
-        said.expect("its port");
-        tls.port = line.trim().parse().expect("a port");
+        let mut tls = Tls { server, port: 0, faulty: Vec::new(), authority: dir.join("ca.pem"), pin };
+        said.expect("its ports");
+        let mut ports = line.split_whitespace().map(|p| p.parse().expect("a port"));
+        tls.port = ports.next().expect("a port");
+        tls.faulty = ports.collect();
         tls
     }
 }
@@ -522,6 +550,8 @@ const ONLINE: &[&str] = &[
     "udp got udp from true, bound true",
     "refused ConnectException: failed to connect to /127.0.0.1 (port N)",
     "refused at once ConnectException: failed to connect to /127.0.0.1 (port N)",
+    "refused errno 111, is ECONNREFUSED true",
+    "option keep alive false, then true, numbers 1 9",
     "too late SocketTimeoutException: Read timed out",
     "no such name UnknownHostException: Unable to resolve host \"nobody.invalid\"",
     "bound true true true null",
@@ -538,10 +568,76 @@ const ONLINE: &[&str] = &[
     "asked UnknownHostException",
     "resolver asked ",
     "library tcp got tcp; udp got udp; refused errno 111; localhost 0; named 7; no such name 7; certificates many 1, reads 1; of conscrypt many 1, reads 1",
+    "okhttp 200 hello",
+    "okhttp named UnknownHostException",
+    "okhttp http UnknownServiceException: CLEARTEXT communication to 127.0.0.1 not permitted",
     "trusts many true, all of them the system's true, the same true",
+    "tls expired SSLHandshakeException",
+    "tls self-signed SSLHandshakeException",
+    "tls wrong name SSLPeerUnverifiedException",
+    "tls unpinned SSLHandshakeException",
 ];
 
-/// The only test that runs an app without the sandbox on purpose: simee's own fixture, with a server on this host. It asks for one name, which
+/// The fixture that says what the phone tells of its network (Online.kt), with rules for the app's network: for localhost
+/// and names under simee.invalid, and for no other, it trusts the authority of `tls` and pins the good server's key. The
+/// APK names the echo server's port `at` and those of the faulty servers, and `public`, a server on the network, when a
+/// test asks one.
+fn online_apk(dir: &Path, tls: &Tls, at: u16, public: Option<&str>, apk: &Path) {
+    let res = dir.join("res");
+    std::fs::create_dir_all(res.join("raw")).expect("a folder");
+    std::fs::create_dir_all(res.join("xml")).expect("a folder");
+    std::fs::copy(&tls.authority, res.join("raw/authority.pem")).expect("copied");
+    let rules = format!(
+        r#"<network-security-config><domain-config><domain>localhost</domain><domain includeSubdomains="true">simee.invalid</domain><pin-set><pin digest="SHA-256">{}</pin></pin-set><trust-anchors><certificates src="@raw/authority" /></trust-anchors></domain-config></network-security-config>"#,
+        tls.pin
+    );
+    std::fs::write(res.join("xml/network.xml"), rules).expect("written");
+    let manifest = std::fs::read_to_string(fixture().join("AndroidManifest.xml")).expect("the manifest");
+    let ruled = manifest.replace("<application ", "<application android:networkSecurityConfig=\"@xml/network\" ");
+    assert_ne!(ruled, manifest);
+    std::fs::write(dir.join("AndroidManifest.xml"), ruled).expect("written");
+    std::fs::write(dir.join("port"), at.to_string()).expect("written");
+    let faulty: Vec<String> = tls.faulty.iter().map(u16::to_string).collect();
+    std::fs::write(dir.join("tls"), faulty.join(" ")).expect("written");
+    let mut files = vec![
+        ("classes.dex", fixture().join("Broadcasts.dex")),
+        ("assets/port", dir.join("port")),
+        ("assets/tls", dir.join("tls")),
+        ("lib/arm64-v8a/libnetwork.so", fixture().join("libnetwork.so")),
+        ("lib/x86_64/libnetwork.so", fixture().join("libnetwork.x86_64.so")),
+    ];
+    if let Some(public) = public {
+        std::fs::write(dir.join("public"), public).expect("written");
+        files.push(("assets/public", dir.join("public")));
+    }
+    pack_with(&dir.join("AndroidManifest.xml"), Some(&res), &files, apk).expect("an APK");
+}
+
+/// The lines the fixture's screen has after its `ONLINE:`.
+fn online_said(texts: &str) -> Vec<String> {
+    texts.lines().skip(1).map(|l| l.trim().to_owned()).collect()
+}
+
+/// `host_app` on the fixture's screen, without the sandbox: types the port, taps Go and reads what it says. The answer and
+/// the screen's text.
+fn online_run(apk: &Path, at: u16, network: &[&str]) -> (Value, String) {
+    let mut simee = Command::new(env!("CARGO_BIN_EXE_simee"));
+    simee.arg("host-app").arg(apk).args(["--activity", "simee.fixture.broadcasts.Online", "--json", "--no-sandbox"]).args(network);
+    simee.args(["--step", "tap port", "--step", &format!("text {at}"), "--step", "tap Go"]);
+    // Time for what waits for a server that doesn't answer, and for callbacks that don't come.
+    for _ in 0..3 {
+        simee.args(["--step", "swipe 900,2300 900,2290 2500"]);
+    }
+    let out = simee.args(["--step", "observe"]).output().expect("simee runs");
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
+    assert!(out.status.success(), "{v:#}");
+    let texts = v["steps"].as_array().and_then(|s| s.last()).map(|s| s["texts"].clone()).unwrap_or_default();
+    let said =
+        texts.as_array().into_iter().flatten().filter_map(Value::as_str).find(|t| t.starts_with("ONLINE")).unwrap_or_default().to_owned();
+    (v, said)
+}
+
+/// Runs an app without the sandbox on purpose, as the tests of the network below do: simee's own fixture, with a server on this host. It asks for one name, which
 /// is nobody's.
 #[test]
 #[ignore = "needs host ART, a system image and the SDK's build tools"]
@@ -553,55 +649,18 @@ fn without_the_sandbox_the_phone_is_on_wifi() {
         return eprintln!("skipped: no aapt2 in the SDK");
     }
     let tls = Tls::start(&dir);
-    // The app has rules for its network: for localhost, and for no other name, it trusts the authority of that server.
-    let res = dir.join("res");
-    std::fs::create_dir_all(res.join("raw")).expect("a folder");
-    std::fs::create_dir_all(res.join("xml")).expect("a folder");
-    std::fs::copy(&tls.authority, res.join("raw/authority.pem")).expect("copied");
-    let rules = r#"<network-security-config><domain-config><domain>localhost</domain><domain includeSubdomains="true">simee.invalid</domain><trust-anchors><certificates src="@raw/authority" /></trust-anchors></domain-config></network-security-config>"#;
-    std::fs::write(res.join("xml/network.xml"), rules).expect("written");
-    let manifest = std::fs::read_to_string(fixture().join("AndroidManifest.xml")).expect("the manifest");
-    let ruled = manifest.replace("<application ", "<application android:networkSecurityConfig=\"@xml/network\" ");
-    assert_ne!(ruled, manifest);
-    std::fs::write(dir.join("AndroidManifest.xml"), ruled).expect("written");
     let at = echo(tls.port);
-    std::fs::write(dir.join("port"), at.to_string()).expect("written");
-    let files = [
-        ("classes.dex", fixture().join("Broadcasts.dex")),
-        ("assets/port", dir.join("port")),
-        ("lib/arm64-v8a/libnetwork.so", fixture().join("libnetwork.so")),
-        ("lib/x86_64/libnetwork.so", fixture().join("libnetwork.x86_64.so")),
-    ];
-    pack_with(&dir.join("AndroidManifest.xml"), Some(&res), &files, &apk).expect("an APK");
-    let port = format!("text {at}");
-    let run = |network: &[&str], waits: usize| {
-        let mut simee = Command::new(env!("CARGO_BIN_EXE_simee"));
-        simee.arg("host-app").arg(&apk).args(["--activity", "simee.fixture.broadcasts.Online", "--json", "--no-sandbox"]).args(network);
-        simee.args(["--step", "tap port", "--step", &port, "--step", "tap Go"]);
-        for _ in 0..waits {
-            simee.args(["--step", "swipe 900,2300 900,2290 2500"]);
-        }
-        let out = simee.args(["--step", "observe"]).output().expect("simee runs");
-        let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
-        assert!(out.status.success(), "{v:#}");
-        let texts = v["steps"].as_array().and_then(|s| s.last()).map(|s| s["texts"].clone()).unwrap_or_default();
-        let said = texts
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .find(|t| t.starts_with("ONLINE"))
-            .unwrap_or_default()
-            .to_owned();
-        (v, said)
-    };
-    let (v, said) = run(&[], 3);
+    online_apk(&dir, &tls, at, None, &apk);
+    let run = |network: &[&str]| online_run(&apk, at, network);
+    let (v, said) = run(&[]);
     assert_eq!((&v["sandboxed"], &v["network"]), (&json!(false), &json!(true)));
-    let lines: Vec<&str> = said.lines().skip(1).map(str::trim).collect();
+    let lines = online_said(&said);
     assert_eq!(lines.len(), ONLINE.len(), "{said}");
     for (line, want) in lines.iter().zip(ONLINE) {
         assert!(
-            line.starts_with(want) && (!want.starts_with("refused") || line.ends_with("ECONNREFUSED (Connection refused)")),
+            line.starts_with(want)
+                && (!(want.starts_with("refused") && want.contains("ConnectException"))
+                    || line.ends_with("ECONNREFUSED (Connection refused)")),
             "{line}\n{want}"
         );
     }
@@ -609,7 +668,7 @@ fn without_the_sandbox_the_phone_is_on_wifi() {
     assert!(!outside.contains("the network: "), "using it is nothing that stands in: {v:#}");
     // The run's own names: one listed, and one that only its own server knows.
     let dns = json!({"hosts": {"api.simee.invalid": "127.0.0.1", "expired.simee.invalid": "127.0.0.1", "wrong.simee.invalid": "127.0.0.1"}, "servers": [name_server("other.simee.invalid")]}).to_string();
-    let (v, said) = run(&["--dns", &dns], 3);
+    let (v, said) = run(&["--dns", &dns]);
     for line in [
         "named api.simee.invalid 127.0.0.1",
         "tcp by name got tcp",
@@ -619,6 +678,7 @@ fn without_the_sandbox_the_phone_is_on_wifi() {
         "named 0; no such name 7",
         "https of an old certificate SSLHandshakeException: Chain validation failed",
         "https of another name SSLPeerUnverifiedException",
+        "okhttp named 200 hello",
     ] {
         assert!(said.contains(line), "{line}: {said}\n{v:#}");
     }
@@ -643,9 +703,100 @@ fn without_the_sandbox_the_phone_is_on_wifi() {
     assert!(out.status.success(), "{v:#}");
     assert_eq!(v["exact"], true, "{v:#}");
     assert!(v.to_string().contains("Signed in: got sign in"), "{v:#}");
-    let (v, said) = run(&["--no-network"], 3);
+    let (v, said) = run(&["--no-network"]);
     assert_eq!(v["network"], false);
     assert!(said.contains("active false") && said.contains("metered true") && !said.contains("got tcp"), "flight mode: {said}");
+}
+
+/// The fixture says the same of its phone, its sockets and its certificates on host ART as on an emulator on Wi-Fi, each
+/// run here. The emulator reaches the servers of this computer by `adb reverse`, and its datagrams go to 10.0.2.2.
+/// SIMEE_E2E_HOST_APP_EMULATOR is the serial of an emulator that is running; the test turns its Wi-Fi on, installs the
+/// fixture and removes it.
+#[test]
+#[ignore = "needs what the other host_app tests do, and an emulator named in SIMEE_E2E_HOST_APP_EMULATOR"]
+fn the_phone_on_wifi_is_what_an_emulator_says() {
+    let Some(serial) = std::env::var("SIMEE_E2E_HOST_APP_EMULATOR").ok().filter(|s| !s.is_empty()) else {
+        return eprintln!("not run: SIMEE_E2E_HOST_APP_EMULATOR names no emulator");
+    };
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-online-emulator");
+    let tls = Tls::start(&dir);
+    let at = echo(tls.port);
+    let apk = dir.join("fixture.apk");
+    online_apk(&dir, &tls, at, None, &apk);
+    let (_, ours) = online_run(&apk, at, &[]);
+
+    let adb = sdk_root().expect("an SDK").join("platform-tools/adb");
+    let adb = |args: &[&str]| {
+        let out = Command::new(&adb).args(["-s", &serial]).args(args).output().expect("adb runs");
+        assert!(out.status.success(), "adb {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    adb(&["shell", "cmd connectivity airplane-mode disable; svc wifi enable; sleep 10"]);
+    let ports: Vec<String> = std::iter::once(at).chain(tls.faulty.iter().copied()).map(|p| format!("tcp:{p}")).collect();
+    for port in &ports {
+        adb(&["reverse", port, port]);
+    }
+    // One a run that failed left is signed with that run's key, which no other replaces.
+    adb(&["shell", "pm uninstall simee.fixture.broadcasts || true"]);
+    adb(&["install", "-r", signed(&dir, &apk).to_str().expect("a path")]);
+    adb(&["shell", "am", "force-stop", "simee.fixture.broadcasts"]);
+    let (port, udp) = (at.to_string(), "10.0.2.2");
+    adb(&["shell", "am", "start", "-W", "-n", "simee.fixture.broadcasts/.Online", "--es", "port", &port, "--es", "udp", udp]);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    let theirs = loop {
+        adb(&["shell", "uiautomator", "dump", "/sdcard/simee-online.xml"]);
+        let tree = adb(&["shell", "cat", "/sdcard/simee-online.xml"]);
+        // The text is quoted with whichever mark it doesn't hold; its last line says the app is through.
+        let said = ['"', '\''].into_iter().find_map(|q| tree.split(&format!("text={q}ONLINE:&#10;")).nth(1)?.split(q).next());
+        if let Some(said) = said.filter(|s| s.contains("&#10;tls unpinned ")) {
+            let said = said.replace("&#10;", "\n").replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">");
+            break format!("ONLINE:\n{}", said.replace("&apos;", "'").replace("&amp;", "&"));
+        }
+        assert!(std::time::Instant::now() < until, "the emulator said nothing: {tree}");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    };
+    adb(&["shell", "rm", "/sdcard/simee-online.xml"]);
+    adb(&["uninstall", "simee.fixture.broadcasts"]);
+    for port in &ports {
+        adb(&["reverse", "--remove", port]);
+    }
+
+    // Aside from what is the host's or its clock's: where a failed connection says it came from (Linux forgets the
+    // address, a Mac keeps it) and the dates in what is said of an old certificate, each in its phone's time zone.
+    let aside = |said: &str| -> Vec<String> {
+        let cut = |line: String| match (line.find(" from /"), line.find("Certificate expired at ")) {
+            (Some(from), _) => {
+                let end = line[from..].find(" (port N)").map_or(line.len(), |n| from + n);
+                format!("{}{}", &line[..from], &line[end..])
+            }
+            (_, Some(at)) => line[..at].to_owned(),
+            _ => line,
+        };
+        online_said(said).into_iter().map(cut).collect()
+    };
+    let (ours, theirs) = (aside(&ours), aside(&theirs));
+    println!("host_app: {ours:#?}\nthe emulator: {theirs:#?}");
+    let differ: Vec<_> = ours.iter().zip(&theirs).filter(|(a, b)| a != b).collect();
+    assert!(differ.is_empty() && ours.len() == theirs.len(), "host_app and the emulator differ: {differ:#?}");
+}
+
+/// A server with a certificate from a root the image trusts is answered. SIMEE_E2E_HOST_APP_PUBLIC is its `https` URL;
+/// without it, as by default, nothing leaves this computer.
+#[test]
+#[ignore = "needs what the other host_app tests do, and the network: a server named in SIMEE_E2E_HOST_APP_PUBLIC"]
+fn a_public_server_is_trusted() {
+    let Some(public) = std::env::var("SIMEE_E2E_HOST_APP_PUBLIC").ok().filter(|s| !s.is_empty()) else {
+        return eprintln!("not run: SIMEE_E2E_HOST_APP_PUBLIC names no server");
+    };
+    assert!(public.starts_with("https://"), "{public}");
+    let Some(_) = sdk() else { return };
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-public");
+    let tls = Tls::start(&dir);
+    let at = echo(tls.port);
+    let apk = dir.join("fixture.apk");
+    online_apk(&dir, &tls, at, Some(&public), &apk);
+    let (v, said) = online_run(&apk, at, &[]);
+    assert!(online_said(&said).iter().any(|l| l == "public 200"), "{said}\n{v:#}");
 }
 
 /// What the fixture's screen with sound says, as an Android 16 emulator does: of a decoder what comes out, and again after
@@ -1468,17 +1619,25 @@ fn said_at(v: &Value, i: usize) -> Vec<String> {
     texts.filter(|t| t.starts_with("SHAPING")).flat_map(str::lines).map(str::to_owned).collect()
 }
 
-/// The shaping fixture, packed with the server's port, and a run of it with `hosts` for its names.
-fn shaping(dir: &sim_core::scratch::Scratch, hosts: Value) -> impl Fn(&[&str], &[&str]) -> Value {
-    std::fs::write(dir.join("port"), keeping_echo().to_string()).expect("written");
+/// The shaping fixture, packed with where its server is.
+fn shaping_apk(dir: &sim_core::scratch::Scratch, port: u16, host: &str) -> PathBuf {
+    std::fs::write(dir.join("port"), port.to_string()).expect("written");
+    std::fs::write(dir.join("host"), host).expect("written");
     let apk = dir.join("app.apk");
     let files = [
         ("classes.dex", fixture().join("Broadcasts.dex")),
         ("assets/port", dir.join("port")),
+        ("assets/host", dir.join("host")),
         ("lib/arm64-v8a/libnetwork.so", fixture().join("libnetwork.so")),
         ("lib/x86_64/libnetwork.so", fixture().join("libnetwork.x86_64.so")),
     ];
     pack(&fixture().join("AndroidManifest.xml"), &files, &apk).expect("an APK");
+    apk
+}
+
+/// The shaping fixture, packed with the server's port, and a run of it with `hosts` for its names.
+fn shaping(dir: &sim_core::scratch::Scratch, hosts: Value) -> impl Fn(&[&str], &[&str]) -> Value {
+    let apk = shaping_apk(dir, keeping_echo(), "127.0.0.1");
     let dns = json!({"hosts": hosts}).to_string();
     move |more: &[&str], steps: &[&str]| {
         let mut simee = Command::new(env!("CARGO_BIN_EXE_simee"));
@@ -1552,11 +1711,162 @@ fn the_network_is_shaped() {
     assert_eq!(last_said(&v, 2, "host b.simee.invalid "), "UnknownHostException", "{v:#}");
     assert_eq!(last_said(&v, 2, "host 127.0.0.1 "), "ConnectException", "{v:#}");
 
+    // Three connections are refused, then the server answers. Datagrams are not connections.
+    let refused = r#"network fail={"kind":"refused","host":"127.0.0.1","limit":3}"#;
+    let v = run(&[], &[refused, "tap Ask", "tap Ask"]);
+    for line in ["ask java got a", "ask nio connected"] {
+        assert!(said_at(&v, 2).iter().any(|l| l == line), "{line}: {v:#}");
+    }
+    let first = said_at(&v, 1);
+    for line in ["ask java ConnectException", "ask nio ConnectException", "ask udp sent", "ask lib tcp errno 111; udp got lib; name 0"] {
+        assert!(first.iter().any(|l| l == line), "{line}: {first:#?}");
+    }
+    assert_eq!(v["steps"][1]["network"]["hits"], 3, "{v:#}");
+    assert_eq!(v["steps"][1]["network"]["fail"]["ended"], true, "{v:#}");
+
     // A step that is refused ends the run at it.
     let v = run(&[], &["tap State", "network loss_pct=200", "tap State"]);
     assert_eq!(v["status"], "step_failed", "{v:#}");
     assert!(v["error"].as_str().is_some_and(|e| e.contains("out of range")), "{v:#}");
     assert_eq!(v["steps"].as_array().map(Vec::len), Some(2), "{v:#}");
+}
+
+/// The same fixture and steps on an emulator under `network_shape {offline: true}` and back (#6177): what the app is told
+/// and how its connections end and fail have to be the same. `SIMEE_E2E_HOST_APP_EMULATOR` is the serial of a booted one,
+/// Android 16 as host_app's image is; without it this compares nothing. A Mac's test only: CI has no emulator here.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs host ART, a system image, the SDK's build tools, a JDK and a booted emulator"]
+fn offline_is_to_the_app_what_it_is_on_an_emulator() {
+    let Some(serial) = std::env::var("SIMEE_E2E_HOST_APP_EMULATOR").ok().filter(|s| !s.is_empty()) else {
+        return eprintln!("not run: SIMEE_E2E_HOST_APP_EMULATOR names no emulator");
+    };
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-emulator");
+    let port = keeping_echo();
+
+    // host_app, with the server on this computer as the phone's own address.
+    let apk = shaping_apk(&dir, port, "127.0.0.1");
+    let mut simee = Command::new(env!("CARGO_BIN_EXE_simee"));
+    simee.arg("host-app").arg(&apk).args(["--activity", "simee.fixture.broadcasts.Shaping", "--json", "--no-sandbox"]);
+    for step in ["tap Open", "network offline", "tap Rest", "tap Ask", "tap State", "network online", "tap State"] {
+        simee.args(["--step", step]);
+    }
+    let out = simee.output().expect("simee runs");
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
+    let ours = told(&said_at(&v, 6));
+
+    // The emulator, which reaches this computer at 10.0.2.2.
+    let adb = sdk_root().expect("an SDK").join("platform-tools/adb");
+    let adb = |args: &[&str]| {
+        let out = Command::new(&adb).args(["-s", &serial]).args(args).output().expect("adb runs");
+        assert!(out.status.success(), "adb {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let shape = |offline: bool| {
+        let params = json!({"device": serial, "offline": offline}).to_string();
+        let out = Command::new(env!("CARGO_BIN_EXE_simee"))
+            .args(["call", "--in-process", "network_shape", &params])
+            .output()
+            .expect("simee runs");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    // A phone whose user once turned Wi-Fi on in flight mode keeps it on in the next one (Android's `WifiStateApm`), and
+    // such a device stays online under `offline`. Turning it off in flight mode once is how that is undone.
+    adb(&["shell", "cmd connectivity airplane-mode enable; sleep 3; svc wifi disable; sleep 3"]);
+    shape(false);
+    adb(&["shell", "svc wifi enable; sleep 10"]);
+    let apk = signed(&dir, &shaping_apk(&dir, port, "10.0.2.2"));
+    // One a run that failed left is signed with that run's key, which no other replaces.
+    adb(&["shell", "pm uninstall simee.fixture.broadcasts || true"]);
+    adb(&["install", "-r", apk.to_str().expect("a path")]);
+    adb(&["shell", "am", "force-stop", "simee.fixture.broadcasts"]);
+    adb(&["shell", "am", "start", "-W", "-n", "simee.fixture.broadcasts/.Shaping"]);
+    // The screen's nodes, once one of them has `what`.
+    let shown = |what: &str| {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            adb(&["shell", "uiautomator", "dump", "/sdcard/simee-shaping.xml"]);
+            let tree = adb(&["shell", "cat", "/sdcard/simee-shaping.xml"]).replace("&#10;", "\n");
+            if tree.contains(what) {
+                return tree;
+            }
+            assert!(std::time::Instant::now() < until, "no {what:?} on the emulator: {tree}");
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    };
+    let tap = |button: &str| {
+        let tree = shown(&format!("text=\"{button}\""));
+        let node = tree.split("<node").find(|n| n.contains(&format!("text=\"{button}\""))).expect("the button");
+        let bounds = node.split("bounds=\"").nth(1).and_then(|b| b.split('"').next()).expect("bounds");
+        let n: Vec<u32> = bounds.split(['[', ',', ']']).filter_map(|p| p.parse().ok()).collect();
+        adb(&["shell", "input", "tap", &((n[0] + n[2]) / 2).to_string(), &((n[1] + n[3]) / 2).to_string()]);
+    };
+    shown("callback validated true");
+    tap("Open");
+    shown("held lib ");
+    shape(true);
+    shown("callback lost");
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    tap("Rest");
+    shown("rest lib ");
+    tap("Ask");
+    shown("ask lib ");
+    tap("State");
+    shown("state active false");
+    shape(false);
+    shown("state active false");
+    std::thread::sleep(std::time::Duration::from_secs(15));
+    tap("State");
+    let tree = shown("state active true");
+    let text = tree.split("text=\"").find(|t| t.starts_with("SHAPING")).and_then(|t| t.split('"').next()).expect("the lines");
+    let theirs = told(&text.lines().map(str::to_owned).collect::<Vec<_>>());
+    adb(&["shell", "rm", "/sdcard/simee-shaping.xml"]);
+    adb(&["uninstall", "simee.fixture.broadcasts"]);
+
+    println!("host_app: {ours:#?}\nthe emulator: {theirs:#?}");
+    assert_eq!(ours, theirs);
+}
+
+/// What of the fixture's lines the two are held to: each kind in its order, and of the callbacks a repeat once, as how
+/// often capabilities change is the network's affair.
+#[cfg(target_os = "macos")]
+fn told(lines: &[String]) -> Vec<(&'static str, Vec<String>)> {
+    ["callback ", "broadcast ", "state ", "held ", "rest ", "ask "]
+        .map(|kind| {
+            let mut of: Vec<String> = lines.iter().filter(|l| l.starts_with(kind)).cloned().collect();
+            of.dedup();
+            (kind, of)
+        })
+        .to_vec()
+}
+
+/// The APK signed with a key made for this run, which an emulator asks for.
+fn signed(dir: &sim_core::scratch::Scratch, apk: &Path) -> PathBuf {
+    let tools = aapt2().expect("build tools").parent().expect("their folder").to_owned();
+    let run = |command: &mut Command| {
+        let out = command.output().unwrap_or_else(|e| panic!("{command:?}: {e}"));
+        assert!(out.status.success(), "{command:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    let (keys, aligned) = (dir.join("test.keystore"), dir.join("signed.apk"));
+    run(Command::new("keytool").arg("-genkeypair").arg("-keystore").arg(&keys).args([
+        "-storepass",
+        "android",
+        "-keypass",
+        "android",
+        "-alias",
+        "test",
+        "-keyalg",
+        "RSA",
+        "-keysize",
+        "2048",
+        "-validity",
+        "1",
+        "-dname",
+        "CN=test",
+    ]));
+    run(Command::new(tools.join("zipalign")).args(["-f", "-p", "4"]).arg(apk).arg(&aligned));
+    run(Command::new(tools.join("apksigner")).arg("sign").arg("--ks").arg(&keys).args(["--ks-pass", "pass:android"]).arg(&aligned));
+    aligned
 }
 
 /// The network goes and comes back between two steps (#6177), for Java, Kotlin and the app's own library, against a
@@ -1597,7 +1907,7 @@ fn the_network_goes_and_comes_back() {
         has(3, want);
     }
     // Every connection held open is over: a read sees the end of the stream.
-    for want in ["rest java -1", "rest nio -1", "rest lib end"] {
+    for want in ["rest java SocketException", "rest nio IOException", "rest lib errno 103"] {
         has(4, want);
     }
     has(5, "state active false, info null, validated null, flight 1, sticky gone true");

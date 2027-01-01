@@ -317,7 +317,7 @@ const MAX_LIST_LINE: usize = 1 << 20;
 /// that is still written.
 pub fn segment_lines(text: &str) -> impl Iterator<Item = SegmentLine> {
     let lines = text.lines().filter(|l| l.len() <= MAX_LIST_LINE);
-    lines.filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).filter_map(|line| {
+    lines.filter_map(|l| serde_json::from_slice::<serde_json::Value>(l.as_bytes()).ok()).filter_map(|line| {
         let seq = line["seq"].as_u64().and_then(|s| u32::try_from(s).ok())?;
         Some(SegmentLine { seq, t_ns: line["t_ns"].as_u64(), init: line["init"].as_str().map(str::to_owned) })
     })

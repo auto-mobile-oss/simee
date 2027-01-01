@@ -1371,11 +1371,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "What of a recording can be copied now, for a program that copies it while it records or after (docs/recording-format.md, \"Copying a recording\"). You have the whole recording \
          when an answer says `final: true` and you have copied what it and the answers before it listed: until then call again with the `cursor` it gave as since, and only what is new comes back. \
          Answers {id, state, cursor, final, files, superseded, unreadable, skipped}. Each file is {path (in the recording's directory), kind, bytes, version, promise, sha256?}, where promise says what a copy of its first \
-         `bytes` is worth: `sealed` files are written, have a sha256 and won't change (sound segments and attachments while it records, the tracks and logs after the stop, the video once in its final form, the manifest last); \
+         `bytes` is worth: `sealed` files are written, have a sha256 and won't change (sound segments and attachments while it records, and the video's segments too when record_start had `video: {transcode: \"off\"}`; the tracks and logs after the stop, any other video once in its final form, the manifest last); \
          `growing` ones (tracks and logs while it records) only get longer, so add what is new; `provisional` ones (the manifest, `perf/samples.jsonl`) may be replaced, so copy them again. \
-         Unsealed files are in every answer without `more`, whatever since is. Another `version` than you had for a path means that the file was replaced: drop your copy of it. The video isn't listed before its final form: \
-         `video.webm` when the transcode is done, or the segments where none will come. superseded ({path, by}) are files, or directories with a `/` at the end, that are no longer part of it: delete your copies. unreadable are files the host can't read, \
-         which `final` doesn't wait for; skipped are links and names it never lists. wait_ms (at most 30000) waits for something after since. more: true says that the answer is full (1000 files): call again with its cursor at once. \
+         Unsealed files are in every answer without `more`, whatever since is. Another `version` than you had for a path means that the file was replaced: drop your copy of it. With the transcode off each segment of the video is listed when it closes, about every 2 s, with the init segments and `video/index.jsonl` (growing: order, start and end of each segment), and the manifest's `video.pictures` says which screen of a foldable they show; \
+         a stock take's segments come after the stop. Any other video isn't listed before its final form: `video.webm` when the transcode is done, or the segments where none will come. superseded ({path, by}) are files, or directories with a `/` at the end, that are no longer part of it: delete your copies. unreadable are files the host can't read, \
+         which `final` doesn't wait for; skipped are what it never lists: links, some names and, after the end, segments of the video that were cut short. wait_ms (at most 30000) waits for something after since. more: true says that the answer is full (1000 files): call again with its cursor at once. \
          reset: true says that since is past the end, so this is a whole listing again. The first listing of a finished recording whose files aren't sealed yet reads them all, which takes longer the longer it is; seal_error says why that failed, and the recording isn't final \
          until it works. `holds` and `holds_expired` are as in record_status. The files are raw: they hold typed text, URLs and headers that only recording_export redacts. Hold a finished recording (recording_hold) while you copy it. \
          Over `simee mcp --http` an answer to a call without since also has `url`: a page can GET each file under it, by its path, for up to an hour (docs/mcp.md, \"A recording's files\"). \
@@ -1655,6 +1655,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Gradle runs `<module>:assemble<Variant>` (module `app`, variant `debug`) with the project's wrapper and answers that variant's APKs, newest first (`debug` answers every flavor's; an unsigned one can't be installed and isn't answered). \
          Bazel builds the label `target` with `--config=<configuration>` (default: `android` where the workspace defines it), and gives a `.app` when `target_os` is an Apple one. \
          One build of a project runs at a time. Runs the project's own build code on this host: not a read. Names no device. Long-running",
+    ),
+    (
+        "host_app_setup",
+        "platform(android|ios), dry_run?, confirm?, accept_android_sdk_license?; Android: renderer?(true); iOS: runtime?",
+        "Whether this computer can run an app in `host_app`, what is missing for it, and, without `dry_run`, getting that (#6466, docs/host-app.md). \
+         `supported: false` with a `reason` is a computer that can't (Android: Linux x86_64 with Linux 6.2's sandbox, or an Apple silicon Mac; iOS: an Apple silicon Mac) and costs nothing. \
+         Else `items` in order, each `{id, name, status, reason?, action?, optional?, without?: what is lost without it, archive_bytes?, source?: the host it comes from, license?: {title, url}}`: Android's `c-compiler`, `host-art` and `layoutlib` (pinned by simee), `system-image` \
+         (API 36, `default`), `simee-renderer` (optional: OpenGL; `renderer: false` leaves it out) and `boot-image` (optional, made here); iOS's `xcode`, `ios-runtime` (`runtime` picks one of `host_app`'s list, \
+         default the newest installed, else the newest) and `native-library` (made here). `status` is `have`, `installed`, `made`, `would_install` or `would_make` (`dry_run`), `needs_confirmation`, `needs_license`, \
+         `needs_action` (a compiler or Xcode, which simee doesn't install: `action` says how), `waits`, `skipped`, `refused`, `failed` or `canceled`. `ready` is that nothing required is missing. \
+         Downloads go through `tooling_install`'s path, or `tooling_stage`'s and `tooling_apply`'s for an iOS runtime (several GB): the policy's `download` class (`ask` needs `confirm: true`), the free-space check \
+         and the Android SDK license, which is never accepted unless the call says `accept_android_sdk_license: true` after a person read it. A canceled download resumes. Names no device. Long-running",
     ),
     (
         "host_app",
@@ -4565,6 +4577,8 @@ impl sim_api_core::Methods for Session {
 
 /// Methods that work on every platform's devices (or need no device).
 const ALL_PLATFORMS: &[&str] = &[
+    // What an app of either platform needs to run with no device (#6466).
+    "host_app_setup",
     // An app's screen with no device: an APK on host ART (`host_app.rs`, #4487), a simulator-built .app on the iOS runtime's libraries (`host_app_ios.rs`).
     "host_app",
     // The host's tools: Android's SDK, AVD homes and goldens (#859), Apple's Xcodes, runtimes and
@@ -7853,6 +7867,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::demo_render::is_method(m) => crate::demo_render::call(s, m, p),
         // Runs an APK's activity on host ART for one call; no device (#4487).
         m if crate::host_app::is_method(m) => crate::host_app::call(p),
+        // What `host_app` needs on this host, through the tooling methods; no device (#6466).
+        m if crate::host_app::setup::is_method(m) => crate::host_app::setup::call(s, p),
         // Runs a module's tests on host ART or through Gradle; no device (#4486).
         "build_app" => crate::build_app::call(p),
         m if crate::host_test::is_method(m) => crate::host_test::call(s, m, p),
@@ -12673,6 +12689,10 @@ pub(crate) mod tests {
         (
             "build_app",
             "names no device and builds the project it is given; build_app_tests.rs drives its parameters on a fake xcrun, gradlew and bazel",
+        ),
+        (
+            "host_app_setup",
+            "names no device and looks at this host's SDK and Xcode: host_app/setup_tests.rs drives its parameters on a fake host",
         ),
         (
             "host_app",

@@ -12,14 +12,19 @@
 //!   [`super::list`] makes them the shapes a painter draws.
 //! - [`hit`] says what is under the pointer (the hover's tooltip and a double-click's target),
 //!   [`press`] what a click or a drag does, [`ruler`] where the time axis' labels go, and
-//!   [`layout`] where each shown lane sits.
+//!   [`layout_of`] where each shown lane sits.
+//! - [`super::client`] has the lanes of the program that drove the device, one for each of its tracks.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use super::Track;
+use super::client::{self, ClientLane};
+use crate::order::sort_by_key;
+use crate::recording::client::{ClientRow, MAX_TRACKS, names};
 use crate::recording::device_state::{DeviceStates, Display, Posture, Screen};
 use crate::recording::events::{Event, Flow, Sample};
-use crate::recording::manifest::Attachment;
+use crate::recording::manifest::{Attachment, Manifest};
 use crate::recording::perfetto_export::Signpost;
 use sim_core::logview::Level;
 
@@ -41,7 +46,7 @@ pub const RULER_H: f32 = 16.0;
 /// The least room between two of the ruler's labels, in points.
 pub const RULER_STEP_MIN: f32 = 72.0;
 
-/// A lane's height in points.
+/// A lane's height in points. A client's has as many rows as it needs: [`Data::lane_height`].
 pub fn height(track: Track) -> f32 {
     match track {
         Track::Video => 28.0,
@@ -51,7 +56,7 @@ pub fn height(track: Track) -> f32 {
     }
 }
 
-/// A lane's name, as its header says it.
+/// A lane's name, as its header says it. A client's track has its own: [`Data::lane_label`].
 pub fn label(track: Track) -> &'static str {
     match track {
         Track::Video => "Video",
@@ -64,6 +69,7 @@ pub fn label(track: Track) -> &'static str {
         Track::Perf => "Perf",
         Track::Attachments => "Attachments",
         Track::Markers => "Markers",
+        Track::Client(_) => "Client",
     }
 }
 
@@ -75,23 +81,28 @@ pub struct Lane {
     pub h: f32,
 }
 
-/// The lanes not in `hidden`, in [`Track::ALL`]'s order, stacked with `gap` between them.
+/// The lanes not in `hidden`, in [`Track::ALL`]'s order, stacked with `gap` between them. It knows of no
+/// recording, so it has no client's lane.
 pub fn layout(hidden: &[Track], gap: f32) -> Vec<Lane> {
+    stacked(Track::ALL.into_iter().filter(|t| !hidden.contains(t)).map(|t| (t, height(t))), gap)
+}
+
+fn stacked(lanes: impl Iterator<Item = (Track, f32)>, gap: f32) -> Vec<Lane> {
     let mut y = 0.0;
-    let mut out = Vec::new();
-    for track in Track::ALL.into_iter().filter(|t| !hidden.contains(t)) {
-        let h = height(track);
-        out.push(Lane { track, y, h });
-        y += h + gap;
-    }
-    out
+    lanes
+        .map(|(track, h)| {
+            let lane = Lane { track, y, h };
+            y += h + gap;
+            lane
+        })
+        .collect()
 }
 
 /// [`layout`] for one recording: a lane that only few recordings have ([`Data::has_lane`]) is left
-/// out where there is nothing in it.
+/// out where there is nothing in it, and the client's tracks have theirs under the others.
 pub fn layout_of(data: &Data, hidden: &[Track], gap: f32) -> Vec<Lane> {
-    let hidden: Vec<Track> = Track::ALL.into_iter().filter(|t| hidden.contains(t) || !data.has_lane(*t)).collect();
-    layout(&hidden, gap)
+    let shown = data.tracks().filter(|t| !hidden.contains(t) && data.has_lane(*t));
+    stacked(shown.map(|t| (t, data.lane_height(t))), gap)
 }
 
 /// The lane at `y` and how far down it `y` is (0 to 1); none in a gap or past the last.
@@ -195,7 +206,7 @@ impl View {
     }
 
     /// The column of `t` clamped to the view.
-    fn clamp_column(&self, t: u64) -> usize {
+    pub(super) fn clamp_column(&self, t: u64) -> usize {
         self.column_of(t.clamp(self.t0, self.t1 - 1)).unwrap_or(0)
     }
 
@@ -216,7 +227,8 @@ impl View {
         }
         let frac = (f64::from(x) / f64::from(self.width)).clamp(0.0, 1.0);
         let at = self.t_at(x) as f64;
-        let span = (self.span() as f64 / factor).round().clamp(self.min_span() as f64, self.duration as f64);
+        // Not `clamp`: of floats it brings 3 KB into the web player's module, to write them when it panics.
+        let span = (self.span() as f64 / factor).round().max(self.min_span() as f64).min(self.duration as f64);
         self.set((at - frac * span).round().max(0.0) as u64, span as u64);
     }
 
@@ -245,11 +257,10 @@ impl View {
         self.t1 = self.duration;
     }
 
-    /// Show `[a, b]` with a little room each side.
+    /// Show `[a, b]`, in either order: exactly, but for the least span and the recording's ends.
     pub fn show_range(&mut self, a: u64, b: u64) {
         let (a, b) = (a.min(b), a.max(b));
-        let pad = (b - a) / 20;
-        self.set(a.saturating_sub(pad), (b - a).saturating_add(2 * pad));
+        self.set(a, b - a);
     }
 
     /// Pan just enough to bring `t` on screen (a playing cursor the view follows).
@@ -323,13 +334,24 @@ pub struct Items {
 }
 
 impl Items {
-    fn push(&mut self, item: Item) {
+    pub(super) fn push(&mut self, item: Item) {
         self.longest = self.longest.max(item.end - item.t);
         self.items.push(item);
     }
 
     fn finish(&mut self) {
-        self.items.sort_by_key(|i| i.t);
+        sort_by_key(&mut self.items, |i| (i.t, 0));
+    }
+
+    /// Takes rows whose spans have changed, by start time.
+    pub(super) fn set(&mut self, items: Vec<Item>) {
+        self.longest = items.iter().map(|i| i.end - i.t).max().unwrap_or(0);
+        self.items = items;
+    }
+
+    /// The latest time in it.
+    fn last(&self) -> u64 {
+        self.items.iter().map(|i| i.end).max().unwrap_or(0)
     }
 
     pub fn len(&self) -> usize {
@@ -342,7 +364,7 @@ impl Items {
 
     /// The rows that may overlap `[t0, t1)`, as an index range: everything starting before `t1`
     /// and no earlier than the longest span before `t0`.
-    fn around(&self, t0: u64, t1: u64) -> std::ops::Range<usize> {
+    pub(super) fn around(&self, t0: u64, t1: u64) -> std::ops::Range<usize> {
         let from = t0.saturating_sub(self.longest);
         self.items.partition_point(|i| i.t < from)..self.items.partition_point(|i| i.t < t1)
     }
@@ -380,9 +402,14 @@ pub struct Data {
     /// Each metric's `(t, value)` samples by time.
     pub perf: BTreeMap<String, Vec<(u64, f64)>>,
     pub attachments: Vec<Attached>,
+    /// The tracks of the program that drove the device, by [`Track::Client`]'s number.
+    pub clients: Vec<ClientLane>,
+    /// The recording's end, and whether its manifest may be behind its rows.
+    end_ns: u64,
+    growing: bool,
 }
 
-fn ns(t: i64) -> u64 {
+pub(super) fn ns(t: i64) -> u64 {
     t.max(0) as u64
 }
 
@@ -498,7 +525,40 @@ impl Data {
         });
     }
 
-    /// Sorts every lane and packs the flows and the signposts into rows.
+    /// A lane for each client track of `m`, before their rows are pushed: the first
+    /// [`MAX_TRACKS`], the most a recording of simee's has.
+    pub fn set_clients(&mut self, m: &Manifest) {
+        let tracks = &m.tracks.client[..m.tracks.client.len().min(MAX_TRACKS)];
+        self.clients = tracks.iter().zip(names(tracks)).map(|(track, name)| ClientLane::new(track, name)).collect();
+        self.end_ns = m.end_ns();
+        self.growing = m.state.is_live();
+    }
+
+    /// A row of client track `track` (its place in the manifest), in the file's order. False when it is an
+    /// `end` that closes nothing.
+    pub fn push_client(&mut self, track: usize, row: &ClientRow) -> bool {
+        self.push_said(track, row, None)
+    }
+
+    /// [`Data::push_client`] with what the row says, when that is known ([`ClientLane::into_said`]).
+    pub(crate) fn push_said(&mut self, track: usize, row: &ClientRow, said: Option<client::Said>) -> bool {
+        self.clients.get_mut(track).is_none_or(|lane| lane.push(row, said))
+    }
+
+    /// Where the recording ends, for what was never closed: as [`Data::set_clients`]'s manifest says, or
+    /// with the last row of one that is still being made. Known once [`Data::finish`] has run.
+    pub fn end_ns(&self) -> u64 {
+        self.end_ns
+    }
+
+    fn last_ns(&self) -> u64 {
+        let own = [&self.input, &self.device, &self.app, &self.markers, &self.flows, &self.signposts].map(Items::last);
+        let samples = self.perf.values().filter_map(|s| s.last()).map(|&(t, _)| t);
+        let clients = self.clients.iter().map(ClientLane::last_ns);
+        own.into_iter().chain(self.logs.last().copied()).chain(samples).chain(clients).max().unwrap_or(0)
+    }
+
+    /// Sorts every lane and packs the flows, the signposts and the clients' spans into rows.
     pub fn finish(&mut self) {
         for lane in [&mut self.input, &mut self.device, &mut self.app, &mut self.markers, &mut self.flows, &mut self.signposts] {
             lane.finish();
@@ -506,11 +566,17 @@ impl Data {
         self.logs.sort_unstable();
         self.log_errors.sort_unstable();
         for s in self.perf.values_mut() {
-            s.sort_by_key(|&(t, _)| t);
+            sort_by_key(s, |&(t, _)| (t, 0));
         }
-        self.attachments.sort_by_key(|a| a.t);
+        sort_by_key(&mut self.attachments, |a| (a.t, 0));
         self.flow_rows = packed(&self.flows);
         self.signpost_rows = packed(&self.signposts);
+        if self.growing {
+            self.end_ns = self.end_ns.max(self.last_ns());
+        }
+        for lane in &mut self.clients {
+            lane.finish(self.end_ns);
+        }
     }
 
     /// The rows a lane's items are packed into, for the lanes that pack them.
@@ -523,12 +589,49 @@ impl Data {
     }
 
     /// Whether the recording has `track`'s lane. Every one has them all but the signposts, which are
-    /// an iOS collection's and rare.
+    /// an iOS collection's and rare, and the clients'.
     pub fn has_lane(&self, track: Track) -> bool {
-        track != Track::Signposts || !self.signposts.is_empty()
+        match track {
+            Track::Signposts => !self.signposts.is_empty(),
+            Track::Client(_) => self.client(track).is_some_and(|c| c.listed),
+            _ => true,
+        }
     }
 
-    /// An event lane's rows.
+    /// Every track there may be a lane for, top to bottom.
+    pub fn tracks(&self) -> impl Iterator<Item = Track> {
+        Track::ALL.into_iter().chain((0..self.clients.len()).filter_map(|i| u8::try_from(i).ok()).map(Track::Client))
+    }
+
+    /// A client track's lane.
+    pub fn client(&self, track: Track) -> Option<&ClientLane> {
+        if let Track::Client(i) = track { self.clients.get(usize::from(i)) } else { None }
+    }
+
+    /// The lane's name for a program, and never to show: the track's, or `client:<name>` by [`names`].
+    pub fn lane_name(&self, track: Track) -> Cow<'static, str> {
+        self.client(track).map_or(track.name().into(), |c| format!("client:{}", c.name).into())
+    }
+
+    /// The track of a [`Data::lane_name`].
+    pub fn lane_named(&self, name: &str) -> Option<Track> {
+        match name.strip_prefix("client:") {
+            Some(name) => self.tracks().find(|t| self.client(*t).is_some_and(|c| c.name == name)),
+            None => Track::parse(name),
+        }
+    }
+
+    /// The lane's name as its header says it: a client's track has a label of its own.
+    pub fn lane_label(&self, track: Track) -> &str {
+        self.client(track).map_or(label(track), |c| &c.label)
+    }
+
+    /// A lane's height in points.
+    pub fn lane_height(&self, track: Track) -> f32 {
+        self.client(track).map_or(height(track), ClientLane::height)
+    }
+
+    /// The rows of a lane that has a line of text for each.
     pub fn items(&self, track: Track) -> Option<&Items> {
         match track {
             Track::Input => Some(&self.input),
@@ -537,6 +640,7 @@ impl Data {
             Track::Markers => Some(&self.markers),
             Track::Network => Some(&self.flows),
             Track::Signposts => Some(&self.signposts),
+            Track::Client(_) => self.client(track).map(|c| &c.items),
             _ => None,
         }
     }
@@ -574,7 +678,7 @@ pub struct Glyph {
 }
 
 /// Columns of worst tone and count, run together into glyphs.
-fn runs(cells: &[Option<(Tone, u32)>], row: u8, bar: bool, merge: bool, out: &mut Vec<Glyph>) {
+pub(super) fn runs(cells: &[Option<(Tone, u32)>], row: u8, bar: bool, merge: bool, out: &mut Vec<Glyph>) {
     for (c, cell) in cells.iter().enumerate() {
         let Some((tone, count)) = *cell else { continue };
         match out.last_mut() {
@@ -587,7 +691,7 @@ fn runs(cells: &[Option<(Tone, u32)>], row: u8, bar: bool, merge: bool, out: &mu
     }
 }
 
-fn worst(cell: &mut Option<(Tone, u32)>, tone: Tone) {
+pub(super) fn worst(cell: &mut Option<(Tone, u32)>, tone: Tone) {
     *cell = Some(match *cell {
         Some((t, n)) => (t.max(tone), n + 1),
         None => (tone, 1),
@@ -596,24 +700,24 @@ fn worst(cell: &mut Option<(Tone, u32)>, tone: Tone) {
 
 /// Which spans cover each column: a span adds one where it begins and takes it away after its end,
 /// by tone, so it costs the same however wide it is.
-struct Cover {
+pub(super) struct Cover {
     /// One more than the columns, for the ends in the last one.
     steps: Vec<[i64; Tone::ALL.len()]>,
 }
 
 impl Cover {
-    fn new(cols: usize) -> Cover {
+    pub(super) fn new(cols: usize) -> Cover {
         Cover { steps: vec![[0; Tone::ALL.len()]; cols + 1] }
     }
 
     /// A span over columns `c0..=c1`.
-    fn add(&mut self, c0: usize, c1: usize, tone: Tone) {
+    pub(super) fn add(&mut self, c0: usize, c1: usize, tone: Tone) {
         self.steps[c0][tone as usize] += 1;
         self.steps[c1 + 1][tone as usize] -= 1;
     }
 
     /// Each column's worst tone and how many spans cover it.
-    fn cells(&self) -> Vec<Option<(Tone, u32)>> {
+    pub(super) fn cells(&self) -> Vec<Option<(Tone, u32)>> {
         let mut open = [0i64; Tone::ALL.len()];
         self.steps[..self.steps.len() - 1]
             .iter()
@@ -781,10 +885,10 @@ pub fn attachments(view: &View, data: &Data) -> Vec<Bar> {
     let mut bars: Vec<Bar> = bars.into_iter().map(|((c0, c1), index)| Bar { c0, c1, index }).collect();
     let most = MAX_BARS * view.columns();
     if bars.len() > most {
-        bars.sort_by_key(|b| std::cmp::Reverse(b.c1 - b.c0));
+        sort_by_key(&mut bars, |b| (!((b.c1 - b.c0) as u64), 0));
         bars.truncate(most);
     }
-    bars.sort_unstable_by_key(|b| b.index);
+    sort_by_key(&mut bars, |b| (b.index as u64, 0));
     bars
 }
 
@@ -793,7 +897,8 @@ pub fn attachments(view: &View, data: &Data) -> Vec<Bar> {
 pub enum Target {
     /// A time with nothing on it.
     Time,
-    /// Row `.1` of an event lane, the network lane or the signposts lane.
+    /// Row `.1` of an event lane, the network lane, the signposts lane or a client's: its number in
+    /// [`Data::items`].
     Row(Track, usize),
     /// Log lines in a column.
     Logs { lines: u32, errors: u32 },
@@ -863,6 +968,10 @@ pub fn hit(view: &View, data: &Data, track: Track, x: f32, fy: f32) -> Hit {
             let seek = if it.t <= t && t <= it.end { t } else { it.t };
             Hit { track, t: seek, text, target: Target::Row(track, i) }
         }
+        Track::Client(_) => match data.client(track) {
+            Some(lane) => client::hit(view, lane, track, x, fy).unwrap_or_else(time),
+            None => time(),
+        },
         Track::Logs => {
             let lines = (data.logs.partition_point(|&l| l < hi) - data.logs.partition_point(|&l| l < lo)) as u32;
             let errors = (data.log_errors.partition_point(|&l| l < hi) - data.log_errors.partition_point(|&l| l < lo)) as u32;

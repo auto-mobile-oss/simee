@@ -113,6 +113,7 @@
 - `soft-arm-build-bench.sh` (builds of `boot_kernel` on the arm64 interpreter, alternated round by round on one host: the user-code phase of `guest-bench.c` and the kernel's boot; `arm-interpreter-build.yml`, docs/research/arm64-translator.md)
 - `soft-arm-boot.sh` (boots an arm64 system image's kernel on simee's own arm64 CPU, on a host with no hypervisor; `soft-arm-boot.yml`) (#6233)
 - `soft-arm-delta.py` (what the vCPUs of simee's own arm64 CPU did between two lines of emu's log, such as the apps run after a boot) (#6235)
+- `soft-arm-profile.py` (what a sampled boot on the arm64 interpreter ran: shares by kernel function, activity, module, instruction class and boot phase, from the samples and the guest's kallsyms)
 - `kvm-smoke.sh` (the KVM backend's boot smoke test: `emu-vmm` boots an arm64 kernel on the stock board and the guest powers off through PSCI once init has run on every vCPU; emulated under QEMU TCG by default, `--native` with `/dev/kvm`)
 - `live-demo.sh` (the website's live demo: streams running Android devices (one under emu, one under the SDK's emulator) to the demo relay over WHIP with ffmpeg)
 - `low-disk.sh`: the low-disk build mode for small VMs (one target dir, pruning, a preflight that refuses to start without room) (#1769)

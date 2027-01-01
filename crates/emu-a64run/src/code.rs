@@ -185,7 +185,8 @@ impl Code {
     /// # Safety
     /// The words at 0 must be `emu_a64gen::gate`'s and `entry` the first word of a block it made
     /// for this cache, and `area`'s TLB must name only memory that may be read and, in the write
-    /// tables, written for as long as this runs.
+    /// tables, written for as long as this runs. Its `V` must be the address of 512 bytes that
+    /// nothing else reads or writes meanwhile.
     pub(crate) unsafe fn run(&self, entry: usize, area: &mut Area) {
         assert!(entry < self.words);
         // SAFETY: the caller's: the gate is an `extern "C"` function of the area and the code.

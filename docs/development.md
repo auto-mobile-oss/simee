@@ -131,14 +131,52 @@ rustup target add wasm32-unknown-unknown       # once
 player/build.sh                                # both wasm modules, the JavaScript, the size check
 node --test 'player/test/*.test.mjs'           # needs no package and no build
 node --test 'player/test/built/*.test.mjs'     # after a build
+export CHROME_BIN=$(scripts/chrome-fetch.sh)   # the pinned Chrome
+node --test 'player/test/browser/*.test.mjs'   # the player in it, on the committed recordings; after a build
+node player/test/browser/measure.mjs <folder>  # how fast it is on one recording
+(cd player/js && npm run example)               # the dashboard with the shadcn parts; after a build; PARTS_UI=radix for Radix
 (cd player && SIMEE_UPDATE_GOLDEN=1 cargo test -p simee-player-core-web --test corpus)   # writes player/test/corpus.json anew
-CHROME_BIN=$(scripts/chrome-fetch.sh) node player/test/webgpu.mjs   # can this Chrome draw with WebGPU?
+node player/test/webgpu.mjs                    # can this Chrome draw with WebGPU?
+# The 3D module on that Chrome's software WebGPU, built with what the test needs
+SCENE_CHECKS=$(player/build.sh --checks | tail -n 1) node --test 'player/scene-web/tests/browser/*.test.mjs'
 ```
+
+The unit tests import `player/js/src/*.ts` as it is (Node takes the types off), so its TypeScript stays erasable
+(`erasableSyntaxOnly`: no enums and no parameter properties) and imports name `.js` files. A page needs no more in its
+Content-Security-Policy than `script-src 'self' 'wasm-unsafe-eval'` and the recordings' host in `connect-src`: the player
+sets styles through the DOM's properties, never with a style element or attribute, and the browser tests refuse any other.
+`stats()` counts a frame that was decoded too late (`late`) apart from one that was ready but for which the browser gave no
+animation frame (`missed`): the second is the machine's, not the player's.
+
+The player also plays the tar that `recording_export {format: "bundle"}` writes: `src` is its address and `bundle` is true, or
+`src` is a `File` that a person picked. Nothing guesses from the address: without `bundle` it is a folder's. A host needs byte
+ranges, or the tar is read whole, up to 512 MiB. Each file's header says only where the next one is; the reader jumps over the
+segments of the video and the sound with the sizes in their `index.jsonl`, and checks a segment's header when it reads it.
+Without a usable index it takes one small request for each segment up to the one that is shown. Only what simee's export writes is read: a tar packed again by another program may have links or extended headers, which are an error,
+and of two files with one name the first counts. The tests' bundle, `crates/sim-recording/testdata/bundles/`, is
+written by simee's own export, and a Rust test compares the two (`SIMEE_UPDATE_GOLDEN=1 cargo test -p simee-api-record
+the_players_bundle` writes it again).
 
 npm packages come from registry.npmjs.org alone, at exact versions with their hashes in `player/js/package-lock.json`, and
 none runs an install script: `player/js/.npmrc` turns them off and `player/test/packages.test.mjs` checks all of it. To
 bump one, edit `player/js/package.json` and run `npm install --package-lock-only --ignore-scripts` there; a new one also
 goes in `ALLOWED` in `player/test/packages.mjs`. The package is `"private": true`, so npm refuses to publish it.
+
+`player/registry` holds the player's visible parts for a dashboard with React and shadcn: source in shadcn's registry
+format, which the dashboard copies and then owns. `node player/registry/build.mjs <folder>` writes
+`recording-player.json`, for shadcn's styles on Base UI (its default), and `recording-player-radix.json`. `npx shadcn add
+<folder>/recording-player.json` puts the files under `recording-player/` in the project's components folder and adds the
+shadcn components they use. They need Tailwind CSS 4.1 or later, React 18 or later and shadcn's components for Tailwind 4,
+whose `button.tsx` exports `buttonVariants`. Only `recording-ui.tsx` differs between the two items; everything else keeps
+to what both kinds of components have (no `asChild` and no `render`: a trigger is styled as a button), and
+`player/test/registry.test.mjs` checks that.
+
+The parts import only the package's public API, lucide's icons and those components, take every color from shadcn's
+variables, and write what changes with each frame to the page directly, not through React. shadcn's menus are used with
+`modal={false}` and its scroll area not at all: both would add a style element. `player/example` is a dashboard page around
+them, built with `player/js`'s packages. To see what shadcn's own CLI makes of both items, unpack that package and its
+dependencies somewhere outside the repository and run `node player/registry/try-install.mjs <path to its dist/index.js>`:
+it installs them into empty projects from a registry on this machine and checks every import. CI doesn't run it.
 
 `player/size.json` holds the most each part may weigh gzipped. `scripts/check.sh` and `cargo xtask check` format, lint and
 test the player's Rust when `player/` changed; CI's `player.yml` also builds the package, checks its size and loads it.
@@ -1547,7 +1585,7 @@ that failed on fewer than 5 % of pull request runs and can't be split into short
 | `linux-x86-boot.yml` | `boot`, `android`, `user (kvm)`, `user (soft)`: simee's own x86 board on KVM, and without KVM on simee's own CPU; its `user` job is the documented setup, create, boot and shutdown | not counted yet | pull requests that touch the board or its scripts, push to main that reaches its build (`paths`) |
 | `device-checks.yml` | `android` (KVM) and `ios`: checks that need a phone, `scripts/plan-screens-check.sh` so far (#5476) | not counted yet | weekly, and pull requests that touch the checks or what compares the screens (`paths`) |
 | `website.yml` | `build` (then `deploy`) | 1 of 111, 2.5 min median, 12-17 min p90 | push to main that touches the site (`paths`) |
-| `player.yml` | `build` (the web player's Rust, wasm, JavaScript and size), `webgpu` (the runner's headless Chrome draws with WebGPU in software) | not counted yet | pull requests that change `player/`, push to main that touches a crate it builds (`paths`) |
+| `player.yml` | `build` (the web player's Rust, wasm, JavaScript and size; then the runner's headless Chrome draws with WebGPU in software, and plays the committed recordings) | not counted yet | pull requests that change `player/`, push to main that touches a crate it builds (`paths`) |
 | `post-merge-desktop-windows.yml` | `desktop-windows` | 2 of 73 (2.7 %), 15 min, Windows | push to main, nightly |
 | `post-merge-desktop-linux.yml` | `desktop-linux` (x86_64 and arm64) | 2 of 165 (about 1.5 %), about 6 min | push to main, nightly |
 

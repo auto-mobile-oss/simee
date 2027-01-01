@@ -102,6 +102,8 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "demo_render",
     // A build on the host; the simulator it may name is only `xcodebuild`'s destination (#4784).
     "build_app",
+    // What the next one needs, from this host and Apple (#6466).
+    "host_app_setup",
     // An app on the iOS runtime's libraries, with no simulator.
     "host_app",
     // Pool files in the state directory and calls through the table (#3435).

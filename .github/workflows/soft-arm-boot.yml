@@ -23,6 +23,15 @@ on:
         description: >-
           "1": after each boot, run apps and checked work in the guest (scripts/soft-arm-apps.sh), and skip the other jobs
         default: "0"
+      base:
+        description: >-
+          A commit to build too, for before and after on one runner: an order value "base-1" (or "base-0") boots with its
+          emu
+        default: ""
+      sample:
+        description: Sample what the interpreter runs (docs/research/arm64-boot-profile.md)
+        type: boolean
+        default: false
   pull_request:
     paths:
       - .github/workflows/soft-arm-boot.yml
@@ -151,6 +160,20 @@ jobs:
         run: cargo build --locked --profile dist -p simee-emu
         env:
           CARGO_PROFILE_DIST_STRIP: "false"
+      - name: Build simee, which reads the guest's symbols after a sampled boot
+        if: inputs.sample
+        run: cargo build --locked --release -p simee
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: inputs.base != ''
+        with:
+          ref: ${{ inputs.base }}
+          path: base
+          persist-credentials: false
+      - name: Build the base's emu
+        if: inputs.base != ''
+        run: cargo build --locked --profile dist -p simee-emu --manifest-path base/Cargo.toml --target-dir target/base
+        env:
+          CARGO_PROFILE_DIST_STRIP: "false"
       # What the renderer, provisioned below, links to; and perf, for where the host's time goes.
       - name: Packages
         run: |
@@ -178,18 +201,26 @@ jobs:
         run: |
           export ANDROID_HOME=$RUNNER_TEMP/sdk ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk
           n=0 status=0
-          for boot_of in $ORDER; do
-            translate=${boot_of%:*}
+          for entry in $ORDER; do
             native=$EMU_ARM_NATIVE
-            case $boot_of in *:*) native=${boot_of#*:} ;; esac
+            case $entry in *:*) native=${entry#*:} entry=${entry%:*} ;; esac
             n=$((n + 1))
+            emu=target/dist/emu translate=$entry
+            if [[ $entry == base-* ]]; then emu=target/base/dist/emu translate=${entry#base-}; fi
             target/dist/emu -provision 36 -tag default -abi arm64-v8a -create-avd "soft$n" -no-golden
-            boot=$PWD/target/soft-arm-boot/$n-translate-$translate-native-$native
+            boot=$PWD/target/soft-arm-boot/$n-translate-$entry-native-$native
+            if [ "$SAMPLE" = true ] && [ "$translate" = 0 ]; then
+              export EMU_ARM_SAMPLE=$boot/samples SIMEE_BIN=target/release/simee
+            else
+              unset EMU_ARM_SAMPLE
+            fi
             ok=booted
             EMU_ARM_TRANSLATE=$translate EMU_ARM_NATIVE=$native SOFT_ARM_DIR=$boot SOFT_ARM_PERF=1 \
-              scripts/soft-arm-android.sh target/dist/emu "soft$n" "$SECONDS_A_BOOT" -cores "$CORES" | tee out.txt || { ok=FAILED status=1; }
+              scripts/soft-arm-android.sh "$emu" "soft$n" "$SECONDS_A_BOOT" -cores "$CORES" | tee out.txt || { ok=FAILED status=1; }
             ran=$(sed -n 's/^soft-arm-android: ran \([0-9]*\) s$/\1/p' out.txt)
-            echo "boot $n: translate=$translate native=$native cores=$CORES: $ok after $ran s" | tee -a results.txt
+            echo "boot $n: translate=$entry native=$native cores=$CORES: $ok after $ran s" | tee -a results.txt
+            # Each vCPU's last counts: instructions translated and interpreted.
+            grep -aE 'software CPU: vcpu[0-9]+: Stats|translator: vcpu[0-9]+:' out.txt >>results.txt || true
             [ ! -f "$boot/apps.txt" ] || grep -aE '^(MS|CHECK|FAIL|SEEN-COUNT|START|GFX) ' "$boot/apps.txt" >>results.txt || true
           done
           { echo '```'; cat results.txt; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
@@ -202,6 +233,8 @@ jobs:
           EMU_ARM_NATIVE: ${{ matrix.native }}
           EMU_ARM_TRIMS: ${{ matrix.trims }}
           SECONDS_A_BOOT: ${{ inputs.seconds }}
+          SAMPLE: ${{ inputs.sample }}
+          EMU_ARM_SAMPLE_EVERY: "32768"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -222,4 +255,9 @@ jobs:
             target/soft-arm-boot/*/gfxinfo.txt
             target/soft-arm-boot/*/proc.txt
             target/soft-arm-boot/*/screen.png
+            target/soft-arm-boot/*/samples*
+            target/soft-arm-boot/*/kallsyms
+            target/soft-arm-boot/*/modules
+            target/soft-arm-boot/*/cmdline
+            target/soft-arm-boot/*/config
           if-no-files-found: ignore

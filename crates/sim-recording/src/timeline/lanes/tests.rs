@@ -131,7 +131,7 @@ fn reveal_and_show_range_bring_times_on_screen() {
     v.reveal(S);
     assert_eq!(v.t0(), S);
     v.show_range(6 * S, 4 * S);
-    assert_eq!((v.t0(), v.t1()), (4 * S - 100 * MS, 6 * S + 100 * MS));
+    assert_eq!((v.t0(), v.t1()), (4 * S, 6 * S));
     v.fit();
     assert!(v.is_whole());
 }
@@ -187,8 +187,7 @@ fn a_recording_that_grows_keeps_what_is_on_screen() {
 #[test]
 fn a_span_that_started_before_the_view_is_still_drawn() {
     let (mut v, d) = fixture();
-    v.show_range(3_300 * MS, 4_300 * MS);
-    assert_eq!((v.t0(), v.t1()), (3_250 * MS, 4_350 * MS));
+    v.show_range(3_250 * MS, 4_350 * MS);
     let g = marks(&v, &d.input);
     assert_eq!(g.len(), 1);
     assert!(g[0].bar && g[0].c0 == 0, "{g:?}");

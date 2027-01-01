@@ -454,7 +454,9 @@ mod tests {
         rig.guest_file("dropbox.data_app_anr", &format!("Drop box contents: 1 entries\n\n{}", entry("2026-12-13 09:00:06", &old)));
         rig.guest_file("logcat.txt", "");
         let w = Watches::default();
-        start(&w, "d", rig.adb(SERIAL), "com.example.app", 4321, None, fast(&rig.root_dir().join("none"))).expect("start");
+        // A busy machine may take long to file the new entry.
+        let timing = Timing { stack_wait: Duration::from_secs(30), ..fast(&rig.root_dir().join("none")) };
+        start(&w, "d", rig.adb(SERIAL), "com.example.app", 4321, None, timing).expect("start");
         // ActivityManager logs the ANR before DropBox files it: the old entry is all there is for a while.
         rig.guest_file("logcat.txt", ANR_LOG);
         std::thread::sleep(Duration::from_millis(100));

@@ -518,6 +518,7 @@ vCPU 0 of a 4 vCPU boot with both changes (run 53046605360, the first order):
 Next, by size:
 
 1. **Translate floating point and SIMD.** Four of five interpreted instructions, each an exit, a step and a lookup.
+   Done: [below](#floating-point-and-simd-translated-6235).
 2. **Keep the TLB and jump caches across a change of address space**, tagged by ASID. 1.3 million of the 2 million
    flushes are register writes, and each makes the next accesses miss.
 3. **Native user code on several vCPUs**: invalidate by ASID instead of looking through every stub
@@ -647,6 +648,33 @@ The one crash is a timeout that nothing ties to translation, though nothing clea
 slower), and what was run is one image, one page size, about half an hour of use for each boot and no soak. The software
 CPU itself is still asked for by name (`EMU_ARM_CPU=interpreter`), so the default would reach only those who chose it.
 Recommendation: make it the default and keep `EMU_ARM_TRANSLATE=0`; keep native user code opt-in.
+
+### Floating point and SIMD translated (#6235)
+
+`soft-arm-boot.yml`'s `android` job with `base`, so that each runner boots both `emu`s in turn: before is `a839d3ed1`,
+after is `a8f4fa51a` (run [53062844037](https://github.com/auto-mobile-oss/simee/actions/runs/53062844037),
+2026-12-31, shared `ubuntu-24.04-arm` runners, so not publishable numbers). API 36 `default`, a first boot with empty
+data, both translated. Two boots of each on 4 vCPUs (before, after, before, after), one of each on 1. Seconds are from
+`emu`'s start until it says `boot completed`, looked for every 5 s.
+
+| vCPUs | native user code | before, s | after, s |
+|---|---|---|---|
+| 4 | off | 510, 470 | 300, 280 |
+| 4 | on | 605, 571 | 461, 461 |
+| 1 | off | 1045 | 780 |
+
+Instructions left to the interpreter, millions, all vCPUs together:
+
+| vCPUs | native user code | before: all | of them FP or SIMD | after: all | of them FP or SIMD |
+|---|---|---|---|---|---|
+| 4 | off | 4458, 4418 | 3541, 3578 | 911, 844 | 28, 28 |
+| 4 | on | 2700, 2525 | 2038, 2007 | 552, 521 | 15, 14 |
+| 1 | off | 4266 | 3368 | 932 | 32 |
+
+vCPU 0 alone, 4 vCPUs with native user code off: 1016 and 1199 M before, 246 and 206 M after. With it off, loads are now
+the largest class left (147 M of vCPU 0's in the first boot after), and a load that misses the TLB is the
+interpreter's. That the FP and SIMD instructions left are mostly vector loads and stores that missed is a guess: they
+aren't counted apart.
 
 ## Not measured
 

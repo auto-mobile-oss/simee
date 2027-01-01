@@ -50,7 +50,8 @@ pub fn version() -> String {
 }
 
 /// `{roles, displays, postures, screens, metrics}`: what the numbers in a drawing and in `Recording.stateAt` stand
-/// for, each a list by number. A role is `{role, track?, tone?, metric?}`.
+/// for, each a list by number. A role is `{role, track?, client?, tone?, metric?}`; `client` is a number of `Recording.lanes`, whose
+/// `color` that lane's dots and bars of the tone `plain` have.
 #[wasm_bindgen]
 #[must_use]
 pub fn names() -> String {
@@ -128,7 +129,9 @@ impl Recording {
         self.0.reach(ns(t_ns));
     }
 
-    /// `[{name, label, color, count}]`: every lane of rows, `state` and the clients' own (`client:<name>`) too.
+    /// `[{name, label, color, client, count}]`: every lane of rows, `state` and the clients' own (`client:<name>`) too. Those
+    /// have a `client`, the number that `names`' roles call them by, and `color` as `#rrggbb` when the track has one; both are
+    /// null for the others.
     pub fn lanes(&self) -> String {
         self.0.lanes()
     }
@@ -152,7 +155,7 @@ impl Recording {
         self.0.nearest(lane, ns(t_ns)).map_err(thrown)
     }
 
-    /// `{tNs, endNs, summary, row}`: one row, `row` as its file has it.
+    /// `{tNs, endNs, summary, row}`: one row, `row` as its file has it; a client's with its secrets masked.
     pub fn row(&self, lane: &str, row: usize) -> Result<Option<String>> {
         self.0.row(lane, row).map_err(thrown)
     }
@@ -267,6 +270,12 @@ impl Video {
         video::Video::new(&recording.0, form.as_deref()).map(Video).map_err(thrown)
     }
 
+    /// Where the frames of its sound are, by the same questions; each is a keyframe. Undefined when it has none. A frame of
+    /// PCM is a whole file: 16 bits a sample, interleaved.
+    pub fn sound(recording: &Recording) -> Result<Option<Video>> {
+        Ok(video::Video::sound(&recording.0).map_err(thrown)?.map(Video))
+    }
+
     #[wasm_bindgen(getter)]
     pub fn form(&self) -> String {
         self.0.form().to_owned()
@@ -316,12 +325,13 @@ impl Video {
         self.0.file(chunk)
     }
 
-    /// `{codec, width, height}` for a decoder.
+    /// `{codec, width, height}` for a decoder; for sound `{codec, sampleRate, channels, delayNs}`, which is played `delayNs`
+    /// earlier than its frames' times.
     pub fn config(&self, config: usize) -> Option<String> {
         self.0.config(config)
     }
 
-    /// The decoder's `description`: H.264's `avcC`, and undefined for VP9.
+    /// The decoder's `description`: H.264's `avcC`, Opus's `OpusHead`, and undefined for VP9 and PCM.
     pub fn description(&self, config: usize) -> Option<Vec<u8>> {
         self.0.description(config).filter(|d| !d.is_empty()).map(<[u8]>::to_vec)
     }
@@ -351,7 +361,8 @@ impl Timeline {
         self.0.set_theme(sizes).map_err(thrown)
     }
 
-    /// The lanes not to show, by name; the ones hidden before are shown again.
+    /// The lanes not to show, by name; the ones hidden before are shown again. A client's (`client:<name>`) stays hidden when
+    /// its track comes later.
     pub fn hide(&mut self, lanes: Vec<String>) -> Result<()> {
         self.0.hide(&lanes).map_err(thrown)
     }
@@ -417,7 +428,7 @@ impl Timeline {
         self.0.view_mut().fit();
     }
 
-    /// Shows a range with a little room on each side.
+    /// Shows a range, and no more than it.
     pub fn show(&mut self, a: f64, b: f64) {
         self.0.view_mut().show_range(ns(a), ns(b));
     }
