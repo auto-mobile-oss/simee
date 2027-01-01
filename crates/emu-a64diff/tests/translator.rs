@@ -23,8 +23,9 @@ use emu_a64interp::{Env, Mmu, Step};
 use emu_a64run::Translator;
 use emu_hvf::{GuestRam, RamRange};
 use simee_emu_a64diff::corpus::{Report, compare_all, faults, fp, stack};
+use simee_emu_a64diff::flow;
 use simee_emu_a64diff::{
-    Access, BASE, CODE, DATA, Executor, Image, Interpreter, MEMORY, Outcome, Random, Run, State, TABLE, refusal, run_of,
+    Access, BASE, CODE, DATA, Executor, Flow, Image, Interpreter, MEMORY, Outcome, Random, Run, State, TABLE, refusal, run_of,
 };
 
 const RAM: u64 = 4 << 20;
@@ -91,7 +92,7 @@ impl Translated {
         *self.mmu = Mmu::new();
     }
 
-    fn once(&mut self, words: &[u32], state: &State, image: &Image) -> (Run, Vec<u8>) {
+    fn once(&mut self, steps: usize, state: &State, image: &Image) -> (Run, Vec<u8>) {
         let window = image.window.clone();
         let at = DATA + window.start as u64;
         self.machine.0.write(at, &image.bytes[window.clone()]).expect("in RAM");
@@ -112,8 +113,8 @@ impl Translated {
         cpu.sys.cpacr = 3 << 20;
         let mut outcome = Outcome::Done;
         let mut ran = 0;
-        while ran < words.len() as u64 {
-            let came = self.translator.run(&mut cpu, &mut self.mmu, &mut self.machine, None, words.len() as u64 - ran);
+        while ran < steps as u64 {
+            let came = self.translator.run(&mut cpu, &mut self.mmu, &mut self.machine, None, steps as u64 - ran);
             ran += came.instructions;
             match came.step {
                 Step::Next => {}
@@ -149,6 +150,12 @@ impl Executor for Translated {
     }
 
     fn run(&mut self, words: &[u32], state: &State, image: &mut Image) -> Run {
+        self.run_flow(words, words.len(), state, image)
+    }
+}
+
+impl Flow for Translated {
+    fn run_flow(&mut self, words: &[u32], steps: usize, state: &State, image: &mut Image) -> Run {
         assert_eq!(image.bytes.len(), MEMORY);
         if self.access != image.access {
             self.tables(&image.access);
@@ -157,8 +164,8 @@ impl Executor for Translated {
             self.machine.0.write(CODE + 4 * i as u64, &word.to_le_bytes()).expect("in RAM");
         }
         self.translator.code_changed(Some(CODE));
-        self.once(words, state, image);
-        let (run, memory) = self.once(words, state, image);
+        self.once(steps, state, image);
+        let (run, memory) = self.once(steps, state, image);
         image.bytes = memory;
         run
     }
@@ -168,6 +175,18 @@ impl Executor for Translated {
 fn translated_most(report: &Report, translated: &Translated) {
     let stats = translated.translator.stats();
     println!("{} groups, {} cases; {stats:?}\n{}", report.groups, report.compared, translated.translator.report());
+    assert!(stats.translated > stats.interpreted, "{stats:?}");
+}
+
+/// Programs of branches of every kind, forward and back, run for as many steps as a random budget:
+/// blocks that end, link, loop and are cut in the middle by the budget.
+#[test]
+fn branching_programs_are_what_the_interpreter_does() {
+    let (seed, rounds) = run_of("translator, branching programs", 300);
+    let mut translated = Translated::new();
+    flow::compare_flows(&mut Interpreter::new(), &mut translated, seed, rounds.min(20_000)).assert_clean(seed, rounds);
+    let stats = translated.translator.stats();
+    println!("{stats:?}");
     assert!(stats.translated > stats.interpreted, "{stats:?}");
 }
 

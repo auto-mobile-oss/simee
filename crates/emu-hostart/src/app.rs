@@ -33,7 +33,7 @@ pub const LOADER: Option<&[u8]> = emu_elfload::LIBRARY;
 /// Its file beside the native half, where the program looks.
 const LOADER_FILE: &str = if cfg!(target_os = "macos") { "libsimee_loader.dylib" } else { "libsimee_loader.so" };
 /// The folder of an APK's libraries that this host runs, by Android's name for its ABI.
-const ABI: &str = if cfg!(target_os = "macos") { "arm64-v8a" } else { "x86_64" };
+pub const ABI: &str = if cfg!(target_os = "macos") { "arm64-v8a" } else { "x86_64" };
 /// Its main class.
 const MAIN: &str = "simee.host.HostApp";
 
