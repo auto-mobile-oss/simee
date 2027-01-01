@@ -184,6 +184,20 @@ emu audio capture stop | tee "$out/played.txt"
   exit 1
 }
 
+# The framework starts again, as it does after a crash, and what follows works with it.
+was=$(ash pidof system_server)
+ash su 0 setprop ctl.restart zygote
+again=''
+for _ in $(seq 120); do
+  sleep 0.5
+  now=$(ash pidof system_server || true)
+  [ -n "$now" ] && [ "$now" != "$was" ] || continue
+  ash dumpsys window >"$out/window.txt" || true
+  grep -q 'mCurrentFocus=.*launcher' "$out/window.txt" && again=1 && break
+done
+[ -n "$again" ] && [ "$(ash pidof system_server)" = "$now" ] || { timeout 30 adb -s "$s" logcat -d -b crash | tail -40 && echo "::error::Android's framework doesn't start a second time" && exit 1; }
+echo "the framework starts a second time"
+
 # The radio: in service, a call from outside and one from here, and a message.
 radio() { # WHAT COMMAND... prints a line that says it
   local what=$1

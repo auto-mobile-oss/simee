@@ -1,0 +1,376 @@
+//! When a client may send a method to a running server instead of running it itself: the
+//! handshake (`identity`) and the methods that always run in the caller.
+//!
+//! The CLI forwards a command only to a server that is the same build, from the same executable
+//! file (unchanged since the server started), with the same environment, and that answers the
+//! handshake within [`HANDSHAKE_TIMEOUT`]. Anything else (an older or newer build, a server that
+//! doesn't know `identity`, a suspended or wedged one) and the command runs in the caller.
+
+use crate::transport::{self, Stream};
+use std::path::Path;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use crate::Client;
+use crate::table::methods;
+
+/// How long a client waits for a server to accept and answer the handshake before running the
+/// command itself. A forwarded command afterwards has no timeout: a boot can take minutes.
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Methods a client never forwards: they always run in the process that calls them.
+///
+/// - `boot` starts the Android emulator as a child of the calling process. Run on a server, every
+///   emulator booted from the CLI would be the server's child, in its process group (Ctrl-C on
+///   `simee serve` would kill them all), never waited for (a crashed one stays a zombie that
+///   reads as running), and started from the server's build of `emu`.
+/// - `network_shape`, `network_state`, `network_flows`, `network_stats`, `network_har`, `network_replay`, `network_mock`, `network_mocks`, `network_breakpoints`, `network_paused`, `network_release`, `network_inspect`, `network_clear`: the
+///   shaping proxy (which inspection decrypts in) is a thread of the process that started it, and
+///   the others read or stop that process's proxy.
+/// - `audio_capture_start`, `audio_capture_stop`, `audio_mute`, `audio_state`: a capture or a mute
+///   is a helper process the caller starts and owns; the others read or stop the caller's.
+/// - `storage`, `reclaim`, `tooling_cleanup`, `tooling_check`, `tooling_setup_plan`, `tooling_setup`, `tooling_xcode`: the project's `.simee/tooling.toml` pins (#3663) and
+///   `.xcode-version` (#3662) are found from the working directory, which is the caller's, not an autostarted server's.
+/// - `boot_many`: boots like `boot` (its threads and settle waits belong to the caller).
+///
+/// Everything else either has no host-side effect beyond the call or acts through the device
+/// (its launchd spawns what `launch` and `exec` run), so it gives the same result on a matching
+/// server. When unsure about a new method, add it here: running in the caller is always correct.
+pub const IN_CALLER: &[&str] = &[
+    "boot",
+    "boot_many",
+    "network_shape",
+    "network_state",
+    "network_flows",
+    "network_stats",
+    "network_har",
+    "network_replay",
+    "network_mock",
+    "network_mocks",
+    "network_breakpoints",
+    "network_paused",
+    "network_release",
+    "network_inspect",
+    "network_clear",
+    "audio_capture_start",
+    "audio_capture_stop",
+    "audio_mute",
+    "audio_state",
+    "storage",
+    "reclaim",
+    "tooling_cleanup",
+    "tooling_check",
+    "tooling_setup_plan",
+    "tooling_setup",
+    "tooling_xcode",
+];
+
+/// Whether a client may send `method` to a server whose identity matches its own.
+///
+/// The recorder's methods (`crate::record::OWNER_ROUTED`) are not in [`IN_CALLER`] and still never
+/// use this handshake: a device has one recorder owner process, found through its
+/// `recordings/<device>/owner.lock`, and a call runs there (locally when the caller is it, on its
+/// `owner.sock` otherwise). A matching server is just one process that may be the owner.
+pub fn forwards(method: &str) -> bool {
+    !IN_CALLER.contains(&method) && !crate::record::OWNER_ROUTED.contains(&method)
+}
+
+/// The environment variables a method's result can depend on, besides every `ANDROID_*`, `EMU_*`
+/// and `SIMEE_*` one (SDK and AVD paths, the `emu` a backend runs, the shaper's settings): the
+/// developer directory (which simulator service and tools), `HOME` (the default SDK and AVD
+/// homes) and `TMPDIR` (where helpers are cached). Their values are hashed, not sent.
+///
+/// `PATH` is not one of them: a pyenv or nvm shim, or a shell that adds a directory, changes it
+/// without changing what any method does. The one thing found through it, `adb` when the SDK has
+/// none, is part of the environment as the path it resolves to.
+const ENVIRONMENT: &[&str] = &["DEVELOPER_DIR", "HOME", "TMPDIR"];
+
+/// Prefixes of variables that are part of the environment.
+const ENVIRONMENT_PREFIXES: &[&str] = &["ANDROID_", "EMU_", "SIMEE_"];
+
+/// `SIMEE_*` variables that only steer the client (where and whether to forward, test targets), or
+/// only observe calls (`SIMEE_CALL_TRACE`, a server's trace, #2738, `SIMEE_CALL_SPANS`, where a call's time goes, and
+/// `SIMEE_LOG_*`, its logs, #4242): no result depends on them, so they don't keep a client from using a server.
+const CLIENT_ONLY: &[&str] = &[
+    "SIMEE_SOCKET",
+    "SIMEE_IN_PROCESS",
+    "SIMEE_REQUIRE_SERVER",
+    "SIMEE_AUTOSTART",
+    "SIMEE_VERBOSE",
+    "SIMEE_LEASE_OWNER",
+    "SIMEE_CALL_TRACE",
+    "SIMEE_CALL_SPANS",
+    "SIMEE_CALL_SPANS_TEXT",
+    "SIMEE_LOG_",
+    "SIMEE_E2E_",
+];
+
+/// Whether variable `key` is part of the environment a server must share with its clients.
+fn in_environment(key: &str) -> bool {
+    if CLIENT_ONLY.iter().any(|c| if c.ends_with('_') { key.starts_with(c) } else { key == *c }) {
+        return false;
+    }
+    ENVIRONMENT.contains(&key) || ENVIRONMENT_PREFIXES.iter().any(|p| key.starts_with(p))
+}
+
+/// The first `name` on `path` that is an executable file (`name.exe` on Windows).
+fn on_path(path: &std::ffi::OsStr, name: &str) -> Option<std::path::PathBuf> {
+    use sim_core::hostfs::PermissionsExt;
+    let file = sim_core::exe::file_name(name, sim_core::exe::Os::HOST);
+    std::env::split_paths(path)
+        .map(|dir| dir.join(&file))
+        .find(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+}
+
+/// The hashed form of an environment: the variables that matter, sorted, and the `adb` its `PATH`
+/// finds.
+pub fn environment_of(vars: impl IntoIterator<Item = (String, String)>, path: Option<&std::ffi::OsStr>) -> String {
+    let mut kept: Vec<String> = vars.into_iter().filter(|(k, _)| in_environment(k)).map(|(k, v)| format!("{k}={v}")).collect();
+    // A variable that is unset hashes as set to "", as before.
+    for k in ENVIRONMENT {
+        if !kept.iter().any(|kv| kv.split_once('=').is_some_and(|(key, _)| key == *k)) {
+            kept.push(format!("{k}="));
+        }
+    }
+    kept.sort();
+    let adb = path.and_then(|p| on_path(p, "adb")).map(|p| p.display().to_string()).unwrap_or_default();
+    kept.push(format!("adb@PATH={adb}"));
+    format!("{:016x}", fnv(kept))
+}
+
+/// FNV-1a, 64-bit: a stable hash with no dependency.
+pub fn fnv(parts: impl IntoIterator<Item = impl AsRef<[u8]>>) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for part in parts {
+        for &b in part.as_ref().iter().chain(&[0]) {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    h
+}
+
+/// The compiled-in build: the crate version and a hash of the method table (names, parameters,
+/// descriptions).
+pub fn build() -> String {
+    let table = methods().iter().flat_map(|(m, p, d)| [*m, *p, *d]);
+    format!("{}+{:016x}", env!("CARGO_PKG_VERSION"), hash_texts(table))
+}
+
+/// [`fnv`] by the word, not the byte: the method table is long, and every forwarded command hashes
+/// it before it reaches the server. Each text's length counts, so where one ends does too.
+pub fn hash_texts<'a>(texts: impl IntoIterator<Item = &'a str>) -> u64 {
+    let step = |h: u64, word: u64| (h ^ word).wrapping_mul(0x9e37_79b1_85eb_ca87).rotate_left(29);
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for text in texts {
+        let (words, tail) = text.as_bytes().as_chunks::<8>();
+        for word in words {
+            h = step(h, u64::from_le_bytes(*word));
+        }
+        let mut last = [0; 8];
+        last[..tail.len()].copy_from_slice(tail);
+        h = step(step(h, u64::from_le_bytes(last)), text.len() as u64);
+    }
+    h
+}
+
+/// The executable this process runs, as it was when first asked. On macOS, its Mach-O UUID: the
+/// linker derives it from the linked code, so any change to the code changes it, while a relink of
+/// the same code (`cargo test` rebuilding the binary, a copy) keeps it. Elsewhere, or for a binary
+/// without one, its path, inode, size and modification time, which any rebuild changes. Either way
+/// a CLI rebuilt from changed code while a server runs doesn't match it.
+fn executable() -> Option<String> {
+    use sim_core::hostfs::MetadataExt;
+    let path = std::env::current_exe().ok()?.canonicalize().ok()?;
+    if let Some(uuid) = macho_uuid_of(&path) {
+        return Some(format!("macho-uuid:{uuid}"));
+    }
+    let m = std::fs::metadata(&path).ok()?;
+    Some(format!("{}:{}:{}:{}.{}", path.display(), m.ino(), m.len(), m.mtime(), m.mtime_nsec()))
+}
+
+/// The UUID (`LC_UUID`) of the Mach-O file at `path`, as hex; the first slice's of a universal file.
+pub fn macho_uuid_of(path: &Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut head = vec![0; 64 * 1024];
+    let n = file.read(&mut head).ok()?;
+    head.truncate(n);
+    let uuid = match macho_uuid(&head) {
+        Some(u) => u,
+        None => {
+            let offset = fat_first_offset(&head)?;
+            file.seek(SeekFrom::Start(offset)).ok()?;
+            let mut slice = vec![0; 64 * 1024];
+            let n = file.read(&mut slice).ok()?;
+            slice.truncate(n);
+            macho_uuid(&slice)?
+        }
+    };
+    Some(uuid.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// `LC_UUID` from the load commands of a 64-bit little-endian Mach-O image starting at `image[0]`.
+pub fn macho_uuid(image: &[u8]) -> Option<[u8; 16]> {
+    const MH_MAGIC_64: u32 = 0xfeed_facf;
+    const LC_UUID: u32 = 0x1b;
+    let u32_at = |off: usize| image.get(off..off + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    if u32_at(0)? != MH_MAGIC_64 {
+        return None;
+    }
+    let ncmds = u32_at(16)?;
+    let mut off = 32usize;
+    for _ in 0..ncmds {
+        let (cmd, size) = (u32_at(off)?, u32_at(off + 4)? as usize);
+        if cmd == LC_UUID {
+            return image.get(off + 8..off + 24)?.try_into().ok();
+        }
+        if size < 8 {
+            return None;
+        }
+        off += size;
+    }
+    None
+}
+
+/// The file offset of the first architecture's image in a universal (fat) Mach-O header.
+pub fn fat_first_offset(head: &[u8]) -> Option<u64> {
+    let u32_be = |off: usize| head.get(off..off + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+    match u32_be(0)? {
+        // fat_header, then fat_arch { cputype, cpusubtype, offset, size, align }
+        0xcafe_babe if u32_be(4)? > 0 => Some(u64::from(u32_be(8 + 8)?)),
+        // fat_arch_64 { cputype, cpusubtype, offset: u64, size: u64, align, reserved }
+        0xcafe_babf if u32_be(4)? > 0 => Some((u64::from(u32_be(16)?) << 32) | u64::from(u32_be(20)?)),
+        _ => None,
+    }
+}
+
+fn environment() -> String {
+    let vars = std::env::vars_os().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()));
+    environment_of(vars, std::env::var_os("PATH").as_deref())
+}
+
+/// This process's identity, fixed the first time it is asked (a server asks when it binds, so a
+/// rebuild of its executable afterwards is seen as a different build).
+pub fn identity() -> &'static Value {
+    static IDENTITY: OnceLock<Value> = OnceLock::new();
+    IDENTITY.get_or_init(|| {
+        json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "build": build(),
+            "exe": executable(),
+            "env": environment(),
+            "app": APP.get().unwrap_or(&CLI_APP),
+            "state_dir": crate::state_dir().map(|d| d.display().to_string()),
+            "directories": crate::doctor::directories(),
+        })
+    })
+}
+
+/// What a program that names none with [`set_app`] is: the `simee` command, `serve` and `mcp` included.
+const CLI_APP: &str = "simee";
+
+/// What the desktop window names itself ([`set_app`]).
+pub const DESKTOP_APP: &str = "simee-desktop";
+
+static APP: OnceLock<&'static str> = OnceLock::new();
+
+/// Names the program that serves the API, before it serves ([`identity`] says it): the desktop
+/// calls this with [`DESKTOP_APP`]. Ignored once the identity is fixed.
+pub fn set_app(name: &'static str) {
+    let _ = APP.set(name);
+}
+
+/// Whether this process is the desktop window.
+pub fn is_desktop() -> bool {
+    APP.get() == Some(&DESKTOP_APP)
+}
+
+/// The sockets this process serves the API on.
+static OWN_SOCKETS: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Notes that this process serves on `path` ([`serves_on`]).
+pub fn note_own_socket(path: &Path) {
+    OWN_SOCKETS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(path.to_owned());
+}
+
+/// Whether this process serves the API on `path`: a call to it would come back to this process.
+pub fn serves_on(path: &Path) -> bool {
+    OWN_SOCKETS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|p| p == path)
+}
+
+impl Client {
+    /// Connects to the server on `path` and checks that it is this build, from this executable,
+    /// with this environment. Fails when it isn't, when it doesn't answer `identity` (a build from
+    /// before the handshake), or when connecting and answering take longer than `timeout` (a
+    /// suspended or wedged server: the kernel accepts the connection, nobody reads it).
+    pub fn handshake(path: &Path, timeout: Duration) -> Result<Client, String> {
+        Client::handshake_as(path, timeout, false)
+    }
+
+    /// [`Client::handshake`] for another simee program of this build (the desktop window, `simee
+    /// serve`) that holds something this process can't: its executable and environment differ by
+    /// nature, so it must be this build (the same methods) with this environment (the same SDK,
+    /// AVD home and developer directory: its devices are ours), a simee server, and, on a Unix
+    /// socket, ours (owned by this user).
+    pub fn handshake_peer(path: &Path, timeout: Duration) -> Result<Client, String> {
+        Client::handshake_as(path, timeout, true)
+    }
+
+    fn handshake_as(path: &Path, timeout: Duration, peer: bool) -> Result<Client, String> {
+        let ours = identity();
+        if ours["exe"].is_null() {
+            return Err("this process's executable is unknown".into());
+        }
+        // Connecting can block (a full backlog on Linux, a busy pipe on Windows) and a pipe has no
+        // read deadline: do it all on a thread and stop waiting at the deadline. A thread still
+        // blocked then ends with the process, or, on a socket, when its own timeouts fire.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let target = path.to_owned();
+        std::thread::Builder::new()
+            .name("simee-connect".into())
+            .spawn(move || drop(tx.send(connect_and_identify(&target, timeout, peer))))
+            .map_err(|e| e.to_string())?;
+        rx.recv_timeout(timeout).map_err(|_| "connecting timed out".to_owned())?
+    }
+}
+
+/// Whether two identities are one build, executable and environment. Not their `directories`: those
+/// that change what a call does are in `env` already, and the rest (a server's own log directory)
+/// may differ. Nor `table_hash`, which only a server's answer has (`crate::table_hash::identity`) and `build` implies.
+pub fn same_process(a: &Value, b: &Value) -> bool {
+    let (Some(a), Some(b)) = (a.as_object(), b.as_object()) else { return false };
+    let compared = |(key, _): &(&String, &Value)| *key != "directories" && *key != "table_hash";
+    a.iter().filter(compared).eq(b.iter().filter(compared))
+}
+
+/// [`Client::handshake`]'s exchange, within `timeout` where the transport has deadlines.
+fn connect_and_identify(path: &Path, timeout: Duration, peer: bool) -> Result<Client, String> {
+    let start = Instant::now();
+    #[cfg(unix)]
+    if peer {
+        use std::os::unix::fs::MetadataExt as _;
+        let owner = std::fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?.uid();
+        if owner != rustix::process::geteuid().as_raw() {
+            return Err(format!("{} isn't owned by this user", path.display()));
+        }
+    }
+    transport::check_socket_path(path).map_err(|e| e.to_string())?;
+    let stream = Stream::connect(path).map_err(|e| crate::no_server_error(path, &e).unwrap_or_else(|| e.to_string()))?;
+    let left = timeout.saturating_sub(start.elapsed()).max(Duration::from_millis(1));
+    transport::set_timeouts(&stream, Some(left)).map_err(|e| e.to_string())?;
+    let mut client = Client::from_stream(stream);
+    let theirs = client.call("identity", &Value::Null)?;
+    let same = if peer {
+        theirs["build"] == identity()["build"] && theirs["env"] == identity()["env"] && !theirs["exe"].is_null()
+    } else {
+        same_process(&theirs, identity())
+    };
+    if !same {
+        return Err(format!("the server is another build or environment: {theirs}"));
+    }
+    transport::set_timeouts(client.stream.get_ref(), None).map_err(|e| e.to_string())?;
+    Ok(client)
+}

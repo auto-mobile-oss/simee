@@ -1640,7 +1640,7 @@ mod tests {
                 p["scheme"] = json!("App");
                 text(crate::build_app::options(&p))
             }
-            (_, "host_app_push") => text(crate::host_app::push::dry_run(p)),
+            (_, "host_app_push") => text(crate::host_app_push::dry_run(p)),
             (platform, "host_app_setup") => text(crate::host_app::setup::options(&{
                 let mut p = p.clone();
                 p["platform"] = json!(platform.as_str());

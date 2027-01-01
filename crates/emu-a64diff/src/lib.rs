@@ -5,6 +5,7 @@
 //!   [`exec::State`] and [`exec::Image`] it runs on, [`exec::Outcome`], the [`exec::Interpreter`]
 //!   as an executor, and [`exec::compare`].
 //! - [`corpus`]: the words and the random registers, grouped by operation and shape.
+//! - [`flow`]: random programs of branches of every kind, and their shrinking.
 //! - [`guest`]: the interpreter's memory and translation tables.
 //! - [`rng`]: the seed.
 //!
@@ -13,9 +14,10 @@
 
 pub mod corpus;
 pub mod exec;
+pub mod flow;
 pub mod guest;
 pub mod rng;
 
-pub use exec::{Allowed, Executor, Image, Interpreter, Outcome, Refusal, Run, State, compare, refusal};
+pub use exec::{Allowed, Executor, Flow, Image, Interpreter, Outcome, Refusal, Run, State, compare, refusal};
 pub use guest::{Access, BASE, CODE, DATA, Guest, MEMORY, TABLE};
 pub use rng::{Random, run_of, setting};

@@ -10,7 +10,7 @@
 //!
 //! A request with `"binary": true` takes a result's bytes (`screenshot`'s PNG) raw instead of as
 //! base64: the response line says `"binary": <len>` and exactly that many bytes follow it
-//! ([`Client::call_binary`], docs/api.md).
+//! (`Client::call_binary`, docs/api.md).
 //!
 //! `{"method": "help"}` lists every method; `help {method}` gives one's parameters. Each connection gets its own
 //! thread (one a closed connection left waiting, when there is one) and its own service
@@ -18,78 +18,111 @@
 //! macOS hosts; elsewhere they fail with a clear reason.
 
 // The Android modules below this crate, under their old paths.
-pub(crate) use sim_api_android::{
-    android_app_ops, android_app_state, android_audio_event, android_background, android_car, android_car_prepare, android_clipboard,
-    android_compat, android_connectivity, android_content, android_controls, android_crash, android_ctrlproxy, android_display_profile,
-    android_fault, android_hang, android_haptics, android_ime, android_intent, android_keystore, android_locale, android_logs,
-    android_media, android_media_session, android_method_trace, android_motion, android_push_readiness, android_resources,
-    android_screen_lock, android_settings, android_settings_provider, android_stand_ins, android_system, android_transfer, android_users,
-    android_vm_profile, android_wake_unlock, integrity,
-};
+pub(crate) use sim_api_android::{android_fault, android_ime, android_logs};
 // The modules of `simee-api-base`, below this crate (#2633), under their old paths.
 // Only the iOS backend waits on the mark.
 #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+#[cfg(not(target_os = "macos"))]
 pub(crate) use sim_api_base::pointer_mark;
 // Off macOS only tests name it.
 #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+#[cfg(not(target_os = "macos"))]
 pub(crate) use sim_api_base::ios_hang;
 pub(crate) use sim_api_base::{
-    a11y, a11y_audit, app_state, audio_permission, build_app, call_spans, call_trace, contrast, device_queue, devtools, drives, ime_typing,
-    in_set, install_guard, ios_failures, ios_logs, ios_memory, manufacturer_profile, mcp_front, memtools, mic_source, places, shrink,
-    startup, swipe_edge, synthesize, ui_symbols, wear, work_dir,
+    audio_permission, build_app, call_spans, call_trace, devtools, drives, in_set, ios_logs, ios_memory, mcp_front, places, shrink,
+    swipe_edge, synthesize,
 };
 pub use sim_api_base::{host_codecs, sdk_arm_ios, sdk_host, settle};
-mod act_around;
-mod add_files;
-mod android;
-mod android_displays;
-mod android_files;
-mod android_fingerprint;
-mod android_mem;
-mod android_net;
-mod android_notify;
-mod android_park;
-mod android_state;
+// The drivers, in the crate below this one.
+use sim_api_engine::act_around;
+use sim_api_engine::android;
+use sim_api_engine::android_mem;
+use sim_api_engine::android_net;
+use sim_api_engine::android_notify;
+use sim_api_engine::android_park;
+use sim_api_engine::android_state;
+use sim_api_engine::apk_check;
+use sim_api_engine::awake;
+pub use sim_api_engine::backend;
+use sim_api_engine::by_selector;
+pub use sim_api_engine::catalog;
+use sim_api_engine::certs;
+use sim_api_engine::compare;
+use sim_api_engine::db;
+use sim_api_engine::device_reset;
+use sim_api_engine::device_sampler;
+use sim_api_engine::device_snapshot;
+use sim_api_engine::doctor;
+#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "macos"))]
+use sim_api_engine::duo;
+use sim_api_engine::failure;
+use sim_api_engine::focus_navigate;
+use sim_api_engine::forward;
+pub use sim_api_engine::frames;
+use sim_api_engine::highlight;
+use sim_api_engine::host_app;
+mod host_app_push;
+use sim_api_engine::host_test;
+use sim_api_engine::idle;
+use sim_api_engine::inspect;
+use sim_api_engine::ios;
+use sim_api_engine::journal;
+use sim_api_engine::keyboard;
+#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "macos"))]
+use sim_api_engine::launchctl_helper;
+use sim_api_engine::lease;
+use sim_api_engine::links;
+use sim_api_engine::lower_memory;
+use sim_api_engine::navigation;
+use sim_api_engine::node_text;
+use sim_api_engine::notification;
+use sim_api_engine::observe;
+#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "macos"))]
+use sim_api_engine::observe_ios;
+use sim_api_engine::park;
+use sim_api_engine::part_of_screen;
+use sim_api_engine::perf;
+pub use sim_api_engine::prefs;
+use sim_api_engine::prototype;
+use sim_api_engine::prototype_export;
+use sim_api_engine::prototype_stamp;
+use sim_api_engine::push_host;
+use sim_api_engine::reader_press;
+use sim_api_engine::record;
+use sim_api_engine::refuse_early;
+use sim_api_engine::relocate;
+use sim_api_engine::screen_reader_nav;
+pub use sim_api_engine::sdk_events;
+use sim_api_engine::sdk_request;
+use sim_api_engine::session;
+use sim_api_engine::share_sheet;
+pub use sim_api_engine::shutdown;
+use sim_api_engine::system_alert;
+use sim_api_engine::system_alert_ios;
+use sim_api_engine::system_alert_policy;
+use sim_api_engine::touch_latency;
+use sim_api_engine::trace;
+use sim_api_engine::ui_state;
+use sim_api_engine::undo;
+use sim_api_engine::wait_for;
+use sim_api_engine::{app_info, host_app_ios, install_check};
 #[cfg(test)]
 mod android_table_tests;
 mod android_test;
-mod android_ui_updates;
-mod apk_check;
-mod app_bundle;
-mod app_info;
-mod app_list;
-// The in-app shim (#2948): only the iOS backend launches with it; its environment is tested everywhere.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod app_shim;
 mod audio_wait;
-mod awake;
-pub mod backend;
-mod ble_peripheral;
-mod by_selector;
-mod ui_state;
-mod wait_for;
+#[cfg(test)]
+mod engine_tests;
 pub(crate) use sim_api_camera as camera;
 // Host tooling and storage, below the table (#3425).
 pub use sim_api_tooling::tooling::stores_runtime;
 pub(crate) use sim_api_tooling::{storage, tooling};
-mod camera_host;
 #[cfg(all(test, unix))]
 mod camera_tests;
-// Only the iOS backend injects it; the injection is tested on every host.
-pub(crate) use sim_api_core::bounded;
 pub use sim_api_core::browser;
 mod call_log;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod carplay_shim;
-pub mod catalog;
-mod certs;
-mod compare;
-mod containers;
-mod content_seed;
-mod db;
-mod doctor;
-#[cfg(target_os = "macos")]
-mod duo;
 mod environment;
 #[cfg(all(test, unix))]
 mod error_codes_tests;
@@ -102,107 +135,48 @@ mod device_incidents;
 pub use device_queue::tear as tear_device_queue;
 mod demo_list;
 mod demo_render;
-mod device_reset;
-mod device_snapshot;
-mod failure;
 mod farm;
 mod farm_metrics;
 mod finish;
-mod focus_navigate;
-mod forward;
-pub mod frames;
 mod gym_check;
-mod highlight;
-mod host_app;
 mod host_app_from;
-mod host_app_ios;
-mod host_test;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod icon_drag_shim;
-mod idle;
-mod inspect;
-mod install_check;
-#[cfg(target_os = "macos")]
-mod ios;
 /// Builds a release's prebuilt simulator helpers (`examples/ios_helpers.rs`).
 #[cfg(target_os = "macos")]
 #[doc(hidden)]
 pub use ios::helpers::write_all as write_ios_helpers;
-#[cfg(not(target_os = "macos"))]
-#[path = "ios_unavailable.rs"]
-mod ios;
+pub use sim_api_engine::use_real_host;
+pub(crate) use sim_api_engine::*;
+pub use sim_api_engine::{
+    NO_SERVER, PrivateStateDir, WITHIN, connect_error, default_device_set, default_socket, desktop_socket, no_server_error,
+    private_state_dir, process_alive, set_long_lived, state_dir, use_state_dir, user_state_dir,
+};
+mod client;
+pub use client::Client;
+#[cfg(test)]
+mod ios_service;
 mod last_action;
-mod lease;
-mod left;
+mod methods;
+pub mod metrics;
+mod observe_shot;
+mod outputs;
 mod plan_run;
 mod plan_runs;
 mod plan_suite;
 mod pool_runner;
 mod pool_timer;
-mod prototype;
-mod prototype_export;
-mod prototype_run;
-mod prototype_stamp;
-mod push_host;
-mod reader_press;
-mod ready;
-mod recommend;
-mod record_calls;
-mod record_touches;
-mod sdk_request;
-mod session_broker;
-mod share_sheet;
-mod talkback_stock;
-// `app_links` on iOS (#3052): swcd's database; only the macOS glue calls it outside tests.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod ios_links;
-#[cfg(test)]
-mod ios_service;
-mod journal;
-mod journal_facets;
-mod keyboard;
-#[cfg(target_os = "macos")]
-mod launchctl_helper;
-// The helper's slot logic; only the macOS glue calls it outside tests.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod launchctl_slot;
-pub(crate) use sim_api_core::launchd_env;
-mod links;
-mod lower_memory;
-mod mem_artifacts;
-mod methods;
-pub mod metrics;
-mod perf_query;
-mod perf_watch;
 #[cfg(test)]
 mod prefs_tests;
-// `act`'s iOS text edits: only macOS's `ios/text.rs` runs them; their tests run everywhere.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod node_text;
-mod notification;
-mod observe;
-mod observe_handoff;
-#[cfg(target_os = "macos")]
-mod observe_ios;
-mod observe_shot;
-mod outputs;
+mod prototype_run;
+mod ready;
+mod record_calls;
+mod record_touches;
+mod session_broker;
 pub(crate) use sim_api_core::params;
 mod android_widgets;
-mod app_series;
-mod device_sampler;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod park;
-mod part_of_screen;
-mod perf;
 pub mod physical;
-pub mod prefs;
-pub(crate) use sim_api_core::procgroup;
 pub(crate) use sim_api_core::progress;
-mod record;
 #[cfg(test)]
 mod record_tests;
-mod refuse_early;
-mod relocate;
 mod route;
 pub mod scene;
 mod scene_fold;
@@ -212,42 +186,25 @@ mod scene_record;
 pub mod scene_renderer;
 mod scene_view;
 mod schema;
-mod screen_reader_nav;
 pub mod sdk_arm;
-pub mod sdk_events;
-// `signposts` (#3305): the iOS backend starts them; the sessions and their tests build on every host.
-pub mod shutdown;
 mod shutdown_all;
 #[cfg(all(test, unix))]
 mod shutdown_tests;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod signposts;
 mod sleep_hold;
-// A stock tool's stream child (`simctl spawn .. log stream`), reaped: only macOS's iOS backend runs one.
-#[cfg(unix)]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod stock_stream;
 #[cfg(all(test, unix))]
 mod storage_tests;
 // Streams, below the table (#1656).
 pub(crate) use sim_api_stream as stream;
-mod stream_host;
 #[cfg(test)]
 mod stream_tests;
-mod system_alert;
-mod system_alert_ios;
-mod system_alert_policy;
+mod table;
 mod table_hash;
 #[cfg(test)]
 mod table_rows_tests;
-mod tasks;
 /// What the Tear models (`tear/`) reach private code by.
 #[cfg(feature = "tear")]
 pub mod tear_seams;
 mod thumbnail;
-mod tooling_host;
-mod touch_latency;
-mod trace;
 use sim_api_record::transcode;
 /// The transcode queue's pieces for the Tear models (`tear/`).
 #[cfg(feature = "tear")]
@@ -256,20 +213,8 @@ mod transcribe;
 pub(crate) use sim_api_core::transport;
 #[cfg(unix)]
 pub use sim_api_core::transport::hung_up;
-// The iOS navigation reader (#4086): only the iOS backend launches with it; its report reads everywhere.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod nav_reader;
-mod navigation;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod ui_trace;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod ui_uikit;
-mod undo;
 mod usage;
 pub mod video;
-// Only the iOS backend measures; the files and the runner are tested on every host.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod xctrace;
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -285,7 +230,14 @@ use transport::{Listener, Stream};
 pub use android_logs::end_all as end_android_log_streams;
 pub use camera::{source_device, stop_feeds};
 pub use device_sampler::{DeviceSampler, sample_device};
-pub use forward::{DESKTOP_APP, HANDSHAKE_TIMEOUT, IN_CALLER, forwards, identity, set_app};
+pub use forward::{DESKTOP_APP, HANDSHAKE_TIMEOUT, IN_CALLER, forwards, set_app};
+
+/// What this process is: its version, its build and the hashes of its method table.
+pub fn identity() -> &'static serde_json::Value {
+    // The engine reads the table to hash it, and a front end asks before its first call.
+    table::register_table();
+    forward::identity()
+}
 pub use ios::{flush_input, track_input};
 #[cfg(target_os = "macos")]
 pub use ios::{shutdown_device, upright_turn};
@@ -308,11 +260,6 @@ pub use sim_camera::device::DeviceKind;
 /// server's resource reads and subscriptions send it: they run without the agent asking.
 pub const PASSIVE: &str = "_passive";
 
-/// A parameter `session_open`, `plan_runs`, `prototype_export` and `farm_status` take from the MCP server for a client
-/// limited to some devices: `{devices: [id], create?: bool}`, the only devices the session may take (and
-/// whether it may make one), whose runs count, whose prototypes were shown or that `headroom` counts. It only narrows a call; no schema lists it.
-pub const WITHIN: &str = "_within";
-
 /// How `pools {name}` and `pool_delete` answer for a pool that isn't there.
 pub const NO_POOL: &str = "no pool `";
 
@@ -322,172 +269,12 @@ pub const SESSION_OWNER: &str = session_broker::OWNER;
 /// The parameter that asks for the recording note in a result (the result envelope, #4119): off by default.
 pub use failure::RECORDING_HINT;
 
-/// simee's state directory: the folder [`use_state_dir`] gave this process, else
-/// `$SIMEE_STATE_DIR`, else `~/Library/Application Support/simee` on macOS,
-/// `%LOCALAPPDATA%\simee` on Windows and `$XDG_STATE_HOME/simee` (or `~/.local/state/simee`)
-/// elsewhere. Parked devices' ledgers live
-/// here (`parked/`), saved finishes and environments, and the MCP server's token, certificate and
-/// audit log.
-pub fn state_dir() -> Option<PathBuf> {
-    sim_core::state_dir::state_dir()
-}
-
 /// Where a call whose `params` carry the owner of an open session with an artifact directory leaves
 /// the output `name`: `outputs/<name>` in it (#4283).
 pub fn session_output(params: &serde_json::Value, name: &str) -> Option<PathBuf> {
     session_broker::saved::output(params, name)
 }
 
-/// The user's state directory, as `$SIMEE_STATE_DIR` and the home directory say, whatever this
-/// process was given instead ([`state_dir`] is the one to use).
-pub fn user_state_dir() -> Option<PathBuf> {
-    sim_core::state_dir::user_state_dir()
-}
-
-/// Makes `dir` this process's state directory, ahead of `$SIMEE_STATE_DIR` and the home
-/// directory, for a run that must not read or write the user's state (a headless desktop run,
-/// the desktop's tests; #1565, #1566). Every method resolves it through [`state_dir`]. The first
-/// call wins; a later one naming another directory is an error naming the one in use.
-pub fn use_state_dir(dir: PathBuf) -> Result<(), PathBuf> {
-    sim_core::state_dir::use_state_dir(dir)
-}
-
-/// What every private state directory's name starts with: `simee-state-<tag>-<pid>-<random>`.
-const PRIVATE_PREFIX: &str = "simee-state-";
-
-/// A state directory of one process's own ([`private_state_dir`]): removed when dropped.
-#[derive(Debug)]
-pub struct PrivateStateDir(PathBuf);
-
-impl PrivateStateDir {
-    pub fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for PrivateStateDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-/// A new, empty folder only this user can open (0700), under the host's temp directory and named
-/// for `tag`, the process and random bytes: a state directory nothing else has written. It goes
-/// when the guard drops; one a process left behind (it ended without dropping it: an `_exit`, a
-/// crash, a static) goes when a later call finds its process gone.
-pub fn private_state_dir(tag: &str) -> std::io::Result<PrivateStateDir> {
-    let temp = std::env::temp_dir();
-    reap_private_state_dirs(&temp, emu_avd::pid_alive);
-    let dir = temp.join(format!("{PRIVATE_PREFIX}{tag}-{}-{}", std::process::id(), sim_core::entropy::hex(6)?));
-    // `create`, not `create_all`: a folder already there (planted or not) is an error.
-    #[cfg(not(windows))]
-    {
-        use sim_core::hostfs::DirBuilderExt as _;
-        std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
-    }
-    // Windows: 0700 as an access list of its own, since the temp directory may be shared.
-    #[cfg(windows)]
-    sim_winpipe::create_dir_with_sddl(&dir, sim_core::hostfs::PRIVATE_DIR_SDDL)?;
-    Ok(PrivateStateDir(dir))
-}
-
-/// The process a private state directory's name says made it.
-fn private_owner(name: &str) -> Option<i32> {
-    let rest = name.strip_prefix(PRIVATE_PREFIX)?;
-    let mut parts = rest.rsplitn(3, '-');
-    let (random, pid, tag) = (parts.next()?, parts.next()?, parts.next()?);
-    if tag.is_empty() || random.is_empty() || !random.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    pid.parse().ok()
-}
-
-/// Removes the private state directories in `temp` whose process `alive` says is gone (never
-/// this process's). Another user's can't be removed (0700 in a sticky temp directory) and stay.
-fn reap_private_state_dirs(temp: &Path, alive: impl Fn(i32) -> bool) {
-    let Ok(entries) = std::fs::read_dir(temp) else { return };
-    let me = i32::try_from(std::process::id()).unwrap_or(-1);
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(pid) = name.to_str().and_then(private_owner) else { continue };
-        if pid != me && !alive(pid) && entry.file_type().is_ok_and(|t| t.is_dir()) {
-            let _ = std::fs::remove_dir_all(entry.path());
-        }
-    }
-}
-
-/// Gives this test process a private state directory and, in it, a private performance store,
-/// once, and returns the state directory: a test that drives methods writing either (tooling
-/// plans, perf records, finishes) then never touches the user's, and runs on a host with no
-/// `HOME` (#1580). A static is never dropped: the next process that makes a private directory
-/// removes this one once this process is gone.
-#[cfg(test)]
-pub(crate) fn isolate_for_tests() -> PathBuf {
-    static ISOLATED: std::sync::OnceLock<PrivateStateDir> = std::sync::OnceLock::new();
-    let dir = ISOLATED.get_or_init(|| {
-        let dir = private_state_dir("sim-api-tests").expect("a private state dir for the tests");
-        use_state_dir(dir.path().to_owned()).expect("the tests' state dir is the first");
-        perf::use_perf_dir(dir.path().join("perf")).expect("the tests' perf store is the first");
-        dir
-    });
-    dir.path().to_owned()
-}
-
-/// The Android backend a session over the host's environment uses: [`sim_android::Android::from_env`]
-/// in a shipped build; under test one over a private AVD home and discovery directory, so a test
-/// never lists, parks or resumes the user's emulators (#3112).
-pub(crate) fn host_android() -> sim_android::Android {
-    #[cfg(test)]
-    {
-        let root = isolate_for_tests().join("android");
-        let (avd_home, running) = (root.join("avd"), root.join("running"));
-        for dir in [&avd_home, &running] {
-            std::fs::create_dir_all(dir).expect("a private Android directory for the tests");
-        }
-        let mut android = sim_android::Android::new(emu_avd::Env { sdk_root: None, avd_home });
-        android.running_dir = Some(running);
-        android
-    }
-    #[cfg(not(test))]
-    sim_android::Android::from_env()
-}
-
-/// A test's own store, in a directory removed when it drops (#2754): tests that name a
-/// directory under `temp_dir()` themselves leave it behind on every run.
-#[cfg(test)]
-pub(crate) struct TestStore<S> {
-    store: S,
-    _dir: PrivateStateDir,
-}
-
-#[cfg(test)]
-impl<S> TestStore<S> {
-    pub(crate) fn new(tag: &str, at: impl FnOnce(PathBuf) -> S) -> TestStore<S> {
-        let dir = private_state_dir(tag).expect("a private dir for the test");
-        TestStore { store: at(dir.path().join("store")), _dir: dir }
-    }
-}
-
-#[cfg(test)]
-impl<S: AsRef<Path>> AsRef<Path> for TestStore<S> {
-    fn as_ref(&self) -> &Path {
-        self.store.as_ref()
-    }
-}
-
-#[cfg(test)]
-impl<S> std::ops::Deref for TestStore<S> {
-    type Target = S;
-    fn deref(&self) -> &S {
-        &self.store
-    }
-}
-
-/// The iOS device set a call naming none uses now: the process's ([`use_device_set`]), else
-/// `$SIMEE_IOS_DEVICE_SET`, else `None` (the default set).
-pub fn default_device_set() -> Result<Option<String>, String> {
-    params::device_set(&serde_json::Value::Null)
-}
 pub use catalog::sets_farm_limits;
 pub use inspect::reveals_secrets;
 pub use mcp_front::{CallMethod, McpFront, set_mcp_front};
@@ -519,115 +306,6 @@ pub fn setup_consent(args: &serde_json::Value) -> String {
 /// the page it opens in their browser, or the tool it runs.
 pub fn xcode_consent(args: &serde_json::Value) -> String {
     tooling::xcode_get::consent(state_dir().as_deref(), args)
-}
-
-/// The default socket path: `$SIMEE_SOCKET`, else `simee.sock` in `$SIMEE_STATE_DIR` when that is
-/// set (so servers of different state directories don't share one, #4204), else
-/// `$TMPDIR/simee.sock`. On Windows the API is a
-/// named pipe: `$SIMEE_SOCKET` is `\\.\pipe\<name>` or a bare `<name>`, and the default is
-/// `\\.\pipe\simee-<sid>`, named for the account's SID ([`sim_core::pipe`]).
-pub fn default_socket() -> PathBuf {
-    if let Some(p) = std::env::var_os("SIMEE_SOCKET") {
-        return PathBuf::from(p);
-    }
-    #[cfg(windows)]
-    return PathBuf::from(sim_core::pipe::default_endpoint(
-        sim_winpipe::current_user_sid().ok().as_deref(),
-        std::env::var("USERNAME").ok().as_deref(),
-    ));
-    #[cfg(not(windows))]
-    socket_in(std::env::var_os("SIMEE_STATE_DIR").as_deref(), &std::env::temp_dir())
-}
-
-/// `simee.sock` in the absolute, non-empty `state_dir`, else in `tmp`; a path too long for a Unix
-/// socket falls back to `/tmp/simee-<hash of the directory>.sock`, still one per directory.
-#[cfg(not(windows))]
-fn socket_in(state_dir: Option<&std::ffi::OsStr>, tmp: &Path) -> PathBuf {
-    match state_dir.map(Path::new).filter(|d| d.is_absolute()) {
-        Some(dir) => fit_socket(dir, "simee", Path::new("/tmp")),
-        None => tmp.join("simee.sock"),
-    }
-}
-
-/// Where the desktop window serves the API: `$TMPDIR/simee-desktop.sock`, or on a host where that
-/// is too long for a Unix socket (#1206) `/tmp/simee-desktop-<hash of $TMPDIR>.sock`, so every
-/// process with the same `$TMPDIR` still agrees on it.
-pub fn desktop_socket() -> PathBuf {
-    fit_socket(&std::env::temp_dir(), "simee-desktop", Path::new("/tmp"))
-}
-
-/// `dir/<name>.sock`, or when that is over the socket path limit `short_dir/<name>-<hash>.sock`,
-/// the hash (FNV-1a, stable across releases) of `dir` so different directories keep different
-/// sockets. Windows pipes have no such limit.
-fn fit_socket(dir: &Path, name: &str, short_dir: &Path) -> PathBuf {
-    let path = dir.join(format!("{name}.sock"));
-    #[cfg(unix)]
-    if transport::check_socket_path(&path).is_err() {
-        let hash = dir
-            .as_os_str()
-            .as_encoded_bytes()
-            .iter()
-            .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
-        return short_dir.join(format!("{name}-{hash:08x}.sock"));
-    }
-    let _ = short_dir;
-    path
-}
-
-/// Whether process `pid` is running: how the CLI's auto-start (`SIMEE_AUTOSTART`) tells a
-/// recorded `simee serve` from a stale record.
-pub fn process_alive(pid: u32) -> bool {
-    i32::try_from(pid).is_ok_and(emu_avd::pid_alive)
-}
-
-/// What [`no_server_error`] starts with.
-pub const NO_SERVER: &str = "no simee server at";
-
-/// Where a socket path came from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Origin {
-    Env,
-    Default,
-    Flag,
-}
-
-fn socket_origin(path: &Path, env: Option<&std::ffi::OsStr>, default: &Path) -> Origin {
-    match (env, path) {
-        (Some(set), p) if set == p.as_os_str() => Origin::Env,
-        (_, p) if p == default => Origin::Default,
-        _ => Origin::Flag,
-    }
-}
-
-/// The text for a failed connection to `path`: [`no_server_error`] when nothing serves it, else
-/// `path: error`.
-pub fn connect_error(path: &Path, error: &std::io::Error) -> String {
-    no_server_error(path, error).unwrap_or_else(|| format!("{}: {error}", path.display()))
-}
-
-/// For `NotFound` (nothing there) and `ConnectionRefused` (a stale socket file): which path was
-/// tried, where it came from, and the command that starts a server on that very path. `None` for
-/// any other error.
-pub fn no_server_error(path: &Path, error: &std::io::Error) -> Option<String> {
-    let origin = socket_origin(path, std::env::var_os("SIMEE_SOCKET").as_deref(), &default_socket());
-    no_server_message(path, error, origin)
-}
-
-fn no_server_message(path: &Path, error: &std::io::Error, origin: Origin) -> Option<String> {
-    use std::io::ErrorKind::{ConnectionRefused, NotFound};
-    let why = match error.kind() {
-        NotFound if cfg!(windows) => "no pipe of that name exists",
-        NotFound => "the socket file does not exist",
-        ConnectionRefused => "a socket file is there but nothing listens on it (a server that died leaves one)",
-        _ => return None,
-    };
-    let shown = path.display();
-    let (from, start) = match origin {
-        Origin::Env => ("from SIMEE_SOCKET", format!("SIMEE_SOCKET={shown} simee serve")),
-        Origin::Default => ("the default socket", "simee serve".to_owned()),
-        Origin::Flag => ("given on the command line", format!("simee serve --socket {shown}")),
-    };
-    Some(format!("{NO_SERVER} {shown} ({from}): {why}. Start one with `{start}`"))
 }
 
 #[derive(Deserialize)]
@@ -753,6 +431,7 @@ fn reply(
 /// Handles one request line, appending its whole reply to `out`: the response line (newline
 /// included) and, for a binary reply, its raw bytes.
 pub fn handle_line_into(session: &mut methods::Session, line: &str, out: &mut Vec<u8>) {
+    table::register_table();
     if let Some(bytes) = reply(line, true, true, out, |m, p| methods::call(session, m, p)) {
         out.extend_from_slice(&bytes);
     }
@@ -773,9 +452,6 @@ pub fn call_method_binary(session: &mut methods::Session, method: &str, params: 
     let (outcome, bytes) = params::taking_bytes(|| methods::call(session, method, params));
     outcome.map(|result| (result, bytes))
 }
-
-/// Requests are read through a buffer this large, and responses read back through one too.
-const IO_BUFFER: usize = 64 * 1024;
 
 /// The API connections open now, and how many were ever made.
 static OPEN: AtomicUsize = AtomicUsize::new(0);
@@ -1004,6 +680,7 @@ pub fn stop_streams() {
 /// Puts back what this process holds devices at (`screen_awake`, and what the leases ending with it
 /// changed), before a long-lived process that isn't [`serve`] exits on a signal.
 pub fn restore_devices() {
+    table::register_table();
     #[cfg(unix)]
     awake::restore_on_exit(methods::Session::default);
 }
@@ -1027,6 +704,7 @@ pub const DRAIN: Duration = Duration::from_secs(10);
 /// `listening` is called once the socket is bound; its error ends the server.
 #[cfg(unix)]
 pub fn serve(path: &Path, listening: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<i32> {
+    table::register_table();
     // Only `simee serve` looks for tool updates: a test's server or an embedded one never does (#860).
     tooling::check::start_daily(|| Box::new(crate::methods::Session::default()));
     perf::start_sampler();
@@ -1042,6 +720,7 @@ pub fn serve(path: &Path, listening: impl FnOnce() -> std::io::Result<()>) -> st
 /// call in flight is cut off. `listening` is called once the pipe is bound; its error ends the server.
 #[cfg(not(unix))]
 pub fn serve(path: &Path, listening: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<i32> {
+    table::register_table();
     tooling::check::start_daily(|| Box::new(crate::methods::Session::default()));
     perf::start_sampler();
     let listener = bind(path)?;
@@ -1155,6 +834,7 @@ fn accept_until_done(listener: &Listener, done: &Stream, threads: &Arc<Threads>)
 
 /// Serves on a background thread; returns once the socket is bound.
 pub fn serve_in_background(path: PathBuf) -> std::io::Result<()> {
+    table::register_table();
     serve_in_background_with(path, methods::Session::default)?;
     watch_sessions();
     Ok(())
@@ -1173,81 +853,15 @@ pub fn serve_in_background_with(path: PathBuf, make: impl Fn() -> methods::Sessi
     Ok(())
 }
 
-/// Whether this process serves the API, and so outlives each call: state one call leaves for the
-/// next (a pointer button held by `pointer`'s `down`) only means something then.
-static SERVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn serving() -> bool {
-    SERVING.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// Whether this process runs calls in process and outlives each one (an MCP server's backend),
-/// though it serves no socket: what one call holds for the next (a pinch held by `vision`, a
-/// pointer button held by `pointer`) means something here too. Set by [`set_long_lived`].
-static LONG_LIVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Says this process outlives each call it runs in process (an MCP server), so a held pinch or
-/// pointer button may wait for the next call, as on a server.
-pub fn set_long_lived() {
-    LONG_LIVED.store(true, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// Whether this process outlives the calls it runs: a server, or [`set_long_lived`]'s.
-pub(crate) fn long_lived() -> bool {
-    serving() || LONG_LIVED.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// Whether input one call holds (a pinch, a pointer button) can be let go by a later call: a
-/// server, or a long-lived in-process caller ([`set_long_lived`]). The connections `observe` keeps
-/// are kept only then too.
-pub(crate) fn holds_across_calls() -> bool {
-    #[cfg(test)]
-    if let Some(pinned) = HOLDS_PIN.with(std::cell::Cell::get) {
-        return pinned;
-    }
-    long_lived()
-}
-
 pub use call_log::heartbeat as log_heartbeat;
 
 /// Releases broker sessions when their time is up, from now on: whichever process opened them, for
 /// as long as this one runs (#5119), and keeps the host awake while a device is in use (#5563). [`serve`] and [`serve_in_background`] call it; an MCP server
 /// calls it for itself.
 pub fn watch_sessions() {
+    table::register_table();
     session_broker::watch_sessions();
     sleep_hold::start();
-}
-
-#[cfg(test)]
-thread_local! {
-    /// [`pin_holds_on_thread`]'s answer for this thread.
-    static HOLDS_PIN: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-}
-
-/// Pins this thread's [`holds_across_calls`], for a test that must not depend on the process-wide
-/// flags another test sets (a crate's tests run as threads of one process under `cargo test` and Bazel).
-#[cfg(all(test, unix))]
-pub(crate) fn pin_holds_on_thread(holds: bool) {
-    HOLDS_PIN.with(|pin| pin.set(Some(holds)));
-}
-
-/// `touch`: refuses an `up` with no `down` before it, where a `down` can have been remembered: a
-/// server, or a long-lived in-process caller. A one-shot process (each CLI command without a
-/// server) can't know, so it lets the `up` through (#4207).
-pub(crate) fn touch_check(device: &str, phase: sim_core::gesture::Phase) -> Result<(), String> {
-    touch_check_if(holds_across_calls(), device, phase)
-}
-
-fn touch_check_if(holds: bool, device: &str, phase: sim_core::gesture::Phase) -> Result<(), String> {
-    if holds { params::touch_check(device, phase) } else { Ok(()) }
-}
-
-/// `touch`: notes a sample that reached `device`, where a later call can see it.
-pub(crate) fn touch_sent(device: &str, phase: sim_core::gesture::Phase) {
-    if holds_across_calls() {
-        params::touch_sent(device, phase);
-    }
 }
 
 fn bind(path: &Path) -> std::io::Result<Listener> {
@@ -1273,83 +887,6 @@ fn bind(path: &Path) -> std::io::Result<Listener> {
 /// Sends one request and waits for its response.
 pub fn call(path: &Path, method: &str, params: Value) -> Result<Value, String> {
     Client::connect(path).map_err(|e| connect_error(path, &e))?.call(method, &params)
-}
-
-/// A connection to a running server: one request at a time, each answered before the next.
-pub struct Client {
-    stream: BufReader<Stream>,
-    next_id: u64,
-    line: Vec<u8>,
-}
-
-#[derive(Serialize)]
-struct Outgoing<'a> {
-    id: u64,
-    method: &'a str,
-    params: &'a Value,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    binary: bool,
-}
-
-impl Client {
-    /// Connects to the server on `path`. A missing or stale socket (nothing listening) fails at
-    /// once rather than waiting; a path too long for a socket says so, as the server does.
-    pub fn connect(path: &Path) -> std::io::Result<Client> {
-        transport::check_socket_path(path)?;
-        Ok(Client::from_stream(Stream::connect(path)?))
-    }
-
-    fn from_stream(stream: Stream) -> Client {
-        Client { stream: BufReader::with_capacity(IO_BUFFER, stream), next_id: 1, line: Vec::new() }
-    }
-
-    /// Calls one method; its result, or the server's error. Bytes in the result are base64.
-    pub fn call(&mut self, method: &str, params: &Value) -> Result<Value, String> {
-        self.exchange(method, params, false).map(|(result, _)| result)
-    }
-
-    /// Calls one method taking a result's bytes raw (a binary reply, docs/api.md): the result,
-    /// with its bytes field (`screenshot`'s `png`) holding `{"binary": <len>}`, and those bytes.
-    /// A method with no bytes field answers as [`Client::call`] does, with `None`; so does a server
-    /// from before binary replies, which leaves the bytes base64 in the result.
-    pub fn call_binary(&mut self, method: &str, params: &Value) -> Result<(Value, Option<Vec<u8>>), String> {
-        self.exchange(method, params, true)
-    }
-
-    fn exchange(&mut self, method: &str, params: &Value, binary: bool) -> Result<(Value, Option<Vec<u8>>), String> {
-        let mut request = serde_json::to_vec(&Outgoing { id: self.next_id, method, params, binary }).map_err(|e| e.to_string())?;
-        self.next_id += 1;
-        request.push(b'\n');
-        self.stream.get_mut().write_all(&request).map_err(|e| e.to_string())?;
-        self.line.clear();
-        self.stream.read_until(b'\n', &mut self.line).map_err(|e| e.to_string())?;
-        // Past serde_json's own nesting limit: an `observe` tree is read to depth 100.
-        let mut value: Value = sim_a11y::wire::parse_json(&self.line).map_err(|e| format!("bad response: {e}"))?;
-        if self.line.capacity() > IO_BUFFER {
-            self.line = Vec::new();
-        }
-        // Read a binary reply's bytes whatever the outcome, so the next reply starts in place.
-        let bytes = match value.get("binary").and_then(Value::as_u64) {
-            Some(len) => Some(self.read_bytes(len)?),
-            None => None,
-        };
-        match value["ok"] == true {
-            true => Ok((value["result"].take(), bytes)),
-            false => Err(value["error"].as_str().unwrap_or("error").to_owned()),
-        }
-    }
-
-    /// The `len` raw bytes after a binary reply's line; an error if the stream ends first.
-    fn read_bytes(&mut self, len: u64) -> Result<Vec<u8>, String> {
-        use std::io::Read as _;
-        // Grown as the bytes arrive past 64 MB, rather than allocated to whatever a reply names.
-        let mut bytes = Vec::with_capacity(len.min(64 << 20) as usize);
-        (&mut self.stream).take(len).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-        if (bytes.len() as u64) < len {
-            return Err(format!("the reply ended after {} of {len} bytes", bytes.len()));
-        }
-        Ok(bytes)
-    }
 }
 
 /// A socket file nobody listens on, as a crashed server leaves, for the tests that expect a refusal.
@@ -1760,6 +1297,7 @@ mod tests {
 
     #[test]
     fn a_client_keeps_its_connection_across_calls() {
+        crate::table::register_table();
         let shot = json!({"width": 2, "height": 1, "png": "x".repeat(200_000)});
         let (path, stop) = fixed_server_stoppable("client", shot.clone(), false);
         let mut client = Client::connect(&path).expect("connect");
@@ -2092,6 +1630,7 @@ mod tests {
 
     #[test]
     fn binary_is_asked_per_request_and_other_servers_answer_as_before() {
+        crate::table::register_table();
         // A server from before binary replies ignores the field: base64 comes back, no bytes.
         let shot = json!({"width": 2, "height": 1, "png": "iVBOR"});
         let path = fixed_server("binary-old", shot.clone(), true);

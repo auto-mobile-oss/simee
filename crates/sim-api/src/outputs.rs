@@ -2000,6 +2000,7 @@ pub fn output_schema_with_refs(method: &str) -> Option<Value> {
 /// check of replies ([`mismatch`]); a client's types leave it out. The method table says which methods can: those
 /// that take a device and need it running.
 pub fn with_unparked(method: &str, schema: Value) -> Value {
+    crate::table::register_table();
     let unparks = sim_core::park::before(method).reaches() && crate::lease::takes_device(method);
     let refused = output_schema(method)
         .is_some_and(|plain| mismatch(&plain, &Value::Null).is_none() && mismatch(&plain, &json!({"unparked": true})).is_some());

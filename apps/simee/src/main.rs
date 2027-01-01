@@ -3810,6 +3810,8 @@ fn is_broken_pipe(error: &anyhow::Error) -> bool {
 }
 
 fn main() -> Result<()> {
+    // A build for tests stands in for the host until a program says it is one (#2633).
+    sim_api::use_real_host();
     // Rust ignores SIGPIPE, so a write to a closed pipe is an error (or a `println!` panic): a
     // reader that stops early is not a failure of ours, so end quietly with no panic text.
     let default_hook = std::panic::take_hook();

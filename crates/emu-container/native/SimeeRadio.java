@@ -192,6 +192,12 @@ public final class SimeeRadio {
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
     private static Modem modem;
     private static int allowedNetworks = -1;
+    /**
+     * Android's list of its packaged modules (APEXes), held for as long as this runs, which has nothing to do with the
+     * radio. Without a user, `apexd` ends after the boot, and the next one finds its modules by their loop devices, which
+     * a container hasn't got: a framework that starts again would have no permission controller, and crash for ever.
+     */
+    private static IBinder modules;
 
     public static void main(String[] args) throws Exception {
         modem = new Modem(args[0]);
@@ -204,6 +210,8 @@ public final class SimeeRadio {
             stable.invoke(s);
             add.invoke(null, s.instance, s);
         }
+        modules = (IBinder) Class.forName("android.os.ServiceManager").getMethod("getService", String.class).invoke(null, "apexservice");
+        if (modules == null) log("no apexd: the framework can't start a second time");
         // Without the modem there is nothing to answer with: init starts the next one.
         modem.reader.join();
         System.exit(1);
