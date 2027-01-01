@@ -141,3 +141,18 @@ fn a_user_program_runs_natively_as_it_does_interpreted() {
         }
     }
 }
+
+/// A vCPU with no seed makes each stub as it did before, and a seed that can't fork makes the vCPU fall back to that.
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[test]
+fn a_user_program_runs_natively_with_no_seed_and_with_a_seed_that_fails() {
+    use std::sync::atomic::Ordering;
+
+    assert_eq!(run(Some(Options { spin: 20_000, seed: false }), false), SAYS, "no seed");
+    let before = super::native_el0::tests::FALLBACKS.load(Ordering::SeqCst);
+    super::native_el0::tests::BREAK_SEED.store(true, Ordering::SeqCst);
+    let said = run(Some(Options { spin: 20_000, seed: true }), false);
+    super::native_el0::tests::BREAK_SEED.store(false, Ordering::SeqCst);
+    assert_eq!(said, SAYS, "a seed that is dead when it is asked to fork");
+    assert!(super::native_el0::tests::FALLBACKS.load(Ordering::SeqCst) > before, "the fork failed and the stub was spawned");
+}
