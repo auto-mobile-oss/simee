@@ -104,6 +104,12 @@ pub trait Executor {
     fn run(&mut self, words: &[u32], state: &State, image: &mut Image) -> Run;
 }
 
+/// An executor that follows the program where its branches lead: `steps` instructions from
+/// [`CODE`], however many words there are. `run` is the case of a straight line, `steps` words.
+pub trait Flow: Executor {
+    fn run_flow(&mut self, words: &[u32], steps: usize, state: &State, image: &mut Image) -> Run;
+}
+
 /// The interpreter as an [`Executor`]: EL0, 4 KiB pages, translation on, a fresh TLB for each run
 /// unless `warm`, which keeps what it learned (what a long run does).
 pub struct Interpreter {
@@ -150,6 +156,12 @@ impl Executor for Interpreter {
     }
 
     fn run(&mut self, words: &[u32], state: &State, image: &mut Image) -> Run {
+        self.run_flow(words, words.len(), state, image)
+    }
+}
+
+impl Flow for Interpreter {
+    fn run_flow(&mut self, words: &[u32], steps: usize, state: &State, image: &mut Image) -> Run {
         // The `Mmu` flushes only when a translation register changes, and the images differ in
         // permissions alone.
         if !self.warm || self.last_access != image.access {
@@ -179,7 +191,7 @@ impl Executor for Interpreter {
         cpu.sys.sctlr |= 1 | (1 << 14) | (1 << 26) | self.sctlr;
         cpu.sys.cpacr = self.cpacr;
         let mut outcome = Outcome::Done;
-        for _ in words {
+        for _ in 0..steps {
             match step(&mut cpu, &mut self.mmu, &mut guest) {
                 Step::Next => {}
                 Step::Exception(e) => {

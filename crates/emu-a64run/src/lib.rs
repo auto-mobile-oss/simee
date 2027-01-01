@@ -181,7 +181,7 @@ impl Translator {
             past_budget: false,
             stats: Stats::default(),
             counts: Box::default(),
-            profile: std::env::var_os("EMU_ARM_TRANSLATE_PROFILE").filter(|v| v != "0").map(|_| Box::default()),
+            profile: std::env::var_os("EMU_ARM_TRANSLATE_PROFILE").filter(|v| !v.is_empty() && v != "0").map(|_| Box::default()),
         };
         translator.empty_tlb();
         Ok(translator)
@@ -523,8 +523,14 @@ impl Translator {
             if matches!(reason, Reason::Svc | Reason::Eret) {
                 // The exception or the return is made on the area, and the code at the new
                 // level goes on at once unless the caller has something to do first.
-                let Some(target) = self.exception(cpu, reason) else { break reason };
+                let Some(target) = self.exception(cpu, reason) else {
+                    // The interpreter makes it, and counts the instruction: not charged twice.
+                    let left = self.area.get(area::BUDGET);
+                    self.area.set(area::BUDGET, left.wrapping_add(1));
+                    break reason;
+                };
                 cpu.pc = target;
+                self.area.set(area::FP, fp_area(cpu));
                 let unmasked = pending && (self.area.get(area::DAIF) >> 6) & 3 != 3;
                 let next = crate::view(cpu).filter(|_| !unmasked && !(self.leaves_at_el0 && cpu.pstate.el == 0));
                 if let Some(new) = next {
@@ -541,6 +547,11 @@ impl Translator {
             }
             let target = self.area.get(area::PC);
             cpu.branch_to(target);
+            // An instruction that unmasks (`MSR DAIF`, `DAIFClr`) leaves this way to have the
+            // interrupt taken after it, and so may a jump cache miss: the caller looks first.
+            if reason == Reason::Next && pending && (self.area.get(area::DAIF) >> 6) & 3 != 3 {
+                break reason;
+            }
             let site = self.area.get(area::DETAIL) as usize;
             let flushes = self.stats.flushes;
             let Some(found) = self.find(cpu, view) else { break reason };
@@ -678,7 +689,7 @@ impl Translator {
         a.set(area::PENDING, u64::from(pending));
         a.set(area::BUDGET, budget);
         a.set(area::PC, cpu.pc);
-        a.set(area::FP, if fp_trapped(cpu) { area::FP_TRAPPED } else { area::FP_ALLOWED });
+        a.set(area::FP, fp_area(cpu));
         a.set(area::FPCR, cpu.fp.fpcr);
         a.set(area::FPSR, cpu.fp.fpsr);
     }
@@ -709,6 +720,11 @@ enum Outcome {
     /// Look again: at the interrupt, the budget and the block at the PC.
     Look,
     Interpret,
+}
+
+/// What the area says of floating point for the CPU's level.
+fn fp_area(cpu: &CpuState) -> u64 {
+    if fp_trapped(cpu) { area::FP_TRAPPED } else { area::FP_ALLOWED }
 }
 
 /// The view of memory the CPU has, when its code is translated in this state.

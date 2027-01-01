@@ -82,11 +82,24 @@ fn machine(program: &[u32]) -> Machine {
 /// The same, with the RAM EL0's as well when `user`: read only, since EL1 doesn't run what EL0
 /// can write.
 fn machine_for(program: &[u32], user: bool) -> Machine {
+    machine_as(program, user, false)
+}
+
+/// The same, with the data EL0's to write as well when `writable`: the first 2 MiB, which hold
+/// the code, stay read only, since EL1 never runs what EL0 can write.
+fn machine_as(program: &[u32], user: bool, writable: bool) -> Machine {
     let ram = Arc::new(GuestRam::new(BASE, SIZE).unwrap());
     // TTBR0 names a level 1 table (39-bit addresses) with one 1 GiB block over the RAM: Normal
     // memory, inner shareable, accessed, for EL1.
-    let block: u64 = BASE | (1 << 10) | (3 << 8) | 1 | (u64::from(user) * (3 << 6));
-    ram.write(BASE + 8, &block.to_le_bytes()).unwrap();
+    let block = |address: u64, ap: u64| address | (1 << 10) | (3 << 8) | 1 | ((u64::from(user) * ap) << 6);
+    if user && writable {
+        let put = |at: u64, entry: u64| ram.write(at, &entry.to_le_bytes()).unwrap();
+        put(BASE + 8, (BASE + 0x1000) | 3);
+        put(BASE + 0x1000, block(BASE, 3));
+        put(BASE + 0x1008, block(BASE + (2 << 20), 1));
+    } else {
+        ram.write(BASE + 8, &block(BASE, 3).to_le_bytes()).unwrap();
+    }
     for (i, word) in program.iter().enumerate() {
         ram.write(CODE + 4 * i as u64, &word.to_le_bytes()).unwrap();
     }
@@ -147,9 +160,13 @@ fn compare(program: &[u32], cpu: CpuState, translator: &mut Translator, what: &s
     compare_in(program, cpu, translator, what, false);
 }
 
-fn compare_in(program: &[u32], mut cpu: CpuState, translator: &mut Translator, what: &str, user: bool) {
-    let mut theirs = machine_for(program, user);
-    let mut ours = machine_for(program, user);
+fn compare_in(program: &[u32], cpu: CpuState, translator: &mut Translator, what: &str, user: bool) {
+    compare_as(program, cpu, translator, what, user, false);
+}
+
+fn compare_as(program: &[u32], mut cpu: CpuState, translator: &mut Translator, what: &str, user: bool, writable: bool) {
+    let mut theirs = machine_as(program, user, writable);
+    let mut ours = machine_as(program, user, writable);
     let mut their_cpu = cpu.clone();
     let mut mmu = Box::new(Mmu::new());
     let mut steps = 0u64;
@@ -427,6 +444,40 @@ fn cache_maintenance_is_what_the_interpreter_does() {
     assert!(stats.translated > 5000 && stats.interpreted < 4000, "{stats:?}");
 }
 
+/// The same at EL0, where `SCTLR_EL1.UCI` and `DZE` decide whether they trap, and on a page EL0
+/// may write as well as one it may only read.
+#[test]
+fn cache_maintenance_at_el0_is_what_the_interpreter_does() {
+    const VECTORS: u64 = CODE + 0x1000;
+    let dc = [0xd50b_7b34, 0xd50b_7b35, 0xd50b_7a34, 0xd50b_7a35, 0xd50b_7e34, 0xd50b_7e35, 0xd50b_7434, 0xd50b_7435];
+    let mut translator = Translator::new().unwrap();
+    let mut random = Random(0xdc0);
+    let mut allowed = [0u32; 2];
+    for case in 0..1500 {
+        let mut program: Vec<u32> = (0..12)
+            .map(|_| if random.below(3) == 0 { data_processing(&mut random) } else { dc[random.below(dc.len() as u64) as usize] })
+            .collect();
+        // Whatever EL0 does that the kernel takes ends at an HVC there.
+        program.resize(0x1500 / 4, 0);
+        program[0x1400 / 4] = HVC;
+        let mut cpu = cpu(&mut random);
+        cpu.sys.vbar = VECTORS;
+        cpu.pstate.el = 0;
+        cpu.pstate.sp_sel = false;
+        let bits = [sctlr::UCI, sctlr::DZE].map(|bit| if random.below(2) == 0 { bit } else { 0 });
+        cpu.sys.sctlr = cpu.sys.sctlr & !(sctlr::UCI | sctlr::DZE) | bits[0] | bits[1];
+        for r in [20, 21] {
+            cpu.x[r] = if random.below(8) == 0 { random.value() } else { MIDDLE + random.below(0x8000) };
+        }
+        allowed[usize::from(bits[0] != 0)] += 1;
+        allowed[usize::from(bits[1] != 0)] += 1;
+        compare_as(&program, cpu, &mut translator, &format!("case {case}"), true, case % 2 == 0);
+    }
+    assert!(allowed.iter().all(|&n| n > 500), "{allowed:?}");
+    let stats = translator.stats();
+    assert!(stats.translated > 3000, "{stats:?}");
+}
+
 /// What `SVC` and `ERET` do with the flags, the mask, the stacks and the syndrome registers, at
 /// the levels the runtime takes them at, with `SPAN` and the PAN bit both ways.
 #[test]
@@ -469,6 +520,157 @@ fn svc_and_eret_are_what_the_interpreter_does() {
     }
     let stats = translator.stats();
     assert!(stats.translated > 1000 && stats.interpreted < 2500, "{stats:?}");
+}
+
+/// The level the translated code runs at changes with `SVC` and `ERET`, and what it may do with
+/// floating point with it: `CPACR_EL1.FPEN` of 0b01 traps EL0 only. Each value, entering at EL0
+/// and at EL1, against the interpreter.
+#[test]
+fn floating_point_follows_the_level_an_exception_or_a_return_makes() {
+    const VECTORS: u64 = CODE + 0x1000;
+    let mut program = vec![0; 0x1700 / 4];
+    program[0] = 0xd69f_03e0; // eret, to EL0 at CODE + 0x100
+    let user = [
+        0x9e67_0000, // fmov d0, x0
+        0xd400_00e1, // svc #7
+        0x9e67_0042, // fmov d2, x2
+        0xd400_0121, // svc #9
+        0x9e67_0063, // fmov d3, x3
+        0x1400_0000, // b .
+    ];
+    program[0x100 / 4..0x100 / 4 + user.len()].copy_from_slice(&user);
+    let handler = [
+        0x9e67_0021, // fmov d1, x1
+        0x9100_0673, // add x19, x19, #1
+        0xd538_5205, // mrs x5, esr_el1
+        0xd35a_fca5, // lsr x5, x5, #26
+        0xf100_1cbf, // cmp x5, #7
+        0x5400_0081, // b.ne +4
+        0xd538_4026, // mrs x6, elr_el1
+        0x9100_10c6, // add x6, x6, #4
+        0xd518_4026, // msr elr_el1, x6
+        0xf100_1a7f, // cmp x19, #6
+        0x5400_0043, // b.lo +2
+        HVC,
+        0xd69f_03e0, // eret
+    ];
+    // Where the exception from EL0 and the one from EL1 go.
+    for at in [0x200, 0x400] {
+        let base = (VECTORS - CODE + at) as usize / 4;
+        program[base..base + handler.len()].copy_from_slice(&handler);
+    }
+    let mut translator = Translator::new().unwrap();
+    let mut random = Random(0xf9);
+    for case in 0..400 {
+        let mut cpu = cpu(&mut random);
+        cpu.sys.vbar = VECTORS;
+        cpu.sys.elr = CODE + 0x100;
+        cpu.sys.spsr = random.below(16) << 28;
+        cpu.sys.cpacr = (case % 4) << 20;
+        cpu.x[19] = 0;
+        if case / 4 % 2 == 0 {
+            cpu.pstate.el = 0;
+            cpu.pstate.sp_sel = false;
+            cpu.pc = CODE + 0x100;
+        }
+        compare_in(&program, cpu, &mut translator, &format!("case {case}"), true);
+    }
+}
+
+/// What an interpreter run does when an interrupt is offered: it is taken as soon as PSTATE
+/// allows, before the next instruction.
+fn interpreted_with(program: &[u32], mut cpu: CpuState, pending: Vector, budget: u64) -> (CpuState, Ran) {
+    let mut machine = machine_for(program, false);
+    let mut mmu = Box::new(Mmu::new());
+    let mut ran = Ran { step: Step::Next, instructions: 0, interrupted: false };
+    while ran.instructions < budget {
+        if !ran.interrupted && cpu.interrupt(pending) {
+            ran.interrupted = true;
+            break;
+        }
+        let came = step(&mut cpu, &mut mmu, &mut machine);
+        ran.instructions += 1;
+        if came != Step::Next {
+            ran.step = came;
+            break;
+        }
+    }
+    cpu.monitor = None;
+    (cpu, ran)
+}
+
+/// An interrupt that an instruction unmasks is taken right after it, the way the interpreter
+/// takes it, whichever way the instruction unmasks it.
+#[test]
+fn an_interrupt_that_an_instruction_unmasks_is_taken_after_it() {
+    const VECTORS: u64 = CODE + 0x1000;
+    let programs: [&[u32]; 4] = [
+        &[NOP, 0xd503_42ff, NOP, 0xd503_42df, NOP, HVC], // msr daifclr, #2; nop; msr daifset, #2
+        &[NOP, 0xd51b_4220, NOP, HVC],                   // msr daif, x0, with x0 holding 0
+        &[0xd503_42ff, 0xd503_42df, NOP, HVC],           // the unmask is the first instruction
+        &[0xd69f_03e0, NOP, HVC],                        // eret, to EL0 with nothing masked
+    ];
+    let mut translator = Translator::new().unwrap();
+    let mut random = Random(0x1d);
+    for (which, program) in programs.into_iter().enumerate() {
+        for case in 0..20 {
+            let mut cpu = cpu(&mut random);
+            cpu.sys.vbar = VECTORS;
+            cpu.sys.elr = CODE + 0x100;
+            cpu.sys.spsr = random.below(16) << 28;
+            cpu.pstate.daif = if which == 3 { random.below(16) as u8 } else { 0xf };
+            cpu.x[0] = 0;
+            let vector = if case % 2 == 0 { Vector::Irq } else { Vector::Fiq };
+            let (theirs, their_ran) = interpreted_with(program, cpu.clone(), vector, 50);
+            let mut ours = machine_for(program, false);
+            translator.ram.clear();
+            translator.code_changed(None);
+            translator.map(BASE, Arc::new(RamRange::new(ours.ram.clone(), BASE, SIZE as usize).unwrap()));
+            let mut mmu = Box::new(Mmu::new());
+            let mut ran = Ran { step: Step::Next, instructions: 0, interrupted: false };
+            while ran.instructions < 50 && ran.step == Step::Next && !ran.interrupted {
+                let more = translator.run(&mut cpu, &mut mmu, &mut ours, Some(vector), 50 - ran.instructions);
+                assert!(more.instructions > 0 || more.interrupted, "program {which} case {case}: no progress");
+                ran = Ran { step: more.step, instructions: ran.instructions + more.instructions, interrupted: more.interrupted };
+            }
+            cpu.monitor = None;
+            let what = format!("program {which} case {case} {vector:?}");
+            assert_eq!(cpu, theirs, "{what}");
+            assert_eq!(
+                (ran.step, ran.instructions, ran.interrupted),
+                (their_ran.step, their_ran.instructions, their_ran.interrupted),
+                "{what}"
+            );
+        }
+    }
+    assert!(translator.stats().translated > 0, "{:?}", translator.stats());
+}
+
+/// An `ERET` the runtime leaves to the interpreter (to EL1t here) is one instruction, whatever
+/// the budget: one of 1 runs it, not the block's charge and the interpreter's.
+#[test]
+fn an_eret_left_to_the_interpreter_is_counted_once() {
+    let mut translator = Translator::new().unwrap();
+    let mut random = Random(0xe5);
+    for (program, budget) in [(&[0xd69f_03e0u32][..], 1), (&[NOP, 0xd69f_03e0][..], 2), (&[NOP, 0xd69f_03e0][..], 1)] {
+        let mut cpu = cpu(&mut random);
+        cpu.sys.spsr = 0b00100;
+        cpu.sys.elr = CODE + 0x100;
+        let mut theirs = machine(program);
+        let mut their_cpu = cpu.clone();
+        let mut mmu = Box::new(Mmu::new());
+        for _ in 0..budget {
+            assert_eq!(step(&mut their_cpu, &mut mmu, &mut theirs), Step::Next);
+        }
+        let mut ours = machine(program);
+        translator.ram.clear();
+        translator.code_changed(None);
+        translator.map(BASE, Arc::new(RamRange::new(ours.ram.clone(), BASE, SIZE as usize).unwrap()));
+        let mut mmu = Box::new(Mmu::new());
+        let ran = translator.run(&mut cpu, &mut mmu, &mut ours, None, budget);
+        assert_eq!((ran.instructions, ran.step), (budget, Step::Next), "{program:x?} with {budget}");
+        assert_eq!(cpu, their_cpu, "{program:x?} with {budget}");
+    }
 }
 
 #[test]

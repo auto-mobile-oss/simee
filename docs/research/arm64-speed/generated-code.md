@@ -57,7 +57,7 @@ What the counts say:
   vCPU went to making blocks. That is the code cache lane's.
 - `Translator::find` is 12.6% of all host samples, more than the code it finds (9.7%), and is called for each `Next`, each
   `Link` and, until this change, each TLB miss.
-- What the translator's own ways out cost on a hot loop (`cost_of_exits`, run 53096224619): an interpreted instruction
+- What the translator's own ways out cost on a hot loop (`cost_of_exits`, run 53096224619, which failed: its `svc_and_eret_are_what_the_interpreter_does` missed a translated-count assertion on an intermediate commit, since fixed, and `cost_of_exits` printed its figures in the same run): an interpreted instruction
   88 ns, a jump cache miss 19 ns, a TLB miss filled and run again 57 ns. The boot's 5 to 9 times larger figures are the
   host's caches: the runtime's tables, the guest's page tables and the code cache's 64 MiB don't stay in them.
 
