@@ -33,6 +33,9 @@ const SHUT_YAW: f32 = -24.0;
 const OPEN_YAW: f32 = 20.0;
 const PITCH: f32 = 10.0;
 
+/// What [`Viewer::set`] takes.
+const FIELDS: [&str; 11] = ["view", "yaw", "pitch", "zoom", "pan_x", "pan_y", "lens_mm", "focus", "focus_mm", "f_number", "duration_ms"];
+
 /// What moves the camera.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -67,6 +70,8 @@ pub struct Viewer {
     mode: Mode,
     hand: Motion<Camera>,
     script: Option<Script>,
+    /// A camera that was asked for by its fields, until the next pose: only that knows the framing under it.
+    asked: Option<(Edit, f64)>,
     /// What the framing last added to the hand's zoom, stops.
     fit_zoom: f32,
     /// The pose last answered, and the one a change of mode set off from.
@@ -99,6 +104,7 @@ impl Viewer {
             mode: Mode::Auto,
             hand: Motion::still(degrees(0.0, PITCH)),
             script: None,
+            asked: None,
             fit_zoom: 0.0,
             last: None,
             from: None,
@@ -119,11 +125,14 @@ impl Viewer {
 
     /// Whether the pose still changes by itself at `now_s`: draw again.
     pub fn moving(&self, now_s: f64) -> bool {
-        self.handover.moving(now_s) || (self.mode == Mode::Free && self.hand.moving(now_s))
+        self.asked.is_some() || self.handover.moving(now_s) || (self.mode == Mode::Free && self.hand.moving(now_s))
     }
 
     /// The pose to draw. Its hinge is none unless a script holds it.
     pub fn at(&mut self, a: &At) -> Pose {
+        if let Some((e, since)) = self.asked.take() {
+            self.head_for(&e, since, a);
+        }
         let to = match self.mode {
             Mode::Auto => {
                 let hinge = self.drawn(a);
@@ -200,8 +209,57 @@ impl Viewer {
     /// Turns to a saved view, framed as the body is now.
     pub fn look(&mut self, view: View, now_s: f64) {
         self.free(now_s);
+        self.asked = None;
         let secs = if self.still { 0.0 } else { HANDOVER };
         self.hand.go(Camera { one_to_one: 0.0, ..Camera::preset(view) }, now_s, secs);
+    }
+
+    /// Turns to the camera that `fields` say, in `scene_set`'s names ([`FIELDS`]), or says what is wrong with them. What
+    /// they leave out stays as it is. `zoom` and the pans are those of the pose that is drawn, as [`Viewer::at`] answers
+    /// them; a fold later frames the body anew.
+    pub fn set(&mut self, fields: &Value, now_s: f64) -> Result<(), String> {
+        let all = fields.as_object().ok_or("a camera is an object")?;
+        if let Some(other) = all.keys().find(|k| !FIELDS.contains(&k.as_str())) {
+            return Err(format!("a camera has no `{other}`; it has {}", FIELDS.join(", ")));
+        }
+        let e = Edit::from_params(fields)?;
+        Scene::default().apply(&e)?;
+        self.free(now_s);
+        self.asked = Some((e, now_s));
+        Ok(())
+    }
+
+    /// Sends the hand's camera off, from `since` on, to what [`Viewer::set`] was given.
+    fn head_for(&mut self, e: &Edit, since: f64, a: &At) {
+        let mut scene = Scene::default();
+        // `set` tried it.
+        if scene.apply(e).is_err() {
+            return;
+        }
+        let (was, to) = (self.hand.target(), describe::camera_of(scene.camera));
+        let side = e.view.is_some();
+        let mut c = Camera {
+            yaw: if side || e.yaw.is_some() { to.yaw } else { was.yaw },
+            pitch: if side || e.pitch.is_some() { to.pitch } else { was.pitch },
+            zoom: if side { 0.0 } else { was.zoom },
+            pan: if side { [0.0; 2] } else { was.pan },
+            one_to_one: 0.0,
+            lens_mm: e.lens_mm.map_or(was.lens_mm, |_| to.lens_mm),
+            focus: e.focus.unwrap_or(was.focus),
+            aperture: e.f_number.map_or(was.aperture, |_| to.aperture),
+        };
+        let hinge = self.drawn(a);
+        let fit = self.framed(Camera { zoom: 0.0, pan: [0.0; 2], ..c }, hinge, a);
+        if e.zoom.is_some() {
+            c.zoom = to.zoom - fit.zoom;
+        }
+        for (k, given) in [e.pan_x, e.pan_y].into_iter().enumerate() {
+            if given.is_some() {
+                c.pan[k] = to.pan[k] - fit.pan[k];
+            }
+        }
+        let secs = if self.still { 0.0 } else { e.duration_ms.map_or(HANDOVER, |ms| f64::from(ms) / 1000.0) };
+        self.hand.go(c, since, secs);
     }
 
     fn by_hand(&mut self, now_s: f64, f: impl Fn(Camera) -> Camera) {
@@ -210,6 +268,7 @@ impl Viewer {
     }
 
     fn go(&mut self, mode: Mode, now_s: f64) {
+        self.asked = None;
         self.mode = mode;
         self.from = self.last;
         self.handover = Motion::still(1.0);
@@ -541,6 +600,43 @@ mod tests {
             v.pan(1.0, 1.0, [f32::NAN, 0.0], 9.0);
             v.zoom(f32::INFINITY, 9.0);
             assert_eq!(v.at(&a), good, "what is no number moves nothing");
+        }
+    }
+
+    /// What a page sets is what is drawn, whatever the framing adds, and the rest stays.
+    #[test]
+    fn a_camera_set_by_its_fields_is_the_one_drawn() {
+        for t in [0.0, 4.0] {
+            let mut v = viewer("iPhone-Duo");
+            let pitch = v.at(&duo(&v, t, 0.0)).camera.pitch;
+            v.set(&json!({"yaw": 40, "zoom": 0.5, "pan_x": 0.1, "pan_y": -0.2, "lens_mm": 85, "focus": "device", "f_number": 4}), 1.0)
+                .expect("sets");
+            assert!(v.mode() == Mode::Free && v.moving(1.0));
+            let first = v.at(&duo(&v, t, 1.0)).camera;
+            assert!(first.zoom != 0.5, "it eases there");
+            let c = v.at(&duo(&v, t, 2.0)).camera;
+            assert!(!v.moving(2.0));
+            let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
+            assert!(near(c.yaw.to_degrees(), 40.0) && c.pitch == pitch, "{c:?}");
+            assert!(near(c.zoom, 0.5) && near(c.pan[0], 0.1) && near(c.pan[1], -0.2), "{c:?}");
+            assert_eq!((c.lens_mm, c.focus, c.aperture), (85.0, camera::Focus::DEVICE, 0.25));
+            // At once, and only what it names.
+            v.set(&json!({"zoom": -0.5, "duration_ms": 0}), 3.0).expect("sets");
+            let next = v.at(&duo(&v, t, 3.0)).camera;
+            assert!(near(next.zoom, -0.5) && near(next.pan[0], 0.1) && next.yaw == c.yaw && next.lens_mm == 85.0, "{next:?}");
+            v.set(&json!({"view": "back"}), 4.0).expect("sets");
+            let back = v.at(&duo(&v, t, 5.0)).camera;
+            assert!((back.yaw.abs() - std::f32::consts::PI).abs() < 1e-5 && back.lens_mm == 85.0, "{back:?}");
+            let good = v.at(&duo(&v, t, 5.0));
+            for (wrong, why) in [
+                (json!({"zoom": 9}), "`zoom`"),
+                (json!({"hinge": 20}), "no `hinge`"),
+                (json!({"yaw": "x"}), "`yaw`"),
+                (json!(3), "an object"),
+            ] {
+                assert!(v.set(&wrong, 5.0).expect_err("refused").contains(why), "{wrong}");
+            }
+            assert_eq!(v.at(&duo(&v, t, 5.0)), good);
         }
     }
 

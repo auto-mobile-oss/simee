@@ -253,7 +253,7 @@ impl View {
     pub fn places(&self, display: Display, uvs: &[[f32; 2]]) -> Vec<Option<[f32; 2]>> {
         let Some((pick, glasses)) = self.picker() else { return vec![None; uvs.len()] };
         let target = if glasses.live.display == display { Target::Device } else { Target::Companion };
-        uvs.iter().map(|uv| pick.place(target, *uv)).collect()
+        pick.places(target, uvs)
     }
 
     /// The screens as the last drawing has them.

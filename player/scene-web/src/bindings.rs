@@ -30,6 +30,11 @@ export interface SceneError extends Error { name: "SceneError"; reason: FlatReas
 export type SceneDisplay = "inner" | "outer";
 /** Degrees; `zoom` in stops; the pans in canvas heights. */
 export interface SceneCamera { yaw: number; pitch: number; zoom: number; panX: number; panY: number }
+/** A camera by `scene_set`'s fields: degrees, stops, canvas heights and millimeters. */
+export interface ScenePlace {
+  view?: string; yaw?: number; pitch?: number; zoom?: number; pan_x?: number; pan_y?: number; lens_mm?: number;
+  focus?: "screen" | "device"; focus_mm?: number; f_number?: number; duration_ms?: number;
+}
 /** `scene_record`'s script: `{steps: [{view, yaw, pitch, zoom, pan_x, hinge, at_ms, duration_ms, ease, …}]}` or the steps
  *  alone. Its time 0 is the recording's start. */
 export type SceneScript = { name?: string; device?: string; steps: Record<string, unknown>[] } | Record<string, unknown>[];
@@ -111,6 +116,12 @@ extern "C" {
 /// borrowed while JavaScript threw through it back to nobody: every read is caught, and none converts.
 fn field(of: &JsValue, key: &str) -> Result<JsValue, JsValue> {
     Reflect::get(of, &key.into())
+}
+
+/// A page's object as JSON.
+fn json(of: &JsValue) -> Result<serde_json::Value, JsValue> {
+    let text = JSON::stringify(of)?.as_string().unwrap_or_default();
+    serde_json::from_str(&text).map_err(|e| wrong(&format!("no JSON: {e}")))
 }
 
 fn number(of: &JsValue, key: &str) -> Result<f64, JsValue> {
@@ -650,8 +661,7 @@ impl Scene {
             Some("free") => self.viewer.free(now_s),
             Some(other) => return Err(wrong(&format!("the camera is `auto`, `free` or a script, not `{other}`"))),
             None => {
-                let json = JSON::stringify(mode)?.as_string().unwrap_or_default();
-                let script = serde_json::from_str(&json).map_err(|e| wrong(&format!("script: {e}")))?;
+                let script = json(mode)?;
                 let body = self.body.clone();
                 let hinge_at: Option<Function> = hinge_at.map(|f| f.unchecked_into());
                 let recorded = |ms: u64| {
@@ -666,6 +676,19 @@ impl Scene {
             }
         }
         Ok(Vec::new())
+    }
+
+    /// Turns to a camera by its fields, as `scene_set` names them. `zoom` and the pans are what `camera` says once it is
+    /// there; what is left out stays. Throws an `Error` that says what is wrong.
+    pub fn place(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "ScenePlace")] to: &JsValue,
+        #[wasm_bindgen(js_name = nowMs)] now_ms: f64,
+    ) -> Result<(), JsValue> {
+        let now_s = seconds(now_ms)?;
+        self.viewer.set(&json(to)?, now_s).map_err(|e| wrong(&format!("the camera: {e}")))?;
+        self.touched = true;
+        Ok(())
     }
 
     /// Less motion: see `prefers-reduced-motion`.

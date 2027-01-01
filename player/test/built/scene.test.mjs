@@ -2,7 +2,7 @@
 // picture. Run after a build.
 import assert from "node:assert/strict";
 import test, { beforeEach } from "node:test";
-import { codecs, files, manifest, player, pointer, queries, sight, sleep, until } from "../page.mjs";
+import { codecs, encoded, files, manifest, player, pointer, queries, sight, sleep, until } from "../page.mjs";
 import { failure, lose, stage } from "../scene.mjs";
 
 const [, unfolded] = manifest(files("fold-duo")).video.pictures;
@@ -16,7 +16,11 @@ beforeEach(() => {
 });
 
 const shows = (p, view = "3d") => until(() => p.getState().view === view);
-const glass = (p, name) => p.stage.children.find((c) => c.attributes["aria-label"].includes(`${name} screen`));
+const THEME = {
+  dark: false, background: "#ffffff", foreground: "#000000", muted: "#eeeeee", mutedForeground: "#666666", border: "#cccccc", primary: "#000000",
+  destructive: "#ff0000", charts: ["#111111", "#222222", "#333333", "#444444", "#555555"], fontFamily: "x",
+};
+const glass = (p, name) => p.stage.children.find((c) => c.attributes["aria-label"]?.includes(`${name} screen`));
 const key = (p, key, { shiftKey = false } = {}) => p.key(Object.assign(new Event("keydown"), { key, shiftKey }));
 async function solid(t, options = {}) {
   const got = await player(t, "fold-duo", { view: "3d", ...options });
@@ -288,4 +292,142 @@ test("the recording's touches are painted on the glass that is on", async (t) =>
   const { p, scene } = await solid(t);
   await p.seek(4.5e8);
   await until(() => scene.touched === "outer");
+});
+
+test("a press that was released outside the stage turns nothing when the pointer is back", async (t) => {
+  const { p, scene } = await solid(t);
+  const on = p.stage;
+  pointer(p, "pointerdown", 2, { on });
+  // The button went up where the stage doesn't hear of it.
+  for (const x of [60, 120]) pointer(p, "pointermove", x, { on, buttons: 0 });
+  assert.ok(!scene.calls.some(([name]) => name === "orbit"), JSON.stringify(scene.calls));
+  assert.equal(p.getState().camera, "auto");
+});
+
+test("a finger that scrolls the page leaves the camera alone, and one that goes sideways turns it", async (t) => {
+  const { p, scene } = await solid(t);
+  const touch = (type, x, y) => pointer(p, type, x, { on: p.stage, y, pointerType: "touch" });
+  touch("pointerdown", 100, 100);
+  for (const y of [90, 70, 50]) touch("pointermove", 103, y);
+  touch("pointercancel", 103, 50);
+  assert.ok(!scene.calls.some(([name]) => name === "orbit"));
+  assert.equal(p.getState().camera, "auto");
+  touch("pointerdown", 100, 100);
+  touch("pointermove", 120, 104);
+  // Once it turns, it goes where the finger does.
+  touch("pointermove", 120, 140);
+  touch("pointerup", 120, 140);
+  assert.deepEqual(scene.calls.slice(-2), [["orbit", 20, 4], ["orbit", 0, 36]]);
+});
+
+test("until a seek's frame is there the whole scene stays with the one on the glass", async (t) => {
+  const { p, scene } = await solid(t);
+  await until(() => scene.drawn.at(-1).tNs === 0);
+  codecs.auto = false;
+  t.after(() => (codecs.auto = true));
+  let there = false;
+  const sought = p.seek(LATE).then(() => (there = true));
+  await sleep(100);
+  // As a page that redraws it meanwhile.
+  p.setTheme({ ...THEME, background: "#102030" });
+  await until(() => p.getState().tNs === LATE);
+  await sleep(60);
+  const { tNs, live, hinge } = scene.drawn.at(-1);
+  assert.deepEqual([there, tNs, live, hinge], [false, 0, "outer", scene.drawn[0].hinge]);
+  while (!there) {
+    codecs.release();
+    await sleep(5);
+  }
+  await sought;
+  await until(() => scene.drawn.at(-1).tNs === LATE);
+  assert.equal(scene.drawn.at(-1).live, "inner");
+  codecs.auto = true;
+  // The same frame still, whose time goes on all the same.
+  await p.seek(LATE + 1);
+  await until(() => scene.drawn.at(-1).tNs === LATE + 1);
+});
+
+test("a page that goes flat in the middle of a drawing, or while 3D opens, gets what it asked for", async (t) => {
+  const { p, scene } = await solid(t);
+  p.on("camerachange", () => void p.setView("2d"));
+  p.setCamera({ yaw: 50 });
+  await until(() => p.getState().asked === "2d");
+  await sleep(50);
+  assert.deepEqual([p.getState().view, scene.holds, scene.canvas.removed], ["2d", false, true]);
+  p.dispose();
+
+  const other = await player(t, "fold-duo", { view: "3d", cameraScript: {}, wait: false });
+  other.p.on("error", () => void other.p.setView("2d"));
+  await until(() => other.p.getState().error);
+  await sleep(100);
+  assert.deepEqual([other.p.getState().view, stage.scenes.at(-1).holds, other.p.stats().gpuBytes], ["2d", false, 0]);
+  await other.p.setView("3d");
+  assert.deepEqual([other.p.getState().view, other.p.getState().camera], ["3d", "auto"]);
+});
+
+test("whoever hears that the picture is flat may ask for 3D again at once", async (t) => {
+  const { p } = await solid(t);
+  let again;
+  p.subscribe(() => {
+    if (p.getState().flat) again ??= p.setView("3d");
+  });
+  lose(stage.gpus[0]);
+  await again;
+  assert.deepEqual([p.getState().view, p.getState().flat, stage.gpus.length], ["3d", null, 2]);
+});
+
+test("a screen that joins a running recording leaves the one in use as it is", async (t) => {
+  const own = files("fold-duo-segments");
+  const whole = { ...manifest(own), state: "recording" };
+  const [first, second] = whole.video.pictures;
+  const pictures = [{ ...first, display: "inner" }, { ...second, display: "outer" }];
+  const says = (pictures) => encoded({ ...whole, video: { ...whole.video, pictures } });
+  own["manifest.json"] = says(pictures.slice(0, 1));
+  // The wait before a live recording is read again.
+  const real = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (f, ms, ...a) => real(f, ms >= 9000 ? 50 : ms, ...a));
+  const { p, scene } = await solid(t, { own });
+  assert.equal(scene.drawn.at(-1).live, "inner");
+  own["manifest.json"] = says(pictures);
+  await until(() => p.getState().video.length === 2);
+  const { length } = scene.drawn;
+  p.setCamera("side");
+  await until(() => scene.drawn.length > length);
+  assert.deepEqual([p.getState().playing, scene.drawn.at(-1).live], [false, "inner"]);
+
+  own["manifest.json"] = says(pictures.slice(0, 1));
+  const flat = await player(t, "fold-duo-segments", { own, view: "2d" });
+  own["manifest.json"] = says(pictures);
+  await until(() => flat.p.getState().video.length === 2);
+  assert.equal(glass(flat.p, "inner").attributes["aria-label"], "The inner screen");
+  assert.ok(glass(flat.p, "inner").shown);
+});
+
+test("another pixel ratio is drawn at once", async (t) => {
+  const { scene } = await solid(t);
+  // Nothing else asks for a frame then: the timeline watches the pixels for the whole player.
+  await sleep(200);
+  const { width } = scene.drawn.at(-1);
+  globalThis.devicePixelRatio = 2;
+  t.after(() => (globalThis.devicePixelRatio = 1));
+  const query = queries.findLast((q) => q.media.includes("resolution"));
+  query.dispatchEvent(new Event("change"));
+  await until(() => scene.asked.width === 2 * width);
+  assert.notEqual(queries.findLast((q) => q.media.includes("resolution")), query, "the next one is watched");
+});
+
+test("a page sets the camera by its fields and reads them back", async (t) => {
+  const place = { yaw: 30, zoom: 0.5, lens_mm: 85 };
+  const { p, events, scene } = await solid(t, { camera: place });
+  const camera = () => [p.getState().camera, p.getState().cameraView, p.getState().cameraPlace];
+  assert.deepEqual([camera(), scene.calls.at(-1)], [["free", null, place], ["place", place]]);
+  p.setCamera("side");
+  assert.deepEqual(camera(), ["free", "side", null]);
+  p.setCamera({ yaw: 10 });
+  key(p, "a");
+  assert.deepEqual(camera(), ["free", null, null], "a hand took it from there");
+  p.setCamera({ zoom: 99 });
+  assert.deepEqual([camera(), scene.mode, p.getState().error.message], [["auto", null, null], "auto", "the camera: zoom"]);
+  assert.deepEqual(events.slice(1), ["3d", "format"]);
+  assert.match(p.stage.attributes["aria-label"], /W, A, S and D/);
 });

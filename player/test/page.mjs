@@ -146,6 +146,6 @@ export async function player(t, name, { answer, own = files(name), wait = true, 
 }
 
 /** A pointer event on the timeline, whose ruler is at its top, or `on` another element. */
-export function pointer(p, type, x, { y = 2, id = 1, on = p.timeline, shiftKey = false } = {}) {
-  on.dispatchEvent(Object.assign(new Event(type), { button: 0, clientX: x, clientY: y, pointerId: id, shiftKey }));
+export function pointer(p, type, x, { y = 2, id = 1, on = p.timeline, shiftKey = false, buttons = 1, pointerType = "mouse" } = {}) {
+  on.dispatchEvent(Object.assign(new Event(type), { button: 0, clientX: x, clientY: y, pointerId: id, shiftKey, buttons, pointerType }));
 }

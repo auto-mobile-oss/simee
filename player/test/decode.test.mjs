@@ -69,7 +69,7 @@ class Index {
 async function open(t, { index = new Index(), read } = {}) {
   const codecs = new Codecs();
   t.after(codecs.install());
-  const [seen, errors, reads, jumps] = [[], [], [], []];
+  const [seen, errors, reads, jumps, rests] = [[], [], [], [], []];
   const files = {
     read: async (file, start, end, signal) => {
       reads.push(file);
@@ -79,6 +79,7 @@ async function open(t, { index = new Index(), read } = {}) {
   };
   const video = await Video.open({
     files, index, picture: () => null, onError: (e) => errors.push(e),
+    onRest: () => rests.push(video.seeking),
     onFrame: (s, sought) => {
       assert.equal(s.frame.closed, false);
       seen.push(Math.round(s.tNs / FRAME_NS));
@@ -86,7 +87,7 @@ async function open(t, { index = new Index(), read } = {}) {
     },
   });
   t.after(() => video.dispose());
-  return { video, codecs, seen, errors, reads, index, jumps };
+  return { video, codecs, seen, errors, reads, index, jumps, rests };
 }
 
 const at = (n) => Math.round(n * FRAME_NS);
@@ -101,6 +102,17 @@ test("a seek shows the frame of its time, from its keyframe, and closes the rest
   await video.seek(at(33));
   assert.equal(video.decoded, 13, "one before starts from its keyframe");
   assert.equal(codecs.openFrames, 1);
+});
+
+test("a seek says when it is over, also when the frame on screen is the one", async (t) => {
+  const { video, seen, rests } = await open(t);
+  const first = video.seek(at(37));
+  assert.equal(video.seeking, true);
+  await first;
+  await settle();
+  await video.seek(at(37) + 5e6);
+  await settle();
+  assert.deepEqual([seen, rests], [[37], [false, false]]);
 });
 
 test("seeks made while one is at work become one, to the newest", async (t) => {

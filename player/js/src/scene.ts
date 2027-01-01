@@ -43,7 +43,7 @@ export interface SceneHost {
   /** The core module's touches. */
   touches(tNs: Ns): Float64Array | undefined;
   background(): [number, number, number];
-  set(change: Partial<Pick<PlayerState, "asked" | "view" | "flat" | "camera" | "cameraView" | "cameraScript">>): void;
+  set(change: Partial<Pick<PlayerState, "asked" | "view" | "flat" | "camera" | "cameraView" | "cameraPlace" | "cameraScript">>): void;
   viewed(view: View, reason?: FlatReason): void;
   moved(mode: PlayerState["camera"], camera: Camera): void;
   /** Gives every glass its picture again, through `picture` and `dark`. */
@@ -56,6 +56,8 @@ export interface SceneHost {
 
 const STOPPED = "The 3D view stopped. Load the page again.";
 const VIEWS: readonly CameraView[] = ["front", "three_quarter", "side", "back", "face"];
+/** What moves the camera, without a script: that is kept beside it. */
+type Mode = Exclude<CameraMode, { script: CameraScript }>;
 const isView = (mode: unknown): mode is CameraView => VIEWS.includes(mode as CameraView);
 /** More pixels than these to a CSS pixel cost much and show little. */
 const MOST_RATIO = 2;
@@ -69,7 +71,7 @@ const KEY_STOPS = 0.25;
 /** The touches are painted no more often than this while playing, as the scene is. */
 const TOUCH_MS = 30;
 const RING_POINTS = 32;
-const MOST_TRAIL = 100;
+const MOST_TRAIL = 32;
 
 // ----- the page's device: open while a player has a scene
 
@@ -117,6 +119,8 @@ export class Solid {
   #view: View = "2d";
   /** Not before the recording is there. */
   #started = false;
+  /** The player draws nothing more. */
+  #ended = false;
   /** Null until the browser says. */
   #inView: boolean | null = null;
   #away: ReturnType<typeof setTimeout> | undefined;
@@ -141,7 +145,7 @@ export class Solid {
   #broken = false;
   #waiting: (() => void)[] = [];
 
-  #mode: CameraMode;
+  #mode: Mode;
   #script: CameraScript | null;
   #camera: Camera | null = null;
   #touched = { at: 0, tNs: -1, any: false };
@@ -152,8 +156,7 @@ export class Solid {
     this.#host = host;
     this.#asked = o.view;
     this.#script = o.script ?? null;
-    this.#mode = o.camera ?? (o.script ? "script" : "auto");
-    if (typeof this.#mode === "object") [this.#script, this.#mode] = [this.#mode.script, "script"];
+    this.#mode = this.#take(o.camera ?? (o.script ? "script" : "auto"));
     for (const canvas of [this.#canvas, this.#over]) {
       Object.assign(canvas.style, { position: "absolute", left: "0", top: "0", width: "100%", height: "100%", display: "block", zIndex: "1" });
     }
@@ -165,7 +168,7 @@ export class Solid {
   }
 
   /** What the state says of it from the start. */
-  get state(): Pick<PlayerState, "asked" | "view" | "flat" | "camera" | "cameraView" | "cameraScript"> {
+  get state(): Pick<PlayerState, "asked" | "view" | "flat" | "camera" | "cameraView" | "cameraPlace" | "cameraScript"> {
     return { asked: this.#asked, view: "2d", flat: null, ...this.#cameraState(), cameraScript: this.#said([]) };
   }
 
@@ -206,6 +209,15 @@ export class Solid {
 
   readonly #hid = () => this.#settle();
 
+  /** The player failed: what shows stays on screen, and nobody waits for what doesn't yet. */
+  end() {
+    if (this.#stop.signal.aborted || this.#ended) return;
+    this.#ended = true;
+    clearTimeout(this.#away);
+    if (this.#shows) this.#done();
+    else this.#close("2d");
+  }
+
   /** Asks for a view, again too after it couldn't be shown. */
   ask(view: ViewSetting) {
     this.#asked = view;
@@ -216,7 +228,7 @@ export class Solid {
 
   /** Resolves once what was asked for shows, or can't. */
   settled(): Promise<void> {
-    if (this.#shows || !this.#started || !this.wanted || !(this.#opening || this.#inView === null)) return Promise.resolve();
+    if (this.#shows || this.#ended || !this.#started || !this.wanted || !(this.#opening || this.#inView === null)) return Promise.resolve();
     return new Promise((done) => this.#waiting.push(done));
   }
 
@@ -228,6 +240,7 @@ export class Solid {
     if (this.#stop.signal.aborted) return;
     clearTimeout(this.#away);
     const want = this.#started && this.wanted;
+    if (this.#ended) return want ? undefined : this.#close("2d");
     if (want) this.#watch();
     const seen = this.#inView && !document.hidden;
     if (want && seen) {
@@ -268,6 +281,8 @@ export class Solid {
         }
         this.#scene = scene;
         this.#direct();
+        // Who heard of a wrong script may have asked for the flat picture, or closed the player.
+        if (late()) return void this.#ask(() => this.#scene?.rest());
       }
       this.#holds = true;
       this.#canvas.setAttribute("aria-label", "The device in 3D");
@@ -312,12 +327,11 @@ export class Solid {
       message = STOPPED;
     }
     this.#failed = true;
-    this.#host.set({ flat: { reason, message } });
-    this.#close("2d", reason);
+    this.#close("2d", { reason, message });
   }
 
   /** Gives the GPU memory back and shows the flat picture; `view` is what the state says then. */
-  #close(view: View, reason?: FlatReason) {
+  #close(view: View, flat?: { reason: FlatReason; message: string }) {
     this.#turn++;
     this.#opening = false;
     clearTimeout(this.#away);
@@ -331,15 +345,17 @@ export class Solid {
       this.#host.root.style.touchAction = "";
       void this.#host.redraw();
     }
-    this.#tell(view, reason);
-    this.#done();
+    // Who hears of it may ask for 3D again, and then waits for that.
+    const waiting = this.#waiting.splice(0);
+    this.#tell(view, flat);
+    for (const done of waiting) done();
   }
 
-  #tell(view: View, reason?: FlatReason) {
+  #tell(view: View, flat?: { reason: FlatReason; message: string }) {
     const changed = view !== this.#view;
     this.#view = view;
-    if (changed) this.#host.set({ view });
-    if (changed || reason) this.#host.viewed(view, reason);
+    if (changed || flat) this.#host.set({ view, ...(flat && { flat }) });
+    if (changed || flat) this.#host.viewed(view, flat?.reason);
   }
 
   #done() {
@@ -394,7 +410,10 @@ export class Solid {
     try {
       const drew = scene.draw({ ...at, nowMs: now, width, height });
       if (drew === "drawn") this.#look(scene);
+      // Who heard of the camera may have closed it.
+      if (!this.#holds) return false;
       this.#paint(scene, at, now, drew === "drawn", ratio);
+      if (!this.#holds) return false;
       if (drew === "drawn" && !this.#shows) this.#show();
       // Whoever was told may have closed it.
       return this.#holds && (drew === "wait" || scene.moving(now));
@@ -480,13 +499,17 @@ export class Solid {
   // ----- the camera
 
   camera(mode: CameraMode) {
-    if (typeof mode === "object") this.#script = mode.script;
-    this.#mode = typeof mode === "object" ? "script" : mode;
-    if (this.#mode === "script" && !this.#script) this.#mode = "auto";
-    const before = this.#said([]);
-    this.#host.set({ ...this.#cameraState(), ...(typeof mode === "object" ? { cameraScript: before } : {}) });
+    const was = this.#script;
+    this.#mode = this.#take(mode);
+    this.#host.set({ ...this.#cameraState(), ...(this.#script !== was && { cameraScript: this.#said([]) }) });
     if (this.#scene) this.#direct();
     this.#host.wake();
+  }
+
+  /** Keeps a mode's script, and answers the mode. */
+  #take(mode: CameraMode): Mode {
+    if (typeof mode === "object" && "script" in mode) [this.#script, mode] = [mode.script, "script"];
+    return mode === "script" && !this.#script ? "auto" : mode;
   }
 
   /** Gives the scene the camera that was asked for. */
@@ -494,22 +517,27 @@ export class Solid {
     const [scene, mode, now] = [this.#scene!, this.#mode, performance.now()];
     try {
       if (isView(mode)) scene.look(mode, now);
+      else if (typeof mode === "object") scene.place(mode, now);
       else if (mode === "script") {
         const skipped = scene.setCamera(this.#script as SceneScript, now, (tNs) => this.#host.hingeAt(tNs));
         this.#host.set({ cameraScript: this.#said(skipped) });
       } else scene.setCamera(mode as "auto" | "free", now);
     } catch (e) {
       if (e instanceof WebAssembly.RuntimeError) return this.#lose(e);
-      // Only a script can be wrong.
-      [this.#script, this.#mode] = [null, "auto"];
-      this.#host.set({ ...this.#cameraState(), cameraScript: null });
-      this.#host.wrong(`the camera's script: ${(e as Error).message}`);
+      const wrong = (e as Error).message;
+      // A page that hears of it may set another one.
+      if (mode === "script") this.#script = null;
+      this.#mode = "auto";
+      this.#ask(() => scene.setCamera("auto", now));
+      this.#host.set({ ...this.#cameraState(), cameraScript: this.#said([]) });
+      this.#host.wrong(mode === "script" ? `the camera's script: ${wrong}` : wrong);
     }
   }
 
-  #cameraState(): Pick<PlayerState, "camera" | "cameraView"> {
+  #cameraState(): Pick<PlayerState, "camera" | "cameraView" | "cameraPlace"> {
     const mode = this.#mode;
-    return isView(mode) ? { camera: "free", cameraView: mode } : { camera: mode as PlayerState["camera"], cameraView: null };
+    const [cameraView, cameraPlace] = [isView(mode) ? mode : null, typeof mode === "object" ? mode : null];
+    return { camera: cameraView || cameraPlace ? "free" : mode as PlayerState["camera"], cameraView, cameraPlace };
   }
 
   #said(skipped: string[]): PlayerState["cameraScript"] {
@@ -562,9 +590,13 @@ export class Solid {
     root.addEventListener("pointermove", (e) => {
       const was = down.get(e.pointerId);
       if (!was) return;
+      // It was released outside the stage.
+      if (e.buttons === 0) return void down.delete(e.pointerId);
       const to = { x: e.clientX, y: e.clientY };
       const [dx, dy] = [to.x - was.x, to.y - was.y];
       if (!moves && Math.hypot(dx, dy) < SLOP) return;
+      // A finger that goes up or down scrolls the page, which the browser says only a few moves later.
+      if (!moves && e.pointerType === "touch" && Math.abs(dy) >= Math.abs(dx)) return void down.delete(e.pointerId);
       moves = this.#dragged = true;
       root.setPointerCapture(e.pointerId);
       const other = [...down].find(([id]) => id !== e.pointerId)?.[1];

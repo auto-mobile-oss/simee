@@ -49,6 +49,8 @@ export interface VideoOptions {
   onFrame(s: Shown, sought: boolean): void;
   /** Decoding stopped. A seek starts it again. */
   onError(e: PlayerError): void;
+  /** No seek is under way any more, whether it brought a new frame or not. */
+  onRest?(): void;
 }
 
 /** What `tick` found: the right frame shows, the decoder is behind, or bytes are still to come. */
@@ -215,6 +217,11 @@ export class Video {
     });
   }
 
+  /** Whether the frame of a seek is still to come. */
+  get seeking(): boolean {
+    return this.#seeking !== null;
+  }
+
   /** Ends the wait of the seek at work once a newer one needs no wait of its own, or fails sooner. */
   #overtake(tNs: Ns) {
     const old = this.#giveUp;
@@ -232,6 +239,7 @@ export class Video {
       this.#seeking = null;
       // Whoever waited may have sought again before this ran.
       if (this.#next && !this.#disposed) this.#startSeeking();
+      else this.#o.onRest?.();
       this.#notify();
     });
   }

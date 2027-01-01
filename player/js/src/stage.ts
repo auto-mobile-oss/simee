@@ -45,7 +45,7 @@ export class Stage {
     });
     root.tabIndex = 0;
     root.setAttribute("role", "group");
-    root.setAttribute("aria-label", "The recorded screen. Space plays and pauses, the arrow keys go from frame to frame, V changes between 3D and flat.");
+    root.setAttribute("aria-label", "The recorded screen. Space plays and pauses, the arrow keys go from frame to frame, V changes between 3D and flat. In 3D W, A, S and D turn the device, with Shift they move it, plus and minus zoom, 1 to 5 are views, and C follows the device.");
     this.#sizes = new ResizeObserver(([e]) => {
       const before = this.#room;
       const { width, height } = e.contentRect;
@@ -79,7 +79,9 @@ export class Stage {
     }
     // Moves those that are there already.
     this.root.append(...displays.map((d) => this.#glasses.get(d.name)!.canvas));
+    const lit = this.#lit;
     this.#lit = null;
+    if (lit && this.#glasses.has(lit)) this.light(lit);
     this.#fit();
   }
 

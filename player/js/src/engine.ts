@@ -116,6 +116,8 @@ class Engine implements Player {
   readonly #glass = new Map<Display, Ns | null>();
   /** The glass that is on. */
   #live: Display | null = null;
+  /** The time that the scene is drawn at. While a seek's frame is to come it stays with the one on the glass. */
+  #seen: Ns | null = null;
   /**
    * Those that went off while playing: a frame before their last may be on them, when that came too late. Finding it takes
    * the decoder's time, so it waits until the playhead rests.
@@ -211,8 +213,9 @@ class Engine implements Player {
     const shown: Display[] = names.length > 0 ? names : ["inner"];
     if (shown.join() !== this.#stage.displays.join()) {
       this.#stage.open(shown.map((name) => ({ name, own: own.get(name) ?? null })));
-      this.#glass.clear();
-      this.#live = null;
+      if (this.#live && !shown.includes(this.#live)) this.#live = null;
+      // Another screen came: this one's picture stays, and the other gets its last.
+      if (this.#live) void this.#redraw();
     }
     const displays = own.size > 0 ? [...own.keys()] : shown;
     const pictures = info.video?.pictures ?? [];
@@ -282,6 +285,7 @@ class Engine implements Player {
     try {
       video = await Video.open({
         files: this.#files, index, picture: (t) => this.#pictureAt(t), onFrame: (s, sought) => this.#shown(s, sought), onError: (e) => this.#videoFailed(e),
+        onRest: () => this.#wake(),
       });
     } catch (e) {
       index.free();
@@ -345,6 +349,7 @@ class Engine implements Player {
     // The last picture stays on screen.
     if (stopped) this.#video?.dispose();
     this.#set({ status: "failed", playing: false, buffering: false });
+    this.#solid.end();
     this.#tell(error);
   }
 
@@ -566,6 +571,8 @@ class Engine implements Player {
     } else if (this.#live && this.#live !== s.display) this.#passed.add(this.#live);
     this.#passed.delete(s.display);
     this.#live = s.display;
+    // A seek that a newer one followed: the scene goes as far as this frame.
+    this.#seen = s.tNs;
     void this.#fill();
     this.#wake();
   }
@@ -655,7 +662,8 @@ class Engine implements Player {
       info: () => ask((r) => r.info()) ?? "",
       displays: () => this.#stage.displays,
       now: () => ask((r) => {
-        const { tNs, playing } = r;
+        const { playing } = r;
+        const tNs = (this.#seen = this.#video?.seeking ? this.#seen ?? r.tNs : r.tNs);
         const held = r.stateAt(tNs);
         return {
           tNs, playing, live: this.#live ?? this.#stage.displays[0], hinge: held?.[1] ?? NaN, on: !held || this.#names.screens[held[SCREEN]] !== "off",

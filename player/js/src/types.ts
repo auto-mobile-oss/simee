@@ -15,6 +15,24 @@ export type Track =
 export interface Camera { yaw: number; pitch: number; zoom: number; panX: number; panY: number }
 /** Sides to look at the device from. */
 export type CameraView = "front" | "three_quarter" | "side" | "back" | "face";
+/**
+ * A place for the camera, in `scene_set`'s names: degrees, `zoom` in stops, the pans in heights of the picture, the lens in
+ * millimeters. What it leaves out stays. `zoom` and the pans are those that `camerachange` tells.
+ */
+export interface CameraPlace {
+  view?: CameraView;
+  yaw?: number;
+  pitch?: number;
+  zoom?: number;
+  pan_x?: number;
+  pan_y?: number;
+  lens_mm?: number;
+  focus?: "screen" | "device";
+  focus_mm?: number;
+  f_number?: number;
+  /** How long it takes to get there; 600 without it. */
+  duration_ms?: number;
+}
 /** A step of `scene_record`'s script: what it changes, and when. What it leaves out stays. */
 export interface CameraStep {
   /** Milliseconds from the recording's start. Without it the step begins when the one before it ends. */
@@ -54,8 +72,8 @@ export interface CameraStep {
 }
 /** `scene_record`'s script. Its time 0 is the recording's start. */
 export interface CameraScript { name?: string; device?: string; steps: CameraStep[] }
-/** `auto` follows the hinge, `free` is moved by hand, `script` is the script given last; a view turns there and is `free` then. */
-export type CameraMode = "auto" | "free" | "script" | CameraView | { script: CameraScript };
+/** `auto` follows the hinge, `free` is moved by hand, `script` is the script given last; a view or a place turns there and is `free` then. */
+export type CameraMode = "auto" | "free" | "script" | CameraView | CameraPlace | { script: CameraScript };
 
 /** Colors as CSS writes them, for the canvases: they can't read the page's variables themselves. */
 export interface Theme {
@@ -167,6 +185,8 @@ export interface PlayerState {
   camera: "auto" | "free" | "script";
   /** The side that was asked for, until something else moves the camera. */
   cameraView: CameraView | null;
+  /** The place that was asked for, likewise. */
+  cameraPlace: CameraPlace | null;
   /** The script that `camera` can be set to, and what of it isn't drawn (`step 3: …`), known once 3D shows. */
   cameraScript: { name: string | null; skipped: string[] } | null;
   displays: Display[];

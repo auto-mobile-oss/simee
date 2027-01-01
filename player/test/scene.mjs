@@ -117,6 +117,7 @@ export class Scene {
   }
   draw(at) {
     this.#check();
+    this.asked = at;
     stage.before.draw?.(this);
     if (!this.changed && this.drawn.at(-1)?.tNs === at.tNs) return "same";
     this.changed = false;
@@ -141,6 +142,10 @@ export class Scene {
     this.calls.push(["look", view]);
     this.mode = "free";
     this.changed = true;
+  }
+  place(fields) {
+    if (Math.abs(fields.zoom ?? 0) > 4) throw new Error("the camera: zoom");
+    this.#move("place", [fields], { yaw: fields.yaw ?? this.at.yaw });
   }
   #move(name, args, by) {
     this.calls.push([name, ...args]);
