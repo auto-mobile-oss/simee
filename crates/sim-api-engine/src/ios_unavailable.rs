@@ -219,6 +219,9 @@ pub fn voiceover_ignores_touches(_: &mut Session, _: &Value) -> Result<Option<St
     Err(REASON.into())
 }
 
+/// No simulators to lose.
+pub fn sweep_lost_now(_: &mut Session) {}
+
 /// `screen_reader_nav`'s activate runs an accessibility action in the simulator (#673).
 pub fn action_refusal(_: &mut Session, _: &Value) -> Result<Option<String>, String> {
     Err(REASON.into())

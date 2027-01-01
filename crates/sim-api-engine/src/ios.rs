@@ -49,6 +49,7 @@ mod act;
 mod app_state;
 mod clone_isolation;
 pub mod ctrlproxy;
+mod diagnose;
 pub mod golden;
 mod hardware_kb;
 pub mod helpers;
@@ -4348,6 +4349,7 @@ pub fn carplay_before_shutdown(device: &Device) {
 /// for `network_shape` and deleting a parked device go through this too.
 pub fn shutdown_device(device: &Device) -> Result<(), String> {
     carplay_before_shutdown(device);
+    diagnose::stopping(&device.udid());
     device.shutdown().map_err(err)
 }
 
@@ -4359,10 +4361,23 @@ fn stop(d: &Device, down: impl FnOnce(&Device) -> Result<Value, String>) -> Resu
     if stock_lifecycle::is_off(d) {
         return Ok(already_off(&udid));
     }
+    diagnose::stopping(&udid);
     end_hinge(&udid);
     let done = down(d)?;
     after_stop(&udid);
     Ok(done)
+}
+
+/// Reports the simulators among `devices` that simee booted and that went away without being asked to (#6422).
+fn sweep_lost(devices: &[Device]) {
+    diagnose::sweep(crate::host_android().incidents(), devices);
+}
+
+/// The same for the default set's, where a listing isn't under way.
+pub fn sweep_lost_now(s: &mut Session) {
+    if let Ok(devices) = s.ctx().and_then(|c| c.devices().map_err(err)) {
+        sweep_lost(&devices);
+    }
 }
 
 /// `erase` around `wipe`, which takes `<data>/` and the device's `links.json` with it: the links are
@@ -4372,6 +4387,7 @@ fn erase(d: &Device, wipe: impl FnOnce(&Device) -> Result<(), String>) -> Result
     let links_dir = std::path::PathBuf::from(d.data_path()).join("simee");
     let links_file = crate::links::records::LINKS_FILE;
     let kept = std::fs::read_to_string(links_dir.join(links_file)).ok();
+    diagnose::stopping(&udid);
     end_hinge(&udid);
     let done = wipe(d);
     if let Some(text) = kept {
@@ -4387,6 +4403,7 @@ fn erase(d: &Device, wipe: impl FnOnce(&Device) -> Result<(), String>) -> Result
 /// `delete` around `remove`, which deletes the device: what simee kept for it goes too.
 fn delete(d: &Device, remove: impl FnOnce(&Device) -> Result<(), String>) -> Result<Value, String> {
     let udid = d.udid();
+    diagnose::stopping(&udid);
     end_hinge(&udid);
     remove(d)?;
     // The shaper's profile goes with its device.
@@ -4871,11 +4888,12 @@ fn fold_continuous(s: &mut Session, p: &Value) -> Result<Value, String> {
     if crate::duo::has_turn(&udid) {
         crate::duo::forget_turn(&udid);
     }
+    let held = crate::duo::held_s(&udid);
     let degrees = INPUT.run(&udid.clone(), move |input| {
         input.on_set(set, open);
         sim_coresim::autoreleasepool(|| input.hinge(&udid, angle))
     })??;
-    Ok(crate::duo::continuous_answer(angle, degrees))
+    Ok(crate::duo::continuous_answer(angle, degrees, held))
 }
 
 /// Ends what the device's input worker keeps for the boot before the device stops, is erased or
@@ -5638,6 +5656,9 @@ fn boot_device(
     // waits.
     let opts = if was_booted { sim_coresim::BootOptions::default() } else { sim_coresim::BootOptions { env: &env, jobs: &jobs } };
     boot(device, &opts, plan.stock, Budget::charged(start, plan.timeout, plan.charged), canceled)?;
+    if !was_booted {
+        diagnose::booted(device);
+    }
     let boot_s = start.elapsed().as_secs_f64();
     if settling.is_some() && canceled() {
         return Err(format!("{}; it had booted in {} s", crate::settle::CANCELED_BOOTING, round(boot_s)));
@@ -6579,8 +6600,9 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "devices" if unmade_set(s)? => Ok(json!([])),
         "devices" => {
             let booted = p.get("booted").and_then(Value::as_bool).unwrap_or(false);
-            let list: Vec<_> =
-                s.ctx()?.devices().map_err(err)?.iter().map(Device::info).filter(|d| !booted || d.state == DeviceState::Booted).collect();
+            let all = s.ctx()?.devices().map_err(err)?;
+            sweep_lost(&all);
+            let list: Vec<_> = all.iter().map(Device::info).filter(|d| !booted || d.state == DeviceState::Booted).collect();
             serde_json::to_value(list).map_err(err)
         }
         "runtimes" => {
@@ -7351,6 +7373,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let (_, stderr) = run_defaults(s.set()?.as_deref(), &s.device(p)?, &args, None)?;
             if stderr.trim().is_empty() || !stderr.contains("rror") { Ok(Value::Null) } else { Err(stderr.trim().to_owned()) }
         }
+        "device_diagnose" => diagnose::call(s, p, crate::host_android().incidents()),
         "crash_reports" => {
             let d = s.device(p)?;
             crate::ios_failures::reports(&d.info().udid, p, || {
