@@ -151,7 +151,8 @@ impl OpenH264Encoder {
             .scene_change_detect(true)
             .adaptive_quantization(false)
             .background_detection(false)
-            .vui(VuiConfig::bt709());
+            // `sim_core::color::Color::SCREEN`: sRGB's curve, BT.709's primaries and matrix, limited range.
+            .vui(VuiConfig::srgb().full_range(false));
         // Left to itself OpenH264 picks its thread count from the host's cores.
         if self.config.deterministic { raw.num_threads(1) } else { raw }
     }

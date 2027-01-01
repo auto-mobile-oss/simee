@@ -8638,6 +8638,10 @@ mod tests {
                 _ => {}
             }
             takes_only(method, &mut p);
+            // Not in `every_param`: elsewhere `app` is another name for an app's id.
+            if *method == "host_app_push" {
+                p["app"] = json!("/nonexistent/simee-409.app");
+            }
             let result = crate::methods::call(&mut s, method, &p);
             let seen = seen.lock().expect("seen").clone();
             opened.push((*method, seen, result.err().unwrap_or_default()));
@@ -8669,6 +8673,8 @@ mod tests {
             ("phrase", "what time is it"),
             ("path", "/nonexistent/simee-409"),
             ("bundle_id", "dev.simee.none"),
+            // `host_app` connects only to take an app from a device.
+            ("from_device", UDID),
             ("text", "a"),
             ("key", "a"),
             ("button", "home"),
