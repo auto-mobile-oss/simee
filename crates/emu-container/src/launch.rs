@@ -883,17 +883,23 @@ fn props_rc(props: &[(String, String)]) -> String {
     rc
 }
 
-/// `s` as one word of an init script, whatever it holds. Init's tokenizer knows double quotes and the backslash (`\\n`, `\\r`,
-/// `\\t`, `\\\\`; another escaped character stands for itself) and expands `${...}` in properties' values, where `$$` is a
-/// dollar sign: not the shell's single quotes, which it would keep. A line break becomes its escape, so a value never adds a
-/// line to the script; `#` is text inside the quotes, and an empty value is `""`.
+/// `s` as one word of an init script, whatever it holds. Init's tokenizer knows the backslash and the double quote, and
+/// the quote only as a span that ends at the next quote, with no escape inside it (a `\"` there ends it: what made a
+/// value with a quote set nothing, measured on a booted container). So the word is bare, each character that would end or
+/// change it behind a backslash: a space, a quote, a backslash, `#` (a comment) and the line breaks, as their escapes
+/// (`\n`, `\r`, `\t`: a value never adds a line to the script). Init then expands `${...}` in properties' values, where
+/// `$$` is a dollar sign. The empty value is `""`, the one place quotes are the right tool.
 pub fn init_quote(s: &str) -> String {
+    if s.is_empty() {
+        return "\"\"".into();
+    }
     let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
     for c in s.chars() {
         match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
+            ' ' | '"' | '\\' | '#' => {
+                out.push('\\');
+                out.push(c);
+            }
             '$' => out.push_str("$$"),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
@@ -901,7 +907,6 @@ pub fn init_quote(s: &str) -> String {
             c => out.push(c),
         }
     }
-    out.push('"');
     out
 }
 
@@ -1527,7 +1532,7 @@ mod tests {
         let mut s = spec();
         s.setprops = vec![("debug.simee.example".into(), "true".into())];
         let p = plan_of(&s, &host());
-        let want = "on late-init\n    setprop \"debug.simee.example\" \"true\"\n";
+        let want = "on late-init\n    setprop debug.simee.example true\n";
         assert!(p.steps.contains(&Step::Write { path: p.root.join(PROPS_RC), content: want.into(), mode: 0o644 }));
         let none = plan_of(&spec(), &host());
         assert!(!none.steps.iter().any(|s| matches!(s, Step::Write { path, .. } if path.ends_with(PROPS_RC))));
@@ -1536,15 +1541,15 @@ mod tests {
     #[test]
     fn a_property_value_is_one_word_of_the_init_script_whatever_it_holds() {
         for (value, want) in [
-            ("0", r#""0""#),
+            ("0", "0"),
             ("", r#""""#),
-            ("two words", r#""two words""#),
-            (r#"say "hi""#, r#""say \"hi\"""#),
-            (r"a\b", r#""a\\b""#),
-            ("a # b", r##""a # b""##),
-            ("${ro.x}", r#""$${ro.x}""#),
-            ("it's", r#""it's""#),
-            ("one\ntwo\r\tthree", r#""one\ntwo\r\tthree""#),
+            ("two words", r"two\ words"),
+            (r#"say "hi""#, r#"say\ \"hi\""#),
+            (r"a\b", r"a\\b"),
+            ("a # b", r"a\ \#\ b"),
+            ("${ro.x}", "$${ro.x}"),
+            ("it's", "it's"),
+            ("one\ntwo\r\tthree", r"one\ntwo\r\tthree"),
         ] {
             assert_eq!(init_quote(value), want, "{value:?}");
         }

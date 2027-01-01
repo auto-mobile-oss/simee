@@ -47,8 +47,9 @@ adb start-server >/dev/null 2>&1
 # -prop names init can't take as arguments are set by a script of simee's: the value must arrive as given.
 # shellcheck disable=SC2016 # the dollar signs are the point
 spaced='two  words, "quoted", a\b, a # not a comment, ${ro.build.type} kept, $dollar'
+multiline=$'line one\nline two\ttabbed'
 "$emu" -avd box -backend container -container-pull -memory 3072 -cores 4 -port "$port" -verbose \
-  -prop "debug.simee.spaced=$spaced" -prop debug.simee.flag=0 -prop debug.simee.empty= -prop debug.simee.twice=first \
+  -prop "debug.simee.spaced=$spaced" -prop "debug.simee.multiline=$multiline" -prop debug.simee.flag=0 -prop debug.simee.empty= -prop debug.simee.twice=first \
   -prop debug.simee.twice=second -prop ro.simee.twice=first -prop ro.simee.twice=second >"$out/launcher.txt" 2>&1 &
 pid=$!
 for _ in $(seq 1200); do
@@ -75,6 +76,7 @@ prop_is() { # NAME VALUE
   [ "$got" = "$2" ] || { echo "::error::$1 is '$got', not '$2'" && return 1; }
 }
 prop_is debug.simee.spaced "$spaced"
+prop_is debug.simee.multiline "$multiline"
 prop_is debug.simee.flag 0
 prop_is debug.simee.empty ''
 prop_is debug.simee.twice second
