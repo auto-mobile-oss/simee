@@ -17,6 +17,7 @@ use emu_a64walk::tlb::COMPARED;
 use emu_a64walk::{Access, Memory, Reach, Translation, Walked};
 use emu_arm64stub::layout;
 use emu_arm64stub::regs::{Regs, el0_pstate};
+pub(super) use emu_arm64stub::stub::Wake;
 use emu_arm64stub::stub::{self, Config, Error, Event, Ram, Stub};
 use emu_hvf::GuestRam;
 use emu_rammap::Windows;
@@ -76,6 +77,20 @@ pub(super) enum Ran {
 /// Where the running stub's thread is, for whoever has to interrupt it.
 pub(super) type Running = AtomicU64;
 
+/// What others tell a vCPU that runs native code.
+pub(super) struct Control<'a> {
+    pub(super) running: &'a Running,
+    /// The board has something the running thread must stop for: it is interrupted.
+    pub(super) changed: &'a AtomicBool,
+    /// Another vCPU broadcast invalidations: this one serves them, the thread running on.
+    pub(super) shot: &'a AtomicBool,
+    /// Ends the wait for the thread, for `shot`.
+    pub(super) wake: &'a Wake,
+}
+
+/// What a vCPU does when it is asked to drop what the others invalidated, given its native code and its registers.
+pub(super) type Serve<'a> = dyn FnMut(&mut Native, &CpuState) + 'a;
+
 pub(super) fn packed(pid: u32, tid: i32) -> u64 {
     u64::from(pid) << 32 | u64::from(tid as u32)
 }
@@ -93,6 +108,9 @@ struct Counts {
     elsewhere: u64,
     /// Times a thread that trapped at once went to the translator, and for how many instructions in all.
     bursts: u64,
+    /// Invalidations made under a running thread, and ones that stopped it.
+    live: u64,
+    stopped_for_invalidation: u64,
     /// Stints by how they ended (system call, fault, interrupt) and [`bucket`].
     stints: [[u64; BOUNDS.len() + 1]; 3],
     burst_instructions: u64,
@@ -148,6 +166,8 @@ struct Space {
     code: bool,
     used: u64,
     hybrid: Hybrid,
+    /// A mapping that should have gone is still there: the stub must not run again.
+    dead: bool,
 }
 
 struct Stubbed<'a> {
@@ -266,6 +286,10 @@ pub(super) struct Native {
     keep: usize,
     turn: u64,
     counts: Counts,
+    /// The space whose thread runs now, in [`Native::stopped`]: invalidations that concern it are made while it runs.
+    live: Option<usize>,
+    /// What stopping the running thread for an invalidation it could not have run on gave.
+    halted: Option<Result<Event, Error>>,
 }
 
 impl Native {
@@ -291,6 +315,8 @@ impl Native {
             keep,
             turn: 0,
             counts: Counts::default(),
+            live: None,
+            halted: None,
         })
     }
 
@@ -325,6 +351,7 @@ impl Native {
                     code: false,
                     used: 0,
                     hybrid: Hybrid::new(self.short),
+                    dead: false,
                 });
                 self.spaces.len() - 1
             }
@@ -352,15 +379,15 @@ impl Native {
     /// Runs the guest's user code from the CPU's registers until something needs the interpreter or
     /// the board, and leaves the registers as the code left them. `due` says that the board has
     /// something to look at; `running` is where the thread to interrupt is told.
-    pub(super) fn run(&mut self, cpu: &mut CpuState, running: &Running, changed: &AtomicBool, due: impl Fn() -> Option<Duration>) -> Ran {
+    pub(super) fn run(&mut self, cpu: &mut CpuState, ctl: &Control<'_>, due: impl Fn() -> Option<Duration>, serve: &mut Serve<'_>) -> Ran {
         let start = Instant::now();
-        let ran = self.enter(cpu, running, changed, due);
-        running.store(0, Ordering::SeqCst);
+        let ran = self.enter(cpu, ctl, due, serve);
+        ctl.running.store(0, Ordering::SeqCst);
         self.counts.ran += start.elapsed();
         ran
     }
 
-    fn enter(&mut self, cpu: &mut CpuState, running: &Running, changed: &AtomicBool, due: impl Fn() -> Option<Duration>) -> Ran {
+    fn enter(&mut self, cpu: &mut CpuState, ctl: &Control<'_>, due: impl Fn() -> Option<Duration>, serve: &mut Serve<'_>) -> Ran {
         let at = match self.space(cpu) {
             Ok(at) => at,
             Err(e) => {
@@ -377,19 +404,41 @@ impl Native {
         loop {
             let (pid, tid) = self.spaces[at].stub.thread(0);
             // Told before the look at `changed`, so that whoever changes it after sees the thread.
-            running.store(packed(pid, tid), Ordering::SeqCst);
-            if changed.load(Ordering::SeqCst) || due().is_some_and(|left| left.is_zero()) {
+            ctl.running.store(packed(pid, tid), Ordering::SeqCst);
+            if ctl.changed.load(Ordering::SeqCst) || due().is_some_and(|left| left.is_zero()) {
                 store(cpu, &regs);
                 return Ran::Look;
             }
+            // The thread is stopped: what the others invalidated is looked up before it runs, as for any entry.
+            if ctl.shot.swap(false, Ordering::SeqCst) {
+                serve(self, cpu);
+                if !self.bring_up_to_date(at, cpu) {
+                    self.spaces.swap_remove(at);
+                    store(cpu, &regs);
+                    return Ran::Interpret(0);
+                }
+            }
             let began = Instant::now();
             self.spaces[at].stub.resume(0, &regs);
-            let event = match self.stopped(at, changed, &due) {
+            let event = match self.stopped(at, cpu, ctl, &due, serve) {
                 Ok(event) => event,
                 Err(e) => return self.end(at, cpu, &e),
             };
             regs = event.regs;
             let took = began.elapsed();
+            if self.spaces[at].dead {
+                // A mapping that should have gone may be there: the guest's instruction is the interpreter's.
+                self.spaces.swap_remove(at);
+                store(cpu, &regs);
+                return match event.signal {
+                    libc::SIGUSR1 => Ran::Look,
+                    libc::SIGSYS => {
+                        cpu.pc = cpu.pc.wrapping_sub(4);
+                        Ran::Interpret(0)
+                    }
+                    _ => Ran::Interpret(0),
+                };
+            }
             if let Some(kind) = match event.signal {
                 libc::SIGSYS => Some(0),
                 libc::SIGSEGV => Some(1),
@@ -479,21 +528,74 @@ impl Native {
         burst
     }
 
-    /// The next event of the stub at `at`, interrupting it when the board has something.
-    fn stopped(&mut self, at: usize, changed: &AtomicBool, due: &impl Fn() -> Option<Duration>) -> Result<Event, Error> {
+    /// The next event of the stub at `at`, interrupting it when the board has something. Invalidations the others
+    /// broadcast are served while it runs, and stop it only when they can't be made under it.
+    fn stopped(
+        &mut self,
+        at: usize,
+        cpu: &CpuState,
+        ctl: &Control<'_>,
+        due: &impl Fn() -> Option<Duration>,
+        serve: &mut Serve<'_>,
+    ) -> Result<Event, Error> {
+        self.live = Some(at);
+        let event = self.waited(at, cpu, ctl, due, serve);
+        self.live = None;
+        self.halted = None;
+        event
+    }
+
+    fn waited(
+        &mut self,
+        at: usize,
+        cpu: &CpuState,
+        ctl: &Control<'_>,
+        due: &impl Fn() -> Option<Duration>,
+        serve: &mut Serve<'_>,
+    ) -> Result<Event, Error> {
         /// How often a wait looks at what the board has.
         const LOOK: Duration = Duration::from_millis(100);
-        let stub = &mut self.spaces[at].stub;
         loop {
+            // A wake after this mark ends the wait: the look at `shot` is after it.
+            let mark = ctl.wake.mark();
+            if ctl.shot.swap(false, Ordering::SeqCst) {
+                serve(self, cpu);
+                if let Some(stopped) = self.halted.take() {
+                    return stopped;
+                }
+            }
             // Device interrupts signal the thread themselves; a timer is waited out here.
-            match stub.wait(0, due().map_or(LOOK, |left| left.min(LOOK))) {
-                Err(Error::Timeout) if changed.load(Ordering::SeqCst) || due().is_some_and(|left| left.is_zero()) => break,
-                Err(Error::Timeout) => {}
+            let limit = due().map_or(LOOK, |left| left.min(LOOK));
+            match self.spaces[at].stub.wait_woken(0, limit, Some((ctl.wake, mark))) {
+                Err(Error::Timeout) if ctl.changed.load(Ordering::SeqCst) || due().is_some_and(|left| left.is_zero()) => break,
+                Err(Error::Timeout | Error::Woken) => {}
                 other => return other,
             }
         }
+        let stub = &mut self.spaces[at].stub;
         stub.kick(0)?;
         stub.wait(0, ANSWER)
+    }
+
+    /// The running thread's space was told of invalidations, as this vCPU served them: up to date before the
+    /// vCPU answers, so no mapping the guest dropped outlives its `DSB`. Ranges are looked up again under the
+    /// running thread, whose next touch of a page that went faults as any does. What can't be (all of the space's
+    /// pages, its code) or failed stops the thread first, which the wait returns.
+    pub(super) fn settle(&mut self, cpu: &CpuState) {
+        let Some(at) = self.live else { return };
+        let space = &self.spaces[at];
+        if space.stale.is_empty() && !space.code {
+            return;
+        }
+        if !(space.stale.all || space.code || space.dead) && self.bring_up_to_date(at, cpu) {
+            self.counts.live += 1;
+            return;
+        }
+        self.spaces[at].dead = true;
+        self.counts.stopped_for_invalidation += 1;
+        let stub = &mut self.spaces[at].stub;
+        self.halted = Some(stub.kick(0).map_err(Error::from).and_then(|()| stub.wait(0, ANSWER)));
+        self.live = None;
     }
 
     /// A stub that died or can't be used: only the guest's own doing does that, so its kernel is
@@ -557,6 +659,9 @@ impl Native {
     /// Looks up again what the stub at `at` was told is stale. `false`: it must not run again.
     fn bring_up_to_date(&mut self, at: usize, cpu: &CpuState) -> bool {
         let space = &mut self.spaces[at];
+        if space.dead {
+            return false;
+        }
         if space.stale.is_empty() && !space.code {
             return true;
         }
@@ -627,7 +732,7 @@ impl Native {
         let c = &self.counts;
         format!(
             "native user code: vcpu{idx}: {} entries, {} system calls, {} faults mapped, {} the guest's, {} elsewhere, {} interrupts, \
-             {} other stops, {} bursts of translated code ({} instructions); {} stubs made, {} alive, {} ended for failing; {} invalidations ({} of everything); \
+             {} other stops, {} bursts of translated code ({} instructions); {} stubs made, {} alive, {} ended for failing; {} invalidations ({} of everything, {} made under a running thread, {} stopped it); \
              {:.2} s in all, {:.2} s mapping, {:.2} s looking again, {:.2} s making stubs; stints under {:?} us and longer, \
              by system call / fault / interrupt: {}",
             c.entries,
@@ -644,6 +749,8 @@ impl Native {
             c.ended,
             c.invalidations,
             c.wholes,
+            c.live,
+            c.stopped_for_invalidation,
             c.ran.as_secs_f64(),
             c.mapping.as_secs_f64(),
             c.checking.as_secs_f64(),

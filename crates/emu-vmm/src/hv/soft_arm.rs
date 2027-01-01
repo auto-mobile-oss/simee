@@ -36,7 +36,7 @@ mod sample;
 mod smp;
 
 use board::{Board, TAKEN};
-use native_el0::{Native, NativeRam, Ran};
+use native_el0::{Control, Native, NativeRam, Ran};
 pub use native_options::{AROUND_VAR, HYBRID_VAR, NATIVE_VAR, Options, SPIN_VAR};
 use smp::{Caches, Inbox};
 
@@ -119,6 +119,10 @@ struct Vcpu {
     changed: AtomicBool,
     /// The stub's thread that runs guest code for it now, to be interrupted when `changed` is set.
     running: native_el0::Running,
+    /// Other vCPUs broadcast invalidations for it to serve, which it does as it is, even where a stub runs guest code
+    /// for it (`native_el0::Native::settle`), and `nudge` ends that wait.
+    shot: AtomicBool,
+    nudge: native_el0::Wake,
 }
 
 struct Shared {
@@ -427,12 +431,13 @@ impl Hypervisor {
         // The count of instructions at which the clock is read next.
         let mut look = done.instructions.saturating_add(LOOK_EVERY);
         while !cpus.is_stopping() {
-            if board.touched || this.changed.load(Ordering::Relaxed) {
+            if board.touched || this.changed.load(Ordering::Relaxed) || this.shot.load(Ordering::Relaxed) {
                 board.touched = false;
                 // A read and a write at once: what set it since is seen, or sets it again.
                 this.changed.swap(false, Ordering::AcqRel);
+                this.shot.swap(false, Ordering::AcqRel);
                 let began = board.count();
-                shared.serve(idx, &mut Caches { mmu: &mut mmu, native: &mut *native, translator: &mut *translator });
+                shared.serve(idx, &mut Caches { mmu: &mut mmu, native: native.as_mut(), translator: &mut *translator, cpu: None });
                 done.serving += board.count() - began;
                 (pending, due) = board.sample();
             }
@@ -457,7 +462,11 @@ impl Hypervisor {
                     continue;
                 }
                 let left = || (due != u64::MAX).then(|| clock.duration(due.saturating_sub(clock.count())));
-                match native.run(cpu, &this.running, &this.changed, left) {
+                let control = Control { running: &this.running, changed: &this.changed, shot: &this.shot, wake: &this.nudge };
+                let mut serve = |native: &mut Native, cpu: &CpuState| {
+                    shared.serve(idx, &mut Caches { mmu: &mut mmu, native: Some(native), translator: &mut *translator, cpu: Some(cpu) });
+                };
+                match native.run(cpu, &control, left, &mut serve) {
                     Ran::Look => {
                         board.touched |= board.count() >= due;
                         continue;
@@ -520,7 +529,12 @@ impl Hypervisor {
             if std::mem::take(&mut board.barrier) && !board.outgoing.is_empty() {
                 let asked = std::mem::take(&mut board.outgoing);
                 let began = board.count();
-                shared.shoot_down(idx, &asked, cpus, &mut Caches { mmu: &mut mmu, native: &mut *native, translator: &mut *translator });
+                shared.shoot_down(
+                    idx,
+                    &asked,
+                    cpus,
+                    &mut Caches { mmu: &mut mmu, native: native.as_mut(), translator: &mut *translator, cpu: None },
+                );
                 done.shootdowns += 1;
                 done.shooting += board.count() - began;
             }

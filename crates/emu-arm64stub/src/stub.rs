@@ -35,6 +35,8 @@ pub enum Error {
     Refused,
     /// The stub was ended when it left an earlier request unanswered.
     Ended,
+    /// A wait was ended early by its [`Wake`], with the thread still running.
+    Woken,
 }
 
 impl From<io::Error> for Error {
@@ -51,6 +53,7 @@ impl std::fmt::Display for Error {
             Error::Timeout => write!(f, "the stub did not answer in time"),
             Error::Refused => write!(f, "a mapping was refused"),
             Error::Ended => write!(f, "the stub was ended for not answering"),
+            Error::Woken => write!(f, "the wait was woken"),
         }
     }
 }
@@ -731,6 +734,12 @@ impl Stub {
 
     /// The next stop of a vCPU's thread. Only the kernel can make one.
     pub fn wait(&mut self, vcpu: usize, limit: Duration) -> Result<Event, Error> {
+        self.wait_woken(vcpu, limit, None)
+    }
+
+    /// [`Stub::wait`], ended early with [`Error::Woken`] by a [`Wake::post`] after `wake` gave the mark: the thread
+    /// runs on, and the caller may wait again, as after a timeout. A stop that is there is the answer before a wake.
+    pub fn wait_woken(&mut self, vcpu: usize, limit: Duration, wake: Option<(&Wake, u32)>) -> Result<Event, Error> {
         let start = Instant::now();
         let mut spins = 0u64;
         let mut nap = Duration::from_micros(1);
@@ -740,6 +749,9 @@ impl Stub {
             self.vcpus[vcpu].thread = taken.thread;
             if let Some(signal) = taken.signal {
                 return self.event(vcpu, signal);
+            }
+            if wake.is_some_and(|(word, mark)| word.mark() != mark) {
+                return Err(Error::Woken);
             }
             spins = spins.saturating_add(1);
             if spins < self.config.spin {
@@ -751,7 +763,12 @@ impl Stub {
                 // A stop wakes nothing to sleep on with a limit, and a short sleep here takes a timer tick.
                 std::thread::yield_now();
             } else {
-                std::thread::sleep(nap.min(limit.saturating_sub(start.elapsed())));
+                let nap_for = nap.min(limit.saturating_sub(start.elapsed()));
+                match wake {
+                    // Sleeps on the word: a post changes it first, so a post since the look above ends the sleep at once.
+                    Some((word, mark)) => word.sleep(mark, nap_for),
+                    None => std::thread::sleep(nap_for),
+                }
                 nap = (nap * 2).min(Duration::from_millis(1));
             }
             self.alive()?;
@@ -967,6 +984,30 @@ impl Drop for Stub {
             }
         }
         self.process.reap();
+    }
+}
+
+/// A word by which another thread ends a [`Stub::wait_woken`] early, without stopping the thread that waits for.
+#[derive(Default)]
+pub struct Wake(AtomicU32);
+
+impl Wake {
+    /// The mark to give a wait: a post after it ends that wait.
+    pub fn mark(&self) -> u32 {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    /// Ends the wait of whoever took an earlier mark, or the next that takes one before this.
+    pub fn post(&self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        futex_wake(&self.0);
+    }
+
+    /// Sleeps at most `limit`, unless the word is no longer `mark`.
+    fn sleep(&self, mark: u32, limit: Duration) {
+        let timeout = libc::timespec { tv_sec: limit.as_secs() as libc::time_t, tv_nsec: i64::from(limit.subsec_nanos()) };
+        // SAFETY: the word and the timeout outlive the call; the futex reads the word and the timeout only.
+        unsafe { libc::syscall(libc::SYS_futex, self.0.as_ptr(), libc::FUTEX_WAIT, mark, &raw const timeout) };
     }
 }
 
