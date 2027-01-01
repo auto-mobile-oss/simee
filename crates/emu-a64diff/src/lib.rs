@@ -8,6 +8,7 @@
 //! - [`flow`]: random programs of branches of every kind, and their shrinking.
 //! - [`guest`]: the interpreter's memory and translation tables.
 //! - [`rng`]: the seed.
+//! - [`system`]: whole machines: page tables, exceptions, interrupts, cache maintenance and a second vCPU.
 //!
 //! Nothing here needs an arm64 host or `unsafe`; the executor that runs words on the CPU is in
 //! `tests/common`.
@@ -17,6 +18,7 @@ pub mod exec;
 pub mod flow;
 pub mod guest;
 pub mod rng;
+pub mod system;
 
 pub use exec::{Allowed, Executor, Flow, Image, Interpreter, Outcome, Refusal, Run, State, compare, refusal};
 pub use guest::{Access, BASE, CODE, DATA, Guest, MEMORY, TABLE};
