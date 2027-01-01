@@ -732,6 +732,9 @@ impl Translator {
             }
             let target = self.area.get(area::PC);
             cpu.branch_to(target);
+            if pending && self.area.get(area::DAIF) & (1 << 7) == 0 {
+                break reason;
+            }
             let site = self.area.get(area::DETAIL) as usize;
             let Some(found) = self.find(cpu, view) else { break reason };
             entry = found;
