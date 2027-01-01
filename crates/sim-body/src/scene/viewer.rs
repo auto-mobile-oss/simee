@@ -214,7 +214,7 @@ impl Viewer {
         self.hand.go(Camera { one_to_one: 0.0, ..Camera::preset(view) }, now_s, secs);
     }
 
-    /// Turns to the camera that `fields` say, in `scene_set`'s names ([`FIELDS`]), or says what is wrong with them. What
+    /// Turns to the camera that `fields` say, in `scene_set`'s names, or says what is wrong with them. What
     /// they leave out stays as it is. `zoom` and the pans are those of the pose that is drawn, as [`Viewer::at`] answers
     /// them; a fold later frames the body anew.
     pub fn set(&mut self, fields: &Value, now_s: f64) -> Result<(), String> {
