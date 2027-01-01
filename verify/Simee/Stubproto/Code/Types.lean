@@ -20,8 +20,25 @@ set_option maxRecDepth 2048
 
 namespace simee.stubproto
 
+/-- [simee_emu_stubproto::Requests]
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 87:0-93:1
+    Visibility: public -/
+@[discriminant isize]
+inductive Requests where
+| Open : Requests
+| Over : Requests
+
+/-- [simee_emu_stubproto::GivenUp]
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 118:0-125:1
+    Visibility: public -/
+@[discriminant isize]
+inductive GivenUp where
+| End : Std.I32 → GivenUp
+| NoProcess : GivenUp
+| Look : GivenUp
+
 /-- [simee_emu_stubproto::Report]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 98:0-105:1
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 160:0-167:1
     Visibility: public -/
 @[discriminant isize]
 inductive Report where
@@ -30,7 +47,7 @@ inductive Report where
 | Failed : Report
 
 /-- [simee_emu_stubproto::Thread]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 120:0-130:1
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 182:0-192:1
     Visibility: public -/
 @[discriminant isize]
 inductive Thread where
@@ -40,21 +57,21 @@ inductive Thread where
 | Unread : Std.I32 → Thread
 
 /-- [simee_emu_stubproto::Heard]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 134:0-138:1
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 196:0-200:1
     Visibility: public -/
 structure Heard where
   thread : Thread
   go_on : Bool
 
 /-- [simee_emu_stubproto::Taken]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 143:0-147:1
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 205:0-209:1
     Visibility: public -/
 structure Taken where
   thread : Thread
   signal : Option Std.I32
 
 /-- [simee_emu_stubproto::Trapped]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 230:0-240:1
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 292:0-302:1
     Visibility: public -/
 structure Trapped where
   signal : Std.I32
@@ -66,7 +83,7 @@ structure Trapped where
   pstate : Std.U64
 
 /-- [simee_emu_stubproto::VectorStatus]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 267:0-270:1
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 329:0-332:1
     Visibility: public -/
 structure VectorStatus where
   fpsr : Std.U32

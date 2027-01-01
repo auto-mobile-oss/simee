@@ -3,7 +3,8 @@
 //! draws: a [`Shot`] of the selected device or of a pane's, the environment lighting it, and whether
 //! the frame feeds the quality governor.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
 
 use rune::compose::Frame;
 #[cfg(test)]
@@ -117,10 +118,20 @@ fn pinned<'a>(mut lit: impl Iterator<Item = &'a Draw>) -> bool {
     lit.all(|d| d.pinned)
 }
 
+/// The clock metered frames are timed by: the time since the first one asked.
+fn clock() -> Duration {
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    START.elapsed()
+}
+
 /// The main window: its stage's 3D view and its split view's 3D panes, metered for the governor.
 impl Target for State {
     fn adapter(software: bool) {
         super::set_software(software);
+    }
+
+    fn now() -> Duration {
+        clock()
     }
 
     fn scenes(f: &Frame<'_, State>) -> Scenes {
@@ -152,6 +163,10 @@ impl Target for State {
 impl Target for crate::popout::Window {
     fn adapter(software: bool) {
         super::set_software(software);
+    }
+
+    fn now() -> Duration {
+        clock()
     }
 
     fn scenes(f: &Frame<'_, crate::popout::Window>) -> Scenes {

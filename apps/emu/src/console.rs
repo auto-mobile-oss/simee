@@ -801,14 +801,14 @@ fn power(info: &ConsoleInfo, words: &[&str]) -> String {
 
 /// `sms send <phonenumber> <message>` delivers an SMS to the guest (stock syntax); `sms list`
 /// (simee) shows what the guest sent.
-fn sms(info: &ConsoleInfo, words: &[&str]) -> String {
+pub fn sms(t: &emu_vmm::telephony::Telephony, words: &[&str]) -> String {
     match words {
-        ["send", from, text @ ..] if !text.is_empty() => match info.telephony.sms_deliver(from, &text.join(" ")) {
+        ["send", from, text @ ..] if !text.is_empty() => match t.sms_deliver(from, &text.join(" ")) {
             Ok(()) => "OK".into(),
             Err(e) => format!("KO: {e}"),
         },
         ["list"] => {
-            let mut s: String = info.telephony.sent_sms().iter().map(|(to, text)| format!("to {to}: {text}\r\n")).collect();
+            let mut s: String = t.sent_sms().iter().map(|(to, text)| format!("to {to}: {text}\r\n")).collect();
             s.push_str("OK");
             s
         }
@@ -833,9 +833,8 @@ pub fn gsm_state(t: &emu_vmm::telephony::Telephony, which: &str, state: &str) ->
 
 /// `gsm call|accept|busy|cancel|hold <number>`, `gsm list`, `gsm voice|data <state>`,
 /// `gsm status`, `gsm signal <rssi> [<ber>]` (stock syntax).
-fn gsm(info: &ConsoleInfo, words: &[&str]) -> String {
+pub fn gsm(t: &emu_vmm::telephony::Telephony, words: &[&str]) -> String {
     use emu_vmm::telephony::CallOp;
-    let t = &info.telephony;
     let op = |op: CallOp, n: &str| match t.call(op, n) {
         Ok(()) => "OK".to_string(),
         Err(e) => format!("KO: {e}"),
@@ -933,7 +932,12 @@ fn xr(info: &ConsoleInfo, words: &[&str]) -> String {
 /// `audio mic <off|silence|tone|file> [key=value...]`, `audio mic status` (simee, #2520): what the
 /// guest's microphone hears (`sim_core::mic`), in place of the card's own input. The reply says the
 /// source, whether an app is recording it and how much of it apps have heard.
-fn audio(info: &ConsoleInfo, words: &[&str]) -> String {
+pub fn audio(
+    tap: &emu_vmm::audio::tap::Tap,
+    tee: Option<&emu_vmm::audio::tee::Tee>,
+    mic: &emu_vmm::audio::mic::Mic,
+    words: &[&str],
+) -> String {
     use emu_vmm::audio::tap::{Container, Sink, Status};
     const USAGE: &str = "KO: usage: audio capture start <path|unix:socket> [wav|raw] | audio capture stop | audio capture status \
                          | audio tee start <holder> | audio tee stop <holder> | audio tee status \
@@ -952,7 +956,6 @@ fn audio(info: &ConsoleInfo, words: &[&str]) -> String {
         out.push_str("OK");
         out
     }
-    let tap = &info.audio;
     match words {
         ["capture", "start", target, rest @ ..] if rest.len() <= 1 => {
             if !tap.status().card {
@@ -994,7 +997,7 @@ fn audio(info: &ConsoleInfo, words: &[&str]) -> String {
         },
         ["capture", "status"] => report(&tap.status()),
         ["tee", rest @ ..] => {
-            let Some(tee) = &info.audio_tee else { return "KO: the audio tee has no state directory to write in".into() };
+            let Some(tee) = tee else { return "KO: the audio tee has no state directory to write in".into() };
             match rest {
                 ["start", holder] => tee.hold(holder).map_or_else(|e| format!("KO: {e}"), |_| tee_report(&tee.status())),
                 ["stop", holder] => tee.release(holder).map_or_else(|e| format!("KO: {e}"), |s| tee_report(&s)),
@@ -1007,11 +1010,11 @@ fn audio(info: &ConsoleInfo, words: &[&str]) -> String {
                 if !tap.status().card {
                     return "KO: this device has no sound card to feed".into();
                 }
-                if let Err(e) = sim_core::mic::parse_console(words).and_then(|(source, play)| info.mic.set(source, play)) {
+                if let Err(e) = sim_core::mic::parse_console(words).and_then(|(source, play)| mic.set(source, play)) {
                     return format!("KO: {e}");
                 }
             }
-            info.mic.status().lines().map_or_else(|e| format!("KO: {e}"), |l| format!("{}\r\nOK", l.join("\r\n")))
+            mic.status().lines().map_or_else(|e| format!("KO: {e}"), |l| format!("{}\r\nOK", l.join("\r\n")))
         }
         _ => USAGE.into(),
     }
@@ -1584,14 +1587,14 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
         "sensor" => sensor(&info.sensors, info.fold.as_deref(), &words[1..]),
         "geo" => geo(info, &words[1..]),
         "power" => power(info, &words[1..]),
-        "sms" => sms(info, &words[1..]),
-        "gsm" => gsm(info, &words[1..]),
+        "sms" => sms(&info.telephony, &words[1..]),
+        "gsm" => gsm(&info.telephony, &words[1..]),
         "xr" => xr(info, &words[1..]),
         "car" => car(info, &words[1..]),
         "clock" => clock(info, &words[1..]),
         "disk" => disk(info, &words[1..]),
         "profile" => profile(info, &words[1..]),
-        "audio" => audio(info, &words[1..]),
+        "audio" => audio(&info.audio, info.audio_tee.as_deref(), &info.mic, &words[1..]),
         // simee, #2524: the words and the answer are `sim_core::ble_console`'s.
         "ble" => match sim_core::ble_console::Command::parse(&words[1..]).and_then(|c| info.ble.run(c)) {
             Ok(status) => format!("{}\r\nOK", status.line()),

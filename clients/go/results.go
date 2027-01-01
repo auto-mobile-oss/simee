@@ -3027,7 +3027,7 @@ type HelpResult2Item struct {
 type HelpResultItem struct {
 	Doc       string                  `json:"doc"`
 	Method    string                  `json:"method"`
-	Params    string                  `json:"params"`
+	Params    *string                 `json:"params,omitzero"`
 	Physical  *HelpResultItemPhysical `json:"physical,omitzero"`
 	Platforms []string                `json:"platforms"`
 }
@@ -6629,9 +6629,9 @@ type RecordTrackAppendResult struct {
 
 // RecordingAttachResult is part of a result.
 type RecordingAttachResult struct {
-	Attached    RecordingAttachResultAttached `json:"attached"`
-	Attachments []map[string]any              `json:"attachments"`
-	ID          string                        `json:"id"`
+	Attached        RecordingAttachResultAttached `json:"attached"`
+	AttachmentCount int64                         `json:"attachment_count"`
+	ID              string                        `json:"id"`
 }
 
 // RecordingAttachResultAttached is part of a result.

@@ -2294,7 +2294,7 @@ enum Cmd {
         json: bool,
     },
     /// Android: fill the device's contacts, calendar, call log and message inbox with made-up entries
-    /// from a JSON plan (`contacts`, `calendar`, `call_log` and `sms_inbox` lists; `simee api help seed`
+    /// from a JSON plan (`contacts`, `calendar`, `call_log` and `sms_inbox` lists; `simee call help '{"method":"seed"}'`
     /// has their fields): `seed <device> plan.json --reset`. `--reset` first removes what an earlier
     /// `seed` put there, and alone removes all of it.
     Seed {

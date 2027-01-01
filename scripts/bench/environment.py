@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reads the desktop's frame log (`SIMEE_FRAME_LOG`, desktop/src/scene/environment.rs; #1384).
+"""Reads the desktop's frame log (`SIMEE_FRAME_LOG`, player/scene/src/environment.rs; #1384).
 
     python3 -I scripts/bench/environment.py summary LOG [--warmup N]   one run's measures, TSV
     python3 -I scripts/bench/environment.py steps LOG...               the governor's steps

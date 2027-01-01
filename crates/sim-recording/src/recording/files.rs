@@ -49,7 +49,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sim_core::hostfs::{FileExt, MetadataExt, Unlocking};
+use sim_core::hostfs::{self, FileExt, MetadataExt, Unlocking};
 use sim_core::perf::{private_file, replace_file};
 
 use super::manifest::{Manifest, State, VideoState, valid_relative_path};
@@ -65,6 +65,8 @@ const WEBM: &str = "video.webm";
 const PERF: &str = "perf/samples.jsonl";
 /// How deep the walk goes: an attached directory nests at most 16.
 const MAX_DEPTH: usize = 24;
+/// How often a file that changes while it is opened is looked for again.
+const REOPENS: usize = 4;
 /// Files hashed between two writes of the journal.
 const BATCH: usize = 64;
 
@@ -157,6 +159,16 @@ pub struct Listing {
     pub skipped: Vec<String>,
     /// Files, or with a `/` at the end directories, that this host couldn't read when it sealed the others.
     pub unreadable: Vec<String>,
+}
+
+/// A listed file, open: what is read of it is that file, whatever is put in its place or deleted meanwhile.
+#[derive(Debug)]
+pub struct OpenedFile {
+    pub file: File,
+    /// How much of it is the recording's: all of it, or what a growing one had when it was listed.
+    pub bytes: u64,
+    /// Another text for other bytes, of letters, digits and `-`: the checksum of a sealed file.
+    pub tag: String,
 }
 
 /// How a [`RecordingStore::settle`] ended.
@@ -315,8 +327,17 @@ impl Walk {
     }
 }
 
+/// How often [`open_own`] looks again at a file that another took the place of. A writer replaces a file whole (`replace_file`),
+/// which can fall between the look and the open: the next look finds the new one.
+const LOOKS: u32 = 20;
+
 /// Opens the file at `path` in `dir` when it is a regular one reached through no link.
 pub(super) fn open_own(dir: &Path, path: &str) -> io::Result<File> {
+    open_own_after(dir, path, || {})
+}
+
+/// [`open_own`], which calls `looked` between each look at the file and the open, for a test to change the file there.
+fn open_own_after(dir: &Path, path: &str, mut looked: impl FnMut()) -> io::Result<File> {
     let refused = || io::Error::new(io::ErrorKind::InvalidInput, format!("{path:?} isn't a file of the recording"));
     if !valid_relative_path(path) {
         return Err(refused());
@@ -333,19 +354,22 @@ pub(super) fn open_own(dir: &Path, path: &str) -> io::Result<File> {
         }
         Ok(())
     };
-    parents()?;
     let full = dir.join(path);
-    let named = fs::symlink_metadata(&full)?;
-    if !named.is_file() {
-        return Err(refused());
+    for _ in 0..LOOKS {
+        parents()?;
+        let (named, id) = hostfs::look(&full)?;
+        if !named.is_file() {
+            return Err(refused());
+        }
+        looked();
+        let file = File::open(&full)?;
+        let same = file.metadata()?.is_file() && hostfs::file_id(&file)? == id;
+        parents()?;
+        if same {
+            return Ok(file);
+        }
     }
-    let file = File::open(&full)?;
-    let opened = file.metadata()?;
-    parents()?;
-    if (opened.dev(), opened.ino()) != (named.dev(), named.ino()) {
-        return Err(refused());
-    }
-    Ok(file)
+    Err(refused())
 }
 
 /// The checksum of the file at `path` in the recording's directory `dir`, read once in pieces.
@@ -700,6 +724,68 @@ impl RecordingStore {
         unreadable.sort();
         let (state, cursor, complete, skipped) = (m.state, journal.cursor, line.is_some(), walk.skipped);
         Ok(Listing { state, cursor, complete, files, superseded, skipped, unreadable })
+    }
+
+    /// Opens the file that [`Self::files`] lists as `path`; `None` when it lists none, or lists it as not yet
+    /// sealed while the recording runs. `path` is only compared with the listing's, and no link is followed.
+    pub fn open_listed(&self, device: &str, id: &str, path: &str) -> io::Result<Option<OpenedFile>> {
+        self.open_listed_after(device, id, path, &mut || {})
+    }
+
+    /// [`Self::open_listed`], with `between` called between a listing and the open it is for.
+    fn open_listed_after(&self, device: &str, id: &str, path: &str, between: &mut dyn FnMut()) -> io::Result<Option<OpenedFile>> {
+        let find = || -> io::Result<Option<Listed>> {
+            match self.files(device, id) {
+                Ok(l) => {
+                    let offered = |f: &Listed| f.path == path && (!l.state.is_live() || matches!(f.promise, Promise::Sealed { .. }));
+                    Ok(l.files.into_iter().find(offered))
+                }
+                // Deleted.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e),
+            }
+        };
+        let dir = self.dir(device, id)?;
+        let mut listed = find()?;
+        for _ in 0..REOPENS {
+            let Some(was) = listed else { return Ok(None) };
+            between();
+            let file = open_own(&dir, &was.path);
+            // One that was replaced since is listed as another: a replacement is said in the journal first.
+            listed = find()?;
+            if !listed.as_ref().is_some_and(|now| now.version == was.version && same_promise(&now.promise, &was.promise)) {
+                continue;
+            }
+            let file = match file {
+                Ok(file) => file,
+                Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidInput) => continue,
+                Err(e) => return Err(e),
+            };
+            let meta = file.metadata()?;
+            let (bytes, tag) = match &was.promise {
+                Promise::Sealed { sha256, .. } => (was.bytes, sha256.clone()),
+                // The manifest is replaced by a whole one, at any time: this is as long as it is.
+                promise => {
+                    let whole = *promise == Promise::Provisional && was.kind == Kind::Manifest;
+                    let bytes = if whole { meta.len() } else { was.bytes };
+                    let at = meta.modified()?.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+                    (bytes, format!("{}-{bytes}-{at}-{}", was.version, meta.ino()))
+                }
+            };
+            if meta.len() < bytes || (matches!(was.promise, Promise::Sealed { .. }) && meta.len() != bytes) {
+                continue;
+            }
+            return Ok(Some(OpenedFile { file, bytes, tag }));
+        }
+        Ok(None)
+    }
+}
+
+/// Whether two listings promise the same of a file's bytes; where the promise is in the journal is no part of it.
+fn same_promise(a: &Promise, b: &Promise) -> bool {
+    match (a, b) {
+        (Promise::Sealed { sha256: a, .. }, Promise::Sealed { sha256: b, .. }) => a == b,
+        (a, b) => a == b,
     }
 }
 

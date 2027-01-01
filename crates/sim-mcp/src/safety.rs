@@ -26,6 +26,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use sim_api::ReadableFile;
 
 use crate::audit::{self, AuditLog, Entry};
 use crate::backend::Backend;
@@ -95,8 +96,8 @@ const CONFIRMED_BY_SERVER: &[&str] = &[
 /// The tools that confirm only for some arguments: `prefs_batch` when an op deletes a key,
 /// `console` for a command that stops the emulator or deletes a snapshot, `network_flows`
 /// with `reveal: true` (decrypted bodies and credential headers as sent), `recording_events`
-/// with `reveal: true` (a recording's rows unredacted), `recording_export` with `reveal: true`
-/// (the same, written to a file), `network_har` with
+/// with `reveal: true` (a recording's rows unredacted), `recording` with `reveal: true` (its manifest unredacted), `recording_export` with `reveal: true`
+/// (the same, written to a file), `recording_files` with `reveal: true` (its `url` opens them), `network_har` with
 /// `bodies: true` or `reveal: true` (the same, written to a file), and `farm_ceiling` setting the
 /// host's ceiling for a client limited to some devices (it limits every device), and
 /// `tooling_policy` setting a class to `auto` (updates and cleanup then run unasked), and
@@ -120,8 +121,10 @@ pub const CONFIRM_SOMETIMES: &[&str] = &[
     "prefs_batch",
     "console",
     "network_flows",
+    "recording",
     "recording_events",
     "recording_export",
+    "recording_files",
     "recording_track_import",
     "network_har",
     "tooling_policy",
@@ -152,11 +155,15 @@ pub fn confirm_sentence(tool: &str) -> String {
         "keychain_items" => "with `action: delete` (the app's saved passwords, tokens and keys are gone)",
         "console" => "for a command that stops the emulator (`kill`, `avd stop`) or deletes a snapshot, unless this client booted it",
         "network_flows" => "with `reveal: true` (decrypted bodies and credential headers as sent; a read-only client can't ask for it)",
+        "recording" => "with `reveal: true` (attachments, and labels and paths as recorded; a read-only client can't ask for it)",
         "recording_events" => {
             "with `reveal: true` (typed text, tokens and credential headers as recorded; a read-only client can't ask for it)"
         }
         "recording_export" => {
             "with `reveal: true` (typed text, tokens, credential headers and secret query values as recorded, written to the file; a read-only client can't ask for it)"
+        }
+        "recording_files" => {
+            "with `reveal: true` (over HTTP its `url` then opens typed text, tokens and credential headers as recorded; a read-only client can't ask for it)"
         }
         "recording_track_import" => "with `replace: true` (the track of that name is overwritten and can't be brought back)",
         "network_har" => "with `bodies: true` or `reveal: true` (decrypted bodies, or credential headers as sent, written to the file)",
@@ -1535,6 +1542,22 @@ fn what_it_does(
         "network_flows" => {
             format!("read the decrypted HTTPS of {on} unredacted: request and response bodies, bearer tokens, cookies and API keys")
         }
+        "recording" => {
+            let mut also = match args.get("keep").and_then(Value::as_bool) {
+                Some(true) => ", and pin it against pruning".to_owned(),
+                Some(false) => ", and let it be pruned".to_owned(),
+                None => String::new(),
+            };
+            match args.get("label").and_then(Value::as_str).map(str::trim) {
+                Some("") => also.push_str(", and clear its label"),
+                Some(label) => also.push_str(&format!(", and set its label to {label:?}")),
+                None => {}
+            }
+            format!(
+                "read the manifest of recording `{}` unredacted: its attachments, and its labels, warnings and paths as they were recorded{also}",
+                text("id")
+            )
+        }
         "recording_events" => format!(
             "read the `{}` track of recording `{}` unredacted: text typed on the device, tokens, passwords and credential headers as they were recorded",
             text("track"),
@@ -1544,6 +1567,10 @@ fn what_it_does(
             "write recording `{}` to `{}` (mode 0600) unredacted: typed text, tokens, credential headers and secret query values as they were recorded",
             text("id"),
             text("path")
+        ),
+        "recording_files" => format!(
+            "let whoever has the answer's `url` read every file of recording `{}` unredacted for up to an hour: text typed on the device, tokens, passwords, credential headers and attachments as they were recorded",
+            text("id")
         ),
         "recording_delete" => {
             let held = if args.get("force") == Some(&Value::Bool(true)) { ", even if a program holds it to copy it" } else { "" };
@@ -1742,6 +1769,10 @@ impl Backend for Forgetting {
     fn video(&self, device: &str) -> Result<Box<dyn crate::backend::Video>, String> {
         self.inner.video(device)
     }
+
+    fn recording_file(&self, id: &str, path: &str, reveal: bool) -> Result<Option<ReadableFile>, String> {
+        self.inner.recording_file(id, path, reveal)
+    }
 }
 
 /// The backend the policy shows a client: it refuses what the client may not do and leaves out
@@ -1912,6 +1943,17 @@ impl Backend for Guard {
     fn video(&self, device: &str) -> Result<Box<dyn crate::backend::Video>, String> {
         self.authorize("screenshot", &json!({"device": device}), true)?;
         self.inner.video(device)
+    }
+
+    /// Reading a recording's file is asking what it holds: the policy decides as it would for `recording_files`.
+    fn recording_file(&self, id: &str, path: &str, reveal: bool) -> Result<Option<ReadableFile>, String> {
+        let params = if reveal { json!({"id": id, "reveal": true}) } else { json!({"id": id}) };
+        match self.authorize("recording_files", &params, true) {
+            // Deleted since the ticket: there is no device to judge it by, and nothing to read.
+            Err(why) if why == sim_api::no_recording(id) => return Ok(None),
+            judged => judged?,
+        }
+        self.inner.recording_file(id, path, reveal)
     }
 
     fn call(&self, method: &str, params: &Value) -> Result<Value, String> {

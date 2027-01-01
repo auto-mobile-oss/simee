@@ -28,6 +28,8 @@ use std::io;
 use std::path::Path;
 
 use serde_json::{Value, json};
+#[cfg(not(unix))]
+use sim_core::hostfs;
 use sim_core::redact;
 use sim_recording::recording::client;
 use sim_recording::recording::device_state::{self, DeviceStates};
@@ -277,12 +279,80 @@ fn is_own(name: &str) -> bool {
 /// The files of `video/` or `audio/` that simee writes there, by their paths in the recording. Any
 /// other file is none of the recording's, and nobody knows what it holds.
 fn files_of(dir: &Path, sub: &str) -> Result<BTreeSet<String>, String> {
-    let is_media = |n: &str| match sub {
-        "video" => n == "index.jsonl" || (n.starts_with("init") && n.ends_with(".mp4")) || (n.starts_with("seg-") && n.ends_with(".m4s")),
-        _ => n == "index.jsonl" || (n.starts_with("seg-") && n.ends_with(".pcm")),
-    };
     let entries = entries_of(dir, sub)?.into_iter();
-    Ok(entries.filter(|(n, kind)| kind.is_file() && is_media(n)).map(|(n, _)| format!("{sub}/{n}")).collect())
+    Ok(entries.filter(|(n, kind)| kind.is_file() && is_media(sub, n)).map(|(n, _)| format!("{sub}/{n}")).collect())
+}
+
+/// Whether simee writes a file `name` in `video/` or `audio/` (`sub`).
+fn is_media(sub: &str, name: &str) -> bool {
+    match sub {
+        "video" => {
+            name == "index.jsonl"
+                || (name.starts_with("init") && name.ends_with(".mp4"))
+                || (name.starts_with("seg-") && name.ends_with(".m4s"))
+        }
+        _ => name == "index.jsonl" || (name.starts_with("seg-") && name.ends_with(".pcm")),
+    }
+}
+
+/// Whether the file at `path` of a recording may be shown to whoever may read the recording but not its secrets: the
+/// video and the sound, as in a redacted bundle; the device states and the samples, whose rows are simee's own names and
+/// numbers, with their indexes; and the manifest, but only as a redacted bundle has it. Not what a newer simee adds.
+pub fn is_plain_file(path: &str) -> bool {
+    match path.split_once('/') {
+        Some((sub @ ("video" | "audio"), name)) => !name.contains('/') && is_media(sub, name),
+        _ => matches!(path, "manifest.json" | WEBM | device_state::FILE | "device_state.idx" | SAMPLES | "perf/samples.idx"),
+    }
+}
+
+/// The warning of an export without `reveal` that left `n` attachments out.
+pub(super) fn attachments_omitted(n: usize) -> String {
+    format!("attachments_omitted: {n} attachment(s) can't be redacted; `reveal: true` includes them")
+}
+
+/// Takes out of `m` what a bundle without `reveal` doesn't say. Paths under a home directory go in [`manifest_bytes`].
+fn redact_manifest(m: &mut Manifest) {
+    m.attachments.clear();
+    m.redaction.state = "redacted".into();
+    m.redaction.rules = redact::RULES;
+    for label in m.tracks.client.iter_mut().filter_map(|t| t.label.as_mut()) {
+        *label = redact::scrub_string(label);
+    }
+}
+
+/// `m` as JSON, without home directories unless `reveal`.
+fn manifest_value(m: &Manifest, reveal: bool) -> Result<Value, String> {
+    let mut manifest = serde_json::to_value(m).map_err(|e| format!("manifest: {e}"))?;
+    if !reveal {
+        // Warnings name files; a device's name or a label may be a path.
+        redact::mask_home_in(&mut manifest, redact::Home::host());
+    }
+    Ok(manifest)
+}
+
+/// [`manifest_value`] as a file.
+fn manifest_bytes(m: &Manifest, reveal: bool) -> Result<Vec<u8>, String> {
+    serde_json::to_vec_pretty(&manifest_value(m, reveal)?).map_err(|e| format!("manifest: {e}"))
+}
+
+/// The manifest `raw` of the recording at `dir` as a redacted bundle would have it, but for what a bundle counts and leaves out
+/// itself: all the tracks this simee knows stay named.
+pub(super) fn plain_manifest(dir: &Path, raw: &[u8]) -> Result<Vec<u8>, String> {
+    let m = Manifest::parse(raw).map_err(|e| format!("manifest.json: {e}"))?;
+    manifest_bytes(&without_details(dir, m)?, false)
+}
+
+/// The manifest `m` of the recording at `dir` as a method answers it: as [`plain_manifest`] has it, or with `reveal` as recorded.
+pub(super) fn answered_manifest(dir: &Path, m: Manifest, reveal: bool) -> Result<Value, String> {
+    let m = if reveal { m } else { without_details(dir, m)? };
+    manifest_value(&m, reveal)
+}
+
+fn without_details(dir: &Path, mut m: Manifest) -> Result<Manifest, String> {
+    redact_manifest(&mut m);
+    let known = client_tracks(&m).map(|t| t.file.clone()).collect();
+    leave_tracks(dir, &mut m, &known, &mut LeftOut::default())?;
+    Ok(m)
 }
 
 /// Names what `video/` or `audio/` (with `files` in it) has lost: its index, or what the index names.
@@ -545,7 +615,7 @@ fn count_tracks(m: &mut Manifest, tracks: &[Track], left: &mut LeftOut) {
 }
 
 /// One entry of an attachment's tree, named relative to the recording. A file carries the
-/// `(dev, ino)` the walk saw: the write opens that file and nothing else.
+/// `(dev, ino)` the walk saw (`hostfs::file_id`): the write opens that file and nothing else.
 enum Item {
     Dir(String),
     File(String, (u64, u64)),
@@ -564,10 +634,9 @@ fn attachment_items(dir: &Path, top: &str, name: &str, items: &mut Vec<Item>, sk
     }
     #[cfg(not(unix))]
     {
-        use sim_core::hostfs::MetadataExt as _;
         let path = inside(dir, name)?;
         // The attachment's own path is simee's: a missing one fails, naming it.
-        let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("{name}: {e}"))?;
+        let (meta, id) = hostfs::look(&path).map_err(|e| format!("{name}: {e}"))?;
         if meta.is_dir() {
             if !tar::fits(&format!("{top}/{name}")) {
                 skipped.push(name.to_owned());
@@ -576,7 +645,7 @@ fn attachment_items(dir: &Path, top: &str, name: &str, items: &mut Vec<Item>, sk
             items.push(Item::Dir(name.to_owned()));
             walk(&path, top, name, 1, items, skipped).map_err(|e| format!("{name}: {e}"))
         } else if meta.is_file() && meta.len() <= tar::MAX_SIZE && tar::fits(&format!("{top}/{name}")) {
-            items.push(Item::File(name.to_owned(), (meta.dev(), meta.ino())));
+            items.push(Item::File(name.to_owned(), id));
             Ok(())
         } else {
             skipped.push(name.to_owned());
@@ -587,7 +656,6 @@ fn attachment_items(dir: &Path, top: &str, name: &str, items: &mut Vec<Item>, sk
 
 #[cfg(not(unix))]
 fn walk(path: &Path, top: &str, name: &str, depth: usize, items: &mut Vec<Item>, skipped: &mut Vec<String>) -> io::Result<()> {
-    use sim_core::hostfs::MetadataExt as _;
     if depth > MAX_DEPTH {
         skipped.push(format!("{name}/…"));
         return Ok(());
@@ -600,7 +668,7 @@ fn walk(path: &Path, top: &str, name: &str, depth: usize, items: &mut Vec<Item>,
             continue;
         };
         let rel = format!("{name}/{leaf}");
-        // `file_type` and `metadata` here are the entry's own (lstat): a link is neither.
+        // `file_type` and `look` here are the entry's own (lstat): a link is neither.
         let kind = e.file_type()?;
         if !tar::fits(&format!("{top}/{rel}")) {
             skipped.push(rel);
@@ -608,10 +676,11 @@ fn walk(path: &Path, top: &str, name: &str, depth: usize, items: &mut Vec<Item>,
             items.push(Item::Dir(rel.clone()));
             walk(&e.path(), top, &rel, depth + 1, items, skipped)?;
         } else if kind.is_file()
-            && let meta = e.metadata()?
+            && let (meta, id) = hostfs::look(&e.path())?
+            && meta.is_file()
             && meta.len() <= tar::MAX_SIZE
         {
-            items.push(Item::File(rel, (meta.dev(), meta.ino())));
+            items.push(Item::File(rel, id));
         } else {
             skipped.push(rel);
         }
@@ -628,10 +697,12 @@ fn open_item(recording: &Path, name: &str, id: (u64, u64)) -> io::Result<(File, 
     return at::open_file(recording, name, id);
     #[cfg(not(unix))]
     {
-        // No inode on Windows to compare: `open_plain`'s checks, as before #1775.
-        let _ = id;
         let path = inside(recording, name).map_err(io::Error::other)?;
-        open_plain(&path).map_err(io::Error::other)
+        let (file, len) = open_plain(&path).map_err(io::Error::other)?;
+        if hostfs::file_id(&file)? != id {
+            return Err(io::Error::other(format!("{name}: the file changed while the recording was read")));
+        }
+        Ok((file, len))
     }
 }
 
@@ -882,19 +953,14 @@ pub(super) fn write_bundle(job: &Job<'_>) -> Result<Report, String> {
         let lost = left.paths();
         copy.attachments.retain(|a| !skipped.contains(&a.path) && !lost.contains(&a.path));
     } else {
-        copy.attachments.clear();
-        copy.redaction.state = "redacted".into();
-        for label in copy.tracks.client.iter_mut().filter_map(|t| t.label.as_mut()) {
-            *label = redact::scrub_string(label);
-        }
-        copy.redaction.rules = redact::RULES;
+        redact_manifest(&mut copy);
         copy.redaction.tracks = touched.iter().map(|t| (*t).to_owned()).collect();
         for a in &m.attachments {
             left.add_named(job.dir, &a.path, why::NOT_REDACTABLE)?;
         }
         if !m.attachments.is_empty() {
             let n = m.attachments.len();
-            warnings.push(format!("attachments_omitted: {n} attachment(s) can't be redacted; `reveal: true` includes them"));
+            warnings.push(attachments_omitted(n));
         }
     }
     // The files of the bundle that are known by now: all but the video and the sound.
@@ -923,12 +989,7 @@ pub(super) fn write_bundle(job: &Job<'_>) -> Result<Report, String> {
         add_rest(job.dir, "", &known, &mut left)?;
         left.finish(&earlier, &held);
         left.write(&mut copy);
-        let mut manifest = serde_json::to_value(&copy).map_err(|e| format!("manifest: {e}"))?;
-        if !job.reveal {
-            // Warnings name files; a device's name or a label may be a path.
-            redact::mask_home_in(&mut manifest, redact::Home::host());
-        }
-        let manifest = serde_json::to_vec_pretty(&manifest).map_err(|e| format!("manifest: {e}"))?;
+        let manifest = manifest_bytes(&copy, job.reveal)?;
         #[cfg(test)]
         if let Some((dir, hook)) = AFTER_LIST.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut()
             && dir == job.dir

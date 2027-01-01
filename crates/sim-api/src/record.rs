@@ -20,6 +20,7 @@ pub(crate) use sim_api_record::CLIENT_TRACK_METHODS;
 pub(crate) use sim_api_record::FEED;
 #[cfg(all(test, unix))]
 pub(crate) use sim_api_record::hold_live_for_test;
+pub use sim_api_record::{Body, ReadableFile, is_plain_file, no_recording, open_file_in};
 pub use sim_api_record::{Codec, FfmpegPipe, LogFormat, LogSource, LogSources, RecordingDecoder, VideoStream, as_source, host_codec};
 pub(crate) use sim_api_record::{
     OWNER_ROUTED, audio, auto_attach, has_live_owner, host_usage, is_method, offer_transcode_worker, ring_usage, run_transcode_worker,
@@ -110,6 +111,13 @@ pub(crate) fn feed_line(device: &str, track: &str, mono_ns: u64, body: Value) ->
 /// marked `partial` first, as `recording` does.
 pub fn open_recording(id: &str) -> Result<(std::path::PathBuf, sim_recording::recording::Manifest), String> {
     sim_api_record::open_recording(&HOST, id)
+}
+
+/// One of the files that `recording_files` lists of recording `id`, open: `None` when there is no such
+/// recording or it doesn't list `path` now. While it records, only sealed ones; without `reveal`, only what holds no
+/// secrets ([`is_plain_file`]), and the manifest redacted.
+pub fn open_recording_file(id: &str, path: &str, reveal: bool) -> Result<Option<ReadableFile>, String> {
+    sim_api_record::open_recording_file(&HOST, id, path, reveal)
 }
 
 /// Gives this process's recorders what starts a device's log sources for a recording that wants

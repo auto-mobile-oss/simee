@@ -717,6 +717,57 @@ fn revealing_a_recordings_rows_is_confirmed_and_not_a_read() {
     assert!(why.starts_with(REFUSED) && why.contains("read-only"), "{why}");
 }
 
+/// The answer's `url` opens a recording's rows and attachments with `reveal: true`, so it is asked for as
+/// `recording_events`' is (#6293).
+#[test]
+fn a_url_that_reveals_a_recording_is_confirmed_and_not_a_read() {
+    let revealed = json!({"id": "rec-20261130T121500-a3f9", "reveal": true});
+    let safety = Arc::new(Safety::default());
+    let Verdict::Confirm(c, _) = safety.check(&TwoSets, "agent", "recording_files", &revealed) else { panic!("reveal must be confirmed") };
+    assert!(c.message.contains("unredacted") && c.message.contains("rec-20261130T121500-a3f9"), "{}", c.message);
+    let ro = Arc::new(Safety::new(Policy::default().with_default(|p| p.read_only = true), None));
+    let Verdict::Refuse(why) = ro.check(&TwoSets, "bot", "recording_files", &revealed) else { panic!("refused") };
+    assert!(why.starts_with(REFUSED) && why.contains("read-only"), "{why}");
+    let guard = ro.guard(Arc::new(TwoSets), "bot");
+    assert!(guard.call("recording_files", &revealed).expect_err("guard").contains("read-only"));
+    // Nor does a ticket made before the policy changed open them.
+    let open = |reveal| guard.recording_file("rec-20261130T121500-a3f9", "manifest.json", reveal).err().expect("no recordings here");
+    assert!(open(true).starts_with(REFUSED) && !open(false).starts_with(REFUSED));
+}
+
+/// `recording` is a read, and with `reveal` it is asked for as `recording_events`' is; what else the call does is said too.
+#[test]
+fn a_revealed_manifest_is_confirmed_and_not_a_read() {
+    let id = "rec-20261130T121500-a3f9";
+    let safety = Arc::new(Safety::default());
+    let ro = Arc::new(Safety::new(Policy::default().with_default(|p| p.read_only = true), None));
+    for (args, read) in [(json!({"id": id}), true), (json!({"id": id, "reveal": false}), true), (json!({"id": id, "keep": true}), false)] {
+        assert!(matches!(safety.check(&TwoSets, "agent", "recording", &args), Verdict::Go(..)), "{args}");
+        assert_eq!(matches!(ro.check(&TwoSets, "bot", "recording", &args), Verdict::Go(..)), read, "{args}");
+    }
+    let revealed = json!({"id": id, "reveal": true});
+    let Verdict::Confirm(c, _) = safety.check(&TwoSets, "agent", "recording", &revealed) else { panic!("reveal must be confirmed") };
+    assert!(c.message.contains("unredacted") && c.message.contains(id) && !c.message.contains("pruned"), "{}", c.message);
+    let unpin = json!({"id": id, "reveal": true, "keep": false});
+    let Verdict::Confirm(c, _) = safety.check(&TwoSets, "agent", "recording", &unpin) else { panic!("reveal must be confirmed") };
+    assert!(c.message.contains("let it be pruned") && !c.message.contains("label to"), "{}", c.message);
+    for (more, said) in [
+        (json!({"keep": false, "label": "crash"}), &["let it be pruned", "set its label to \"crash\""][..]),
+        (json!({"keep": true, "label": ""}), &["pin it against pruning", "clear its label"][..]),
+        (json!({"label": "crash"}), &["set its label to \"crash\""][..]),
+    ] {
+        let mut args = revealed.clone();
+        args.as_object_mut().expect("an object").extend(more.as_object().expect("an object").clone());
+        let Verdict::Confirm(c, _) = safety.check(&TwoSets, "agent", "recording", &args) else { panic!("reveal must be confirmed") };
+        assert!(said.iter().all(|s| c.message.contains(s)), "{more}: {}", c.message);
+    }
+    assert!(may_confirm("recording") && confirm_sentence("recording").contains("reveal: true"));
+    assert!(tools::read_only("recording") && !tools::read_only_call("recording", &revealed));
+    let Verdict::Refuse(why) = ro.check(&TwoSets, "bot", "recording", &revealed) else { panic!("refused") };
+    assert!(why.starts_with(REFUSED) && why.contains("read-only"), "{why}");
+    assert!(ro.guard(Arc::new(TwoSets), "bot").call("recording", &revealed).expect_err("guard").contains("read-only"));
+}
+
 /// An import only adds a track, or with `replace` deletes the one there: that is asked about, with
 /// the track and the recording named (#6296).
 #[test]

@@ -310,7 +310,7 @@ const DEFS: &[(&str, &str)] = &[
 pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "help",
-        "[{method: string, params: string, doc: string, platforms: [string], physical?: {supported: boolean, reason?: string}}]
+        "[{method: string, params?: string, doc: string, platforms: [string], physical?: {supported: boolean, reason?: string}}]
             | [{code: string, class: string, retryable: boolean, same_device: boolean, meaning: string}]",
     ),
     (
@@ -842,7 +842,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "recording_attach",
-        "{id: string, attached: {name: string, path: string, kind: string, t0_ns: integer, t1_ns: integer, record_id?: string, source?: string}, attachments: [object]}",
+        "{id: string, attached: {name: string, path: string, kind: string, t0_ns: integer, t1_ns: integer, record_id?: string, source?: string}, attachment_count: integer}",
     ),
     (
         "recording_track_import",

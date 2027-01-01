@@ -916,7 +916,7 @@ mod tests {
 
     #[test]
     fn help_lists_the_support_of_every_android_method() {
-        let table = crate::call_method(&mut Session::default(), "help", &json!({})).expect("help");
+        let table = crate::call_method(&mut Session::default(), "help", &json!({"full": true})).expect("help");
         let find = |m: &str| table.as_array().expect("rows").iter().find(|r| r["method"] == m).expect("row").clone();
         assert_eq!(find("tap")["physical"], json!({"supported": true}));
         assert_eq!(find("console")["physical"]["supported"], json!(false));
@@ -961,7 +961,7 @@ mod tests {
 
     #[test]
     fn help_carries_physical_ios_beside_physical() {
-        let table = crate::call_method(&mut Session::default(), "help", &json!({})).expect("help");
+        let table = crate::call_method(&mut Session::default(), "help", &json!({"full": true})).expect("help");
         let rows = table.as_array().expect("rows");
         let find = |m: &str| rows.iter().find(|r| r["method"] == m).expect("row").clone();
         let boot = find("boot");

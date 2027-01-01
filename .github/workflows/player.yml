@@ -14,8 +14,10 @@ on:
     paths:
       - "player/**"
       - "crates/emu-adbframe/**"
+      - "crates/emu-blockmath/**"
       - "crates/emu-guestclock/**"
       - "crates/emu-proto/**"
+      - "crates/emu-sparse/**"
       - "crates/sim-a11y/**"
       - "crates/sim-body/**"
       - "crates/sim-core/**"
@@ -27,6 +29,7 @@ on:
       - ".github/actions/rust-toolchain/**"
       - ".cargo/config.toml"
       - "scripts/chrome-fetch.sh"
+      - "scripts/ci/apt-install.sh"
       - "Cargo.toml"
       - "rust-toolchain.toml"
   pull_request:
@@ -37,6 +40,7 @@ on:
       - ".github/actions/rust-toolchain/**"
       - ".cargo/config.toml"
       - "scripts/chrome-fetch.sh"
+      - "scripts/ci/apt-install.sh"
   workflow_dispatch:
 
 concurrency:
@@ -59,7 +63,7 @@ env:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,6 +75,10 @@ jobs:
         with:
           components: clippy
       - run: rustup target add wasm32-unknown-unknown
+      # What Rune's window links (the scene's `compose` feature, which the desktop turns on), and Mesa's lavapipe, the
+      # software Vulkan the scene's offscreen tests draw on.
+      - run: scripts/ci/apt-install.sh libxkbcommon-dev libvulkan1 mesa-vulkan-drivers
+        timeout-minutes: 10
       # player/build.sh needs the wasm-bindgen CLI at exactly the version in the lock file.
       - id: bindgen
         run: |
@@ -79,12 +87,23 @@ jobs:
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: wasm-bindgen@${{ steps.bindgen.outputs.version }}
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
         working-directory: player
-      - run: cargo clippy --locked -p simee-player-core-web -p simee-player-scene-web --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo clippy --locked -p simee-player-core-web -p simee-player-scene-web -p simee-scene --target wasm32-unknown-unknown -- -D warnings
         working-directory: player
-      - run: cargo test --locked --workspace
+      - run: cargo doc --locked --workspace --no-deps --all-features
         working-directory: player
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - run: cargo doc --locked --workspace --no-deps --all-features --document-private-items
+        working-directory: player
+        env:
+          RUSTDOCFLAGS: -D warnings
+      # SIMEE_REQUIRE_GPU: a missing adapter fails the scene's tests instead of skipping them.
+      - run: cargo test --locked --workspace --all-features
+        working-directory: player
+        env:
+          SIMEE_REQUIRE_GPU: "1"
       - run: npm ci --ignore-scripts
         working-directory: player/js
       - run: player/build.sh

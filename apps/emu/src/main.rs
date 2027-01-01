@@ -15,6 +15,10 @@ mod console;
 #[cfg(all(unix, boots))]
 mod container;
 #[cfg(all(unix, boots))]
+mod container_audio;
+#[cfg(all(unix, boots))]
+mod container_hal;
+#[cfg(all(unix, boots))]
 mod container_net;
 #[cfg(all(unix, boots))]
 mod container_screen;
@@ -754,6 +758,9 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
     }
     let (times, when) = instance::dry_run_timeouts(opts)?;
     plan.stretch_timeouts(times, when);
+    if instance::arm_cpu_is_emulated()? {
+        plan.trim_boot(instance::trims_var().as_deref()).map_err(anyhow::Error::msg)?;
+    }
     if plan.x86_board == Some(instance::X86Board::Soft) {
         plan.larger_heap(instance::java_heap_var().as_deref()).map_err(anyhow::Error::msg)?;
     }
@@ -800,11 +807,11 @@ fn boot(_: &emu_avd::Env, name: &str, _: &args::Opts, _: std::sync::mpsc::Receiv
 /// `SIMEE_EMU_GRPC` (off otherwise, as stock), and returns its lines of the advertisement: empty
 /// when it isn't running. A failure to start is said on stderr and doesn't end the boot.
 #[cfg(boots)]
-fn start_grpc(inst: &instance::Instance, opts: &args::Opts) -> String {
+fn start_grpc(opts: &args::Opts, services: impl FnOnce() -> grpc::Services) -> String {
     let env = std::env::var(grpc::GRPC_VAR).ok();
     let started = match grpc::wanted(opts.grpc, env.as_deref()) {
         Ok(None) => return String::new(),
-        Ok(Some(port)) => grpc::start(port, grpc_services(inst, opts)).map_err(|e| e.to_string()),
+        Ok(Some(port)) => grpc::start(port, services()).map_err(|e| e.to_string()),
         Err(e) => Err(e),
     };
     match started {
@@ -1033,7 +1040,7 @@ fn boot(
         report_console::report(spec, inst.console_port).map_err(anyhow::Error::msg)?;
     }
     let _advert_guard = AdvertGuard(&held);
-    let extra = start_grpc(&inst, opts) + &pins::advertised(opts);
+    let extra = start_grpc(opts, || grpc_services(&inst, opts)) + &pins::advertised(opts);
     *held.advert.lock().unwrap_or_else(|e| e.into_inner()) =
         console::Advertisement::write(&avd.name, &avd.dir, inst.console_port, inst.adb_port, inst.instance_id.as_deref(), &extra);
     // Live display + input for the desktop app (<avd>/simee/display.sock).

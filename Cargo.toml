@@ -5,7 +5,9 @@ resolver = "3"
 members = ["crates/*", "apps/simee", "apps/emu", "xtask"]
 # The Rune desktop app is its own workspace: a large git dependency and a GPU stack stay out of
 # `cargo check`/`test` here. So are the Tear models (`tear/`), whose tear-host is a git dependency.
-exclude = ["desktop", "tear"]
+# And `player/`: the desktop links its 3D scene beside these crates, and cargo then takes this manifest for that crate's
+# workspace root unless it is named here.
+exclude = ["desktop", "player", "tear"]
 
 [workspace.package]
 version = "0.7.1"
@@ -422,6 +424,10 @@ opt-level = 2
 [profile.dev.package.simee-emu-a64cpu]
 opt-level = 2
 [profile.dev.package.simee-emu-a64interp]
+opt-level = 2
+# Its tests compare the interpreter's memory with the host's after every case. At opt-level 0 one of them ran past nextest's
+# 120 s on a macOS runner (#6409).
+[profile.dev.package.simee-emu-a64diff]
 opt-level = 2
 [profile.dev.package.simee-emu-a64gen]
 opt-level = 2

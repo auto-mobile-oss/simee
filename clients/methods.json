@@ -3436,11 +3436,17 @@
   "methods": [
     {
       "deprecated": null,
-      "description": "List methods with the platforms each supports. `errors: true` lists the error codes instead: [{code, class, retryable, same_device, meaning}], every code a failed call's `error_detail` can carry",
+      "description": "List methods with the platforms each supports and the first sentence of each description. `method` answers that method's whole entry (parameters, description, backends, physical devices), `full: true` every method's. `errors: true` lists the error codes instead: [{code, class, retryable, same_device, meaning}], every code a failed call's `error_detail` can carry",
       "input_schema": {
         "properties": {
           "errors": {
             "type": "boolean"
+          },
+          "full": {
+            "type": "boolean"
+          },
+          "method": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -3483,7 +3489,6 @@
               },
               "required": [
                 "method",
-                "params",
                 "doc",
                 "platforms"
               ],
@@ -3523,7 +3528,7 @@
           }
         ]
       },
-      "parameters": "errors?",
+      "parameters": "method?, full?, errors?",
       "platforms": [
         "Android",
         "iOS"
@@ -19638,7 +19643,7 @@
     },
     {
       "deprecated": null,
-      "description": "Stop a recording started in this process: seals its last segment and completes the manifest, which it returns (stopping a stopped recording returns it again). With device instead of id it stops the device's newest running recording (the one record_mark {device} marks; older ones are stopped by id), and with none running it answers {already: true} (a ring is disarmed with record_ring {device, seconds: 0}). Android (#3436): a recording stops on the path that made it, so `backend` only checks it: a stock recording gets SIGINT to its `screenrecord` (which finalizes the file), the pull and the cut into segments, and the answer says backend_used",
+      "description": "Stop a recording started in this process: seals its last segment and completes the manifest, which it returns redacted, as `recording` does (stopping a stopped recording returns it again). With device instead of id it stops the device's newest running recording (the one record_mark {device} marks; older ones are stopped by id), and with none running it answers {already: true} (a ring is disarmed with record_ring {device, seconds: 0}). Android (#3436): a recording stops on the path that made it, so `backend` only checks it: a stock recording gets SIGINT to its `screenrecord` (which finalizes the file), the pull and the cut into segments, and the answer says backend_used",
       "input_schema": {
         "properties": {
           "backend": {
@@ -20484,7 +20489,7 @@
     },
     {
       "deprecated": null,
-      "description": "A recording's whole manifest (readable while it is written), with files_cursor as record_status has it; keep pins it against pruning (true) or unpins it (false); label names it (an empty label clears the name)",
+      "description": "A recording's manifest (readable while it is written), with files_cursor as record_status has it. It is redacted, as in a `bundle`: no attachments (recording_files lists their files), no tracks of a newer simee, tokens and passwords out of client tracks' labels, home directories as `~`; reveal: true answers it as recorded, which a read-only client can't ask for and everyone else confirms. keep pins it against pruning (true) or unpins it (false); label names it (an empty label clears the name)",
       "input_schema": {
         "properties": {
           "id": {
@@ -20495,6 +20500,9 @@
           },
           "label": {
             "type": "string"
+          },
+          "reveal": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -20506,7 +20514,7 @@
       "output_schema": {
         "type": "object"
       },
-      "parameters": "id, keep?, label?",
+      "parameters": "id, keep?, label?, reveal?",
       "platforms": [
         "Android",
         "iOS"
@@ -20734,7 +20742,7 @@
     },
     {
       "deprecated": null,
-      "description": "Attach a capture to a recording: a perf record's artifact (`record_id`, from `perf_records`: a Perfetto trace, an xctrace bundle, `ui_updates.json`, a heap dump, a memgraph, a budget breach) or a file or directory on this host (`path`; links aren't followed), copied into the recording's `attachments/` under `name` (default: the file's own name, numbered when taken; one plain file name of letters, digits, `.`, `_` and `-`) and listed in its manifest with `kind` (default: the record's; required with `path`: lowercase letters, digits, `_`, `-`) and its range on the recording clock, `t0_ns` and `t1_ns` (default: the record's `[t0, t1]` through the recording's clock snapshots, else the whole recording). A record's file is hard-linked when the perf store and the recording share a filesystem, so the store's retention can't take it away; the same record attached twice is one attachment. Works on a running recording too, and the perf store's own data is never changed. Records the perf store commits while a recording of the same device is running (Perfetto traces, xctrace, `ui_updates`, heap dumps, memgraphs, budget breaches) are attached the same way, without a call. A `path` copy stops at 256 MiB and 10000 files and directories and is refused past them, and isn't offered over MCP (a record is). A range's end past the recording is cut to it, and a start past it is refused. Answers {id, attached, attachments}",
+      "description": "Attach a capture to a recording: a perf record's artifact (`record_id`, from `perf_records`: a Perfetto trace, an xctrace bundle, `ui_updates.json`, a heap dump, a memgraph, a budget breach) or a file or directory on this host (`path`; links aren't followed), copied into the recording's `attachments/` under `name` (default: the file's own name, numbered when taken; one plain file name of letters, digits, `.`, `_` and `-`) and listed in its manifest with `kind` (default: the record's; required with `path`: lowercase letters, digits, `_`, `-`) and its range on the recording clock, `t0_ns` and `t1_ns` (default: the record's `[t0, t1]` through the recording's clock snapshots, else the whole recording). A record's file is hard-linked when the perf store and the recording share a filesystem, so the store's retention can't take it away; the same record attached twice is one attachment. Works on a running recording too, and the perf store's own data is never changed. Records the perf store commits while a recording of the same device is running (Perfetto traces, xctrace, `ui_updates`, heap dumps, memgraphs, budget breaches) are attached the same way, without a call. A `path` copy stops at 256 MiB and 10000 files and directories and is refused past them, and isn't offered over MCP (a record is). A range's end past the recording is cut to it, and a start past it is refused. Answers {id, attached, attachment_count}: what this call attached, and how many the recording has",
       "input_schema": {
         "properties": {
           "id": {
@@ -20800,11 +20808,8 @@
             ],
             "type": "object"
           },
-          "attachments": {
-            "items": {
-              "type": "object"
-            },
-            "type": "array"
+          "attachment_count": {
+            "type": "integer"
           },
           "id": {
             "type": "string"
@@ -20813,7 +20818,7 @@
         "required": [
           "id",
           "attached",
-          "attachments"
+          "attachment_count"
         ],
         "type": "object"
       },
@@ -20936,7 +20941,7 @@
     },
     {
       "deprecated": null,
-      "description": "Write a recording out as a file at path (needed, unless `owner` is a session's with `artifacts`: then `recordings/<id>.<extension>` there; replacing what is there unless replace is false, which refuses an existing file with `already exists` and never renames over it; readable by its owner only), never changing the recording. `har` is the recording's network flows as HAR 1.2: one entry per flow with its start dated from the recording clock's wall time, sizes and timings; a flow line holds no bodies, so none is written. range is {from_ns?, to_ns?} on the recording clock: the flows that overlap it are kept, those cut by it marked `_simee.clipped`. `perfetto` is the whole timeline as a Perfetto trace for ui.perfetto.dev: a track per lane (input, device, app and marker events as slices and instants; network flows as slices of the method and URL; log lines per second as a counter with an instant per error; perf samples as counters with their unit; the intervals of a signposts collection stopped while it recorded, a track per process; each client track, spans and calls as slices to their end and other rows as instants; attachments and the video's segments and keyframes as slices) on a clock snapshot that ties the recording clock to the host's; range keeps what overlaps it. `automobile_plan` is the input events (tap, swipe, type, key, button) and app launches as an AutoMobile test plan in YAML, one step each in time order (tapAt, swipeAt, sendKeys, pressButton, launchApp; iOS coordinates in points); a gap of 500 ms or more is a `# wait` comment, as AutoMobile has no sleep step; typed text and keys are placeholders (`${TYPED_TEXT_n}`, `${KEY_n}`) unless reveal, so a plan with a `redacted_text` warning doesn't run as is; a recording with no such event is refused. `webm` is the video (and audio) the transcode kept, as a WebM: no range copies the file byte for byte, a range is a stream copy by the host's ffmpeg at low priority (never a re-encode) from the keyframe at or before range's start, so the answer's start_ns says where it begins on the recording clock, and duration_ns how long it runs; a recording whose video is still H.264 segments (or whose transcode failed) answers `unsupported: transcode pending` with its state; the video is never redacted: reveal and redact do nothing to it and warnings has video_unredacted. `mp4` is the same video as one H.264 file that QuickTime, browsers and pull request comments play, its index in front: while the recording holds its H.264 segments they are copied as they are, without ffmpeg (copied: true), and its sound is encoded as AAC by the host's ffmpeg (without one the file is silent and warnings has audio_dropped); once the transcode has made the WebM, or when the picture changed size, ffmpeg encodes the video again (copied: false). A range starts at the keyframe at or before its start, as webm's. `bundle` is a redacted copy of the whole recording as one tar archive under `<id>/`: its manifest (redaction {state: redacted, rules, tracks, omitted} and the rows it holds counted), the tracks (events, logs, network flows, perf samples, how the device was held, client tracks) bounded by range, redacted, the video and the sound as they are (video_unredacted is always in warnings, audio_unredacted when there is sound) and the attachments only with reveal; what isn't in it is named in redaction.omitted, with the reason in redaction.omitted_why; a part that can't be read fails the export; written beside path and renamed over it when whole, so a failed or canceled export leaves nothing there. A recording still being recorded is refused (stop it first); at most 100000 rows of a track inside the range are exported, and a warning says when more were cut. Secrets (credential headers and secret query values, typed text, tokens in arguments and log messages) read [redacted] and home directories ~ unless reveal is true (redact: false is refused: ask with reveal), which a read-only client can't ask for and everyone else confirms. Answers {id, format, path, bytes, redacted, warnings} and the format's counts (har: entries, clipped, skipped; perfetto: rows; automobile_plan: steps, skipped; webm and mp4: start_ns, duration_ns, copied; mp4: audio; bundle: files, rows per track, omitted, omitted_why)",
+      "description": "Write a recording out as a file at path (needed, unless `owner` is a session's with `artifacts`: then `recordings/<id>.<extension>` there; replacing what is there unless replace is false, which refuses an existing file with `already exists` and never renames over it; readable by its owner only), never changing the recording. `har` is the recording's network flows as HAR 1.2: one entry per flow with its start dated from the recording clock's wall time, sizes and timings; a flow line holds no bodies, so none is written. range is {from_ns?, to_ns?} on the recording clock: the flows that overlap it are kept, those cut by it marked `_simee.clipped`. `perfetto` is the whole timeline as a Perfetto trace for ui.perfetto.dev: a track per lane (input, device, app and marker events as slices and instants; network flows as slices of the method and URL; log lines per second as a counter with an instant per error; perf samples as counters with their unit; the intervals of a signposts collection stopped while it recorded, a track per process; each client track, spans and calls as slices to their end and other rows as instants; with reveal the attachments, and the video's segments and keyframes, as slices) on a clock snapshot that ties the recording clock to the host's; range keeps what overlaps it. `automobile_plan` is the input events (tap, swipe, type, key, button) and app launches as an AutoMobile test plan in YAML, one step each in time order (tapAt, swipeAt, sendKeys, pressButton, launchApp; iOS coordinates in points); a gap of 500 ms or more is a `# wait` comment, as AutoMobile has no sleep step; typed text and keys are placeholders (`${TYPED_TEXT_n}`, `${KEY_n}`) unless reveal, so a plan with a `redacted_text` warning doesn't run as is; a recording with no such event is refused. `webm` is the video (and audio) the transcode kept, as a WebM: no range copies the file byte for byte, a range is a stream copy by the host's ffmpeg at low priority (never a re-encode) from the keyframe at or before range's start, so the answer's start_ns says where it begins on the recording clock, and duration_ns how long it runs; a recording whose video is still H.264 segments (or whose transcode failed) answers `unsupported: transcode pending` with its state; the video is never redacted: reveal and redact do nothing to it and warnings has video_unredacted. `mp4` is the same video as one H.264 file that QuickTime, browsers and pull request comments play, its index in front: while the recording holds its H.264 segments they are copied as they are, without ffmpeg (copied: true), and its sound is encoded as AAC by the host's ffmpeg (without one the file is silent and warnings has audio_dropped); once the transcode has made the WebM, or when the picture changed size, ffmpeg encodes the video again (copied: false). A range starts at the keyframe at or before its start, as webm's. `bundle` is a redacted copy of the whole recording as one tar archive under `<id>/`: its manifest (redaction {state: redacted, rules, tracks, omitted} and the rows it holds counted), the tracks (events, logs, network flows, perf samples, how the device was held, client tracks) bounded by range, redacted, the video and the sound as they are (video_unredacted is always in warnings, audio_unredacted when there is sound) and the attachments only with reveal; what isn't in it is named in redaction.omitted, with the reason in redaction.omitted_why; a part that can't be read fails the export; written beside path and renamed over it when whole, so a failed or canceled export leaves nothing there. A recording still being recorded is refused (stop it first); at most 100000 rows of a track inside the range are exported, and a warning says when more were cut. Secrets (credential headers and secret query values, typed text, tokens in arguments and log messages) read [redacted] and home directories ~ unless reveal is true (redact: false is refused: ask with reveal), which a read-only client can't ask for and everyone else confirms. Answers {id, format, path, bytes, redacted, warnings} and the format's counts (har: entries, clipped, skipped; perfetto: rows; automobile_plan: steps, skipped; webm and mp4: start_ns, duration_ns, copied; mp4: audio; bundle: files, rows per track, omitted, omitted_why)",
       "input_schema": {
         "properties": {
           "format": {
@@ -21081,11 +21086,14 @@
     },
     {
       "deprecated": null,
-      "description": "What of a recording can be copied now, for a program that copies it while it records or after (docs/recording-format.md, \"Copying a recording\"). You have the whole recording when an answer says `final: true` and you have copied what it and the answers before it listed: until then call again with the `cursor` it gave as since, and only what is new comes back. Answers {id, state, cursor, final, files, superseded, unreadable, skipped}. Each file is {path (in the recording's directory), kind, bytes, version, promise, sha256?}, where promise says what a copy of its first `bytes` is worth: `sealed` files are written, have a sha256 and won't change (sound segments and attachments while it records, the tracks and logs after the stop, the video once in its final form, the manifest last); `growing` ones (tracks and logs while it records) only get longer, so add what is new; `provisional` ones (the manifest, `perf/samples.jsonl`) may be replaced, so copy them again. Unsealed files are in every answer without `more`, whatever since is. Another `version` than you had for a path means that the file was replaced: drop your copy of it. The video isn't listed before its final form: `video.webm` when the transcode is done, or the segments where none will come. superseded ({path, by}) are files, or directories with a `/` at the end, that are no longer part of it: delete your copies. unreadable are files the host can't read, which `final` doesn't wait for; skipped are links and names it never lists. wait_ms (at most 30000) waits for something after since. more: true says that the answer is full (1000 files): call again with its cursor at once. reset: true says that since is past the end, so this is a whole listing again. The first listing of a finished recording whose files aren't sealed yet reads them all, which takes longer the longer it is; seal_error says why that failed, and the recording isn't final until it works. `holds` and `holds_expired` are as in record_status. The files are raw: they hold typed text, URLs and headers that only recording_export redacts. Hold a finished recording (recording_hold) while you copy it",
+      "description": "What of a recording can be copied now, for a program that copies it while it records or after (docs/recording-format.md, \"Copying a recording\"). You have the whole recording when an answer says `final: true` and you have copied what it and the answers before it listed: until then call again with the `cursor` it gave as since, and only what is new comes back. Answers {id, state, cursor, final, files, superseded, unreadable, skipped}. Each file is {path (in the recording's directory), kind, bytes, version, promise, sha256?}, where promise says what a copy of its first `bytes` is worth: `sealed` files are written, have a sha256 and won't change (sound segments and attachments while it records, the tracks and logs after the stop, the video once in its final form, the manifest last); `growing` ones (tracks and logs while it records) only get longer, so add what is new; `provisional` ones (the manifest, `perf/samples.jsonl`) may be replaced, so copy them again. Unsealed files are in every answer without `more`, whatever since is. Another `version` than you had for a path means that the file was replaced: drop your copy of it. The video isn't listed before its final form: `video.webm` when the transcode is done, or the segments where none will come. superseded ({path, by}) are files, or directories with a `/` at the end, that are no longer part of it: delete your copies. unreadable are files the host can't read, which `final` doesn't wait for; skipped are links and names it never lists. wait_ms (at most 30000) waits for something after since. more: true says that the answer is full (1000 files): call again with its cursor at once. reset: true says that since is past the end, so this is a whole listing again. The first listing of a finished recording whose files aren't sealed yet reads them all, which takes longer the longer it is; seal_error says why that failed, and the recording isn't final until it works. `holds` and `holds_expired` are as in record_status. The files are raw: they hold typed text, URLs and headers that only recording_export redacts. Hold a finished recording (recording_hold) while you copy it. Over `simee mcp --http` an answer to a call without since also has `url`: a page can GET each file under it, by its path, for up to an hour (docs/mcp.md, \"A recording's files\"). That opens the video, the sound, the manifest (redacted, so not of the bytes and sha256 listed), the device states and the samples; with reveal: true, which a read-only client can't ask for and everyone else confirms, it opens every file",
       "input_schema": {
         "properties": {
           "id": {
             "type": "string"
+          },
+          "reveal": {
+            "type": "boolean"
           },
           "since": {
             "type": "integer"
@@ -21275,7 +21283,7 @@
         ],
         "type": "object"
       },
-      "parameters": "id, since?, wait_ms?",
+      "parameters": "id, since?, wait_ms?, reveal?",
       "platforms": [
         "Android",
         "iOS"

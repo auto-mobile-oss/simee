@@ -63,6 +63,10 @@ getrandom.workspace = true
 # for guest kernels.
 flate2.workspace = true
 
+# `hostfs::file_id`: which file a handle is on Windows, a call std has only in unstable functions.
+[target.'cfg(windows)'.dependencies]
+emu-sparse.workspace = true
+
 [features]
 # `script::write_script`, for other crates' tests.
 testing = ["emu-proto/testing"]

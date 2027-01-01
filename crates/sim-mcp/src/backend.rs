@@ -7,6 +7,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
+use sim_api::ReadableFile;
 
 /// One API method call: the method's result, or its error text.
 pub trait Backend: Send + Sync + 'static {
@@ -29,6 +30,13 @@ pub trait Backend: Send + Sync + 'static {
     /// with no encoder says why, and the view polls `screenshot` instead.
     fn video(&self, _device: &str) -> Result<Box<dyn Video>, String> {
         Err("this server has no live video".to_owned())
+    }
+
+    /// The file `path` of the recording `id`, for the recordings' route ([`crate::recording_files`]):
+    /// `None` when there is no such recording, or its listing doesn't have that file now. Without `reveal`, only what
+    /// holds no secrets.
+    fn recording_file(&self, _id: &str, _path: &str, _reveal: bool) -> Result<Option<ReadableFile>, String> {
+        Err("this server has no recordings".to_owned())
     }
 }
 
@@ -104,6 +112,10 @@ impl Backend for ApiBackend {
             let session = slot.get_or_insert_with(|| (self.make)());
             sim_api::video::subscribe(session, device).map(|feed| Box::new(feed) as Box<dyn Video>)
         })
+    }
+
+    fn recording_file(&self, id: &str, path: &str, reveal: bool) -> Result<Option<ReadableFile>, String> {
+        sim_api::open_recording_file(id, path, reveal)
     }
 }
 
@@ -264,6 +276,8 @@ pub mod fake {
         /// What [`Backend::video`] opens; none: the default refusal.
         #[allow(clippy::type_complexity)]
         pub video: Mutex<Option<Box<dyn Fn(&str) -> Result<Box<dyn super::Video>, String> + Send>>>,
+        /// Whose files [`Backend::recording_file`] opens; none: the default refusal.
+        pub recordings: Mutex<Option<sim_recording::recording::RecordingStore>>,
     }
 
     impl Fake {
@@ -332,6 +346,11 @@ pub mod fake {
                 None => Err("this server has no live video".to_owned()),
             }
         }
+
+        fn recording_file(&self, id: &str, path: &str, reveal: bool) -> Result<Option<super::ReadableFile>, String> {
+            let store = self.recordings.lock().expect("recordings").clone().ok_or("this server has no recordings")?;
+            sim_api::open_file_in(&store, id, path, reveal)
+        }
     }
 }
 
@@ -370,7 +389,7 @@ mod tests {
             sim_api::Session::default()
         }));
         for _ in 0..3 {
-            let help = backend.call("help", &Value::Null).expect("help");
+            let help = backend.call("help", &json!({"full": true})).expect("help");
             assert!(help.as_array().is_some_and(|m| m.iter().any(|x| x["method"] == "tap")));
         }
         assert_eq!(*made.lock().expect("count"), 1, "one session for this thread");

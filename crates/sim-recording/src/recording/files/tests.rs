@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -474,6 +475,89 @@ fn a_crash_after_any_step_leaves_what_the_next_settle_completes() {
     take.settle();
     let mended = take.check_copy(&base.join("c"));
     assert!(mended.files.iter().any(|f| f.path == "events.jsonl" && f.version > 0), "it isn't what was copied: {mended:#?}");
+}
+
+/// By what the file is, not by its name or its size: on Windows too. Then the one that took its place is opened.
+#[test]
+fn a_file_replaced_before_it_is_opened_is_looked_at_again() {
+    let root = Scratch::new("files-replaced");
+    let dir = root.path();
+    let (read, n) = (|mut f: File| io::read_to_string(&mut f).unwrap(), std::cell::Cell::new(0));
+    fs::write(dir.join("a.jsonl"), b"0\n").unwrap();
+    let replace = |times: u32| {
+        n.set(n.get() + 1);
+        if n.get() <= times {
+            fs::write(dir.join("b.jsonl"), format!("{}\n", n.get())).unwrap();
+            // The one before stays, under another name: its number isn't given to the next.
+            fs::rename(dir.join("a.jsonl"), dir.join(format!("was-{}.jsonl", n.get()))).unwrap();
+            fs::rename(dir.join("b.jsonl"), dir.join("a.jsonl")).unwrap();
+        }
+    };
+    assert_eq!(read(open_own_after(dir, "a.jsonl", || replace(3)).unwrap()), "3\n");
+    assert_eq!(n.get(), 4, "three were replaced, and the fourth look held");
+    // One that never holds still is refused in the end.
+    n.set(0);
+    assert_eq!(open_own_after(dir, "a.jsonl", || replace(u32::MAX)).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(n.get(), LOOKS);
+}
+
+/// A link put in between is followed by the open, and seen by the next look.
+#[cfg(unix)]
+#[test]
+fn a_link_put_in_before_the_open_is_refused() {
+    let root = Scratch::new("files-link-between");
+    let (dir, outside) = (root.path().join("dir"), root.path().join("outside"));
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("a.jsonl"), b"ours\n").unwrap();
+    fs::write(&outside, b"theirs\n").unwrap();
+    let mut looks = 0;
+    let link = || {
+        looks += 1;
+        fs::remove_file(dir.join("a.jsonl")).unwrap();
+        sim_core::hostfs::symlink(&outside, &dir.join("a.jsonl")).unwrap();
+    };
+    assert_eq!(open_own_after(&dir, "a.jsonl", link).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(looks, 1);
+}
+
+/// `hold.json` and the journal are replaced whole while others read them without a lock: that is no damage.
+#[test]
+fn a_file_that_a_writer_keeps_replacing_reads_as_one_of_its_versions() {
+    let root = Scratch::new("files-writer");
+    let dir = root.path();
+    let path = dir.join("hold.json");
+    let version = |n: u32| format!("{{\"n\":{n}}}");
+    fs::write(&path, version(0)).unwrap();
+    let done = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let writer = s.spawn(|| {
+            let mut n = 0;
+            while !done.load(Ordering::SeqCst) {
+                n += 1;
+                // Windows may refuse a rename onto a file that is being read.
+                let _ = replace_file(&path, version(n).as_bytes());
+            }
+            n
+        });
+        let read = || -> Result<(), String> {
+            for _ in 0..3000 {
+                match open_own(dir, "hold.json") {
+                    Ok(f) => {
+                        let text = io::read_to_string(f).map_err(|e| e.to_string())?;
+                        serde_json::from_str::<Value>(&text).map_err(|e| format!("{text:?}: {e}"))?;
+                    }
+                    // Windows says so while the old file goes (`hostfs::retry_denied`).
+                    Err(e) if cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied => {}
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
+            Ok(())
+        };
+        let result = read();
+        done.store(true, Ordering::SeqCst);
+        assert!(writer.join().unwrap() > 0);
+        result.unwrap();
+    });
 }
 
 /// No name in the directory or the journal leads out of the recording, or is written through.
@@ -958,4 +1042,119 @@ fn a_file_that_cannot_be_read_is_named_and_not_waited_for() {
     assert_eq!(shut.unreadable, ["audio/"]);
     take.settle();
     assert_eq!(paths(&take.files()), paths(&whole));
+}
+
+fn read(opened: OpenedFile) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    opened.file.take(opened.bytes).read_to_end(&mut bytes).unwrap();
+    bytes
+}
+
+/// What a server opens for a player is what the listing names, no more of it, and with another tag once
+/// it is another file.
+#[test]
+fn a_listed_file_opens_as_it_is_listed() {
+    let root = Scratch::new("files-open");
+    let mut take = Take::new(root.path());
+    (0..6).for_each(|_| take.step());
+    let open = |take: &Take, path: &str| take.store.open_listed(DEV, &take.id, path).unwrap();
+    // While it records only what is sealed.
+    let sound = "audio/seg-000000.pcm";
+    assert!(matches!(promise(&take.store.files(DEV, &take.id).unwrap(), sound), Promise::Sealed { .. }));
+    assert_eq!(read(open(&take, sound).unwrap()), fs::read(take.dir.join(sound)).unwrap());
+    for path in ["events.jsonl", "manifest.json", "video/init.mp4", "live.lock", "../x", ""] {
+        assert!(open(&take, path).is_none(), "{path}");
+    }
+    take.stop();
+    // Not settled: a track is as long as its whole lines, and the manifest may be replaced.
+    fs::OpenOptions::new().append(true).open(take.dir.join("events.jsonl")).unwrap().write_all(b"{\"t\":").unwrap();
+    let rows = read(open(&take, "events.jsonl").unwrap());
+    assert!(rows.ends_with(b"}\n") && rows.len() as u64 + 5 == fs::metadata(take.dir.join("events.jsonl")).unwrap().len());
+    let before = open(&take, "manifest.json").unwrap();
+    take.store.update(DEV, &take.id, |m| m.label = Some("a longer one".into())).unwrap();
+    let after = open(&take, "manifest.json").unwrap();
+    assert_ne!(before.tag, after.tag);
+    assert_eq!(read(after), fs::read(take.dir.join("manifest.json")).unwrap());
+    assert!(!read(before).windows(12).any(|w| w == b"a longer one"), "the one that was opened");
+    // Sealed: its checksum. One that isn't what its line says is nobody's to read.
+    take.settle();
+    let Promise::Sealed { sha256, .. } = promise(&take.store.files(DEV, &take.id).unwrap(), sound).clone() else { panic!("sealed") };
+    assert_eq!(open(&take, sound).unwrap().tag, sha256);
+    fs::write(take.dir.join(sound), b"cut").unwrap();
+    assert!(open(&take, sound).is_none());
+    fs::remove_dir_all(&take.dir).unwrap();
+    assert!(open(&take, "manifest.json").is_none(), "deleted");
+}
+
+/// A file put in another's place after the listing said what it is: the listing is read again.
+#[test]
+fn a_file_replaced_between_the_listing_and_the_open_is_the_new_one_or_none() {
+    let root = Scratch::new("files-swap");
+    let mut take = Take::new(root.path());
+    (0..6).for_each(|_| take.step());
+    take.stop();
+    take.settle();
+    let path = "logs/logcat.jsonl";
+    let file = take.dir.join(path);
+    // As long as the old one, so the size doesn't tell.
+    let mut new = fs::read(&file).unwrap();
+    let digit = new.iter().rposition(u8::is_ascii_digit).unwrap();
+    new[digit] = if new[digit] == b'7' { b'8' } else { b'7' };
+    let old = take.store.open_listed(DEV, &take.id, path).unwrap().unwrap();
+    let mut swaps = 0;
+    let mut swap = || {
+        if swaps == 0 {
+            withdraw(&take.dir, path).unwrap();
+            fs::write(root.path().join("new"), &new).unwrap();
+            fs::rename(root.path().join("new"), &file).unwrap();
+        }
+        swaps += 1;
+    };
+    let got = take.store.open_listed_after(DEV, &take.id, path, &mut swap).unwrap().unwrap();
+    assert_ne!(got.tag, old.tag);
+    assert_eq!((read(got), swaps), (new.clone(), 2));
+    assert_ne!(read(old), new, "the one opened before");
+    // Gone, or a link to a file elsewhere.
+    #[cfg(unix)]
+    {
+        fs::write(root.path().join("elsewhere"), &new).unwrap();
+        let mut link = || {
+            let _ = fs::remove_file(&file);
+            sim_core::hostfs::symlink(&root.path().join("elsewhere"), &file).unwrap();
+        };
+        assert!(take.store.open_listed_after(DEV, &take.id, path, &mut link).unwrap().is_none());
+        fs::remove_file(&file).unwrap();
+        fs::write(&file, &new).unwrap();
+    }
+    let mut remove = || drop(fs::remove_file(&file));
+    assert!(take.store.open_listed_after(DEV, &take.id, path, &mut remove).unwrap().is_none());
+}
+
+/// What a request of a long recording's file costs, which lists it twice:
+/// `cargo test --release -p simee-recording --lib -- --ignored --nocapture what_an_open_costs`.
+#[test]
+#[ignore = "a measurement"]
+fn what_an_open_costs() {
+    let root = Scratch::new("files-cost");
+    let mut take = Take::new(root.path());
+    take.step();
+    take.stop();
+    // An hour of segments, 4 s each.
+    for (dir, ext) in [("video", "m4s"), ("audio", "pcm")] {
+        fs::create_dir_all(take.dir.join(dir)).unwrap();
+        (0..900).for_each(|n| fs::write(take.dir.join(format!("{dir}/seg-{n:06}.{ext}")), b"x").unwrap());
+    }
+    take.store.update(DEV, &take.id, |m| m.video = Some(video(VideoState::Failed))).unwrap();
+    take.settle();
+    let listed = take.store.files(DEV, &take.id).unwrap().files.len();
+    let path = "audio/seg-000500.pcm";
+    let mut times: Vec<_> = (0..200)
+        .map(|_| {
+            let begun = std::time::Instant::now();
+            take.store.open_listed(DEV, &take.id, path).unwrap().unwrap();
+            begun.elapsed()
+        })
+        .collect();
+    times.sort();
+    println!("{listed} files: median {:?}, p95 {:?}", times[100], times[190]);
 }

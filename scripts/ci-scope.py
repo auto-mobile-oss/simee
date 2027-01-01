@@ -1163,7 +1163,8 @@ def closure(crates, start, dev=False):
 
 
 def desktop_deps(crates):
-    names = set()
+    """The workspace crates the desktop builds: its path dependencies, those of the 3D scene in player/scene, and theirs."""
+    names = scene_deps(crates) if draws_scene() else set()
     for h, lines in toml_sections(read("desktop/Cargo.toml")):
         if h in ("dependencies", "build-dependencies") or re.match(r"target\..*\.dependencies$", h):
             for ln in lines:
@@ -1174,6 +1175,33 @@ def desktop_deps(crates):
     for n in names:
         out |= closure(crates, n)
     return out
+
+
+SCENE = "player/scene/Cargo.toml"
+# What the scene's own lints and tests, beside the desktop's in CI, read outside player/scene.
+SCENE_SHARED = ("player/Cargo.toml", "player/Cargo.lock", "player/.config/nextest.toml")
+
+
+def draws_scene():
+    """Whether the desktop draws with the scene crate of the player's workspace (#6293)."""
+    return re.search(r'^simee-scene\s*=\s*\{[^}]*path\s*=\s*"\.\./player/scene"', read(DESKTOP), re.M) is not None
+
+
+def scene_deps(crates):
+    """The workspace crates player/scene names, through its workspace's `[workspace.dependencies]`."""
+    by_dir = {c.dir: n for n, c in crates.items()}
+    shared = {}
+    for h, lines in toml_sections(read("player/Cargo.toml")):
+        if h == "workspace.dependencies":
+            for ln in lines:
+                m = re.match(r'([A-Za-z0-9_-]+)\s*=\s*\{[^}]*path\s*=\s*"([^"]+)"', ln)
+                if m:
+                    shared[m.group(1)] = by_dir.get(os.path.normpath(os.path.join("player", m.group(2))))
+    out = set()
+    for h, lines in toml_sections(read(SCENE)):
+        if re.search(r"^(target\..*\.)?(build-)?dependencies$", h):
+            out |= {shared.get(m.group(1)) for m in (re.match(r"([A-Za-z0-9_-]+)", ln) for ln in lines) if m}
+    return out - {None}
 
 
 def player_deps(crates):
@@ -1208,6 +1236,8 @@ def desktop_profile_errors(crates):
         m = re.match(r'profile\.ci\.package\."?([A-Za-z0-9_-]+)"?$', h)
         if m:
             named[m.group(1)] = any(re.match(r"opt-level\s*=\s*0$", ln) for ln in lines)
+    if draws_scene():
+        local = local | {"simee-scene"}
     errors = []
     for n in sorted(local - set(named)):
         errors.append("%s: the desktop builds %s; add [profile.ci.package.%s] with opt-level = 0" % (DESKTOP, n, n))
@@ -1215,7 +1245,7 @@ def desktop_profile_errors(crates):
         errors.append("%s: [profile.ci.package.%s] names a package the desktop doesn't build from this workspace" % (DESKTOP, n))
     for n in sorted(k for k, zero in named.items() if not zero and k in local):
         errors.append("%s: [profile.ci.package.%s] should set opt-level = 0" % (DESKTOP, n))
-    return errors, local
+    return errors, local - {"simee-scene"}
 
 
 DESKTOP_SMOKE = ".github/workflows/windows-desktop-smoke.yml"
@@ -1223,8 +1253,12 @@ DESKTOP_SMOKE = ".github/workflows/windows-desktop-smoke.yml"
 
 def desktop_smoke_errors(crates, local, text):
     """The desktop's Windows smoke run starts for a push that changes any workspace crate the desktop builds: each
-    of `local` (desktop_deps) is in its push paths. A path of a crate that is gone fails too."""
-    return push_path_errors(DESKTOP_SMOKE, "the desktop", crates, local, text)
+    of `local` (desktop_deps) is in its push paths, and the scene's files are. A path of a crate that is gone fails too."""
+    push = text.split("\n  pull_request:", 1)[0]
+    scene = ["player/Cargo.toml", "player/scene/**"] if draws_scene() else []
+    return push_path_errors(DESKTOP_SMOKE, "the desktop", crates, local, text) + [
+        "%s: the desktop draws with player/scene; add %s to the push paths" % (DESKTOP_SMOKE, p)
+        for p in scene if '      - "%s"\n' % p not in push]
 
 
 def push_path_errors(workflow, who, crates, local, text):
@@ -1648,7 +1682,7 @@ def tree_scopes(paths):
                 # time, which no module tree shows: a file that names a `simee command runs `linux`.
                 if p.startswith("desktop/src/") and p.endswith(".rs") and names_simee_command(read(p)):
                     hit.add("linux")
-        elif p == "player/Cargo.toml" or p.startswith("player/scene/"):
+        elif p in SCENE_SHARED or p.startswith("player/scene/"):
             # The 3D scene the desktop shares with the web player and the website (#3655), and the workspace manifest its
             # dependencies and lints come from.
             if not p.endswith(".md"):

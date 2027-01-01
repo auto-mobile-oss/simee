@@ -172,6 +172,19 @@ fn app_lane_shows_the_crash_over_the_launch_in_a_shared_column() {
 }
 
 #[test]
+fn a_recording_that_grows_keeps_what_is_on_screen() {
+    let mut v = View::new(0, 100.0);
+    v.set_duration(10 * S);
+    assert_eq!((v.is_whole(), v.t1()), (true, 10 * S), "all of it stays all of it");
+    v.show_range(S, 3 * S);
+    let on_screen = (v.t0(), v.t1());
+    v.set_duration(20 * S);
+    assert_eq!((v.t0(), v.t1(), v.duration_ns()), (on_screen.0, on_screen.1, 20 * S));
+    v.set_duration(2 * S);
+    assert!(v.t1() <= 2 * S && v.t0() < v.t1(), "and it stays in one that is shorter");
+}
+
+#[test]
 fn a_span_that_started_before_the_view_is_still_drawn() {
     let (mut v, d) = fixture();
     v.show_range(3_300 * MS, 4_300 * MS);

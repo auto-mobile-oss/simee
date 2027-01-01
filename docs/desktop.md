@@ -199,8 +199,8 @@ night. It is a genre, not a copy: original shapes, with no marks, lettering or r
 maker's or game's design, and no wood. The data is `sim_body::body` (`car.rs` the housing,
 `interior.rs` the cabin, `sculpt.rs` the shapes beyond rounded boxes: rounded boxes in any
 orientation, surfaces of revolution with knurling, and lofts through sections, crisp-edged where a
-point repeats, each closed and facing out); the scene only shades it (`scene/layout.rs`,
-`scene.wgsl`). The headless cabin scenes (`carplay-3d`, `android-auto-3d-angle` and the square ones)
+point repeats, each closed and facing out); the scene only shades it (`layout.rs` and
+`scene.wgsl` in `player/scene/src/`). The headless cabin scenes (`carplay-3d`, `android-auto-3d-angle` and the square ones)
 look from a little above so the depth shows: a three-quarter view 24° round and 24° up, or square to
 the screen 12° up; the app's own presets are unchanged.
 
@@ -698,7 +698,7 @@ Quality low draws the field's discs flat; medium adds the streetlights, the cars
 signs; high adds each disc's brighter rim (the eye's spherical aberration) and its colored fringe
 (the eye's chromatic aberration: red's disc smaller, blue's larger). Each disc is one cell's lookup
 (a light's center keeps inside its cell), so the cost doesn't grow with the number of lights. The
-lights are fixed data in `sim_body::environment::city` and the shader is `scene/environment_city.wgsl`.
+lights are fixed data in `sim_body::environment::city` and the shader is `player/scene/src/environment_city.wgsl`.
 The street behind the device isn't drawn: the stage stays one color, as for the other environments,
 and the bokeh is in the glass. Scenes: `night-city` (the reading angle at 3/4), `night-city-street`
 (held upright, face on: the street and its cars), `night-city-low` and `night-city-dim` (the screen at
@@ -725,7 +725,7 @@ fluttering single leaves. `cloud_cover`, `time_of_day`, `heading`, `brightness`,
 `polarized` apply as elsewhere; the canopy itself isn't a parameter yet. Not built: a textured
 background (the stage is the forest's light as one color, the extreme of a camera's defocus) and the
 pattern's size on a screen other than a phone's (it assumes a 7 x 15 cm screen). The shading is
-`scene/environment_forest.wgsl`. Scenes: `forest`
+`player/scene/src/environment_forest.wgsl`. Scenes: `forest`
 (a fleck across the screen's lower half, its top in shade), `forest-low`, `forest-overcast` and
 `forest-walking`.
 
@@ -744,7 +744,7 @@ twentieth of the sky's light, so a noon sun over the roof casts no glint. After 
 unit's night brightness (0.12 of the slider, about 24 nits) unless `brightness` is set, and the
 cabin's ambient strip comes on. `weather: rain` darkens and cools the light as it does elsewhere,
 but the rain falls on the windshield: the device's glass stays dry. The shading is
-`scene/environment_highway.wgsl`.
+`player/scene/src/environment_highway.wgsl`.
 
 The windshield shows the road as a pseudo-3D background, not a 3D world: each row below the
 horizon is a distance (z = eye height × focal length / rows below the horizon, the classic
@@ -758,7 +758,7 @@ dash, and at night the head unit's glow. Low draws the sky, hills, road, one onc
 wipers and the rain's haze. Medium adds the tree line, the poles, the car ahead, a second oncoming
 car, drops and the light flickering through the side windows. High adds a second octave of hills,
 a third car, headlight flares and drops blown up the glass. The windshield is the cabin's own pane
-(`windshield_view` in `scene/environment_highway.wgsl`; with any other environment it shows the
+(`windshield_view` in `player/scene/src/environment_highway.wgsl`; with any other environment it shows the
 cabin's soft sky as before). A phone in a mount gets the drive on its glass but no road behind it: the stage stays a
 color, as with every environment.
 
@@ -797,8 +797,8 @@ a phone held at the chest or glancing at a watch. The motion is `sim_body::envir
   it, in the window's scene and in every split pane and pop-out lit by its own device's, and carries
   on from there when it is turned off.
 - **Uniform slots**: jogging's two vec4s are the first two of the shared block `fr.env_extra`,
-  tagged `fr.env_kind.x == JOG_KIND` (`scene/environment/jog.rs`'s `KIND`; the shading is
-  `scene/environment_jog.wgsl`). The test that checks every preset tags the block with its own
+  tagged `fr.env_kind.x == JOG_KIND` (`player/scene/src/environment/jog.rs`'s `KIND`; the shading is
+  `player/scene/src/environment_jog.wgsl`). The test that checks every preset tags the block with its own
   `KIND` and writes only its own share of it has its row.
 
 Scenes, each paused at a fixed moment: `jogging` (phone, mid-run in the sun), `jogging-shade` (under
@@ -806,7 +806,7 @@ the trees), `jogging-low` (quality low), `jogging-watch` (an Apple Watch raised 
 `jogging-watch-swing` (between glances); `jogging-moving` runs, for `--frames`. The frame time at 60
 fps on an M1 is not measured yet (docs/benchmarks.md "Not yet measured").
 
-**The model** (`sim_body::environment`; the shader is `scene/environment.wgsl`). Light is in
+**The model** (`sim_body::environment`; the shader is `player/scene/src/environment.wgsl`). Light is in
 physical units: the sun in lux (about 100,000 at noon, 400 at sunrise, from the elevation and hour),
 the sky and ground in cd/m², the screen's own light in cd/m² too (2 to 1000 nits by brightness), so
 "the screen at 40% in full sun" is a contrast ratio, `(white + reflected) / (black + reflected)`,
@@ -837,7 +837,7 @@ when the slowest 5% of the last 60 frames pass the 60 fps budget (16.7 ms, 10% s
 display's refresh rounds a frame up) and up only after 300 calm frames, never right after a step
 down. It is fed what the frame cost to make (#1479): the slower of the CPU time to encode the scene and
 the scene pass's GPU time, which a pair of timestamp queries meters where the adapter has them
-(`scene/gputime.rs`; read back a frame or two late, nothing waits), else the frame interval when
+(`player/scene/src/gputime.rs`; read back a frame or two late, nothing waits), else the frame interval when
 that ran past the budget: the interval alone is never under the display's refresh, so on a 60 Hz
 display it could not show the headroom a step up needs. A climb that has to be undone soon after
 doubles the calm the next climb waits for (300 frames, up to 2400), so a scene that doesn't fit a
@@ -884,10 +884,10 @@ split panes in a square-ish grid) in the 3D view, the hand's sway running.
 **Adding an environment** is a module of its own (#1766): `sim_body::environment::<preset>` with
 its `PRESET` (its time, weather, coating, lamps and motion) and a test, one sorted line in
 `PRESETS`; its headless scenes in `desktop/src/scene/envfx/scenes.rs`, one sorted line each in `SCENES`;
-if it needs uniforms of its own, `desktop/src/scene/environment/<preset>.rs` with its readout, a `KIND`
+if it needs uniforms of its own, `player/scene/src/environment/<preset>.rs` with its readout, a `KIND`
 and a `pack` that tags and fills the shared block (`fr.env_extra`,
 `EXTRA_VEC4` vec4s; one preset applies at a time, so no other preset's slots move), one sorted line
-in `pack`; and its shading in `scene/environment_<preset>.wgsl`, one sorted line in gpu.rs's
+in `pack`; and its shading in `player/scene/src/environment_<preset>.wgsl`, one sorted line in gpu.rs's
 `SCENE_WGSL`, read only under its `<PRESET>_KIND`. The glass every environment shares is
 `environment.wgsl`. Keep what it draws behind the quality levels, and measure it against the budget
 before it merges: `scripts/bench/environment.sh`
@@ -1733,8 +1733,8 @@ the values on screen), attachments (bars) and markers.
 - **Press a lane's name** to hide it; the hidden lanes are chips under the lanes that bring them
   back. They are kept in the settings (`tool_layout.timeline_hidden`).
 
-The tracks are read once, on a thread of their own, through `recording` and `recording_events`
-pages (redacted, as the API pages them); the hinge's and screens' states are read from the recording's
+The tracks are read once, on a thread of their own, through `recording` (with `reveal: true`: the
+attachments have a lane) and `recording_events` pages (redacted, as the API pages them); the hinge's and screens' states are read from the recording's
 file (a line above the lanes says when they can't be). Drawing then costs the width, not the row count
 (`sim_recording::timeline::list` makes the shapes, which the web player will paint too): a lane is at
 most a few primitives per pixel column for the span on screen, logs are counted with two binary searches per column edge, and the lanes are one memoized

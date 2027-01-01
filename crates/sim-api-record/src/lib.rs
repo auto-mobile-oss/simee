@@ -170,6 +170,13 @@ pub fn open_recording(host: &'static dyn Host, id: &str) -> Result<(std::path::P
     global(host)?.open(id)
 }
 
+/// One of the files that `recording_files` lists of recording `id`, open: `None` when there is no such
+/// recording or it doesn't list `path` now ([`RecordingStore::open_listed`]). Without `reveal` it opens only an
+/// [`is_plain_file`], and the manifest is the one a redacted bundle would have.
+pub fn open_recording_file(host: &'static dyn Host, id: &str, path: &str, reveal: bool) -> Result<Option<ReadableFile>, String> {
+    global(host)?.open_file(id, path, reveal)
+}
+
 /// Stops every take of this process, finishing its files: for the server's exit.
 pub fn stop_all() {
     if let Some(recorders) = GLOBAL.get() {
@@ -186,7 +193,8 @@ pub const UNCOUNTED: &str = "_uncounted";
 pub use client_tracks::{CLIENT_TRACK_METHODS, check_once};
 pub use decoder::{Codec, FfmpegPipe, RecordingDecoder, SHOWN_BEFORE, VideoStream, host_codec};
 pub use events::{as_source, note_input};
-pub use files::hold_ttl_s;
+pub use export_bundle::is_plain_file;
+pub use files::{Body, ReadableFile, hold_ttl_s, open_file_in};
 pub use frame::cut_out;
 pub use logs::{Format as LogFormat, LogSource, LogSources};
 pub use ring::RingUsage;
@@ -1208,14 +1216,20 @@ impl Recorders {
             self.release_if_idle(&take.device);
             take.settle_files();
         }
-        let (_, manifest) = self.read(id)?;
+        let (device, manifest) = self.read(id)?;
         if !ours && manifest.state.is_live() {
             return Err(format!(
                 "recording `{id}` is {:?} in another process (or one that died): stop it where it started, or through the server that holds it",
                 manifest.state
             ));
         }
-        serde_json::to_value(manifest).map_err(|e| e.to_string())
+        self.answered(&device, manifest, false)
+    }
+
+    /// `manifest` as an answer has it: redacted unless `reveal`.
+    fn answered(&self, device: &str, manifest: sim_recording::recording::Manifest, reveal: bool) -> Result<Value, String> {
+        let dir = self.store.dir(device, &manifest.id).map_err(|e| e.to_string())?;
+        export_bundle::answered_manifest(&dir, manifest, reveal)
     }
 
     /// The take's own status, or a finished recording's from its manifest. A status by `id` with its
@@ -1338,6 +1352,7 @@ impl Recorders {
         let id = need_id(p)?;
         let (device, mut manifest) = self.read(id)?;
         let keep = opt_bool(p, "keep")?;
+        let reveal = opt_bool(p, "reveal")?.unwrap_or(false);
         // An empty label clears it.
         let label = match str_param(p, "label").map(str::trim) {
             Some(l) if l.len() > MAX_LABEL => return Err(format!("`label` is at most {MAX_LABEL} bytes of text")),
@@ -1361,7 +1376,7 @@ impl Recorders {
         if p.get(UNCOUNTED) != Some(&Value::Bool(true)) {
             self.count_rows(&device, &mut manifest);
         }
-        let mut out = serde_json::to_value(manifest).map_err(|e| e.to_string())?;
+        let mut out = self.answered(&device, manifest, reveal)?;
         // Not the manifest's: its file can't say what is sealed after it.
         out["files_cursor"] = self.files_cursor(&device, id);
         Ok(out)
@@ -1647,7 +1662,8 @@ fn starts_owner(method: &str, p: &Value) -> bool {
     method == "record_start" || (method == "record_ring" && ring::arms(p))
 }
 
-fn no_recording(id: &str) -> String {
+/// What a call that names a recording there isn't is told.
+pub fn no_recording(id: &str) -> String {
     format!("no recording `{id}`: `recordings` lists them")
 }
 

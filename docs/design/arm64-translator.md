@@ -68,7 +68,10 @@ MRS and MSR words name: that needs a boot.
 Floating point is computed in integers (`float.rs`), after the Arm ARM's pseudocode, so it doesn't depend on the host.
 `emu-a64diff` compares the instructions EL0 may run with the host's CPU: general and vector ones by random words of
 every operation, shape and size the decoder knows, with registers, `FPCR`, `FPSR`, flags and memory, and exclusives,
-branches, PC-relative and system instructions in their own sequences. A night's run is on a Linux arm64 runner and a
+branches, PC-relative and system instructions in their own sequences, and loads and stores against pages that aren't
+mapped or may only be read, across them, misaligned and from an SP base. Its cases and memory don't depend on the host's
+CPU: anything that implements its `Executor` trait runs them, and the translator is compared with the interpreter that
+way. A night's run is on a Linux arm64 runner and a
 Mac (`a64-diff-nightly.yml`, [what it leaves out](../../crates/emu-a64diff/MAP.md)). SM3 and SM4, which Apple's CPUs
 lack, are also tested with their standards' examples. `FEAT_AFP`, `FEAT_EBF16` and trapped floating point exceptions aren't there.
 
@@ -116,10 +119,27 @@ in, with every render thread asleep. With more vCPUs the same spin takes one of 
 many spinners as vCPUs would be the same stop. So on this CPU the emulator pings every ring every 100 ms (`virtio/gpu.rs`,
 `wake_rings`). The renderer's side is unchanged.
 
-`scripts/soft-arm-android.sh <emu> <avd>` boots an AVD on it; `soft-arm-boot.yml` runs both scripts on
-`ubuntu-24.04-arm`.
+`scripts/soft-arm-android.sh <emu> <avd>` boots an AVD on it and keeps the guest's logcat (`scripts/soft-arm-phases.py` says when each
+phase came); `soft-arm-boot.yml` runs both scripts on `ubuntu-24.04-arm`, and its
+`boots` input runs any list of boots side by side, each with its own `EMU_ARM_TRIMS`.
 `scripts/soft-arm-boot.sh <system-image-dir>` boots an image's kernel and ramdisk. CPU 0 prints how many instructions
 it ran when it stops, and every 30 s.
+
+## Boot trims
+
+On this CPU a boot leaves out what nobody waits for (`emu_avd::soft_trim`, #6233). `EMU_ARM_TRIMS` is `default` (also when
+unset), `none` (the image's own behavior), or trim names separated by commas. Only `EMU_ARM_CPU=interpreter` reads it; a guest on
+KVM, Hypervisor.framework or any other CPU is told nothing, and so is `-unmodified-image` and an API 30 or older image (no
+bootconfig). The start says which trims it used, and `-dry-run` lists them.
+
+| Trim | Default | What it does | What a user loses |
+|---|---|---|---|
+| `boot-animation` | yes | bootconfig `androidboot.debug.sf.nobootanimation=1`, what `-no-boot-anim` sends | the boot animation, which a `-no-window` boot doesn't show anyway; the boot goes on as soon as the home screen is up |
+
+No security feature is turned off by a trim. Turning off `dm-verity` or `/data`'s encryption would save more, and is not here:
+that is a choice for the owner, and would be off by default. Where the rest of a boot's time goes, and the trims tried that
+changed nothing (first-boot dexopt, zygote's graphics preload), is in
+[the research notes](../research/arm64-translator.md#where-an-android-first-boots-time-goes-6233).
 
 ## Several vCPUs
 
@@ -336,6 +356,9 @@ a branch, or before the first instruction it doesn't translate.
 | Direct branch to another page, `BR`, `BLR`, `RET` | the jump cache of the view: 512 entries of guest and host address, in line |
 | Anything else | back to Rust, with the guest's PC and a reason |
 
+The block a lookup found for a PC, and the page a fetch went to, are remembered until the jump caches are emptied, so
+that leaving translated code for the interpreter doesn't walk the guest's tables again.
+
 A link within a page stays right whatever the mappings do: whoever runs the source runs that page. The jump cache
 is emptied at every invalidation. Patching a `b` while another thread runs it is allowed (Arm ARM B2.2.5), so links
 can be made in a shared cache. To come: cross-page links that compare a page number, as x86-64's do, and host
@@ -371,8 +394,14 @@ The TLB and jump caches are emptied by every `TLBI` and by a change of `TCR_EL1`
 
 ### Changing code
 
-A guest that writes code must run `IC` before the new code runs, so only `IC` matters: `IC IVAU` of a page that has
-blocks, or `IC IALLU`, empties the whole code cache. No write is watched. `CTR_EL0` must keep `DIC` clear.
+A guest that writes code must run `IC` before the new code runs, so only `IC` matters. `IC IVAU` of a page that has
+blocks drops that page's blocks and empties the jump caches: blocks are linked only within a page, so nothing else
+leads into them. Their code stays in the cache until it is full. `IC IALLU` empties the whole cache. No write is
+watched. `CTR_EL0` must keep `DIC` clear.
+
+Between a store and the `DSB` that completes its `IC`, a vCPU may run the old instruction or the new, and here it can
+run the new one and then the old: the interpreter reads RAM, a block made earlier doesn't. A guest, a test's included,
+may rely on the new code only once the writer's `DSB` has returned and the runner has made an `ISB`.
 
 ### Interrupts
 
