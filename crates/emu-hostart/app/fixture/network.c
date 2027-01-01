@@ -80,11 +80,15 @@ static void trusted(char *to, size_t room, const char *folder) {
     snprintf(to, room, "many %d, reads %d", count > 100, read);
 }
 
-JNIEXPORT jstring JNICALL Java_simee_fixture_broadcasts_Online_library(JNIEnv *env, jobject self, jint port) {
+JNIEXPORT jstring JNICALL Java_simee_fixture_broadcasts_Online_library(JNIEnv *env, jobject self, jint port, jstring datagrams) {
     char tcp[64], udp[64], refused[64], before[64], after[64], all[512];
     (void)self;
     ask(tcp, sizeof tcp, SOCK_STREAM, port, "tcp");
+    const char *to = (*env)->GetStringUTFChars(env, datagrams, NULL);
+    server_address = to;
     ask(udp, sizeof udp, SOCK_DGRAM, port, "udp");
+    server_address = "127.0.0.1";
+    (*env)->ReleaseStringUTFChars(env, datagrams, to);
     ask(refused, sizeof refused, SOCK_STREAM, 1, "tcp");
     trusted(before, sizeof before, "/system/etc/security/cacerts");
     trusted(after, sizeof after, "/apex/com.android.conscrypt/cacerts");
