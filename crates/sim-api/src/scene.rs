@@ -8,9 +8,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::collections::BTreeMap;
 
 use serde_json::Value;
-use sim_body::scene::{Ease, Edit, Layout, Scene, View};
-
-use crate::params::{opt_bool, str_param};
+use sim_body::scene::{Edit, Scene};
 
 /// The state is the process's: tests that set it take this, and start from the default.
 #[cfg(test)]
@@ -110,7 +108,7 @@ pub(crate) fn call_placing(method: &str, p: &Value, device: Option<String>, plac
     match method {
         "scene_get" => Ok(snapshot().to_json()),
         "scene_set" => {
-            let mut e = edit(p)?;
+            let mut e = Edit::from_params(p)?;
             e.device = device;
             e.members = placing.members;
             e.positions = placing.positions;
@@ -126,73 +124,12 @@ pub(crate) fn turns_device(p: &Value) -> bool {
     ["flip", "spin", "hinge", "x_mm", "z_mm"].iter().any(|k| p.get(k).is_some_and(|v| !v.is_null()))
 }
 
-/// A finite number parameter: absent or null is `None`.
-pub(crate) fn num(p: &Value, key: &str) -> Result<Option<f32>, String> {
-    match p.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(v) => v.as_f64().filter(|n| n.is_finite()).map(|n| Some(n as f32)).ok_or_else(|| format!("`{key}` must be a number, not {v}")),
-    }
-}
-
-/// A whole number parameter: absent or null is `None`.
-fn whole(p: &Value, key: &str) -> Result<Option<i64>, String> {
-    match p.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(v) => v.as_i64().map(Some).ok_or_else(|| format!("`{key}` must be a whole number, not {v}")),
-    }
-}
-
-/// A number parameter within `lo..=hi`: refused past it, as the studio's are, never clamped silently.
-fn num_in(p: &Value, key: &str, (lo, hi): (f32, f32)) -> Result<Option<f32>, String> {
-    match num(p, key)? {
-        Some(n) if !(lo..=hi).contains(&n) => Err(format!("`{key}` is a number from {lo} to {hi}, not {n}")),
-        n => Ok(n),
-    }
-}
-
-pub(crate) fn edit(p: &Value) -> Result<Edit, String> {
-    use sim_body::scene::camera::{LENS_MAX_MM, LENS_MIN_MM, ZOOM_LIMIT};
-    let view = match str_param(p, "view") {
-        None => None,
-        Some(v) => Some(View::parse(v).ok_or_else(|| {
-            let names: Vec<&str> = View::ALL.iter().map(|v| v.name()).collect();
-            format!("unknown view `{v}`; the views are {}", names.join(", "))
-        })?),
-    };
-    let duration_ms = match whole(p, "duration_ms")? {
-        None => None,
-        Some(d) => Some(u32::try_from(d).map_err(|_| "`duration_ms` must not be negative".to_owned())?),
-    };
-    Ok(Edit {
-        reset: opt_bool(p, "reset")?.unwrap_or(false),
-        view,
-        yaw: num(p, "yaw")?,
-        pitch: num(p, "pitch")?,
-        zoom: num_in(p, "zoom", (-ZOOM_LIMIT, ZOOM_LIMIT))?,
-        pan_x: num(p, "pan_x")?,
-        pan_y: num(p, "pan_y")?,
-        one_to_one: num(p, "one_to_one")?,
-        lens_mm: num_in(p, "lens_mm", (LENS_MIN_MM, LENS_MAX_MM))?,
-        focus: sim_body::scene::parse_focus(str_param(p, "focus"), num(p, "focus_mm")?.map(f64::from))?,
-        f_number: num(p, "f_number")?,
-        device: None,
-        members: None,
-        layout: str_param(p, "layout").map(Layout::parse_or_explain).transpose()?,
-        positions: BTreeMap::new(),
-        flip: opt_bool(p, "flip")?,
-        spin: whole(p, "spin")?,
-        hinge: num(p, "hinge")?,
-        studio: match p.get("studio").filter(|v| !v.is_null()) {
-            Some(v) => sim_body::scene::StudioEdit::parse(v)?,
-            None => sim_body::scene::StudioEdit::default(),
-        },
-        duration_ms,
-        ease: str_param(p, "ease").map(Ease::parse_or_explain).transpose()?,
-    })
-}
+pub(crate) use sim_body::scene::params::num;
 
 #[cfg(test)]
 mod tests {
+    use sim_body::scene::Ease;
+
     use super::*;
     use serde_json::json;
 
