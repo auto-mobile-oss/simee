@@ -3,11 +3,12 @@
 use std::time::Instant;
 
 use serde_json::{Value, json};
+use sim_core::redact;
 use sim_recording::recording::Manifest;
 
 use super::take::Take;
 
-/// A running take: where it is, what it has written and how long its lease has left. Never
+/// A running take: where it is (`dir`, whole), what it has written and how long its lease has left. Never
 /// carries the token.
 pub(super) fn live(take: &Take, now: Instant) -> Value {
     let p = take.progress();
@@ -44,7 +45,7 @@ pub(super) fn live(take: &Take, now: Instant) -> Value {
     if let Some(e) = &p.error {
         v["error"] = json!(e);
     }
-    v
+    without_home(v)
 }
 
 /// A recording that isn't a take of this process, from its manifest: finished, or (with
@@ -72,7 +73,7 @@ pub(crate) fn of_manifest(m: &Manifest, elsewhere: bool) -> Value {
     if elsewhere {
         v["elsewhere"] = json!(true);
     }
-    v
+    without_home(v)
 }
 
 /// One line of `recordings`.
@@ -95,6 +96,17 @@ pub(super) fn summary(m: &Manifest) -> Value {
     // How far the transcode is, for a listing's progress bar (the process doing it knows).
     if let Some(p) = crate::transcode::progress_of(&m.id) {
         v["video"]["progress"] = json!((p * 1000.0).round() / 1000.0);
+    }
+    without_home(v)
+}
+
+/// A manifest's or a take's fields as `recording` has them: warnings and an error name files, and a label or a device's
+/// name may be a path. A running take's `dir` stays: it is where to find the files.
+pub(super) fn without_home(mut v: Value) -> Value {
+    let dir = v.get("dir").cloned();
+    redact::mask_home_in(&mut v, redact::Home::host());
+    if let Some(dir) = dir {
+        v["dir"] = dir;
     }
     v
 }

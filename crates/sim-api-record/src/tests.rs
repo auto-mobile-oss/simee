@@ -259,7 +259,7 @@ impl Rig {
     }
 
     fn manifest(&self, id: &str) -> Manifest {
-        let mut manifest = self.call("recording", json!({"id": id})).expect("recording");
+        let mut manifest = self.call("recording", json!({"id": id, "reveal": true})).expect("recording");
         // The call's own, and it moves while a stopped take's files are sealed.
         manifest.as_object_mut().expect("an object").remove("files_cursor").expect("a cursor");
         serde_json::from_value(manifest).expect("a manifest")

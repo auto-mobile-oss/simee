@@ -1130,7 +1130,7 @@ JWKS file in step with the issuer's by hand or with a cron job; fetching it is a
   bound to the token that made the call: every claim checks that token again (a rotated token file
   or a revoked OAuth key ends it), and an open stream checks every second and ends with the reason.
   It shows video only. `Host` is checked as above. At most 8 streams run at once,
-  and a viewer whose write blocks for 2 s is dropped.
+  and a viewer whose write blocks for 2 s, or who takes over 10 s for one picture, is dropped.
 - `/recording/<ticket>/<path>`, a recording's files ([below](#a-recordings-files)), is the other. Its ticket is made,
   bound and ended in the same way by a `recording_files` call, and names one recording. Every request asks the client's
   policy again. At most 16 files are sent at once, 64 KiB of each in memory.

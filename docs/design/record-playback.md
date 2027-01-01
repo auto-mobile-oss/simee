@@ -657,10 +657,10 @@ then a CLI subcommand, and an MCP tool with no code in `sim-mcp`. New parameter 
 | `record_mark` | same | `id` or `device`, `label` | `{t_ns}` | `Act` (`device` marks every take and the ring on it, so a marker is in any clip saved later) |
 | `record_status` | same | `id` or `device` (answers `{ring, takes: [...]}` together) | state, `t_ns`, bytes per track, ring fill, encoder sharing, transcode progress; renews the lease only with `id` and `lease_token` | `Read` |
 | `recordings` | same | `device?`, `limit?`, `cursor?` | a page of manifests' summaries | `Read` |
-| `recording` | same | `id`, `keep?`, `label?` | the full manifest | `Read`; `Set` when `keep` or `label` is given |
+| `recording` | same | `id`, `keep?`, `label?`, `reveal?` | the manifest, redacted unless `reveal` | `Read`; `Set` when `keep` or `label` is given; `Danger` with `reveal` |
 | `recording_events` | same | `id`, `track` (`events\|logs\|network\|perf\|signposts\|client`), `source?`, `from_ns?`, `to_ns?`, `q?`, `limit?`, `cursor?`, `reveal?` | rows in time order with `next_cursor` | `Read`; `Danger` with `reveal` |
 | `recording_frame` | same | `id`, `t_ns`, `max_size?`, `path?` | the screen at that time as `screenshot` returns it (path, else base64 `png`; MCP withholds `path` and returns an image block, as for `screenshot`), with `t_ns` of the frame actually shown | `Read` |
-| `recording_attach` | same | `id`, `record_id?` or `path?`, `kind`, `t0_ns?`, `t1_ns?`, `name?` | the manifest's `attachments` | `Set` |
+| `recording_attach` | same | `id`, `record_id?` or `path?`, `kind`, `t0_ns?`, `t1_ns?`, `name?` | what it attached, and how many there are | `Set` |
 | `recording_export` | same | `id`, `format` (`bundle\|webm\|mp4\|perfetto\|har\|automobile_plan`), `path`, `range?`, `redact?` (true), `reveal?` | `{path, bytes, redacted, warnings}` | `Danger` (writes a host path, like `export`); with `reveal`, as `network_har` |
 | `recording_delete` | same | `id` | `{deleted}` | `Destroy` |
 
@@ -702,7 +702,7 @@ then a CLI subcommand, and an MCP tool with no code in `sim-mcp`. New parameter 
   fails otherwise), and an MCP prompt ("capture a bug": start a ring or a recording, reproduce,
   `record_save`, read `recording_events`) names the tools and the toolset. Policy: `record_start`,
   `record_save` and `recording_export` ask for confirmation under the same rule as other `Act` and
-  `Danger` tools; `recording_events {reveal}` and `recording_export {reveal}` confirm like
+  `Danger` tools; `recording {reveal}`, `recording_events {reveal}` and `recording_export {reveal}` confirm like
   `network_flows {reveal}` and `network_har {reveal}` (`docs/mcp-safety.md`).
 - **`schema.rs` types** (each new name, so the missing-name test passes): `id` (string, the
   recording id; check it does not collide with an existing `id`), `seconds` (integer, 5–600; check it against existing uses),
