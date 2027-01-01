@@ -1917,11 +1917,6 @@ impl Exchange<'_> {
             sim_recording::avcc_stream::CONTENT_TYPE
         );
         let mut out = conn;
-        if conn.set_write_timeout(self.shared.config.limits.stall).is_err()
-            || out.write_all(start.as_bytes()).and_then(|()| out.flush()).is_err()
-        {
-            return false;
-        }
         // Each credential check is a token-file stat or a signature check: not on every unit.
         let checked = std::cell::Cell::new(now);
         let stopping = || {
@@ -1940,8 +1935,17 @@ impl Exchange<'_> {
             }
             None
         };
+        let within = self.shared.config.limits.stall * viewer::UNIT_STALLS;
+        if conn.set_write_timeout(self.shared.config.limits.stall).is_err()
+            // Without `stopping`: a stream that ends here has its 200, and `pump` says why.
+            || recording_files::write_within(start.as_bytes(), &mut out, within, &|| false)
+                .and_then(|()| out.flush())
+                .is_err()
+        {
+            return false;
+        }
         let mut closed = || conn.peer_state() != Peer::Open;
-        viewer::pump(&mut *video, &mut out, &stopping, &mut closed);
+        viewer::pump(&mut *video, &mut out, within, &stopping, &mut closed);
         false
     }
 

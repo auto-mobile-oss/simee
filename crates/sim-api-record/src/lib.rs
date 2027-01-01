@@ -1216,14 +1216,20 @@ impl Recorders {
             self.release_if_idle(&take.device);
             take.settle_files();
         }
-        let (_, manifest) = self.read(id)?;
+        let (device, manifest) = self.read(id)?;
         if !ours && manifest.state.is_live() {
             return Err(format!(
                 "recording `{id}` is {:?} in another process (or one that died): stop it where it started, or through the server that holds it",
                 manifest.state
             ));
         }
-        serde_json::to_value(manifest).map_err(|e| e.to_string())
+        self.answered(&device, manifest, false)
+    }
+
+    /// `manifest` as an answer has it: redacted unless `reveal`.
+    fn answered(&self, device: &str, manifest: sim_recording::recording::Manifest, reveal: bool) -> Result<Value, String> {
+        let dir = self.store.dir(device, &manifest.id).map_err(|e| e.to_string())?;
+        export_bundle::answered_manifest(&dir, manifest, reveal)
     }
 
     /// The take's own status, or a finished recording's from its manifest. A status by `id` with its
@@ -1346,6 +1352,7 @@ impl Recorders {
         let id = need_id(p)?;
         let (device, mut manifest) = self.read(id)?;
         let keep = opt_bool(p, "keep")?;
+        let reveal = opt_bool(p, "reveal")?.unwrap_or(false);
         // An empty label clears it.
         let label = match str_param(p, "label").map(str::trim) {
             Some(l) if l.len() > MAX_LABEL => return Err(format!("`label` is at most {MAX_LABEL} bytes of text")),
@@ -1369,7 +1376,7 @@ impl Recorders {
         if p.get(UNCOUNTED) != Some(&Value::Bool(true)) {
             self.count_rows(&device, &mut manifest);
         }
-        let mut out = serde_json::to_value(manifest).map_err(|e| e.to_string())?;
+        let mut out = self.answered(&device, manifest, reveal)?;
         // Not the manifest's: its file can't say what is sealed after it.
         out["files_cursor"] = self.files_cursor(&device, id);
         Ok(out)
