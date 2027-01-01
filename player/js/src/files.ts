@@ -267,7 +267,7 @@ export class Files {
   }
 
   dispose() {
-    this.#stop.abort();
+    this.#stop.abort("closed"); // Not the default reason: Chrome keeps that DOMException, and with it the closed player.
     this.forget();
     this.#source[OWN]?.();
   }

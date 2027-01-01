@@ -562,8 +562,10 @@ export class Video {
   async #flush() {
     if (this.#decoder?.state !== "configured") return;
     this.#flushed = true;
+    const fed = [...this.#fed.keys()];
     await this.#decoder.flush().catch(() => {});
-    this.#fed.clear();
+    // A seek may have fed others since: a flush that a reset ended can be heard of after them.
+    for (const k of fed) this.#fed.delete(k);
   }
 
   async #feed(r: Rec, signal: AbortSignal): Promise<void> {

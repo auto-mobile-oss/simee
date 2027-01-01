@@ -763,7 +763,6 @@ impl Instance {
         #[cfg(soft)]
         let sleeps = !emulated
             && plan.sleep_in_waits(&self.avd, std::env::var(emu_avd::vendor_fix::WAITS_ENV).ok().as_deref()).map_err(anyhow::Error::msg)?;
-        #[cfg(soft)]
         plan.fill_extension_lists(&self.avd);
         // Without a stream the service has nothing to write.
         let log_port = self.logcat.is_some()
@@ -1923,7 +1922,7 @@ impl BootPlan {
 
     /// Has the guest's Vulkan driver fill its lists of extensions on every call, in memory (#6310, `emu_avd::vendor_fix::extension_lists`). Whether
     /// this boot has it: not one as shipped, nor an image with another driver.
-    #[cfg_attr(not(soft), allow(dead_code))]
+    #[cfg_attr(not(boots), allow(dead_code))]
     fn fill_extension_lists(&mut self, avd: &Avd) -> bool {
         if self.unmodified.is_some() {
             return false;

@@ -131,10 +131,11 @@ pub fn sleeping_waits(avd: &crate::Avd, system_img: &Path, laid: &[Write]) -> Re
     if fixes.peek().is_none() { Ok(Patch::default()) } else { patch_by(system_img, laid, fixes, true) }
 }
 
-/// The writes that keep the guest's Vulkan driver from telling a thread of a half-filled list of extensions (`vendor_fix::EXTENSION_LISTS`), over
+/// The writes that keep the guest's Vulkan driver from telling a thread of a half-filled list of extensions (`vendor_fix::EXTENSION_LISTS` or, by the AVD's ABI, `EXTENSION_LISTS_ARM64`), over
 /// `system_img` with `laid` over it. Empty as [`sleeping_waits`] is, and on an EROFS vendor changed where the file is, like them.
 pub fn extension_lists(avd: &crate::Avd, system_img: &Path, laid: &[Write]) -> Result<Patch, String> {
-    let mut fixes = vendor_fix::EXTENSION_LISTS.iter().filter(|f| avd.is_x86_64() && Some(f.api) == avd.api_level()).peekable();
+    let lists = if avd.is_x86_64() { vendor_fix::EXTENSION_LISTS } else { vendor_fix::EXTENSION_LISTS_ARM64 };
+    let mut fixes = lists.iter().filter(|f| Some(f.api) == avd.api_level()).peekable();
     if fixes.peek().is_none() { Ok(Patch::default()) } else { patch_by(system_img, laid, fixes, true) }
 }
 
