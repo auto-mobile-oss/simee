@@ -113,7 +113,7 @@ mod tests {
 
     #[test]
     fn a_push_registration_is_the_apps_own() {
-        let testdata = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-core/testdata");
+        let testdata = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-ios-guest/testdata");
         let recorded = testdata.join("ios-notifications/data").join(store::FOLDER);
         let index = std::fs::read(recorded.join(store::INDEX)).expect("an index");
         let apps = store::apps(&index).expect("apps");

@@ -63,7 +63,7 @@ pub fn apply(opts: &mut Opts, pinned: &Pinned, form_factor: FormFactor, env: imp
 }
 
 /// The advertisement's line about the file whose pins this boot has: a boot simee makes again
-/// ([`sim_guest::relaunch::with_project_file`]) reads it, since simee's own launches look for none. A path with a line end in it is
+/// (`sim_guest::relaunch::with_project_file`) reads it, since simee's own launches look for none. A path with a line end in it is
 /// left out.
 #[cfg_attr(not(boots), allow(dead_code))]
 pub fn advertised(opts: &Opts) -> String {
