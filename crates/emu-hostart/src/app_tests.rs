@@ -256,6 +256,7 @@ echo '{"event":"done"}' >> "$R"
             dns: None,
             strict: Some("service a.B.c\n"),
             live: None,
+            frames: None,
             code: None,
             limits: Limits { timeout: Duration::from_secs(20), output: 1024, on_start: &|_| {} },
         })
@@ -346,6 +347,7 @@ exit $code
             dns: None,
             strict: None,
             live: None,
+            frames: None,
             code: None,
             limits: Limits { timeout: Duration::from_secs(20), output: 1024, on_start: &|_| {} },
         });

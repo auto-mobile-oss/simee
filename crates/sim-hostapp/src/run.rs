@@ -76,6 +76,8 @@ pub struct Request<'a> {
     pub dns: Option<&'a str>,
     /// False runs the app's processes unconfined, as this user: only for an app of the caller's own.
     pub sandbox: bool,
+    /// The app's end of the memory its frames go to (`native/frames.m`), which becomes its standard input.
+    pub frames: Option<&'a std::fs::File>,
     /// An empty directory for this run.
     pub work: &'a Path,
     /// Where the GPU service keeps its compiled shaders ([`shader_cache`]).
@@ -194,6 +196,7 @@ fn command(req: &Request<'_>) -> Result<Command> {
     c.arg(paths.trustd()).arg(paths.trust_library).arg(&trust_home).arg(pure::launch_mode(req.sandbox, req.network));
     c.args(pure::environment(&paths, &req.runtime.version, &req.runtime.build).into_iter().map(|(k, v)| format!("{k}={v}")));
     c.args(req.dns.map(|d| format!("SIMEE_DNS={d}")));
+    c.args(req.frames.map(|_| "SIMEE_FRAMES=1"));
     c.arg("--").arg(&req.app.program);
     Ok(c)
 }
@@ -226,8 +229,8 @@ fn end_app(named: &str) {
 }
 
 /// Runs the launcher's `command` to its end, its deadline or a cancel, and leaves none of the run's processes.
-fn supervise(command: &mut Command, control: &Path, req: &Limits<'_>) -> Result<launch::Supervised> {
-    let seen = launch::supervise(command, Leftovers::Kill, req.timeout, req.output_limit, req.on_start, req.canceled);
+fn supervise(command: &mut Command, input: Option<&std::fs::File>, control: &Path, req: &Limits<'_>) -> Result<launch::Supervised> {
+    let seen = launch::supervise_with(command, input, Leftovers::Kill, req.timeout, req.output_limit, req.on_start, req.canceled);
     end_app(&launch::read_text(&control.join("app"), 1 << 10)?);
     Ok(seen?)
 }
@@ -252,7 +255,7 @@ pub fn run(req: &Request<'_>) -> Result<Outcome> {
     }
     let control = req.work.join("control");
     let limits = Limits { timeout: req.timeout, output_limit: req.output_limit, on_start: req.on_start, canceled: req.canceled };
-    let seen = supervise(&mut command(req)?, &control, &limits)?;
+    let seen = supervise(&mut command(req)?, req.frames, &control, &limits)?;
     let ended = launch::read_text(&control.join("ended"), 4 << 10)?;
     let report = pure::parse(&launch::read_text(&req.work.join("run/results.jsonl"), MAX_RESULTS)?);
     let end = pure::end(&ended);

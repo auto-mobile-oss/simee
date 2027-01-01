@@ -1,13 +1,13 @@
 //! The frames of an app that runs on the host itself (`host_app`, #6477), in memory it shares with simee.
 //!
-//! simee makes the memory ([`RunFrames::new`]), a few slots of whole pages, and one socket, and gives both to the app's
-//! process before that is closed in, so the sandbox needs no new rule. The app draws into a slot it has and says so. The
+//! simee makes the memory ([`RunFrames::new`]), a few slots of whole pages, and one socket. The app's process starts with
+//! its end of that, and the memory comes through it, as a descriptor with the first line: the sandbox needs no new rule. The app draws into a slot it has and says so. The
 //! encoder reads the slot where it is: VideoToolbox through an IOSurface over the same memory, OpenH264's conversion from
 //! the memory itself. simee copies no frame.
 //!
 //! The socket's lines, all numbers in decimal:
 //!
-//! - to the app, first: `ring <slots> <slot bytes>`; then `watch 1` when somebody wants frames and `watch 0` when nobody
+//! - to the app, first: `ring <slots> <slot bytes>`, with the memory; then `watch 1` when somebody wants frames and `watch 0` when nobody
 //!   does, and `release <seq>` for each frame whose slot is the app's again.
 //! - from the app: `frame <seq> <slot> <width> <height> <age us> <dropped> <copies>`. The slot holds BGRA rows, top row
 //!   first, [`stride`] bytes apart, and is simee's until released. `seq` goes up from 1. `age` is how long ago the app's
@@ -21,6 +21,7 @@
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -46,6 +47,9 @@ const MAX_LINE: u64 = 200;
 
 /// A frame can't have begun longer ago than this: a clock that is off moves a picture by this much at most.
 const MAX_AGE: Duration = Duration::from_secs(1);
+
+/// How long the last picture stands when the run has ended, for a recording to be stopped as any other.
+const LAST_PICTURE: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_secs(5) };
 
 /// Bytes from one row to the next: a multiple of 64, which Metal asks of a texture over memory.
 pub fn stride(width: u32) -> usize {
@@ -141,8 +145,8 @@ struct State {
     /// The newest frame, while somebody watches.
     newest: Option<RunFrame>,
     watchers: usize,
-    /// Why no more frames come.
-    over: Option<String>,
+    /// Why no more frames come, and since when.
+    over: Option<(String, Instant)>,
 }
 
 impl Shared {
@@ -161,7 +165,7 @@ impl Shared {
     fn end(&self, why: String) {
         let last = {
             let mut state = self.lock();
-            state.over.get_or_insert(why);
+            state.over.get_or_insert((why, Instant::now()));
             state.newest.take()
         };
         drop(last); // Not under the lock, which giving a slot back takes.
@@ -222,10 +226,17 @@ impl RunFrame {
     }
 }
 
-/// What the app's process is given: the memory and its end of the socket.
-pub struct AppEnd {
-    pub memory: File,
-    pub link: UnixStream,
+/// The first line, and the memory with it.
+fn send_ring(link: &UnixStream, memory: &File, slot_len: usize) -> std::io::Result<()> {
+    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
+    let mut room = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut with = SendAncillaryBuffer::new(&mut room);
+    let handles = [memory.as_fd()];
+    with.push(SendAncillaryMessage::ScmRights(&handles));
+    let line = format!("ring {SLOTS} {slot_len}\n");
+    // Into an empty socket: it takes a short line whole.
+    sendmsg(link, &[std::io::IoSlice::new(line.as_bytes())], &mut with, SendFlags::empty())?;
+    Ok(())
 }
 
 /// A run's frames, for whoever wants them.
@@ -235,14 +246,15 @@ pub struct RunFrames {
 }
 
 impl RunFrames {
-    /// Memory for pictures up to `width` by `height`, and what the app's process gets. Give it that before it starts, and
-    /// drop [`AppEnd`] here once it has: the frames end when the app's end closes.
-    pub fn new(width: u32, height: u32) -> Result<(RunFrames, AppEnd)> {
+    /// Memory for pictures up to `width` by `height`, and the app's end of the socket, which its process starts with.
+    /// The frames end when that closes, so nobody here keeps it.
+    pub fn new(width: u32, height: u32) -> Result<(RunFrames, UnixStream)> {
         let failed = |e: std::io::Error| Error::Source(format!("memory for a run's frames: {e}"));
         let slot_len = slot_bytes(width, height).ok_or_else(|| Error::InvalidInput(format!("a {width}x{height} screen")))?;
         let (map, memory) = SharedMap::unnamed(slot_len * SLOTS).map_err(failed)?;
         let (link, theirs) = UnixStream::pair().map_err(failed)?;
         link.set_write_timeout(Some(Duration::from_millis(100))).map_err(failed)?;
+        send_ring(&link, &memory, slot_len).map_err(failed)?;
         let lines = link.try_clone().map_err(failed)?;
         let shared = Arc::new(Shared {
             memory: Arc::new(map),
@@ -251,10 +263,22 @@ impl RunFrames {
             state: Mutex::default(),
             changed: Condvar::new(),
         });
-        shared.tell(&format!("ring {SLOTS} {slot_len}\n"));
         let (to, name) = (shared.clone(), "run-frames".to_owned());
         let reader = std::thread::Builder::new().name(name).spawn(move || read(&to, lines)).map_err(failed)?;
-        Ok((RunFrames { shared, reader: Some(reader) }, AppEnd { memory, link: theirs }))
+        Ok((RunFrames { shared, reader: Some(reader) }, theirs))
+    }
+
+    /// Waits for the app's first picture, having it draw one. False when the run ends or `canceled` says so first.
+    pub fn first(&self, canceled: &dyn Fn() -> bool) -> bool {
+        let _watching = Watching::new(&self.shared);
+        let mut state = self.shared.lock();
+        while state.frames == 0 {
+            if state.over.is_some() || canceled() {
+                return false;
+            }
+            state = self.shared.changed.wait_timeout(state, Duration::from_millis(50)).map_or_else(|p| p.into_inner().0, |(s, _)| s);
+        }
+        true
     }
 
     pub fn counts(&self) -> RunCounts {
@@ -379,14 +403,17 @@ impl RunSource {
                 self.told = Some(frame.seq());
                 return Ok(Some(frame.at()));
             }
-            if let Some(why) = &state.over {
+            let now = Instant::now();
+            // A recording is stopped after its run: until then the last picture stands.
+            let ends = state.over.as_ref().map(|(_, since)| *since + LAST_PICTURE);
+            if let Some((why, _)) = state.over.as_ref().filter(|_| ends.is_some_and(|e| now >= e)) {
                 return Err(Error::Source(why.clone()));
             }
-            let now = Instant::now();
             if now >= deadline {
                 return Ok(None);
             }
-            state = shared.changed.wait_timeout(state, deadline - now).map_or_else(|p| p.into_inner().0, |(s, _)| s);
+            let until = ends.map_or(deadline, |e| e.min(deadline));
+            state = shared.changed.wait_timeout(state, until - now).map_or_else(|p| p.into_inner().0, |(s, _)| s);
         }
     }
 

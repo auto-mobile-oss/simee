@@ -101,6 +101,11 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
     sim_api_record::call(&HOST, s, method, p)
 }
 
+/// Whether `video` is what `record_start` takes by that name.
+pub(crate) fn check_video(video: &Value) -> Result<(), String> {
+    sim_api_record::options(&serde_json::json!({"video": video})).map(drop)
+}
+
 /// Hands a line this process saw to whoever records `device` ([`sim_api_record::feed_line`]).
 pub(crate) fn feed_line(device: &str, track: &str, mono_ns: u64, body: Value) -> bool {
     sim_api_record::feed_line(&HOST, device, track, mono_ns, body)

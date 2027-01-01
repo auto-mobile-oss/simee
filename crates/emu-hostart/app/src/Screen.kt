@@ -38,7 +38,7 @@ private inline fun loopUntil(over: () -> Boolean) {
 }
 
 /** Android's renderer over a buffer. Kept for the process: destroying it with a ripple on screen crashed layoutlib 16.0.1. */
-class OffScreen(private val w: Int, private val h: Int) {
+class OffScreen(val w: Int, val h: Int) {
   private val reader = android.media.ImageReader.newInstance(w, h, android.graphics.PixelFormat.RGBA_8888, 1)
   private val node = android.graphics.RenderNode("host").apply { setPosition(0, 0, w, h) }
   private val renderer = android.graphics.HardwareRenderer().apply {
@@ -51,12 +51,17 @@ class OffScreen(private val w: Int, private val h: Int) {
     setContentRoot(node)
   }
 
-  fun draw(v: View, to: Bitmap) {
-    v.draw(node.beginRecording(w, h))
+  /** Draws what [paint] does, and gives [use] the picture, whose bytes are gone after. */
+  fun render(paint: (android.graphics.RecordingCanvas) -> Unit, use: (android.media.Image.Plane) -> Unit) {
+    paint(node.beginRecording(w, h))
     node.endRecording()
     val did = renderer.createRenderRequest().syncAndDraw()
     val image = checkNotNull(reader.acquireNextImage()) { "no image, syncAndDraw said $did" }
-    val plane = image.planes[0]
+    use(image.planes[0])
+    image.close()
+  }
+
+  fun draw(v: View, to: Bitmap) = render({ v.draw(it) }) { plane ->
     val row = IntArray(w)
     // The host's renderer writes BGRA whatever format was asked for, which is a little-endian ARGB int.
     val pixels = plane.buffer.order(java.nio.ByteOrder.LITTLE_ENDIAN)
@@ -73,11 +78,11 @@ class OffScreen(private val w: Int, private val h: Int) {
       }
       to.setPixels(row, 0, w, 0, y, w, 1)
     }
-    image.close()
   }
 }
 
-class Screen {
+/** The app's windows; [frames] is where they go as they change, when simee has a use for that. */
+class Screen(private val frames: Frames? = null) {
   private class Window(val root: Any, val view: View, val attrs: WindowManager.LayoutParams)
 
   private val renderers = HashMap<Pair<Point, Boolean>, OffScreen>()
@@ -115,7 +120,11 @@ class Screen {
     focused = now
   }
 
-  private val recording = android.graphics.RenderNode("frame")
+  /** What each window drew last, by its ViewRootImpl. */
+  private val recordings = java.util.WeakHashMap<Any, android.graphics.RenderNode>()
+
+  /** When the frame that is drawn now began: the Choreographer's, if that is a new one. */
+  private var began = 0L
 
   /**
    * Runs the app for [ms], and draws what it marked dirty, as a frame does. With no surface ViewRootImpl
@@ -128,6 +137,29 @@ class Screen {
 
   /** Draws the windows that are dirty; whether any was. */
   private fun draw(): Boolean {
+    val now = System.nanoTime()
+    began = (android.view.Choreographer.getInstance().get("mLastFrameTimeNanos") as Long).takeIf { it in began + 1..now } ?: now
+    val drew = drawWindows()
+    if (frames != null && frames.wants(drew)) screen().let { frames.show(it.width(), it.height(), began, ::compose) }
+    return drew
+  }
+
+  /** What [picture] shows, of what the windows drew last. */
+  private fun compose(c: android.graphics.RecordingCanvas) {
+    c.drawColor(android.graphics.Color.BLACK)
+    for (w in windows()) {
+      if (w.attrs.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND != 0) c.drawColor(((w.attrs.dimAmount * 255).toInt() shl 24))
+      val at = IntArray(2).also { w.view.getLocationOnScreen(it) }
+      val (under, over) = Surfaces.views(w.view).partition { it.layer < 0 }
+      for (s in under) s.draw(c)
+      val own = Surfaces.ofWindow(w.root)
+      if (own != null) c.drawBitmap(own, null, Rect(at[0], at[1], at[0] + w.view.width, at[1] + w.view.height), null)
+      else recordings[w.root]?.let { c.save(); c.translate(at[0].toFloat(), at[1].toFloat()); c.drawRenderNode(it); c.restore() }
+      for (s in over) s.draw(c)
+    }
+  }
+
+  private fun drawWindows(): Boolean {
     focus()
     var drew = false
     for (w in windows()) {
@@ -139,8 +171,10 @@ class Screen {
       drew = true
       Spans.of("draw") {
         Surfaces.layers(w.view)
+        val recording = recordings.getOrPut(w.root) { android.graphics.RenderNode("frame") }
         recording.setPosition(0, 0, w.view.width, w.view.height)
-        w.view.draw(recording.beginRecording(w.view.width, w.view.height))
+        val record = { w.view.draw(recording.beginRecording(w.view.width, w.view.height)) }
+        if (frames != null) Surfaces.withTextures(w.view, record) else record()
         recording.endRecording()
       }
     }

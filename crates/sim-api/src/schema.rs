@@ -51,6 +51,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // devtools (#3862): the panel (every other `panel` is a switch), the Console's filter.
         "panel" | "target" | "find" if method == "devtools" => Str,
         "touches" if method == "record_calls" => Bool,
+        // host_app (#6477): whether the run is recorded; elsewhere a recording's id.
+        "record" if method == "host_app" => Bool,
         // plan_run and record_calls (#5476): the folder of a recording's screens, and whether to check or write it.
         "screens" if matches!(method, "plan_run" | "record_calls") => Str,
         "screens_mode" if method == "plan_run" => Str,
@@ -356,6 +358,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // prototype_run (#4061): one object with one key per step.
         "steps" if method == "prototype_run" => Objects,
         "strict" | "install" | "sandbox" | "animations" if method == "host_app" => Bool,
+        "show_as" if method == "host_app" => Str,
         "runtime" if matches!(method, "host_app" | "host_app_setup") => Str,
         "network" if method == "host_app" => Bool,
         "dns" | "network_shape" if method == "host_app" => Obj,

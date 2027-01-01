@@ -6,8 +6,6 @@ package simee.host
 import android.app.ActivityThread
 import android.os.Handler
 import android.os.Looper
-import android.system.Os
-import android.system.OsConstants
 import java.io.ByteArrayOutputStream
 import java.io.FileDescriptor
 import java.io.FileInputStream
@@ -29,7 +27,7 @@ private const val LAST_WORDS_MS = 2000L
 private const val AT_MOST_MS = 1500L
 
 class Live {
-  private val socket: FileDescriptor = Os.dup(FileDescriptor.`in`)
+  private val socket: FileDescriptor = takeInput()
   private val out = FileOutputStream(socket)
   private val main = Handler(Looper.getMainLooper())
   private val given = Given()
@@ -45,10 +43,6 @@ class Live {
   @Volatile private var answered = 0L
 
   init {
-    // The app finds nothing where the socket was.
-    val nothing = Os.open("/dev/null", OsConstants.O_RDONLY, 0)
-    Os.dup2(nothing, 0)
-    Os.close(nothing)
     thread("host-read") {
       val from = FileInputStream(socket)
       val some = ByteArray(1 shl 16)

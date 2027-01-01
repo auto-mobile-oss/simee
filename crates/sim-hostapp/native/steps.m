@@ -112,8 +112,7 @@ bool namesPresent(void) {
 
 // ---- The screen ------------------------------------------------------------------------------
 
-// Every visible window of the app, back to front.
-static NSArray<UIWindow *> *windows(void) {
+NSArray<UIWindow *> *windows(void) {
   NSMutableArray *a = [NSMutableArray new];
   for (UIWindowScene *s in UIApplication.sharedApplication.connectedScenes) {
     if (![s isKindOfClass:UIWindowScene.class]) continue;

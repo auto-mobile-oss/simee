@@ -213,7 +213,10 @@ static pid_t start(const char *self, struct child c, int *report) {
   posix_spawnattr_init(&how);
   posix_spawn_file_actions_init(&files);
   posix_spawnattr_setflags(&how, POSIX_SPAWN_CLOEXEC_DEFAULT | (c.waits ? POSIX_SPAWN_START_SUSPENDED : 0));
-  for (int fd = 0; fd < 3; fd++) posix_spawn_file_actions_addinherit_np(&files, fd);
+  // The standard input is simee's socket for the app's frames, when there is one: the app's alone.
+  if (c.waits) posix_spawn_file_actions_addinherit_np(&files, 0);
+  else posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
+  for (int fd = 1; fd < 3; fd++) posix_spawn_file_actions_addinherit_np(&files, fd);
   posix_spawn_file_actions_addinherit_np(&files, ends[1]);
   // No launchd to ask, so none of the Mac's daemons.
   posix_spawnattr_setspecialport_np(&how, MACH_PORT_NULL, TASK_BOOTSTRAP_PORT);

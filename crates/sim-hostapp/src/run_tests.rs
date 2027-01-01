@@ -64,6 +64,7 @@ fn go(dir: &Path, script: &str, timeout: Duration) -> Result<Outcome> {
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).expect("a work directory");
     run(&Request {
+        frames: None,
         native: &native,
         runtime: &runtime(),
         files: &Files { root: "/rt".into(), shared_cache: "/rt/cache".into() },

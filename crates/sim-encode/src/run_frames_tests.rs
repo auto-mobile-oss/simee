@@ -20,16 +20,23 @@ struct App {
 }
 
 impl App {
-    fn new(end: AppEnd) -> App {
-        let mut lines = BufReader::new(end.link.try_clone().expect("clone"));
-        end.link.set_read_timeout(Some(Duration::from_secs(10))).expect("timeout");
-        let mut first = String::new();
-        lines.read_line(&mut first).expect("the ring's line");
+    fn new(link: UnixStream) -> App {
+        use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recvmsg};
+        link.set_read_timeout(Some(Duration::from_secs(10))).expect("timeout");
+        let mut room = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+        let mut with = RecvAncillaryBuffer::new(&mut room);
+        let mut text = [0u8; 100];
+        let n = recvmsg(&link, &mut [std::io::IoSliceMut::new(&mut text)], &mut with, RecvFlags::empty()).expect("the first line").bytes;
+        let first = std::str::from_utf8(&text[..n]).expect("text");
+        let fds: Vec<_> =
+            with.drain().filter_map(|m| if let RecvAncillaryMessage::ScmRights(fds) = m { Some(fds) } else { None }).flatten().collect();
+        let memory = File::from(fds.into_iter().next().expect("the memory"));
+        let lines = BufReader::new(link.try_clone().expect("clone"));
         let (slots, len) = first.trim_end().strip_prefix("ring ").and_then(|l| l.split_once(' ')).expect("slots and bytes");
         assert_eq!(slots, SLOTS.to_string());
         let slot_len = len.parse().expect("bytes");
-        let map = SharedMap::of(&end.memory, slot_len * SLOTS).expect("map");
-        App { map, link: end.link, lines, slot_len, out: [None; SLOTS], seq: 0, dropped: 0, watched: false }
+        let map = SharedMap::of(&memory, slot_len * SLOTS).expect("map");
+        App { map, link, lines, slot_len, out: [None; SLOTS], seq: 0, dropped: 0, watched: false }
     }
 
     /// Takes the next line from simee.

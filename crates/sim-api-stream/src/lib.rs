@@ -42,6 +42,8 @@ use sim_rtc::{DisplayMap, InputConfig, InputSession, InputSink, KeyframeKind, Pr
 use sim_api_core::Methods;
 use sim_api_core::params::{need_str, opt_bool, str_param};
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod runs;
 #[cfg(all(feature = "testing", unix))]
 pub mod testing;
 
@@ -272,6 +274,10 @@ impl Media for HostMedia {
     ) -> Result<(), String> {
         let text = |e: sim_encode::Error| e.to_string();
         let mut encoder = sim_encode::VtEncoder::new(config.clone()).map_err(text)?;
+        if let Some(frames) = runs::frames(&target.udid) {
+            let mut source = sim_encode::run_frames::RunSource::new(frames);
+            return sim_encode::stream::run(&mut source, &mut encoder, pacing, controls, sink).map(drop).map_err(text);
+        }
         match target.platform {
             Platform::Ios => {
                 // The context, the display and the source stay on this thread.
@@ -298,6 +304,11 @@ impl Media for HostMedia {
         sink: &mut dyn FnMut(AccessUnit) -> sim_encode::Result<Flow>,
     ) -> Result<(), String> {
         let text = |e: sim_encode::Error| e.to_string();
+        if let Some(frames) = runs::frames(&target.udid) {
+            let mut encoder = sim_encode::OpenH264Encoder::new(config.clone()).map_err(text)?;
+            let mut source = sim_encode::run_frames::RunSource::new(frames);
+            return sim_encode::stream::run(&mut source, &mut encoder, pacing, controls, sink).map(drop).map_err(text);
+        }
         match target.platform {
             Platform::Ios => Err(format!("unsupported: {} is an iOS device, and iOS simulators run only on macOS", target.name)),
             Platform::Android => {
@@ -346,8 +357,20 @@ const UNAVAILABLE: &str = if cfg!(target_os = "windows") {
     "unsupported: streaming needs an H.264 encoder, which macOS (VideoToolbox) and Linux builds with the `openh264` feature have"
 };
 
+/// What every `host_app` run's device id begins with. No device's own id does.
+pub const RUN_PREFIX: &str = "host-app-";
+
+/// Whether `device` is a `host_app` run's id.
+pub fn is_run(device: &str) -> bool {
+    device.starts_with(RUN_PREFIX)
+}
+
 /// The device behind the `device` parameter, through `info` (and `screen`, with `screen`).
 pub fn lookup<C: Ctx + ?Sized>(s: &mut C, p: &Value, screen: bool) -> Result<Target, String> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if let Some(run) = str_param(p, "device").and_then(runs::find) {
+        return run;
+    }
     // The device set this call named, said again to the calls below (`""` is the default set). One
     // it can't use fails an iOS device only (the calls below say why); an Android device needs none.
     let set = s.device_set();
