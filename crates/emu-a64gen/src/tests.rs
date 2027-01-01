@@ -12,7 +12,10 @@ use crate::map::{T0, T1, T2};
 
 const EVERY: [Feature; 24] = {
     use Feature::*;
-    [Base, Simd, Fp16, Crc32, Aes, Pmull, Sha1, Sha256, Sha512, Sha3, Sm3, Sm4, Lse, Rdm, DotProd, Fhm, Fcma, Jscvt, Frintts, Lrcpc, Lrcpc2, I8mm, Bf16, Sb]
+    [
+        Base, Simd, Fp16, Crc32, Aes, Pmull, Sha1, Sha256, Sha512, Sha3, Sm3, Sm4, Lse, Rdm, DotProd, Fhm, Fcma, Jscvt, Frintts, Lrcpc,
+        Lrcpc2, I8mm, Bf16, Sb,
+    ]
 };
 
 const fn every() -> Features {

@@ -8,8 +8,8 @@
 
 use alloc::vec::Vec;
 
-use emu_a64dec::{Addr, Args, Feature, Insn, Op, Reg, Size, decode};
 use emu_a64cpu::reg;
+use emu_a64dec::{Addr, Args, Feature, Insn, Op, Reg, Size, decode};
 
 use crate::map::{self, SP, T0, T1, T2, ZR};
 use crate::{Gate, Mode, Reason, area, asm};

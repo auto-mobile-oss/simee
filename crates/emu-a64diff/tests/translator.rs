@@ -23,7 +23,9 @@ use emu_a64interp::{Env, Mmu, Step};
 use emu_a64run::Translator;
 use emu_hvf::{GuestRam, RamRange};
 use simee_emu_a64diff::corpus::{Report, compare_all, faults, fp, stack};
-use simee_emu_a64diff::{Access, BASE, CODE, DATA, Executor, Image, Interpreter, MEMORY, Outcome, Random, Run, State, TABLE, refusal, run_of};
+use simee_emu_a64diff::{
+    Access, BASE, CODE, DATA, Executor, Image, Interpreter, MEMORY, Outcome, Random, Run, State, TABLE, refusal, run_of,
+};
 
 const RAM: u64 = 4 << 20;
 const MOST_ROUNDS: u64 = 200;
@@ -86,7 +88,7 @@ impl Translated {
         }
         self.access = access.to_vec();
         self.translator.flush_tlb();
-        self.mmu = Box::new(Mmu::new());
+        *self.mmu = Mmu::new();
     }
 
     fn once(&mut self, words: &[u32], state: &State, image: &Image) -> (Run, Vec<u8>) {

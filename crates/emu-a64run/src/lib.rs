@@ -156,16 +156,8 @@ impl Translator {
             gate,
             blocks: HashMap::new(),
             pages: HashMap::new(),
-            recent: vec![
-                Recent {
-                    pc: 0,
-                    mode: Mode { view: 0, memory: false, check_sp: false, host },
-                    generation: 0,
-                    at: None
-                };
-                RECENT
-            ]
-            .into(),
+            recent: vec![Recent { pc: 0, mode: Mode { view: 0, memory: false, check_sp: false, host }, generation: 0, at: None }; RECENT]
+                .into(),
             fetches: vec![Fetch::default(); FETCHES].into(),
             generation: 1,
             ram: Vec::new(),

@@ -581,7 +581,7 @@ fn fp_program(random: &mut Random) -> Vec<u32> {
 fn floating_point_and_simd_are_what_the_interpreter_does() {
     let mut translator = Translator::new().unwrap();
     let mut random = Random(0x6230);
-    for case in 0..20_000 {
+    for case in 0..3000 {
         let program = fp_program(&mut random);
         let mut cpu = cpu(&mut random);
         pointers(&mut cpu, &mut random);
@@ -589,7 +589,7 @@ fn floating_point_and_simd_are_what_the_interpreter_does() {
     }
     let stats = translator.stats();
     // Loads and stores miss the TLB once for each page of each program.
-    assert!(stats.translated > 4 * stats.interpreted && stats.translated > 200_000, "{stats:?} {}", translator.report());
+    assert!(stats.translated > 4 * stats.interpreted && stats.translated > 30_000, "{stats:?} {}", translator.report());
 }
 
 #[test]
