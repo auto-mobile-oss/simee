@@ -40,7 +40,8 @@ jobs:
       - name: Build
         run: rustc -O --edition 2024 -o "$RUNNER_TEMP/windows-costs" docs/research/arm64-speed/windows-costs.rs
       - name: Costs, the kernel's limit on mappings as it is
-        run: "$RUNNER_TEMP/windows-costs" | tee costs-default.tsv
+        run: |
+          "$RUNNER_TEMP/windows-costs" | tee costs-default.tsv
       - name: Costs, the limit raised
         run: |
           sudo sysctl -w vm.max_map_count=4000000
