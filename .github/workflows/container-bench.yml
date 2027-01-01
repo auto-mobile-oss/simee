@@ -27,14 +27,15 @@ on:
       apps:
         description: '"1": run the app starts, checked work and frame times after the boots'
         default: "1"
-  pull_request:
+  # A push to this branch runs what .github/container-bench.json says (a workflow that isn't on main yet can't be dispatched).
+  push:
+    branches: [goal-1798780976788-c42ffd]
     paths:
-      - .github/workflows/container-bench.yml
-      - scripts/container-bench.sh
+      - .github/container-bench.json
 
 concurrency:
-  group: container-bench-${{ github.ref }}
-  cancel-in-progress: true
+  group: container-bench-${{ github.sha }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -44,14 +45,53 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      runners: ${{ steps.plan.outputs.runners }}
+      base: ${{ steps.plan.outputs.base }}
+      new_args: ${{ steps.plan.outputs.new_args }}
+      base_args: ${{ steps.plan.outputs.base_args }}
+      boots: ${{ steps.plan.outputs.boots }}
+      apps: ${{ steps.plan.outputs.apps }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          IN_RUNNERS: ${{ inputs.runners }}
+          IN_BASE: ${{ inputs.base }}
+          IN_NEW_ARGS: ${{ needs.plan.outputs.new_args }}
+          IN_BASE_ARGS: ${{ needs.plan.outputs.base_args }}
+          IN_BOOTS: ${{ inputs.boots }}
+          IN_APPS: ${{ inputs.apps }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            for k in runners base new_args base_args boots apps; do
+              echo "$k=$(jq -c --arg k "$k" '.[$k] // ""' .github/container-bench.json | jq -r 'if type == "string" then . else tojson end')" >>"$GITHUB_OUTPUT"
+            done
+          else
+            {
+              echo "runners=$IN_RUNNERS"
+              echo "base=$IN_BASE"
+              echo "new_args=$IN_NEW_ARGS"
+              echo "base_args=$IN_BASE_ARGS"
+              echo "boots=$IN_BOOTS"
+              echo "apps=$IN_APPS"
+            } >>"$GITHUB_OUTPUT"
+          fi
+          cat "$GITHUB_OUTPUT"
+
   bench:
+    needs: plan
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.runners || '[{"name":"arm-a","os":"ubuntu-24.04-arm","order":"new"}]') }}
+        include: ${{ fromJSON(needs.plan.outputs.runners) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -81,13 +121,13 @@ jobs:
       - name: Build
         run: cargo build --locked --release -p simee-emu
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: inputs.base != ''
+        if: needs.plan.outputs.base != ''
         with:
-          ref: ${{ inputs.base }}
+          ref: ${{ needs.plan.outputs.base }}
           path: base
           persist-credentials: false
       - name: Build the base
-        if: inputs.base != ''
+        if: needs.plan.outputs.base != ''
         run: cargo build --locked --release -p simee-emu --manifest-path base/Cargo.toml --target-dir target/base
       - name: The guest's work
         run: |
@@ -96,10 +136,10 @@ jobs:
       - name: Measure
         env:
           ORDER: ${{ matrix.order }}
-          BOOTS: ${{ inputs.boots || '3' }}
-          NEW_ARGS: ${{ inputs.new_args }}
-          BASE_ARGS: ${{ inputs.base_args }}
-          APPS: ${{ inputs.apps || '1' }}
+          BOOTS: ${{ needs.plan.outputs.boots || '3' }}
+          NEW_ARGS: ${{ needs.plan.outputs.new_args }}
+          BASE_ARGS: ${{ needs.plan.outputs.base_args }}
+          APPS: ${{ needs.plan.outputs.apps || '1' }}
         run: |
           adb start-server
           work=''

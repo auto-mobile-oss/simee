@@ -1,0 +1,8 @@
+{
+  "runners": [{"name": "arm-a", "os": "ubuntu-24.04-arm", "order": "new"}, {"name": "arm-b", "os": "ubuntu-24.04-arm", "order": "new"}],
+  "base": "",
+  "new_args": "",
+  "base_args": "",
+  "boots": "3",
+  "apps": "1"
+}
