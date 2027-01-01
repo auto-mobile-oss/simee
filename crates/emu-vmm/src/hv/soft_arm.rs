@@ -414,7 +414,7 @@ impl Hypervisor {
                 // A read and a write at once: what set it since is seen, or sets it again.
                 this.changed.swap(false, Ordering::AcqRel);
                 let began = board.count();
-                shared.serve(idx, cpu, &mut Caches { mmu: &mut mmu, native: &mut *native, translator: &mut *translator });
+                shared.serve(idx, &mut Caches { mmu: &mut mmu, native: &mut *native, translator: &mut *translator });
                 done.serving += board.count() - began;
                 (pending, due) = board.sample();
             }
@@ -485,7 +485,7 @@ impl Hypervisor {
             }
             if let Some(native) = native {
                 for (what, broadcast) in board.invalidations.drain(..) {
-                    native.invalidate(cpu, what, broadcast);
+                    native.invalidate(what, broadcast);
                 }
                 for address in board.code.drain(..) {
                     native.code_changed(address);
@@ -494,13 +494,7 @@ impl Hypervisor {
             if std::mem::take(&mut board.barrier) && !board.outgoing.is_empty() {
                 let asked = std::mem::take(&mut board.outgoing);
                 let began = board.count();
-                shared.shoot_down(
-                    idx,
-                    &asked,
-                    cpus,
-                    cpu,
-                    &mut Caches { mmu: &mut mmu, native: &mut *native, translator: &mut *translator },
-                );
+                shared.shoot_down(idx, &asked, cpus, &mut Caches { mmu: &mut mmu, native: &mut *native, translator: &mut *translator });
                 done.shootdowns += 1;
                 done.shooting += board.count() - began;
             }

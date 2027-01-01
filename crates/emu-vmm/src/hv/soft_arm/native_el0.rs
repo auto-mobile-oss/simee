@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use emu_a64cpu::{CpuState, Exception, id, sctlr};
 use emu_a64interp::Tlbi;
+use emu_a64walk::stale::{Stale, concerns};
 use emu_a64walk::{Access, Memory, Reach, Translation, Walked};
 use emu_arm64stub::layout;
 use emu_arm64stub::regs::{Regs, el0_pstate};
@@ -111,8 +112,10 @@ struct Checks {
     asid: u64,
     address: u64,
     kernel: u64,
-    /// Stubs an invalidation was applied to, pages of theirs looked up again, and what became of them.
+    /// Times a stub was brought up to date before it ran, and times with all it has, pages of
+    /// theirs looked up again, and what became of them.
     spaces: u64,
+    wholes: u64,
     looked: u64,
     requests: Requests,
 }
@@ -132,6 +135,10 @@ struct Space {
     asid: u16,
     stub: Stub,
     pages: Pages,
+    /// What the guest invalidated since the stub last ran, and whether all of its instruction
+    /// cache: looked up again before it runs.
+    stale: Stale,
+    code: bool,
     used: u64,
 }
 
@@ -228,7 +235,7 @@ impl Tables<'_> {
         let address = va & !(0xff << 56);
         let ram = emu_rammap::Ram { base: self.mem.base(), len: self.mem.len(), hole_start: u64::MAX, hole_end: u64::MAX };
         match emu_rammap::stub_page(ram, self.windows, address, emu_a64walk::physical(page, va)) {
-            Some(offset) => Translated::Page(Mapping { offset, prot, shift: page.shift.min(63) as u8 }),
+            Some(offset) => Translated::Page(Mapping { offset, prot, shift: page.shift.min(63) as u8, global: page.global }),
             None => Translated::Elsewhere,
         }
     }
@@ -285,7 +292,7 @@ impl Native {
                 let stub = Stub::spawn(&self.ram.0, self.config)?;
                 self.counts.spawning += start.elapsed();
                 self.counts.stubs += 1;
-                self.spaces.push(Space { ttbr, asid, stub, pages: Pages::default(), used: 0 });
+                self.spaces.push(Space { ttbr, asid, stub, pages: Pages::default(), stale: Stale::new(), code: false, used: 0 });
                 self.spaces.len() - 1
             }
         };
@@ -312,6 +319,10 @@ impl Native {
                 return Ran::Interpret(BURST);
             }
         };
+        if !self.bring_up_to_date(at, cpu) {
+            self.spaces.swap_remove(at);
+            return Ran::Interpret(0);
+        }
         let mut regs = registers(cpu);
         self.counts.entries += 1;
         loop {
@@ -418,10 +429,9 @@ impl Native {
         Ran::Look
     }
 
-    /// The guest invalidated translations: the stubs that have any of them look again, before guest
-    /// code runs. `local` is the whole TLB of this CPU alone, which Linux uses when it starts its
-    /// ASIDs over: every stub is ended, as each is known by an ASID.
-    pub(super) fn invalidate(&mut self, cpu: &CpuState, what: Tlbi, broadcast: bool) {
+    /// This vCPU invalidated translations. `local` is the whole TLB of this CPU alone, which
+    /// Linux uses when it starts its ASIDs over: every stub is ended, as each is known by an ASID.
+    pub(super) fn invalidate(&mut self, what: Tlbi, broadcast: bool) {
         self.counts.invalidations += 1;
         let checks = &mut self.counts.checks;
         *match what {
@@ -438,33 +448,61 @@ impl Native {
                 return;
             }
         }
-        let start = Instant::now();
-        let (mem, windows) = (&self.mem, self.windows);
-        let ram = &self.ram.0;
-        let checks = &mut self.counts.checks;
-        self.spaces.retain_mut(|space| {
-            if matches!(what, Tlbi::Asid(asid) if asid != space.asid) {
-                return true;
+        let mut new = Stale::new();
+        new.push(what);
+        self.note(&new);
+    }
+
+    /// Translations were invalidated, by this vCPU or another: each stub that has any of them
+    /// looks them up again before it next runs. A stub that never does again costs nothing more.
+    pub(super) fn note(&mut self, new: &Stale) {
+        if new.is_empty() {
+            return;
+        }
+        for space in &mut self.spaces {
+            if new.all {
+                space.stale.push(Tlbi::All);
+                continue;
             }
-            checks.spaces += 1;
-            let tables = Tables::of(mem, cpu, space.ttbr, windows);
-            let looked = &mut checks.looked;
-            let mut translate = |va| {
-                *looked += 1;
-                tables.translate(va)
-            };
-            let mut host = Stubbed { stub: &mut space.stub, ram, requests: Some(&mut checks.requests) };
-            let done = match what {
-                Tlbi::Address { va, .. } | Tlbi::EveryAsid { va } => {
-                    // A user address has bit 55 clear.
-                    va & (1 << 55) != 0 || space.pages.invalidated_at(&mut host, va & !(0xff << 56), &mut translate).is_ok()
+            // Pages are only added after the stub was brought up to date, so what it holds now is
+            // all that these ranges can be about.
+            let global = space.pages.holds_global();
+            for &span in new.spans.iter().take(new.len) {
+                if concerns(span, space.asid, global) {
+                    space.stale.add(span);
                 }
-                Tlbi::All | Tlbi::Asid(_) => space.pages.invalidated(&mut host, &mut translate).is_ok(),
-            };
-            // An address space with nothing left is over, or costs one fault to start again.
-            done && !(matches!(what, Tlbi::Asid(_)) && space.pages.is_empty())
-        });
+            }
+        }
+    }
+
+    /// Looks up again what the stub at `at` was told is stale. `false`: it must not run again.
+    fn bring_up_to_date(&mut self, at: usize, cpu: &CpuState) -> bool {
+        let space = &mut self.spaces[at];
+        if space.stale.is_empty() && !space.code {
+            return true;
+        }
+        let start = Instant::now();
+        let stale = std::mem::take(&mut space.stale);
+        let checks = &mut self.counts.checks;
+        checks.spaces += 1;
+        checks.wholes += u64::from(stale.all);
+        let tables = Tables::of(&self.mem, cpu, space.ttbr, self.windows);
+        let looked = &mut checks.looked;
+        let mut translate = |va| {
+            *looked += 1;
+            tables.translate(va)
+        };
+        let mut host = Stubbed { stub: &mut space.stub, ram: &self.ram.0, requests: Some(&mut checks.requests) };
+        let mut done = !std::mem::take(&mut space.code) || space.pages.forget_code(&mut host).is_ok();
+        if stale.all {
+            done = done && space.pages.invalidated(&mut host, &mut translate).is_ok();
+        } else {
+            for &span in stale.spans.iter().take(stale.len) {
+                done = done && space.pages.invalidated_in(&mut host, span.first, span.last, &mut translate).is_ok();
+            }
+        }
         self.counts.checking += start.elapsed();
+        done
     }
 
     /// The guest's `IC`: the code at a physical address, or all code, may have changed.
@@ -476,11 +514,7 @@ impl Native {
                     self.ram.0.sync_code(offset, 64);
                 }
             }
-            None => {
-                let ram = &self.ram.0;
-                self.spaces
-                    .retain_mut(|space| space.pages.forget_code(&mut Stubbed { stub: &mut space.stub, ram, requests: None }).is_ok());
-            }
+            None => self.spaces.iter_mut().for_each(|space| space.code = true),
         }
     }
 
@@ -493,13 +527,15 @@ impl Native {
         let c = &self.counts.checks;
         format!(
             "native invalidations: vcpu{idx}: {} of everything broadcast, {} local, {} of an ASID, {} by a user address, {} by a \
-             kernel address; {} stubs looked through, {} pages looked up; {} requests ({} pages unmapped, {} protected) in {:.2} s",
+             kernel address; {} times a stub was brought up to date ({} whole), {} pages looked up; {} requests ({} pages \
+             unmapped, {} protected) in {:.2} s",
             c.all,
             c.local_all,
             c.asid,
             c.address,
             c.kernel,
             c.spaces,
+            c.wholes,
             c.looked,
             c.requests.made,
             c.requests.unmapped,

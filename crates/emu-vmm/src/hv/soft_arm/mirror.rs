@@ -2,9 +2,9 @@
 //! tables (#6234). Data only: the walk and the mappings are the caller's, so it builds and is tested
 //! on every host.
 //!
-//! A stub is a TLB of the guest's: a page is mapped when guest code faults on it, and an
-//! invalidation (`TLBI`) has every page it covers looked up again before guest code goes on. A
-//! page stays only as the tables now have it. So no mapping outlives the invalidation that the
+//! A stub is a TLB of the guest's: a page is mapped when guest code faults on it, and what an
+//! invalidation (`TLBI`) covers is looked up again before the stub next runs guest code
+//! (`emu_a64walk::stale`). A page stays only as the tables now have it. So no mapping outlives the invalidation that the
 //! architecture requires for taking it away, and one added with no invalidation is found at its
 //! fault.
 use std::collections::BTreeMap;
@@ -29,6 +29,8 @@ pub(super) struct Mapping {
     pub prot: u8,
     /// The size of the guest's page or block it is part of, `1 << shift` bytes.
     pub shift: u8,
+    /// Whether it answers every ASID.
+    pub global: bool,
 }
 
 /// What the guest's tables say of a page, for EL0.
@@ -77,7 +79,8 @@ impl Run {
     /// Takes the page at `address` into the run, if it goes on from it.
     fn takes(&mut self, address: u64, mapping: Mapping) -> bool {
         let next = self.address + self.len == address && self.first.offset + self.len == mapping.offset;
-        let same = self.first.prot == mapping.prot && self.first.shift == mapping.shift && self.len < MOST;
+        let alike = self.first.shift == mapping.shift && self.first.global == mapping.global;
+        let same = self.first.prot == mapping.prot && alike && self.len < MOST;
         if next && same {
             self.len += PAGE;
         }
@@ -97,11 +100,19 @@ pub(super) struct Pages {
     held: BTreeMap<u64, Mapping>,
     /// The largest block any of them has been part of.
     largest: u8,
+    /// Whether any of them has been global.
+    global: bool,
 }
 
 impl Pages {
+    #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
         self.held.is_empty()
+    }
+
+    /// Whether an invalidation of any ASID's concerns these pages.
+    pub(super) fn holds_global(&self) -> bool {
+        self.global
     }
 
     #[cfg(test)]
@@ -114,6 +125,7 @@ impl Pages {
             self.held.insert(run.address + at, Mapping { offset: run.first.offset + at, ..run.first });
         }
         self.largest = self.largest.max(run.first.shift);
+        self.global |= run.first.global;
     }
 
     /// Native code faulted at `address`.
@@ -161,18 +173,19 @@ impl Pages {
         self.check(host, 0, u64::MAX, |_, _| true, &mut |_| Translated::Nothing)
     }
 
-    /// After an invalidation by address: what is in the block that holds `address` is looked up
-    /// again.
-    pub(super) fn invalidated_at(
+    /// After invalidations by addresses from `first` to `last`: what is in a block that holds one
+    /// of them is looked up again.
+    pub(super) fn invalidated_in(
         &mut self,
         host: &mut impl Host,
-        address: u64,
+        first: u64,
+        last: u64,
         translate: &mut impl FnMut(u64) -> Translated,
     ) -> Result<(), Broken> {
-        let reach = 1u64 << self.largest.clamp(12, 40);
-        let first = address & !(reach - 1);
-        let within = move |at: u64, held: &Mapping| at >> held.shift == address >> held.shift;
-        self.check(host, first, first.saturating_add(reach - 1), within, translate)
+        let reach = (1u64 << self.largest.clamp(12, 40)) - 1;
+        // A page's block, whatever its size, holds an address of the range.
+        let within = move |at: u64, held: &Mapping| at >> held.shift >= first >> held.shift && at >> held.shift <= last >> held.shift;
+        self.check(host, first & !reach, last | reach, within, translate)
     }
 
     /// After an invalidation of the whole address space: everything is looked up again.

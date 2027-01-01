@@ -4,9 +4,9 @@ use std::sync::atomic::Ordering;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use emu_a64cpu::CpuState;
 use emu_a64interp::Mmu;
 use emu_a64run::Translator;
+use emu_a64walk::stale::Stale;
 use emu_a64walk::tlb::Batch;
 use emu_gicv3::{Cpu, Distributor, INTID_LIMIT};
 use emu_shootdown::Shootdown;
@@ -21,6 +21,8 @@ use crate::vcpu::{Cpus, StopReason};
 #[derive(Clone, Copy, Default)]
 pub(super) struct Inbox {
     pub(super) tlb: Batch,
+    /// The same operations for native stubs, by address: a batch past its size is everything.
+    pub(super) stale: Stale,
     /// `IC IALLU`: all of the instruction cache.
     pub(super) code: bool,
     /// `IC IVAU`, for translated code, which the host's own doesn't reach: the pages, by physical
@@ -62,6 +64,7 @@ impl Inbox {
         for &what in other.tlb.items.iter().take(other.tlb.len) {
             self.tlb.push(what);
         }
+        self.stale.merge(&other.stale);
         self.code |= other.code;
         for &page in &other.pages[..other.pages_len] {
             self.add_page(page);
@@ -135,13 +138,13 @@ impl Shared {
     }
 
     /// vCPU `idx`, between two instructions, drops what the others asked it to.
-    pub(super) fn serve(&self, idx: usize, cpu: &CpuState, own: &mut Caches<'_>) {
+    pub(super) fn serve(&self, idx: usize, own: &mut Caches<'_>) {
         self.shootdown.serve(idx, |asked| {
             for &what in asked.tlb.items.iter().take(asked.tlb.len) {
                 own.mmu.flush(what);
-                if let Some(native) = own.native {
-                    native.invalidate(cpu, what, true);
-                }
+            }
+            if let Some(native) = own.native {
+                native.note(&asked.stale);
             }
             if asked.tlb.len != 0
                 && let Some(translator) = own.translator
@@ -166,7 +169,7 @@ impl Shared {
 
     /// The `DSB` of vCPU `idx` after it broadcast `asked`: until no other vCPU can run guest code
     /// with what that drops.
-    pub(super) fn shoot_down(&self, idx: usize, asked: &Inbox, cpus: &Cpus, cpu: &CpuState, own: &mut Caches<'_>) {
+    pub(super) fn shoot_down(&self, idx: usize, asked: &Inbox, cpus: &Cpus, own: &mut Caches<'_>) {
         let others = self.others(idx);
         let mut waits = [0; super::MAX_CPUS as usize];
         for (to, vcpu) in self.of(others) {
@@ -177,7 +180,7 @@ impl Shared {
             let mut looks = 0u32;
             while !self.shootdown.complete(to, waits[to]) && !cpus.is_stopping() {
                 // The one waited for may be waiting for this one.
-                self.serve(idx, cpu, own);
+                self.serve(idx, own);
                 looks = looks.saturating_add(1);
                 match looks {
                     0..64 => std::hint::spin_loop(),
