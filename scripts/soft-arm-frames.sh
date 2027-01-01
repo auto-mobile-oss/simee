@@ -63,7 +63,7 @@ declare -A guest_of=(
 )
 order="default noanim noblur size540 skiagl skiavk default"
 variants=${FRAMES_VARIANTS:-$order}
-variants=${variants//,/ }
+variants=${variants//[,+]/ }
 
 measure() {
   local v=$1 from
@@ -83,8 +83,7 @@ measure() {
       hostperf=$!
     fi
     # The RenderThread's own time, by symbol (the guest's simpleperf, software clock): spinning for the renderer or work.
-    rt=$(sh_ 60 "ps -A -T -o PID,TID,NAME | grep RenderThread | grep -v grep")
-    tid=$(echo "$rt" | awk -v p="$(sh_ 60 "pidof $pkg")" '$1==p {print $2}' | head -1)
+    tid=$(sh_ 60 "p=\$(pidof $pkg); for t in /proc/\$p/task/*; do read c < \$t/comm; [ \"\$c\" = RenderThread ] && echo \${t##*/}; done" | head -1)
     if [ -n "$tid" ]; then
       guestperf=1
       sh_ 900 "simpleperf record -e cpu-clock -f 100 -t $tid --duration 40 -o /data/local/tmp/rt.data" >"$out/simpleperf-record.txt" 2>&1 &

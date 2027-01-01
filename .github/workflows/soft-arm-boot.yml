@@ -212,11 +212,20 @@ jobs:
           n=0 status=0
           for entry in $ORDER; do
             n=$((n + 1))
+            # An entry may end in "@" and comma-separated knobs for that boot alone: NAME=value is set in emu's environment
+            # (CORES=n is the vCPU count), anything else is an argument of emu.
+            knobs=
+            if [[ $entry == *@* ]]; then knobs=${entry#*@} entry=${entry%%@*}; fi
+            cores=$CORES benv=$BOOT_ENV bargs=$BOOT_ARGS
+            for knob in ${knobs//,/ }; do
+              case $knob in CORES=*) cores=${knob#CORES=} ;; *=*) benv="$benv $knob" ;; *) bargs="$bargs $knob" ;; esac
+            done
+            tag=$entry${knobs:+-${knobs//[^A-Za-z0-9]/_}}
             emu=target/dist/emu native=$EMU_ARM_NATIVE translate=$entry
             if [[ $translate == *+native-* ]]; then native=${translate##*+native-} translate=${translate%+native-*}; fi
             if [[ $translate == base-* ]]; then emu=target/base/dist/emu translate=${translate#base-}; fi
             target/dist/emu -provision 36 -tag default -abi arm64-v8a -create-avd "soft$n" -no-golden
-            boot=$PWD/target/soft-arm-boot/$n-translate-$entry-native-$native
+            boot=$PWD/target/soft-arm-boot/$n-translate-$tag-native-$native
             if [ "$SAMPLE" = true ] && [ "$translate" = 0 ]; then
               export EMU_ARM_SAMPLE=$boot/samples SIMEE_BIN=target/release/simee
             else
@@ -224,10 +233,10 @@ jobs:
             fi
             ok=booted
             # shellcheck disable=SC2086
-            env $BOOT_ENV EMU_ARM_NATIVE=$native EMU_ARM_TRANSLATE=$translate SOFT_ARM_DIR=$boot SOFT_ARM_PERF=1 \
-              scripts/soft-arm-android.sh "$emu" "soft$n" "$SECONDS_A_BOOT" -cores "$CORES" $BOOT_ARGS | tee out.txt || { ok=FAILED status=1; }
+            env $benv EMU_ARM_NATIVE=$native EMU_ARM_TRANSLATE=$translate SOFT_ARM_DIR=$boot SOFT_ARM_PERF=1 \
+              scripts/soft-arm-android.sh "$emu" "soft$n" "$SECONDS_A_BOOT" -cores "$cores" $bargs | tee out.txt || { ok=FAILED status=1; }
             ran=$(sed -n 's/^soft-arm-android: ran \([0-9]*\) s$/\1/p' out.txt)
-            echo "boot $n: translate=${entry%+*} native=$native cores=$CORES: $ok after $ran s" | tee -a results.txt
+            echo "boot $n: translate=${entry%+*} native=$native cores=$cores knobs=${knobs:-none}: $ok after $ran s" | tee -a results.txt
             # Each vCPU's last counts: instructions translated and interpreted.
             grep -aE 'software CPU: vcpu[0-9]+: ([0-9]|Stats)|(translator|native user code|native invalidations): vcpu[0-9]+:' out.txt >>results.txt || true
             [ ! -f "$boot/apps.txt" ] || grep -aE '^(MS|CHECK|FAIL|SEEN-COUNT|START|GFX) ' "$boot/apps.txt" >>results.txt || true

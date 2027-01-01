@@ -61,8 +61,12 @@ def stages(text):
     lines = [f"STAGE frames {len(frames)}"]
     if len(frames) >= 2:
         span = (frames[-1]["IntendedVsync"] - frames[0]["IntendedVsync"]) / 1e9
-        lines.append(f"STAGE fps {len(frames) / span if span > 0 else 0:.2f}")
+        lines.append(f"STAGE fps-over-window {len(frames) / span if span > 0 else 0:.2f}")
         gaps = [(b["FrameCompleted"] - a["FrameCompleted"]) / 1e6 for a, b in zip(frames, frames[1:])]
+        # While the finger moves, not between swipes: the rate a user sees.
+        moving = [g for g in gaps if g < 250]
+        if moving:
+            lines.append(f"STAGE fps-scrolling {1000 * len(moving) / sum(moving):.1f}")
         lines.append(f"STAGE completed-interval-ms {pct(gaps, 50):.0f} {pct(gaps, 90):.0f} {max(gaps):.0f}")
     for name, a, b in STAGES:
         ms = [(f[b] - f[a]) / 1e6 for f in frames if f.get(a, 0) > 0 and f.get(b, 0) > 0]
