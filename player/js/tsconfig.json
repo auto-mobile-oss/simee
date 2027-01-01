@@ -9,6 +9,7 @@
     "noUnusedLocals": true,
     "noUncheckedSideEffectImports": true,
     "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
     "skipLibCheck": true,
     "declaration": true,
     "rootDir": "src",
