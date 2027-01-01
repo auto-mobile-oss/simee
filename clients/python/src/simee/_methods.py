@@ -709,6 +709,12 @@ class Methods:
         params.update(extra)
         return self.call("recording_frame", {k: v for k, v in params.items() if v is not None})
 
+    def recording_motion(self, *, after: str, before: str, tolerance_ms: Optional[int] = None, tolerance_pt: Optional[float] = None, **extra: Any) -> _r.RecordingMotionResult:
+        """Compare how the screen's content moved in two recordings of the same steps, such as one plan run against two builds of an app: a change can end every step on the same screen and still lag the finger or jump where it used to follow the keyboard. Positions are read off the frames, as the accessibility tree can't be read often enough. The gestures (taps, long presses, swipes) pair up in order, and must be the same ones. Each twelfth of the screen's height is followed from a gesture's start to the next one, at most 2.5 s past its end; a step differs when one is over tolerance_pt points from where the other run had it within tolerance_ms, for 48 ms or more. How soon an app answers a tap varies between runs of one build (a keyboard's first time, a busy host), so a tap's motion is compared from its start, and before_began_ms and after_began_ms say when that was; after a swipe a quarter of the way it coasts on is allowed besides. Answers {same, steps: [{step, what, before? and after? (a drag's: first_moved_ms, off_finger_pt: how far the content strayed from the finger, at_lift_pt, moved_pt, settled_ms), before_began_ms?, after_began_ms?, divergence?: {top_pt, bottom_pt: the part of the screen, from_ms, worst_ms, before_pt, after_pt, before and after: [[ms, pt]]}}], tolerance, rows, diverged_step?, frames?: {before_t_ns, after_t_ns}, what recording_frame shows of each run where they are furthest apart}. Vertical motion only. A recording whose screen was folded or turned is unsupported, as is one over 10 minutes. Decodes as recording_frame does Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"after": after, "before": before, "tolerance_ms": tolerance_ms, "tolerance_pt": tolerance_pt}
+        params.update(extra)
+        return self.call("recording_motion", {k: v for k, v in params.items() if v is not None})
+
     def recording_attach(self, *, id: str, kind: Optional[str] = None, name: Optional[str] = None, path: Optional[str] = None, record_id: Optional[str] = None, t0_ns: Optional[int] = None, t1_ns: Optional[int] = None, **extra: Any) -> _r.RecordingAttachResult:
         """Attach a capture to a recording: a perf record's artifact (`record_id`, from `perf_records`: a Perfetto trace, an xctrace bundle, `ui_updates.json`, a heap dump, a memgraph, a budget breach) or a file or directory on this host (`path`; links aren't followed), copied into the recording's `attachments/` under `name` (default: the file's own name, numbered when taken; one plain file name of letters, digits, `.`, `_` and `-`) and listed in its manifest with `kind` (default: the record's; required with `path`: lowercase letters, digits, `_`, `-`) and its range on the recording clock, `t0_ns` and `t1_ns` (default: the record's `[t0, t1]` through the recording's clock snapshots, else the whole recording). A record's file is hard-linked when the perf store and the recording share a filesystem, so the store's retention can't take it away; the same record attached twice is one attachment. Works on a running recording too, and the perf store's own data is never changed. Records the perf store commits while a recording of the same device is running (Perfetto traces, xctrace, `ui_updates`, heap dumps, memgraphs, budget breaches) are attached the same way, without a call. A `path` copy stops at 256 MiB and 10000 files and directories and is refused past them, and isn't offered over MCP (a record is). A range's end past the recording is cut to it, and a start past it is refused. Answers {id, attached, attachment_count}: what this call attached, and how many the recording has Platforms: Android, iOS."""
         params: Dict[str, Any] = {"id": id, "kind": kind, "name": name, "path": path, "record_id": record_id, "t0_ns": t0_ns, "t1_ns": t1_ns}
@@ -2453,6 +2459,7 @@ METHOD_NAMES = (
     "recording",
     "recording_events",
     "recording_frame",
+    "recording_motion",
     "recording_attach",
     "recording_track_import",
     "recording_export",
@@ -2849,6 +2856,7 @@ METHOD_HASHES: Dict[str, int] = {
     "recording": 0x7dcbd578a67fd1e7,
     "recording_events": 0xe36eacc9a9231b2f,
     "recording_frame": 0xd185cabec6160843,
+    "recording_motion": 0xa47cbf1d4ae2a025,
     "recording_attach": 0x23dc42e0e9aa76db,
     "recording_track_import": 0xa476c1d19bf78b62,
     "recording_export": 0xd1922021e695fa97,

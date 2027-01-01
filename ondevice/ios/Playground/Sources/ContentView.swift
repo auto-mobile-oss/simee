@@ -31,6 +31,9 @@ struct ContentView: View {
             // Nothing of the app is under the fold page: its layout is what is checked.
             if let mode = OpenedLinks.shared.fold {
                 FoldDemo(mode: mode).id(mode)
+            } else if let mode = OpenedLinks.shared.motion {
+                // Nothing of the app is over the motion page: how it moves is what is looked at.
+                MotionDemo(mode: mode).id(mode).ignoresSafeArea()
             } else {
                 tabs
             }

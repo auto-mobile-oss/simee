@@ -145,6 +145,7 @@ recording_export
 recording_files
 recording_frame
 recording_hold
+recording_motion
 recording_release
 recording_track_import
 recordings

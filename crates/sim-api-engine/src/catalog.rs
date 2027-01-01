@@ -134,7 +134,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         // writes a new recording, as a start does.
         "record_ring" => Set,
         "record_save" => Act,
-        "record_status" | "recordings" | "recording" | "recording_frame" | "recording_files" => Read,
+        "record_status" | "recordings" | "recording" | "recording_frame" | "recording_motion" | "recording_files" => Read,
         // Rows leave redacted; `reveal` raises the call to Danger (`call_effect`, as `network_flows`).
         "recording_events" => Read,
         // Replaces whatever host file is at the caller's path (like `export`); `reveal` writes secrets too (`call_effect`).

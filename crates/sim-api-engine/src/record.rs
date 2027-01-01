@@ -29,7 +29,7 @@ pub use sim_api_record::{
 };
 pub use sim_api_record::{UNCOUNTED, check_once, client_rows};
 #[cfg(any(test, feature = "testing"))]
-pub use sim_api_record::{hold_ttl_s, options};
+pub use sim_api_record::{hold_ttl_s, motion_tolerance, options};
 
 /// This process, as the recordings see it.
 pub struct ApiHost;

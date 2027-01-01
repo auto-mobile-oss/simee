@@ -490,7 +490,7 @@ impl Safety {
         Ok(())
     }
 
-    /// Whether `client` may touch the device of the recording a call names. It is named by its id, and judged by
+    /// Whether `client` may touch the device of each recording a call names. One is named by its id, and judged by
     /// the device it records, which its manifest says. One that can't be read can't be checked, so the call is refused.
     fn permit_recording(
         &self,
@@ -517,12 +517,21 @@ impl Safety {
                 | "recording_release"
                 | "recording_delete"
         );
-        let Some(id) = params.get("id").and_then(Value::as_str).filter(|_| names_one) else { return Ok(()) };
-        // Before every append a client makes: not the time to count a running track's rows.
-        let manifest = backend.call("recording", &json!({"id": id, sim_api::UNCOUNTED: true}))?;
-        let query = manifest["device"]["id"].as_str().unwrap_or("");
-        let device = resolve_in(backend, query, call_set(params), None).map_err(|e| unresolved_refusal(method, &e))?;
-        if self.may_touch(client, policy, &device) { Ok(()) } else { Err(device_refusal(policy, method, query, Some(&device))) }
+        let keys: &[&str] = match method {
+            "recording_motion" => &["before", "after"],
+            _ if names_one => &["id"],
+            _ => &[],
+        };
+        for id in keys.iter().filter_map(|k| params.get(*k)?.as_str()) {
+            // Before every append a client makes: not the time to count a running track's rows.
+            let manifest = backend.call("recording", &json!({"id": id, sim_api::UNCOUNTED: true}))?;
+            let query = manifest["device"]["id"].as_str().unwrap_or("");
+            let device = resolve_in(backend, query, call_set(params), None).map_err(|e| unresolved_refusal(method, &e))?;
+            if !self.may_touch(client, policy, &device) {
+                return Err(device_refusal(policy, method, query, Some(&device)));
+            }
+        }
+        Ok(())
     }
 
     /// Looks at a call before it runs.

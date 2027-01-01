@@ -66,6 +66,7 @@ pub(super) fn reach(method: &str) -> Option<Reach> {
         | "recording"
         | "recording_events"
         | "recording_frame"
+        | "recording_motion"
         | "recording_attach"
         | "recording_track_import"
         | "recording_export"

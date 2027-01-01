@@ -43,6 +43,23 @@
       android:exported="true"
       android:theme="@style/Theme.AutoMobile.AppCompatProbe" />
 
+    <!-- A list over a text field that moves as it should, or not, as its link says. -->
+    <activity
+      android:name=".MotionActivity"
+      android:exported="true"
+      android:label="@string/motion_name"
+      android:theme="@style/Theme.AutoMobile.AppCompatProbe"
+      android:windowSoftInputMode="adjustResize">
+      <intent-filter android:autoVerify="false">
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data
+          android:scheme="automobile"
+          android:host="motion" />
+      </intent-filter>
+    </activity>
+
     <activity
       android:name=".ShareSourceActivity"
       android:exported="true"

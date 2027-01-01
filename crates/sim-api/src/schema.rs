@@ -414,6 +414,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "logs" if matches!(method, "record_ring" | "record_start") => Bool,
         // recording_events and recording_frame (#1050): a time is nanoseconds on the recording clock.
         "from_ns" | "to_ns" | "t_ns" => Int,
+        // recording_motion (#6418): the two recordings, and how far apart they may be.
+        "before" | "after" if method == "recording_motion" => Str,
+        "tolerance_pt" if method == "recording_motion" => Num,
+        "tolerance_ms" if method == "recording_motion" => Int,
         "q" | "track" => Str,
         "reverse" => Bool,
         // `reset`'s apps left alone (#2464); elsewhere a flag.
@@ -1696,6 +1700,7 @@ mod tests {
             (_, "stream_start") => text(crate::stream::settings(p)),
             (_, "record_start") => text(crate::record::options(p)),
             (_, "recording_hold") => text(crate::record::hold_ttl_s(p)),
+            (_, "recording_motion") => text(crate::record::motion_tolerance(p)),
             (_, "frames") => text(crate::frames::window(p)),
             (_, m) if crate::scene_view::METHODS.contains(&m) => text(crate::scene_view::options(p)),
             (_, "plan_runs") => text(crate::plan_runs::parse(p)),

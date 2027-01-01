@@ -121,6 +121,7 @@ var methodHashes = [...]uint64{
 	0x7dcbd578a67fd1e7, // recording
 	0xe36eacc9a9231b2f, // recording_events
 	0xd185cabec6160843, // recording_frame
+	0xa47cbf1d4ae2a025, // recording_motion
 	0x23dc42e0e9aa76db, // recording_attach
 	0xa476c1d19bf78b62, // recording_track_import
 	0xd1922021e695fa97, // recording_export

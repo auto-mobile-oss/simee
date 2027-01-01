@@ -14,9 +14,11 @@ final class OpenedLinks {
     static let deviceEventsPath = "/demos/device_events"
     static let notificationsPath = "/demos/notifications"
     static let foldPath = "/demos/fold"
+    static let motionPath = "/demos/motion"
 
     private(set) var last: URL?
     private(set) var count = 0
+    private(set) var motion: MotionDemo.Mode?
     var showDeviceEvents = false
     var showNotifications = false
     private(set) var fold: FoldDemo.Mode?
@@ -33,6 +35,12 @@ final class OpenedLinks {
         if url.path == Self.foldPath {
             let mode = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "mode" }
             fold = mode?.value.flatMap(FoldDemo.Mode.init) ?? .good
+            motion = nil
+        }
+        if url.path == Self.motionPath {
+            let mode = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "mode" }
+            motion = mode?.value.flatMap(MotionDemo.Mode.init) ?? .good
+            fold = nil
         }
     }
 }

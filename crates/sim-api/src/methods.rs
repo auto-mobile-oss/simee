@@ -1339,6 +1339,19 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `unsupported` and says what to install. The last 8 decoded frames are kept in this process",
     ),
     (
+        "recording_motion",
+        "before, after, tolerance_pt?(12), tolerance_ms?(50)",
+        "Compare how the screen's content moved in two recordings of the same steps, such as one plan run against two builds of an app: a change can end every step on the same screen \
+         and still lag the finger or jump where it used to follow the keyboard. Positions are read off the frames, as the accessibility tree can't be read often enough. The gestures \
+         (taps, long presses, swipes) pair up in order, and must be the same ones. Each twelfth of the screen's height is followed from a gesture's start to the next one, at most 2.5 s past its end; a \
+         step differs when one is over tolerance_pt points from where the other run had it within tolerance_ms, for 48 ms or more. How soon an app answers a tap varies between runs \
+         of one build (a keyboard's first time, a busy host), so a tap's motion is compared from its start, and before_began_ms and after_began_ms say when that was; after a swipe \
+         a quarter of the way it coasts on is allowed besides. Answers {same, steps: [{step, what, \
+         before? and after? (a drag's: first_moved_ms, off_finger_pt: how far the content strayed from the finger, at_lift_pt, moved_pt, settled_ms), before_began_ms?, after_began_ms?, divergence?: {top_pt, bottom_pt: the part of the screen, from_ms, \
+         worst_ms, before_pt, after_pt, before and after: [[ms, pt]]}}], tolerance, rows, diverged_step?, frames?: {before_t_ns, after_t_ns}, what recording_frame shows of each run where they are furthest apart}. \
+         Vertical motion only. A recording whose screen was folded or turned is unsupported, as is one over 10 minutes. Decodes as recording_frame does",
+    ),
+    (
         "recording_attach",
         "id, record_id? | path?, kind?, t0_ns?, t1_ns?, name?",
         "Attach a capture to a recording: a perf record's artifact (`record_id`, from `perf_records`: a Perfetto trace, an xctrace bundle, `ui_updates.json`, a heap dump, a memgraph, a \
@@ -4586,6 +4599,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "recording",
     "recording_events",
     "recording_frame",
+    "recording_motion",
     "recording_attach",
     "recording_track_import",
     "recording_export",

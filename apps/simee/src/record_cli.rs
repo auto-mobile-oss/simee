@@ -186,6 +186,9 @@ pub enum RecordingCmd {
     Events(EventsArgs),
     /// The screen at a time in a recording, written as a PNG.
     Frame(FrameArgs),
+    /// Compare how the content moved in two recordings of the same steps, such as one plan run against
+    /// two builds. Fails when a step moved differently.
+    Motion(MotionArgs),
     /// Attach a capture to a recording: a perf record (`--record`) or a file or directory (`--path`), placed on the recording's timeline.
     Attach(AttachArgs),
     /// Add a whole track of your own rows to a finished recording, from a file with one JSON object a line.
@@ -367,6 +370,23 @@ pub struct FrameArgs {
     /// The longest side, in pixels.
     #[arg(long)]
     max_size: Option<u32>,
+    #[arg(long)]
+    json: bool,
+}
+
+/// `simee recording motion`'s arguments.
+#[derive(clap::Args, Debug)]
+pub struct MotionArgs {
+    /// The recording that moves as it should.
+    before: String,
+    /// The one to check.
+    after: String,
+    /// Points the content may be apart (default 12).
+    #[arg(long, value_name = "POINTS")]
+    tolerance_pt: Option<f64>,
+    /// How much earlier or later it may be there, in ms (default 50).
+    #[arg(long, value_name = "MS")]
+    tolerance_ms: Option<u64>,
     #[arg(long)]
     json: bool,
 }
@@ -603,6 +623,7 @@ pub fn recording(command: RecordingCmd, api: &mut dyn Api, out: &mut dyn Write) 
         }
         RecordingCmd::Events(args) => events(args, api, out)?,
         RecordingCmd::Frame(args) => frame(args, api, out)?,
+        RecordingCmd::Motion(args) => motion(args, api, out)?,
         RecordingCmd::Attach(args) => attach(args, api, out)?,
         RecordingCmd::ImportTrack(args) => import_track(args, api, out)?,
         RecordingCmd::Export(args) => export(args, api, out)?,
@@ -682,6 +703,44 @@ fn frame(args: FrameArgs, api: &mut dyn Api, out: &mut dyn Write) -> Result<()> 
     let shown = number(&r["t_ns"]) as u64;
     writeln!(out, "{} (the frame at {shown} ns of {t_ns} ns asked, from {}{screen})", path.display(), text(&r["source"]))?;
     Ok(())
+}
+
+/// `simee recording motion`: an error when a step moved differently, for a script.
+fn motion(args: MotionArgs, api: &mut dyn Api, out: &mut dyn Write) -> Result<()> {
+    let MotionArgs { before, after, tolerance_pt, tolerance_ms, json } = args;
+    let mut params = json!({"before": before, "after": after});
+    if let Some(pt) = tolerance_pt {
+        params["tolerance_pt"] = json!(pt);
+    }
+    if let Some(ms) = tolerance_ms {
+        params["tolerance_ms"] = json!(ms);
+    }
+    let r = api.call("recording_motion", params)?;
+    let steps = r["steps"].as_array().map_or(&[][..], Vec::as_slice);
+    if json {
+        writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+    } else {
+        for s in steps {
+            let d = &s["divergence"];
+            let says = if d.is_null() {
+                "the same".to_owned()
+            } else {
+                format!(
+                    "differs {} ms in, {} to {} pt down the screen: {} pt before, {} pt after",
+                    d["worst_ms"], d["top_pt"], d["bottom_pt"], d["before_pt"], d["after_pt"]
+                )
+            };
+            let began = match (s["before_began_ms"].as_i64(), s["after_began_ms"].as_i64()) {
+                (Some(b), Some(a)) => format!(" (began {b} ms after it before, {a} ms after)"),
+                _ => String::new(),
+            };
+            writeln!(out, "{} {}: {says}{began}", s["step"], text(&s["what"]))?;
+        }
+    }
+    match r["diverged_step"].as_u64() {
+        Some(step) => anyhow::bail!("step {step} of {} moved differently", steps.len()),
+        None => Ok(()),
+    }
 }
 
 /// `simee recording attach`: a `--path` is read by the server, so it is made absolute.

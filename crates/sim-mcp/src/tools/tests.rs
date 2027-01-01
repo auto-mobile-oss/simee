@@ -678,6 +678,7 @@ fn the_record_toolset_is_not_in_core_and_a_call_to_it_names_the_toolset() {
         "recording",
         "recording_events",
         "recording_frame",
+        "recording_motion",
         "recording_attach",
         "recording_track_import",
         "recording_export",
