@@ -1665,6 +1665,43 @@ type Device struct {
 	UDID         string        `json:"udid"`
 }
 
+// DeviceDiagnoseResult is part of a result.
+type DeviceDiagnoseResult struct {
+	Device   string                             `json:"device"`
+	Findings []DeviceDiagnoseResultFindingsItem `json:"findings"`
+	Name     string                             `json:"name"`
+	State    string                             `json:"state"`
+	Status   DeviceDiagnoseResultStatus         `json:"status"`
+}
+
+// DeviceDiagnoseResultFindingsItem is part of a result.
+type DeviceDiagnoseResultFindingsItem struct {
+	Evidence any                                    `json:"evidence"`
+	Finding  string                                 `json:"finding"`
+	Fix      json.RawMessage                        `json:"fix"`
+	ID       string                                 `json:"id"`
+	Status   DeviceDiagnoseResultFindingsItemStatus `json:"status"`
+}
+
+// DeviceDiagnoseResultFindingsItemFix is part of a result.
+type DeviceDiagnoseResultFindingsItemFix struct {
+	Command string                                  `json:"command"`
+	Kind    DeviceDiagnoseResultFindingsItemFixKind `json:"kind"`
+}
+
+// DeviceDiagnoseResultFindingsItemFix2 is part of a result.
+type DeviceDiagnoseResultFindingsItemFix2 struct {
+	Kind   DeviceDiagnoseResultFindingsItemFix2Kind `json:"kind"`
+	Method string                                   `json:"method"`
+	Params map[string]any                           `json:"params"`
+}
+
+// DeviceDiagnoseResultFindingsItemFix3 is part of a result.
+type DeviceDiagnoseResultFindingsItemFix3 struct {
+	Doc  string                                   `json:"doc"`
+	Kind DeviceDiagnoseResultFindingsItemFix3Kind `json:"kind"`
+}
+
 // DeviceFinishResult is part of a result.
 type DeviceFinishResult struct {
 	Custom   bool                             `json:"custom"`
@@ -1729,6 +1766,7 @@ type DeviceIncidentsResultIncidentsItem struct {
 	ProcessExit       *DeviceIncidentsResultIncidentsItemProcessExit       `json:"process_exit,omitzero"`
 	Recovery          DeviceIncidentsResultIncidentsItemRecovery           `json:"recovery"`
 	ReplacementDevice *string                                              `json:"replacement_device,omitzero"`
+	Runtime           *DeviceIncidentsResultIncidentsItemRuntime           `json:"runtime,omitzero"`
 	Session           *DeviceIncidentsResultIncidentsItemSession           `json:"session,omitzero"`
 	UpdatedAtMs       int64                                                `json:"updated_at_ms"`
 }
@@ -1758,6 +1796,13 @@ type DeviceIncidentsResultIncidentsItemRecoveryPolicy struct {
 	OnLoss      bool  `json:"on_loss"`
 }
 
+// DeviceIncidentsResultIncidentsItemRuntime is part of a result.
+type DeviceIncidentsResultIncidentsItemRuntime struct {
+	Identifier string  `json:"identifier"`
+	Root       *string `json:"root,omitzero"`
+	RootThere  *bool   `json:"root_there,omitzero"`
+}
+
 // DeviceIncidentsResultIncidentsItemSession is part of a result.
 type DeviceIncidentsResultIncidentsItemSession struct {
 	HasReceivedHeartbeat bool                                           `json:"has_received_heartbeat"`
@@ -1771,15 +1816,19 @@ type DeviceIncidentsResultIncidentsItemSession struct {
 type DeviceLeaseResult struct {
 	Action string `json:"action"`
 	Device string `json:"device"`
-	Held   bool   `json:"held"`
+	Held   *bool  `json:"held,omitzero"`
 	// Nil is null or absent: both mean no value.
-	Holder    *DeviceLeaseResultHolder `json:"holder,omitzero"`
-	Observers *int64                   `json:"observers,omitzero"`
-	Observing *bool                    `json:"observing,omitzero"`
+	Holder *DeviceLeaseResultHolder `json:"holder,omitzero"`
+	// Nil is null or absent: both mean no value.
+	LastActionMsAgo *int64 `json:"last_action_ms_ago,omitzero"`
+	Observers       *int64 `json:"observers,omitzero"`
+	Observing       *bool  `json:"observing,omitzero"`
 	// Nil is null or absent: both mean no value.
 	Previous *DeviceLeaseResultPrevious      `json:"previous,omitzero"`
+	Quiet    *bool                           `json:"quiet,omitzero"`
 	Released *bool                           `json:"released,omitzero"`
 	Restored []DeviceLeaseResultRestoredItem `json:"restored,omitzero"`
+	WaitedMs *int64                          `json:"waited_ms,omitzero"`
 }
 
 // DeviceLeaseResultHolder is part of a result.
@@ -2740,6 +2789,7 @@ type FoldResult struct {
 	AngleSource *string  `json:"angle_source,omitzero"`
 	// Nil is null or absent: both mean no value.
 	Band          *string `json:"band,omitzero"`
+	Continuous    *bool   `json:"continuous,omitzero"`
 	DeviceState   *string `json:"device_state,omitzero"`
 	Display       *string `json:"display,omitzero"`
 	DisplaySource *string `json:"display_source,omitzero"`
@@ -2747,6 +2797,7 @@ type FoldResult struct {
 	Duration *float64 `json:"duration,omitzero"`
 	Folded   *bool    `json:"folded,omitzero"`
 	Height   *float64 `json:"height,omitzero"`
+	HeldS    *int64   `json:"held_s,omitzero"`
 	Motion   *string  `json:"motion,omitzero"`
 	// Nil is null or absent: both mean no value.
 	Orientation *string  `json:"orientation,omitzero"`
@@ -2758,6 +2809,68 @@ type FoldResult struct {
 	SpringboardPosture *string  `json:"springboard_posture,omitzero"`
 	Target             *float64 `json:"target,omitzero"`
 	Width              *float64 `json:"width,omitzero"`
+}
+
+// FoldStressResult is part of a result.
+type FoldStressResult struct {
+	Again      *FoldStressResultAgain   `json:"again,omitzero"`
+	App        string                   `json:"app"`
+	Canceled   *bool                    `json:"canceled,omitzero"`
+	Checks     int64                    `json:"checks"`
+	Cycles     int64                    `json:"cycles"`
+	DurationMs int64                    `json:"duration_ms"`
+	Failure    *FoldStressResultFailure `json:"failure,omitzero"`
+	Hinge      float64                  `json:"hinge"`
+	Passed     bool                     `json:"passed"`
+	Screens    FoldStressResultScreens  `json:"screens"`
+	Seed       int64                    `json:"seed"`
+	Steps      int64                    `json:"steps"`
+}
+
+// FoldStressResultAgain is part of a result.
+type FoldStressResultAgain struct {
+	BundleID string `json:"bundle_id"`
+	Cycles   int64  `json:"cycles"`
+	Seed     int64  `json:"seed"`
+}
+
+// FoldStressResultFailure is part of a result.
+type FoldStressResultFailure struct {
+	Angle      float64                            `json:"angle"`
+	Crash      map[string]any                     `json:"crash"`
+	Cycle      int64                              `json:"cycle"`
+	Evidence   map[string]any                     `json:"evidence"`
+	Finding    string                             `json:"finding"`
+	ID         FoldStressResultFailureID          `json:"id"`
+	Kind       FoldStressResultFailureKind        `json:"kind"`
+	Moves      []FoldStressResultFailureMovesItem `json:"moves"`
+	Screenshot *string                            `json:"screenshot"`
+	Step       int64                              `json:"step"`
+}
+
+// FoldStressResultFailureMovesItem is part of a result.
+type FoldStressResultFailureMovesItem struct {
+	Ms   int64   `json:"ms"`
+	Rest bool    `json:"rest"`
+	To   float64 `json:"to"`
+}
+
+// FoldStressResultScreens is part of a result.
+type FoldStressResultScreens struct {
+	Closed *FoldStressResultScreensClosed `json:"closed"`
+	Open   FoldStressResultScreensOpen    `json:"open"`
+}
+
+// FoldStressResultScreensClosed is part of a result.
+type FoldStressResultScreensClosed struct {
+	Height int64 `json:"height"`
+	Width  int64 `json:"width"`
+}
+
+// FoldStressResultScreensOpen is part of a result.
+type FoldStressResultScreensOpen struct {
+	Height int64 `json:"height"`
+	Width  int64 `json:"width"`
 }
 
 // ForegroundResult is part of a result.
@@ -3083,6 +3196,37 @@ type Hold struct {
 	Label       *string `json:"label"`
 	TtlS        int64   `json:"ttl_s"`
 	UntilUnixMs *int64  `json:"until_unix_ms"`
+}
+
+// HostAppPushResult is part of a result.
+type HostAppPushResult struct {
+	Activity  *string                        `json:"activity,omitzero"`
+	App       *HostAppPushResultApp          `json:"app,omitzero"`
+	Booted    *bool                          `json:"booted,omitzero"`
+	BundleID  *string                        `json:"bundle_id,omitzero"`
+	Device    *string                        `json:"device,omitzero"`
+	Devices   []HostAppPushResultDevicesItem `json:"devices,omitzero"`
+	DryRun    *bool                          `json:"dry_run,omitzero"`
+	Installed *bool                          `json:"installed,omitzero"`
+	Launched  *bool                          `json:"launched,omitzero"`
+	Name      *string                        `json:"name,omitzero"`
+	Platform  *Platform                      `json:"platform,omitzero"`
+}
+
+// HostAppPushResultApp is part of a result.
+type HostAppPushResultApp struct {
+	BundleID string   `json:"bundle_id"`
+	Platform Platform `json:"platform"`
+	Version  *string  `json:"version"`
+}
+
+// HostAppPushResultDevicesItem is part of a result.
+type HostAppPushResultDevicesItem struct {
+	Device    string  `json:"device"`
+	Name      string  `json:"name"`
+	Reason    *string `json:"reason,omitzero"`
+	State     string  `json:"state"`
+	Supported bool    `json:"supported"`
 }
 
 // HostAppResult is part of a result.

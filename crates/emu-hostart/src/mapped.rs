@@ -364,7 +364,7 @@ fn pick(from: &Path, parts: &[String], to: &Path, canceled: &dyn Fn() -> bool) -
         return Err(bad("no base APK, only splits".into()));
     }
     let splits: Vec<&str> = found.iter().filter_map(|(_, s)| s.as_deref()).collect();
-    let fit = sim_core::apk_splits::fitting(&splits, "arm64-v8a", "en", sim_core::host_app::DPI);
+    let fit = sim_core::apk_splits::fitting(&splits, crate::app::ABI, "en", sim_core::host_app::DPI);
     for (path, split) in &found {
         if split.as_deref().is_none_or(|s| fit.contains(&s)) {
             let name = split.as_ref().map_or("base.apk".to_owned(), |s| format!("split_{s}.apk"));
@@ -810,17 +810,19 @@ mod tests {
         jar(&file, &entries, stored());
         let out = app(&file, &kept, &|| false).expect("unpacked");
         let names = |d: &Path| apks(d).expect("listed").iter().map(|p| p.file_name().expect("a name").to_owned()).collect::<Vec<_>>();
-        let want = ["base.apk", "split_camera.apk", "split_config.arm64_v8a.apk"];
+        // The libraries' split is the one for this host's CPU.
+        let ours = if cfg!(target_os = "macos") { "split_config.arm64_v8a.apk" } else { "split_config.x86_64.apk" };
+        let want = ["base.apk", "split_camera.apk", ours];
         assert_eq!(names(&out), want);
         assert!(apks(&out).expect("listed").iter().all(|p| is_mappable(p)));
         assert_eq!(app(&file, &kept, &|| panic!("it is there")).expect("kept"), out);
 
         let folder = dir.join("folder");
         std::fs::create_dir(&folder).expect("a directory");
-        for (name, bytes) in [("base.apk", &base), ("split_config.arm64_v8a.apk", &arm)] {
+        for (name, bytes) in [("base.apk", &base), ("split_config.arm64_v8a.apk", &arm), ("split_config.x86_64.apk", &x86)] {
             std::fs::write(folder.join(name), bytes).expect("written");
         }
-        assert_eq!(names(&app(&folder, &kept, &|| false).expect("read")), ["base.apk", "split_config.arm64_v8a.apk"]);
+        assert_eq!(names(&app(&folder, &kept, &|| false).expect("read")), ["base.apk", ours]);
 
         // One made only in part is never taken for a whole one.
         std::fs::create_dir_all(kept.join(".parts/x")).expect("left over");

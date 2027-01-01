@@ -530,6 +530,20 @@ hasn't been isolated. To do it again: `limactl start --vm-type=vz --nested-virt`
 `linux-generic-hwe-24.04`, and run `emu` there. simee publishes no arm64 Linux `adb` yet
 ([#2238](https://github.com/auto-mobile-oss/simee/issues/2238)), so install the distro's.
 
+Two settings that help some x86_64 KVM guests were tried on arm64 in the same kind of VM (2027-01-01, API 36, a Settings scroll; a shared Mac, not publishable) and
+left out ([#6505](https://github.com/auto-mobile-oss/simee/issues/6505)). Turning KVM's halt polling off made no difference in 30
+paired rounds: a gain of about 10% in the first 14 was gone in the next 16, on a quieter Mac. 2 MiB pages behind the graphics buffers
+made no clear difference in three boots each and took about 4% more memory. Guest RAM already gets 2 MiB pages. Of some 7,800 exits a
+second in that scroll, 29% were halted vCPUs, 27% interrupts between vCPUs, 22% host interrupts and 22% device registers. An exit
+costs far more in a nested VM than on a plain host, so what fewer of them would save has to be measured on a plain one.
+
+`scripts/kvm-android.sh` (the "KVM arm64 Android" workflow, run by hand or when it changes) boots an
+API 36 `default` arm64 image under `emu` on KVM inside an emulated arm64 machine (QEMU TCG), waits for
+emu's `boot completed` line and takes a console screenshot; it needs no `adb`. Three of three runs passed
+on 2026-12-31 ([#6224](https://github.com/auto-mobile-oss/simee/issues/6224)). Boot times there vary
+widely between hosted runners and are emulated, so they aren't published. It checks that Android boots,
+not what is on the screen.
+
 Also verified: `scripts/kvm-smoke.sh` boots an arm64 Linux kernel on the board under KVM. The
 guest brings up its secondary vCPUs through in-kernel PSCI and writes 2000 lines through
 virtio-console, whose QueueNotify stores all complete in the kernel. It then powers off through
@@ -539,7 +553,7 @@ correct, not that it is fast. GitHub's hosted arm64 runners don't expose `/dev/k
 logs `kvm: HYP mode not available`), so CI runs the emulated smoke test on x86_64. On an arm64
 KVM host, run it natively with `scripts/kvm-smoke.sh --native`, or dispatch the `kvm-arm64`
 workflow on a self-hosted runner. Not yet verified: a bare-metal host, images other than API 36
-phone, `adb`-driven use, goldens, guest clock and debugging
+phone, `adb`-driven use, guest clock and debugging
 ([#2571](https://github.com/auto-mobile-oss/simee/issues/2571)), GICv2 hosts, and numbers against stock
 on the same host ([benchmarks](benchmarks-pending.md)). Hosts with 16 or 64 KiB pages are untested too:
 KVM maps a blob only when its address, offset and length are whole host pages, and `emu` fails
@@ -1231,7 +1245,7 @@ so the overlay also carries simee's own: Mesa 26.2.8's `libvulkan_lvp.so` (LLVM 
 statically; exports only the three `vk_icd*` entry points; glibc 2.35 or newer; built with X11,
 which gfxstream's native swapchain needs, but the host's `libX11`, `libxcb*` and `libxshmfence` are
 loaded at the first X11 call, not linked), released from
-simee's Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa)) as `lavapipe-26.2.8-14`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
+simee's Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa)) as `lavapipe-26.2.8-16`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
 size and SHA-256 for `linux-x86_64` and `linux-arm64`; macOS has none (it has MoltenVK) and installs
 the renderer alone. The install puts `lib64/vulkan/libvulkan_lvp.so` and `lvp_icd.json` over
 Google's copies in `renderer-fork/<renderer tag>/` and the archive's `licenses/` beside `lib64`
@@ -1661,7 +1675,7 @@ device's files (`<avd>/simee/container`, removed by `-wipe-data`). The device is
 needs the host's key, is among the running instances, and has a console that answers `avd name|id|status`, `event`
 (keys, text and the wheel), `geo` (a test provider of Android's location service, so an app that looks sees that the
 fix is a mock), `ping`, `help` and `kill`. Every other console command says it isn't available, as a container has no battery or camera
-of its own. `sensor` and `rotate` set the sensors a virtual machine has, `gsm` and `sms` its modem, `audio` its sound. `-memory` and `-cores` limit what the container takes of the host (its control group's `memory.max` and
+of its own. `sensor` and `rotate` set the sensors a virtual machine has, `gsm` and `sms` its modem, `finger` its fingerprint reader, `audio` its sound. `-memory` and `-cores` limit what the container takes of the host (its control group's `memory.max` and
 `cpu.max`); without them it has no limit, whatever the AVD says, and Android sees the host's memory and processors either way.
 `-dry-run` prints what a boot would run, what it would download first and what the host lacks.
 AutoMobile's harness drives it on both architectures (`.github/workflows/container-launch.yml`, weekly): what fails there is
@@ -1683,7 +1697,14 @@ A value crosses when it changes; the HAL repeats a continuous sensor's at the ra
 **Calls and messages.** The image's radio has no modem, so the container adds a radio HAL of simee's
 (`crates/emu-container/native/SimeeRadio.java`, version 3 of the AIDL interfaces), which speaks AT commands over a Unix socket with
 the modem emu gives a virtual machine. Android registers for voice, and calls and text messages go both ways. It has no mobile
-data: the network is the container's Ethernet, which `gsm data off` cuts all the same.
+data: the network is the container's Ethernet, which `gsm data off` cuts all the same. The same program keeps Android's `apexd` running:
+a second one couldn't tell which modules are mounted, as a container has no loop devices, and the framework couldn't start again after a crash.
+
+**Fingerprints.** The image has no reader, so the container adds a fingerprint HAL of simee's
+(`SimeeFingerprint.java` in `crates/emu-container/native/`, version 3 of the AIDL interface), which hears from emu, over a Unix socket, of
+the fingers the console's `finger touch <id>` puts on it. `simee biometric <device> enroll --pin <PIN>` enrolls one in Settings, and the lock
+screen and apps take it. Wrong fingers lock the reader for a while, as on the emulator. As the emulator's, its tokens aren't signed;
+whether an app's Keystore key that needs a fingerprint accepts one wasn't tried.
 
 **Sound.** The image has no sound card, so a program of simee's in the container (`crates/emu-container/native/SimeeAudio.java`,
 run by Android's init as the shell user once Android has booted) records Android's own mix while something listens, and an audio

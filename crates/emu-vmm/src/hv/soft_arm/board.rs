@@ -113,6 +113,9 @@ impl Env for Board<'_> {
         }
         if broadcast && self.shared.vcpus.len() > 1 {
             self.outgoing.tlb.push(what);
+            if self.native {
+                self.outgoing.stale.push(what);
+            }
         }
     }
 

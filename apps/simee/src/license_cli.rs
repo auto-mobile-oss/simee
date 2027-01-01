@@ -59,7 +59,7 @@ pub fn ask_for(r: &Value, yes: bool, ask: Ask) -> Result<bool> {
     ask_lines(&lines, yes, ask)
 }
 
-fn ask_lines(lines: &[String], yes: bool, ask: Ask) -> Result<bool> {
+pub fn ask_lines(lines: &[String], yes: bool, ask: Ask) -> Result<bool> {
     if lines.is_empty() {
         return Ok(false);
     }

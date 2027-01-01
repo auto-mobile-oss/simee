@@ -14,10 +14,13 @@ only had a default answer it says so. Use it to see a screen quickly; use a devi
 simee host-app app-debug.apk --install                      # start the launcher's activity and list its elements
 simee host-app app-debug.apk --step 'tap Settings' --step 'screenshot settings.png' --step back
 simee host-app app-debug.apk --steps-file login.steps --strict
+simee host-app --from "Pixel 9"                              # the app in front of a running emulator or simulator
+simee host-app push app-debug.apk --to "Pixel 9"            # the other way: onto a device, booted if it is off
+simee host-app setup                                        # what this computer needs for it, and getting it
 ```
 
-The method is `host_app` (`simee call host_app '{...}'`, and an MCP tool, a task there). It takes an APK or [an iOS app](#ios-apps) and
-names no device. It has a native path only: the stock path, the same steps on a booted device, doesn't exist yet (#5583).
+The method is `host_app` (`simee call host_app '{...}'`, and an MCP tool, a task there). It takes an APK, [an iOS app](#ios-apps) or
+[an app on a device](#from-a-device). It has a native path only: the stock path, the same steps on a booted device, doesn't exist yet (#5583).
 
 ## What it needs
 
@@ -30,14 +33,32 @@ first run also builds a small C library, which needs a C compiler (`xcode-select
 `host_app_setup` says whether this computer can run an app at all, what is missing, and gets it (#6466):
 
 ```bash
-simee call host_app_setup '{"platform": "android", "dry_run": true}'   # what is missing, and how large; changes nothing
-simee call host_app_setup '{"platform": "android", "confirm": true}'   # gets it
-simee call host_app_setup '{"platform": "ios", "runtime": "26.5", "dry_run": true}'
+simee host-app setup --dry-run                                         # what is missing, and how large; changes nothing
+simee host-app setup                                                   # asks, then gets it
+simee host-app setup --platform ios --runtime 26.5
+simee call host_app_setup '{"platform": "android", "dry_run": true}'   # the same over the API; `confirm: true` is the yes
 ```
 
 `ready: true` means that an app can start. Each of `items` has a `status`. `needs_license` names a license to read: nothing
 under it is downloaded until a call says `accept_android_sdk_license: true`. `needs_action` is for you to do, such as
-installing a C compiler or Xcode. Without the optional `renderer` an app has no OpenGL ES, and without the `boot-image` it starts slower.
+installing a C compiler or Xcode. Without the optional `simee-renderer` an app has no OpenGL ES, and without the `boot-image` it starts slower.
+
+## From host_app to a device
+
+`host_app_push` puts the app on an emulator or simulator and opens it there (#6468). It boots the device when it is off:
+
+```bash
+simee host-app push app-debug.apk --dry-run          # which devices can take it, and why not
+simee host-app push app-debug.apk --to "Pixel 9"     # boots it if needed, installs, opens
+simee host-app push Build/App.app --to "iPhone 17"
+simee call host_app_push '{"app": "/path/app-debug.apk", "device": "Pixel 9"}'
+```
+
+- `app` is an `.apk`, a directory of splits or a `.app` built for the simulator.
+- The platform, the OS version and the CPU libraries are checked before anything boots.
+- The same build already there isn't installed again (`installed: false`).
+- An app there with another signature is refused: replacing it would delete its data. Nothing is uninstalled.
+- The app's data doesn't come along yet (#6469), and physical devices aren't supported yet.
 
 ## Boot image
 
@@ -72,8 +93,46 @@ answer's `compiled` says whether this run had it.
 ## Bundles
 
 Many apps come as a base APK with splits. `host_app` takes an `.apkm`, an `.xapk`, an `.apks` or a directory with the
-APKs in it, and uses the base, every feature, and the splits for arm64, English and the density nearest to the
-screen's 420 dpi. It unpacks them once and keeps the last few. Parts of different apps or versions are refused.
+APKs in it, and uses the base, every feature, and the splits for this host's ABI (arm64-v8a on a Mac, x86_64 on
+Linux), English and the density nearest to the screen's 420 dpi. It unpacks them once and keeps the last few. Parts of different apps or versions are refused.
+
+## From a device
+
+`host_app` also takes the app from a running emulator or simulator, in place of a file:
+
+```bash
+simee host-app --from                                     # the app in front of the one device that runs
+simee host-app --from "Pixel 9" --app com.example.shop --step observe
+simee host-app --from "Pixel 9" --dry-run                 # would the app in front run here, and if not, why?
+simee call host_app '{"from_device": "emulator-5554", "bundle_id": "com.example.shop", "steps": ["observe"]}'
+simee call host_app '{"from_device": "emulator-5554", "dry_run": true}'   # the app in front: would it run here?
+```
+
+`from_device` is an emulator's serial or AVD name, or a simulator's UDID or name. Without `bundle_id` it is the app in
+front. The APK set, or the `.app`, is copied from the device and run as a file is, in the sandbox unless the call says
+otherwise. Nothing is installed or changed on the device, and it keeps running. The app's data doesn't come along (#6469).
+The answer has `from: {device, bundle_id, version, copied, path}`: `path` is the kept copy, which `apk` or `app` takes.
+
+Before anything is copied, the app is checked, and each refusal says what to do instead:
+
+- the launcher or a system app (the refusal lists the apps you installed);
+- an app that isn't installed;
+- native libraries, none of them for this host's CPU;
+- a `minSdk` newer than the Android that host ART is;
+- on iOS, a simulator whose iOS version `host_app` wasn't walked on (`runtime` names another, `force` tries it all the same),
+  or a build that isn't for a simulator on Apple silicon.
+
+`dry_run: true` does these checks and nothing else, and answers `{supported, reason?, from: {device, bundle_id,
+version?}}`. A refusal about the app or this host is `supported: false`; an error means the device couldn't be read. A
+runtime that isn't installed yet isn't a refusal.
+
+Copies are kept in simee's cache (`host-app-from`) under the app's identity: its package or bundle id, its version, and
+the sizes and SHA-256 of its files (on iOS, what `install`'s `if_changed` compares). A second start of the same build
+copies nothing. Past 4 GiB the longest unused copies are deleted, except any used in the last hour. A copy reports its
+progress and stops when the call is canceled. On iOS the files are cloned where the file system can, and the app never
+runs from the simulator's own folder.
+
+Native only, as `host_app` is. Copying from a physical Android phone hasn't been tried.
 
 ## The sandbox
 

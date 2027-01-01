@@ -53,7 +53,7 @@ var methodHashes = [...]uint64{
 	0x3a086e3980bf58ed, // farm_status
 	0x9799302ae8dc2f3b, // ready
 	0x73d4dfcbf1714ec0, // farm_ceiling
-	0x7c7d55c5b4f0d801, // device_lease
+	0x6d449a73d1b8cc6d, // device_lease
 	0x1dcdbac5778784a0, // journal
 	0x57d0a3ebb3fb473b, // journal_revert
 	0x8f16eed410273dec, // highlight
@@ -147,8 +147,9 @@ var methodHashes = [...]uint64{
 	0xa69ad70598eea3d8, // demo_list
 	0x3cbc03afb6538dc3, // demo_render
 	0x2845a08e8ba02a00, // build_app
+	0x7bbe668823f7d509, // host_app_push
 	0x66b57691a60e84cf, // host_app_setup
-	0x6269b5ef1117ab9f, // host_app
+	0x37d298377c71e08b, // host_app
 	0xd56814cb357f3a6d, // android_test
 	0x1cdc0cfdf98cc632, // host_test
 	0xa1f2b5350b473f96, // pools
@@ -163,7 +164,7 @@ var methodHashes = [...]uint64{
 	0xd9dbd06176ac3338, // session_token
 	0x82ce4fd1adbc96a1, // session_status
 	0x2a5fe8c462866909, // session_watch
-	0xde5d2fcc3995a62f, // device_incidents
+	0xcd92463cf927c3c3, // device_incidents
 	0xa5d756f02b0288cb, // sessions
 	0xefb22a6e1cf02ea2, // a11y_tree
 	0x84278e2e3b50e93e, // a11y_element
@@ -247,6 +248,7 @@ var methodHashes = [...]uint64{
 	0x3580fd3b9e286213, // ca_debug
 	0x9f5f425f249a32f1, // ca_debug_state
 	0x30ec74125053969d, // reset_keychain
+	0x73f79d033c626b6f, // device_diagnose
 	0x38eb5c89dc9e936e, // keychain_items
 	0xf07612cd8c499aba, // memory_warning
 	0xe6f4c34ef1f59328, // notify
@@ -296,6 +298,7 @@ var methodHashes = [...]uint64{
 	0x0f9333e94926c8ca, // nav_graph
 	0x48e42f8acb68cf68, // navigate_to
 	0xe6f0361ad1a9ab7c, // explore
+	0xffc1976f5cc3f56b, // fold_stress
 	0x2489394f0e6b06c4, // share_sheet
 	0x71dececc6f58c2ee, // set_ui_state
 	0x391829e040b432d8, // foreground
@@ -374,7 +377,7 @@ var methodHashes = [...]uint64{
 	0x0c5442606486fc62, // ctrlproxy
 	0x0f327f3280b896a1, // motion_trace
 	0x6f52c6e906b2ed5d, // rotate
-	0xa907be6c3923e372, // fold
+	0x96ec568aab7f0cc7, // fold
 	0x68ee972feebb5b67, // xr
 	0xce5e8c14964223aa, // select
 	0xb2ee7f4ce5774e97, // touchpad

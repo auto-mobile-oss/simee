@@ -12563,7 +12563,7 @@
     },
     {
       "deprecated": null,
-      "description": "Who may change a device (#2461), on Android and iOS: a lease gives `owner` exclusive control of the device for `ttl_s` (default 60, at most 3600). `action` defaults to `status`; `persist` to false. While it is held, another client's mutating call on the device (any method that isn't read-only) is refused with `device_owned_by_other`, naming the holder and how long it has left; reads are never refused, and a device with no lease refuses nobody. A call acts as the holder by passing `owner` (every method takes it), and a socket connection that took the lease is the holder for its own calls. `acquire` takes it (the holder asking again renews), `renew` extends it from now, `release` gives it up, `force` takes it over from another holder (`previous` names it), `status` reads it. `observe` attaches the socket connection as a read-only observer: its mutating calls on a leased device answer `device_observer_read_only`. A lease ends at its ttl; one taken without `persist` also ends when its connection closes, and a session with no connection of its own (the CLI, MCP) holds by `owner` only, so its lease persists. The short input calls (`lease::ORDERED`: docs/api.md) on one device also run one at a time, in arrival order (a wait over 10 minutes fails with `device_busy`); no other method queues. The table is shared by every simee process of the user through a file under the state directory (docs/api.md \"One table per host\"). Returns device (its id), action, held, holder {owner, expires_in_s, persist}, previous (force), released (release), observers, observing. Simee's own state: no stock tool does this, so `backend` does not apply",
+      "description": "Who may change a device (#2461), on Android and iOS: a lease gives `owner` exclusive control of the device for `ttl_s` (default 60, at most 3600). `action` defaults to `status`; `persist` to false. While it is held, another client's mutating call on the device (any method that isn't read-only) is refused with `device_owned_by_other`, naming the holder and how long it has left; reads are never refused, and a device with no lease refuses nobody. A call acts as the holder by passing `owner` (every method takes it), and a socket connection that took the lease is the holder for its own calls. `acquire` takes it (the holder asking again renews), `renew` extends it from now, `release` gives it up, `force` takes it over from another holder (`previous` names it), `status` reads it. `observe` attaches the socket connection as a read-only observer: its mutating calls on a leased device answer `device_observer_read_only`. A lease ends at its ttl; one taken without `persist` also ends when its connection closes, and a session with no connection of its own (the CLI, MCP) holds by `owner` only, so its lease persists. The short input calls (`lease::ORDERED`: docs/api.md) on one device also run one at a time, in arrival order (a wait over 10 minutes fails with `device_busy`); no other method queues. The table is shared by every simee process of the user through a file under the state directory (docs/api.md \"One table per host\"). `wait` (#6419; no lease needed) returns once no other client has acted on the device for `quiet_s`, or with quiet: false after `timeout_s` (each at most 600). Returns device (its id), action, held, holder {owner, expires_in_s, persist}, previous (force), released (release), observers, observing; for wait quiet, waited_ms and last_action_ms_ago. Simee's own state: no stock tool does this, so `backend` does not apply",
       "input_schema": {
         "properties": {
           "action": {
@@ -12574,6 +12574,7 @@
               "force",
               "observe",
               "unobserve",
+              "wait",
               "status"
             ],
             "type": "string"
@@ -12594,6 +12595,16 @@
               "android"
             ],
             "type": "string"
+          },
+          "quiet_s": {
+            "default": 5,
+            "description": "seconds",
+            "type": "number"
+          },
+          "timeout_s": {
+            "default": 60,
+            "description": "seconds",
+            "type": "integer"
           },
           "ttl_s": {
             "description": "seconds",
@@ -12639,6 +12650,12 @@
               "null"
             ]
           },
+          "last_action_ms_ago": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "observers": {
             "type": "integer"
           },
@@ -12666,6 +12683,9 @@
               "object",
               "null"
             ]
+          },
+          "quiet": {
+            "type": "boolean"
           },
           "released": {
             "type": "boolean"
@@ -12700,16 +12720,18 @@
               "type": "object"
             },
             "type": "array"
+          },
+          "waited_ms": {
+            "type": "integer"
           }
         },
         "required": [
           "device",
-          "action",
-          "held"
+          "action"
         ],
         "type": "object"
       },
-      "parameters": "device, action?(acquire|renew|release|force|observe|unobserve|status), owner?, ttl_s?, persist?",
+      "parameters": "device, action?(acquire|renew|release|force|observe|unobserve|wait|status), owner?, ttl_s?, persist?, quiet_s?(5), timeout_s?(60)",
       "platforms": [
         "Android",
         "iOS"
@@ -24614,6 +24636,139 @@
     },
     {
       "deprecated": null,
+      "description": "Put an app on an emulator or simulator and open it (#6468, docs/host-app.md): from `host_app` to a whole device in one call. `app` is what `host_app` takes: an .apk or a directory of splits, or a .app built for the simulator. Boots `device` when it is off, installs the app unless that build is there, and opens it. What can be known with the device off (platform, OS version, CPU libraries) is checked before it boots. An app there with another signature is refused, never uninstalled. `dry_run` changes nothing and answers for `device`, or for every device of the app's platform: `devices: [{device, name, state, supported, reason?}]`. Not for physical devices yet. Long-running",
+      "input_schema": {
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "device": {
+            "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
+          "set": {
+            "description": "iOS only",
+            "type": "string"
+          }
+        },
+        "required": [
+          "app"
+        ],
+        "type": "object"
+      },
+      "name": "host_app_push",
+      "output_schema": {
+        "properties": {
+          "activity": {
+            "type": "string"
+          },
+          "app": {
+            "properties": {
+              "bundle_id": {
+                "type": "string"
+              },
+              "platform": {
+                "enum": [
+                  "android",
+                  "ios"
+                ],
+                "type": "string"
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "platform",
+              "bundle_id",
+              "version"
+            ],
+            "type": "object"
+          },
+          "booted": {
+            "type": "boolean"
+          },
+          "bundle_id": {
+            "type": "string"
+          },
+          "device": {
+            "type": "string"
+          },
+          "devices": {
+            "items": {
+              "properties": {
+                "device": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string"
+                },
+                "supported": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "device",
+                "name",
+                "state",
+                "supported"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "launched": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "android",
+              "ios"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "parameters": "app, device?, dry_run?; iOS: set?",
+      "platforms": [
+        "Android",
+        "iOS"
+      ],
+      "toolsets": [
+        "host"
+      ]
+    },
+    {
+      "deprecated": null,
       "description": "Whether this computer can run an app in `host_app`, what is missing for it, and, without `dry_run`, getting that (#6466, docs/host-app.md). `supported: false` with a `reason` is a computer that can't (Android: Linux x86_64 with Linux 6.2's sandbox, or an Apple silicon Mac; iOS: an Apple silicon Mac) and costs nothing. Else `items` in order, each `{id, name, status, reason?, action?, optional?, without?: what is lost without it, archive_bytes?, source?: the host it comes from, license?: {title, url}}`: Android's `c-compiler`, `host-art` and `layoutlib` (pinned by simee), `system-image` (API 36, `default`), `simee-renderer` (optional: OpenGL; `renderer: false` leaves it out) and `boot-image` (optional, made here); iOS's `xcode`, `ios-runtime` (`runtime` picks one of `host_app`'s list, default the newest installed, else the newest) and `native-library` (made here). `status` is `have`, `installed`, `made`, `would_install` or `would_make` (`dry_run`), `needs_confirmation`, `needs_license`, `needs_action` (a compiler or Xcode, which simee doesn't install: `action` says how), `waits`, `skipped`, `refused`, `failed` or `canceled`. `ready` is that nothing required is missing. Downloads go through `tooling_install`'s path, or `tooling_stage`'s and `tooling_apply`'s for an iOS runtime (several GB): the policy's `download` class (`ask` needs `confirm: true`), the free-space check and the Android SDK license, which is never accepted unless the call says `accept_android_sdk_license: true` after a person read it. A canceled download resumes. Names no device. Long-running",
       "input_schema": {
         "properties": {
@@ -24706,7 +24861,7 @@
     },
     {
       "deprecated": null,
-      "description": "Experimental: starts an APK's activity on host ART, Android's runtime as a process on this host (Linux x86_64 or an Apple silicon Mac), with no emulator and no KVM, does `steps` in that one process, answers and ends it (#4487, docs/host-app.md). `apk` may also be a bundle of an app's base and splits (.apkm, .xapk, .apks, or a directory), of which the parts that fit this screen are used. `steps` are strings: `observe` (the window's `elements`), `screenshot [PATH]` (a PNG, inline without a path), `tap TEXT` or `tap X,Y`, `hold TEXT` or `hold X,Y`, `swipe X,Y X,Y [MS]`, `text TEXT` (into the focused field), `back`, `network offline|online|none|PRESET|FIELD=VALUE...` (Android, on a network); TEXT is an element's whole text or description, and the default is one `observe`. A step that can't be done ends the run. `activity` is a class name (default: the launcher's). `grant` lists permissions of its manifest the app starts with, as if the user had given them before (android.permission.MANAGE_EXTERNAL_STORAGE); any other it gets when it asks. `animations: false` turns the phone's animations off, as its developer options do: each is at its end at once, so a step doesn't wait for it. Answers {status: done|step_failed|crashed|not_started|refused|timeout|exit|crash, ok, package, activity, start_ms, steps: [{step, ok, ms, activity, home?, texts: what the window says, x?, y?, elements?, screenshot?, error?, stood_in?}], stood_in, exact, sandboxed, network, boot_image, no_boot_image?, compiled, error?}. No system runs behind the app: a system call or framework function with only a default answer, another app, a dialog and the network are listed in `stood_in` ({kind: service|native|library|outside, name, from?: the app's line, harmless?: why it changes nothing}) by the start or the step that first used one. `exact` is false while any of them isn't on the reviewed list of harmless ones. `strict: true` ends the run at the first such one (`refused`), and refuses an APK whose native libraries aren't on that list. The app's own native libraries load (arm64-v8a on a Mac, x86_64 on Linux; OpenGL ES on both, with simee's Android renderer installed, and on Linux not yet in the sandbox); one that can't is listed in `stood_in` as a `library`. Not done yet: an on-screen keyboard, other apps. The app's code is confined: it reads and writes only its run's folder, reads the runtime, its own APK and the system's files, and has no network. Where that can't be set up the app isn't run (sandbox-exec on a Mac; Landlock and seccomp on Linux x86-64, which needs Linux 6.2). `sandbox: false` runs it as this user, with their files and network: only for an app of your own. The phone is then on Wi-Fi, with this host's sockets and name lookups (127.0.0.1 is this host; HTTPS trusts the system image's certificates and what the app's own network rules say), unless `network: false` keeps it in flight mode, as it is in the sandbox, where `network: true` is refused. On that network `dns: {hosts: {NAME: ADDRESS}, servers: [ADDRESS:PORT]}` gives names their own addresses, or servers to ask in place of the host's resolver. On that network `network_shape`, with that method's presets, `offline`, `latency_ms`, `down_kbps`, `up_kbps`, `loss_pct`, `fail` and `rules` and its checks, is the network the run starts with, and a `network` step changes it between two steps (#6177): `network 3g` (a preset replaces what there was), `network offline` or `online` (the rest is kept), `network latency_ms=800 loss_pct=5`, `network none`. A library in the app's process shapes the connections of Java, Kotlin and the app's native libraries, to this host's own servers too (but not to a port the app itself listens on). `loss_pct` isn't packet loss as the emulator's is: each new TCP connection has that chance of waiting a retransmission (1 s, doubling; it times out after 6), each read or write that chance of a stall, and that share of UDP datagrams is dropped. Offline with no host kept online by `rules` is flight mode: the default network is lost to its callbacks, `getActiveNetwork` is null, the flight-mode setting reads on, open TCP connections are ended and new ones fail. Each step of a shaped run has `network: {profile, hits, fail?}`. On macOS a confined app can still read the start commands and environment of the user's other programs, with no network to send them out. Needs the runtime, layoutlib and system image `host_test`'s `framework` takes (`install: true` fetches the first two, checked against their pins, and makes the boot image that later runs start faster from, once, in about 8 s; `simee serve` makes it after a run that had none) and, the first time, a C compiler. `boot_image` says whether the run had one, `no_boot_image` why not; `compiled` whether the app is a prototype whose template's code was compiled before (made when the boot image is there, the same way). iOS (`app`, a .app built for the simulator, on an Apple silicon Mac): runs your own app as one process on the installed iOS runtime's libraries with no simulator booted, for many small UI and screenshot tests beside the simulator (docs/host-app.md). The same `steps` and answer as above, but for `back`, which iOS hasn't got; X,Y are the screenshot's pixels. It runs in a sandbox: of your files it reads and writes only its run's folder, and has no network unless `network: true` (sockets and names, to this Mac's own servers too, and it may listen; HTTPS certificates are checked as on a simulator, by the runtime's own `trustd`). It can read the start commands and environment of your other programs, which macOS has no rule against: with `network: true` run only apps you trust. On a network `dns` means what it does for Android: an app's lookups of those names get those addresses, and `servers` are asked over UDP for any name but `localhost` and `.local`. `sandbox: false` runs it as you, with your files and your network (unless `network: false`): only for an app of your own. The shader compiler and the GPU service it uses are confined too. Untested with System Integrity Protection on. `runtime` is the iOS version, one that host_app was walked on (docs/host-app.md lists them); `force: true` lifts that check and nothing else. Web views, the on-screen keyboard, share sheets, pickers, notifications, biometrics and StoreKit answer \"not available here\" (`stood_in`). `exact` is always false. The answer has `bundle_id` in place of `package` and `activity`, and each step `settled`. Needs Xcode. Native only: the stock path, the same steps on a booted device, doesn't exist yet. Names no device. Long-running",
+      "description": "Experimental: starts an APK's activity on host ART, Android's runtime as a process on this host (Linux x86_64 or an Apple silicon Mac), with no emulator and no KVM, does `steps` in that one process, answers and ends it (#4487, docs/host-app.md). `apk` may also be a bundle of an app's base and splits (.apkm, .xapk, .apks, or a directory), of which the parts that fit this screen are used. `steps` are strings: `observe` (the window's `elements`), `screenshot [PATH]` (a PNG, inline without a path), `tap TEXT` or `tap X,Y`, `hold TEXT` or `hold X,Y`, `swipe X,Y X,Y [MS]`, `text TEXT` (into the focused field), `back`, `network offline|online|none|PRESET|FIELD=VALUE...` (Android, on a network); TEXT is an element's whole text or description, and the default is one `observe`. A step that can't be done ends the run. `activity` is a class name (default: the launcher's). `grant` lists permissions of its manifest the app starts with, as if the user had given them before (android.permission.MANAGE_EXTERNAL_STORAGE); any other it gets when it asks. `animations: false` turns the phone's animations off, as its developer options do: each is at its end at once, so a step doesn't wait for it. Answers {status: done|step_failed|crashed|not_started|refused|timeout|exit|crash, ok, package, activity, start_ms, steps: [{step, ok, ms, activity, home?, texts: what the window says, x?, y?, elements?, screenshot?, error?, stood_in?}], stood_in, exact, sandboxed, network, boot_image, no_boot_image?, compiled, error?}. No system runs behind the app: a system call or framework function with only a default answer, another app, a dialog and the network are listed in `stood_in` ({kind: service|native|library|outside, name, from?: the app's line, harmless?: why it changes nothing}) by the start or the step that first used one. `exact` is false while any of them isn't on the reviewed list of harmless ones. `strict: true` ends the run at the first such one (`refused`), and refuses an APK whose native libraries aren't on that list. The app's own native libraries load (arm64-v8a on a Mac, x86_64 on Linux; OpenGL ES on both, with simee's Android renderer installed, and on Linux not yet in the sandbox); one that can't is listed in `stood_in` as a `library`. Not done yet: an on-screen keyboard, other apps. The app's code is confined: it reads and writes only its run's folder, reads the runtime, its own APK and the system's files, and has no network. Where that can't be set up the app isn't run (sandbox-exec on a Mac; Landlock and seccomp on Linux x86-64, which needs Linux 6.2). `sandbox: false` runs it as this user, with their files and network: only for an app of your own. The phone is then on Wi-Fi, with this host's sockets and name lookups (127.0.0.1 is this host; HTTPS trusts the system image's certificates and what the app's own network rules say), unless `network: false` keeps it in flight mode, as it is in the sandbox, where `network: true` is refused. On that network `dns: {hosts: {NAME: ADDRESS}, servers: [ADDRESS:PORT]}` gives names their own addresses, or servers to ask in place of the host's resolver. On that network `network_shape`, with that method's presets, `offline`, `latency_ms`, `down_kbps`, `up_kbps`, `loss_pct`, `fail` and `rules` and its checks, is the network the run starts with, and a `network` step changes it between two steps (#6177): `network 3g` (a preset replaces what there was), `network offline` or `online` (the rest is kept), `network latency_ms=800 loss_pct=5`, `network none`. A library in the app's process shapes the connections of Java, Kotlin and the app's native libraries, to this host's own servers too (but not to a port the app itself listens on). `loss_pct` isn't packet loss as the emulator's is: each new TCP connection has that chance of waiting a retransmission (1 s, doubling; it times out after 6), each read or write that chance of a stall, and that share of UDP datagrams is dropped. Offline with no host kept online by `rules` is flight mode: the default network is lost to its callbacks, `getActiveNetwork` is null, the flight-mode setting reads on, open TCP connections are ended and new ones fail. Each step of a shaped run has `network: {profile, hits, fail?}`. On macOS a confined app can still read the start commands and environment of the user's other programs, with no network to send them out. Needs the runtime, layoutlib and system image `host_test`'s `framework` takes (`install: true` fetches the first two, checked against their pins, and makes the boot image that later runs start faster from, once, in about 8 s; `simee serve` makes it after a run that had none) and, the first time, a C compiler. `boot_image` says whether the run had one, `no_boot_image` why not; `compiled` whether the app is a prototype whose template's code was compiled before (made when the boot image is there, the same way). iOS (`app`, a .app built for the simulator, on an Apple silicon Mac): runs your own app as one process on the installed iOS runtime's libraries with no simulator booted, for many small UI and screenshot tests beside the simulator (docs/host-app.md). The same `steps` and answer as above, but for `back`, which iOS hasn't got; X,Y are the screenshot's pixels. It runs in a sandbox: of your files it reads and writes only its run's folder, and has no network unless `network: true` (sockets and names, to this Mac's own servers too, and it may listen; HTTPS certificates are checked as on a simulator, by the runtime's own `trustd`). It can read the start commands and environment of your other programs, which macOS has no rule against: with `network: true` run only apps you trust. On a network `dns` means what it does for Android: an app's lookups of those names get those addresses, and `servers` are asked over UDP for any name but `localhost` and `.local`. `sandbox: false` runs it as you, with your files and your network (unless `network: false`): only for an app of your own. The shader compiler and the GPU service it uses are confined too. Untested with System Integrity Protection on. `runtime` is the iOS version, one that host_app was walked on (docs/host-app.md lists them); `force: true` lifts that check and nothing else. Web views, the on-screen keyboard, share sheets, pickers, notifications, biometrics and StoreKit answer \"not available here\" (`stood_in`). `exact` is always false. The answer has `bundle_id` in place of `package` and `activity`, and each step `settled`. Needs Xcode. From a device (`from_device`: a running emulator, by serial or AVD name, or a simulator): the app is `bundle_id`, else the one in front, and is copied from the device (the APK set, or the .app) into a cache kept by its package, version and files, so a second start copies nothing (4 GiB, the longest unused copies go first). Nothing is installed or changed on the device. Before anything is copied it is checked: the launcher and system apps are refused with a list of the user's apps, and so are native libraries for another CPU than this host's, a minSdk newer than host ART's Android, and a simulator whose iOS version host_app wasn't walked on (`runtime`, `force`). The answer has `from: {device, bundle_id, version, copied, path}`, `path` being the kept copy, usable as `apk` or `app`. `dry_run: true` stops after the checks and answers {supported, reason?, from: {device, bundle_id, version?}}: a refusal about the app or this host is `supported: false`, an error is a read that failed, and a runtime not installed yet is not a refusal. The copy reports progress and can be canceled. Native only: the stock path, the same steps on a booted device, doesn't exist yet. Names no device but `from_device`. Long-running",
       "input_schema": {
         "properties": {
           "activity": {
@@ -24719,11 +24874,11 @@
             "type": "boolean"
           },
           "apk": {
-            "description": "give one of `apk`, `app`",
+            "description": "give one of `apk`, `app`, `from_device`",
             "type": "string"
           },
           "app": {
-            "description": "give one of `apk`, `app`",
+            "description": "give one of `apk`, `app`, `from_device`",
             "type": "string"
           },
           "backend": {
@@ -24734,13 +24889,24 @@
             ],
             "type": "string"
           },
+          "bundle_id": {
+            "description": "Android: or `package`",
+            "type": "string"
+          },
           "dns": {
             "description": "Android only",
             "type": "object"
           },
+          "dry_run": {
+            "type": "boolean"
+          },
           "force": {
             "description": "iOS only",
             "type": "boolean"
+          },
+          "from_device": {
+            "description": "give one of `apk`, `app`, `from_device`",
+            "type": "string"
           },
           "grant": {
             "description": "Android only",
@@ -24761,6 +24927,9 @@
             "description": "Android only",
             "type": "object"
           },
+          "package": {
+            "type": "string"
+          },
           "runtime": {
             "description": "iOS only",
             "type": "string"
@@ -24769,6 +24938,10 @@
             "default": true,
             "description": "Android only",
             "type": "boolean"
+          },
+          "set": {
+            "description": "iOS only",
+            "type": "string"
           },
           "steps": {
             "items": {
@@ -25058,7 +25231,7 @@
         ],
         "type": "object"
       },
-      "parameters": "apk | app, steps?, timeout_s?(120), backend?(auto|native|stock); Android: activity?, grant?, animations?(true), strict?, sandbox?(true), network?(true without the sandbox), dns?({hosts?, servers?}, on a network), network_shape?({preset?, offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?, fail?, rules?}, on a network), install?, system_image?; iOS: runtime?, force?, sandbox?(true), network?(true without the sandbox), dns?({hosts?, servers?}, on a network)",
+      "parameters": "apk | app | from_device, bundle_id?, dry_run?, steps?, timeout_s?(120), backend?(auto|native|stock); Android: activity?, grant?, animations?(true), strict?, sandbox?(true), network?(true without the sandbox), dns?({hosts?, servers?}, on a network), network_shape?({preset?, offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?, fail?, rules?}, on a network), install?, system_image?; iOS: runtime?, force?, set?, sandbox?(true), network?(true without the sandbox), dns?({hosts?, servers?}, on a network)",
       "platforms": [
         "Android",
         "iOS"
@@ -27201,7 +27374,7 @@
     },
     {
       "deprecated": null,
-      "description": "The devices this host lost, newest first (#2469): one incident for each emulator simee booted that went away without simee stopping it (a crash, an out-of-memory kill, a stop from outside simee), kept across restarts, the newest 50. Each has id, observed_at_ms, device, detection (watched_process_exit: the process that booted it saw it exit; discovery_miss: it was found gone by a later listing), process_exit {code, signal} when the exit was seen, output_tail (the end of its log), last_frame (a host PNG of the last thumbnail kept during that run, absent when none was) and session when a broker session held it. `shutdown` leaves none, and an emulator simee didn't boot isn't followed. Needs no device",
+      "description": "The devices this host lost, newest first (#2469): one incident for each emulator or simulator simee booted that went away without simee stopping it (a crash, an out-of-memory kill, a stop from outside simee), kept across restarts, the newest 50. Each has id, observed_at_ms, device, detection (watched_process_exit: the process that booted it saw it exit; discovery_miss: it was found gone by a later listing), process_exit {code, signal} when the exit was seen, output_tail (the end of its log), last_frame (a host PNG of the last thumbnail kept during that run, absent when none was) and session when a broker session held it. `shutdown` leaves none, and a device simee didn't boot isn't followed. A simulator's has `runtime` {identifier, root, root_there}: whether its runtime's folder was still there (#6422). Needs no device",
       "input_schema": {
         "properties": {
           "device": {
@@ -27216,6 +27389,10 @@
               "ios",
               "android"
             ],
+            "type": "string"
+          },
+          "set": {
+            "description": "iOS only",
             "type": "string"
           }
         },
@@ -27338,6 +27515,23 @@
                 "replacement_device": {
                   "type": "string"
                 },
+                "runtime": {
+                  "properties": {
+                    "identifier": {
+                      "type": "string"
+                    },
+                    "root": {
+                      "type": "string"
+                    },
+                    "root_there": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "identifier"
+                  ],
+                  "type": "object"
+                },
                 "session": {
                   "properties": {
                     "has_received_heartbeat": {
@@ -27396,7 +27590,7 @@
         ],
         "type": "object"
       },
-      "parameters": "device?, limit?",
+      "parameters": "device?, limit?; iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -38377,6 +38571,165 @@
     },
     {
       "deprecated": null,
+      "description": "Why this simulator is slow, hangs as it boots or went away (#6422): `status`, the worst of its findings (ok, warn or fail), and `findings`, each {id, status (ok|info|warn|fail), finding, evidence, fix}, as `doctor` gives a host's. It looks at the runtime (installed, usable, its image still mounted), daemons that keep crashing (`daemon_crash_loop`: 3 times or more in the last 5 minutes by the device's own log, with the rate and whether simee knows the problem on this runtime build; apps don't count, `failures_watch` has those), the boot (the stage it reached and what it waits for; over 3 minutes is a failure), the host's verdict (`host`) and whether the device went away by itself in the last day (`shut_itself_down`, from `device_incidents`). It only reads: a fix is a command or a method to call. Simulators only: an emulator's losses are in `device_incidents`, its host's checks in `doctor`",
+      "input_schema": {
+        "properties": {
+          "device": {
+            "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
+          "set": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "name": "device_diagnose",
+      "output_schema": {
+        "properties": {
+          "device": {
+            "type": "string"
+          },
+          "findings": {
+            "items": {
+              "properties": {
+                "evidence": {},
+                "finding": {
+                  "type": "string"
+                },
+                "fix": {
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "command": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "enum": [
+                            "command"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "command"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "kind": {
+                          "enum": [
+                            "method"
+                          ],
+                          "type": "string"
+                        },
+                        "method": {
+                          "type": "string"
+                        },
+                        "params": {
+                          "type": "object"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "method",
+                        "params"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "doc": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "enum": [
+                            "doc"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "doc"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "id": {
+                  "type": "string"
+                },
+                "status": {
+                  "enum": [
+                    "ok",
+                    "info",
+                    "warn",
+                    "fail"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "status",
+                "finding",
+                "evidence",
+                "fix"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "warn",
+              "fail"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "device",
+          "name",
+          "state",
+          "status",
+          "findings"
+        ],
+        "type": "object"
+      },
+      "parameters": "device, set?",
+      "platforms": [
+        "iOS"
+      ],
+      "toolsets": [
+        "debug"
+      ]
+    },
+    {
+      "deprecated": null,
       "description": "One app's keychain items on a booted iOS simulator (#2518), with no code in the app. list (the default) answers {bundle_id, groups, items}: the keychain access groups the app's entitlements name (keychain-access-groups, its application identifier, its app groups) and every item in them: class, group, account, service, server, label, tag, port, accessible (when_unlocked, after_first_unlock and so on), synchronizable, created and modified. No item's secret is read or answered. class, account, service, server and group pick items: each one given must match exactly. delete needs one of them, or all: true for every item of the app, and answers {bundle_id, groups, deleted}, the items it deleted: none when nothing matched. An item in a group other apps share is deleted for them too. An account or tag that isn't UTF-8 reads as 0x and hex. An app whose entitlements name no group has no keychain (SecItemAdd answers -34018): a note says so. Items stay when an app is uninstalled. simee builds a small program with the app's own groups, once per set of groups (about a second; it needs Xcode), and runs it in the device, where securityd serves it those groups only. native starts it through CoreSimulator, stock with `simctl spawn` (`simctl keychain` itself can only empty the whole keychain: `reset_keychain`). Android: `keystore`",
       "input_schema": {
         "properties": {
@@ -44709,6 +45062,247 @@
         "type": "object"
       },
       "parameters": "device, bundle_id?, max_interactions?(50, at most 1000), timeout_ms?(300000, at most 3600000), strategy?(weighted|breadth-first|depth-first), mode?(hybrid|discover|validate), reset?, reset_every?, dry_run?; iOS: set?",
+      "platforms": [
+        "Android",
+        "iOS"
+      ],
+      "toolsets": [
+        "input"
+      ]
+    },
+    {
+      "deprecated": null,
+      "description": "Closes and opens a foldable over and over with the app bundle_id in front, on the screen it shows (launched when it isn't in front), and stops at the first thing that breaks. A cycle is one close and one open, each a whole sweep, a sweep with a stop partway, or one turned around before it ends, at speeds from 0.12 to 1 s: a seeded sequence, the same for the same seed. After each rest the app must be the same process, in front, its window filling the screen in use, its content not the size of the other screen, and nothing that can be pressed off the screen (a list's items aside); each gets 5 s to settle. Takes about 1 to 3 s a rest. Answers {app, seed, cycles, passed, steps: how many ran, checks, screens: {closed, open}, hinge: where it was put back, duration_ms, failure? {step, cycle, kind: sweep|stop|reversal, moves: [{to, ms, rest}], angle, id: not_running|not_in_front|wrong_screen|no_window|window_size|other_screen|outside, finding, evidence, crash?, screenshot?}, again?: the parameters that reach it again, from the same screen of the app}. An app that is wrong before the first fold is an error. Android's lock screen, which closing brings up, is taken away first. Simulated foldables only: an iPhone Duo and Android's foldable AVDs, both natively; there is no stock path",
+      "input_schema": {
+        "properties": {
+          "bundle_id": {
+            "description": "Android: or `package`",
+            "type": "string"
+          },
+          "cycles": {
+            "description": "10, at most 1000",
+            "type": "integer"
+          },
+          "device": {
+            "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "package": {
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
+          "seed": {
+            "type": "integer"
+          },
+          "set": {
+            "description": "iOS only",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device",
+          "bundle_id"
+        ],
+        "type": "object"
+      },
+      "name": "fold_stress",
+      "output_schema": {
+        "properties": {
+          "again": {
+            "properties": {
+              "bundle_id": {
+                "type": "string"
+              },
+              "cycles": {
+                "type": "integer"
+              },
+              "seed": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "bundle_id",
+              "seed",
+              "cycles"
+            ],
+            "type": "object"
+          },
+          "app": {
+            "type": "string"
+          },
+          "canceled": {
+            "type": "boolean"
+          },
+          "checks": {
+            "type": "integer"
+          },
+          "cycles": {
+            "type": "integer"
+          },
+          "duration_ms": {
+            "type": "integer"
+          },
+          "failure": {
+            "properties": {
+              "angle": {
+                "type": "number"
+              },
+              "crash": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "cycle": {
+                "type": "integer"
+              },
+              "evidence": {
+                "type": "object"
+              },
+              "finding": {
+                "type": "string"
+              },
+              "id": {
+                "enum": [
+                  "not_running",
+                  "not_in_front",
+                  "wrong_screen",
+                  "no_window",
+                  "window_size",
+                  "other_screen",
+                  "outside"
+                ],
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "sweep",
+                  "stop",
+                  "reversal"
+                ],
+                "type": "string"
+              },
+              "moves": {
+                "items": {
+                  "properties": {
+                    "ms": {
+                      "type": "integer"
+                    },
+                    "rest": {
+                      "type": "boolean"
+                    },
+                    "to": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "to",
+                    "ms",
+                    "rest"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "screenshot": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "step": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "step",
+              "cycle",
+              "kind",
+              "moves",
+              "angle",
+              "id",
+              "finding",
+              "evidence",
+              "crash",
+              "screenshot"
+            ],
+            "type": "object"
+          },
+          "hinge": {
+            "type": "number"
+          },
+          "passed": {
+            "type": "boolean"
+          },
+          "screens": {
+            "properties": {
+              "closed": {
+                "properties": {
+                  "height": {
+                    "type": "integer"
+                  },
+                  "width": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "width",
+                  "height"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "open": {
+                "properties": {
+                  "height": {
+                    "type": "integer"
+                  },
+                  "width": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "width",
+                  "height"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "closed",
+              "open"
+            ],
+            "type": "object"
+          },
+          "seed": {
+            "type": "integer"
+          },
+          "steps": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "app",
+          "seed",
+          "cycles",
+          "passed",
+          "steps",
+          "checks",
+          "screens",
+          "hinge",
+          "duration_ms"
+        ],
+        "type": "object"
+      },
+      "parameters": "device, bundle_id, cycles?(10, at most 1000), seed?; iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -55085,7 +55679,7 @@
     },
     {
       "deprecated": null,
-      "description": "Set a foldable's hinge. Android: as the console's fold, unfold and posture do (the hinge sensor, the posture and, folded, the outer screen); rear-display puts an open one on its outer screen when the device's states offer it (`cmd device_state`), until the next fold. iOS: an iPhone Duo's (0-180°, inward only: closed, half-opened is the 100° book posture, laptop the book turned hinge-level, tent 70° hinge-level, on the cover screen when it comes from closed and the inner one from open, opened), which SpringBoard moves to, moving the content to the inner screen when it opens past its swap boundary. motion sweep (default) is SpringBoard's synthetic sweep: duration in seconds (default: SpringBoard's median hand fold per direction, faster opening than closing; 0 is the instant swap, only from closed) and profile (default continuous, as the real device: the inner screen lights mid-fold; fade cross-fades; default is SpringBoard's selected one). motion hand replays one whole sweep of SpringBoard's 100 Hz hand recording of the real device to closed or opened, of a band's speed (default medium, about 0.6 s). orientation (iOS) names what the screen the fold leaves in use shows, as rotate's does (laptop and tent stand hinge-level, the hinge on top: landscape-right on the inner screen, landscape-left on the cover, where a tent from closed stands; the other landscape makes either the book). Returns angle (where SpringBoard left the hinge when it says, else the target), angle_source (iOS: springboard, this fold's logged end; springboard_sweep, the target of a sweep SpringBoard finished without logging a pose, as it does for one that moves no content to the other screen; springboard_current, the hinge was there already by SpringBoard's log; screen, at closed or opened, the screen alone lit; requested: nothing read confirms the angle), target, posture (Android: closed, half-opened, opened, flipped or tent, or unknown when the guest reports none of them; iOS: closed, half-opened, opened, and laptop and tent by name unless an orientation other than the hinge-level one turns them into the book, half-opened; iOS posture by angle is SpringBoard's own boundaries: closed below 5°, opened from 176°, half-opened between; iOS only: springboard_posture, SpringBoard's own name for the angle), folded, the size the guest lays out for (iOS: of the screen in use, named in display), and on iOS display_source (what says which screen display and folded name: settled, that screen was read as the only one lit; springboard, SpringBoard logged the move to it; both are reads. fallback, neither within 3 s: check with screen before relying on it), motion, profile, band, duration, orientation and seconds (the fold's time). iOS: a new set of fold options first parses SpringBoard's settings, about 4 s once before the hinge moves and not in seconds; the 32 most recent sets are kept. iOS continuous (with angle alone, iOS 27.2) moves the hinge as Xcode's hinge slider does, through the runtime's device-state relay, which takes it there over 0.3 s while SpringBoard's continuous fold follows; it returns once the angle is sent, with angle (the whole degrees sent, 0-180), target and posture. Send angles as a slider moves, every 1/30 s or so: SpringBoard settles a hinge held mid-way to one screen. The first call starts the device's relay program, kept until shutdown, erase or delete",
+      "description": "Set a foldable's hinge. Android: as the console's fold, unfold and posture do (the hinge sensor, the posture and, folded, the outer screen); rear-display puts an open one on its outer screen when the device's states offer it (`cmd device_state`), until the next fold. iOS: an iPhone Duo's (0-180°, inward only: closed, half-opened is the 100° book posture, laptop the book turned hinge-level, tent 70° hinge-level, on the cover screen when it comes from closed and the inner one from open, opened), which SpringBoard moves to, moving the content to the inner screen when it opens past its swap boundary. motion sweep (default) is SpringBoard's synthetic sweep: duration in seconds (default: SpringBoard's median hand fold per direction, faster opening than closing; 0 is the instant swap, only from closed) and profile (default continuous, as the real device: the inner screen lights mid-fold; fade cross-fades; default is SpringBoard's selected one). motion hand replays one whole sweep of SpringBoard's 100 Hz hand recording of the real device to closed or opened, of a band's speed (default medium, about 0.6 s). orientation (iOS) names what the screen the fold leaves in use shows, as rotate's does (laptop and tent stand hinge-level, the hinge on top: landscape-right on the inner screen, landscape-left on the cover, where a tent from closed stands; the other landscape makes either the book). Returns angle (where SpringBoard left the hinge when it says, else the target), angle_source (iOS: springboard, this fold's logged end; springboard_sweep, the target of a sweep SpringBoard finished without logging a pose, as it does for one that moves no content to the other screen; springboard_current, the hinge was there already by SpringBoard's log; screen, at closed or opened, the screen alone lit; requested: nothing read confirms the angle), target, posture (Android: closed, half-opened, opened, flipped or tent, or unknown when the guest reports none of them; iOS: closed, half-opened, opened, and laptop and tent by name unless an orientation other than the hinge-level one turns them into the book, half-opened; iOS posture by angle is SpringBoard's own boundaries: closed below 5°, opened from 176°, half-opened between; iOS only: springboard_posture, SpringBoard's own name for the angle), folded, the size the guest lays out for (iOS: of the screen in use, named in display), and on iOS display_source (what says which screen display and folded name: settled, that screen was read as the only one lit; springboard, SpringBoard logged the move to it; both are reads. fallback, neither within 3 s: check with screen before relying on it), motion, profile, band, duration, orientation and seconds (the fold's time). iOS: a new set of fold options first parses SpringBoard's settings, about 4 s once before the hinge moves and not in seconds; the 32 most recent sets are kept. iOS continuous (with angle alone, iOS 27.2) moves the hinge as Xcode's hinge slider does, through the runtime's device-state relay, which takes it there over 0.3 s while SpringBoard's continuous fold follows; it returns once the angle is sent, with angle (the whole degrees sent, 0-180), target and posture, and held_s while a fold of the other kind before it still holds the pose: the angle has no effect until so many seconds later, and then only if it is another than the last one sent. Send angles as a slider moves, every 1/30 s or so: SpringBoard settles a hinge held mid-way to one screen. The first call starts the device's relay program, kept until shutdown, erase or delete",
       "input_schema": {
         "properties": {
           "angle": {
@@ -55201,6 +55795,9 @@
               "null"
             ]
           },
+          "continuous": {
+            "type": "boolean"
+          },
           "device_state": {
             "type": "string"
           },
@@ -55221,6 +55818,9 @@
           },
           "height": {
             "type": "number"
+          },
+          "held_s": {
+            "type": "integer"
           },
           "motion": {
             "type": "string"

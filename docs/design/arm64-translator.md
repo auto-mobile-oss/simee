@@ -152,7 +152,8 @@ it from `wfi`, or signals its stub's thread. A `WFE` gives up the host CPU.
   and at its next `DSB` it posts them to every other vCPU and waits until each has made them, between two of its
   instructions, or is parked in `wfi` or off, running nothing, and makes them before it runs again
   (`crates/emu-shootdown`, with a loom model). A vCPU that waits serves its own mailbox, so two that ask each other end.
-  Past 32 operations a batch becomes one that drops everything (`emu-a64walk`'s `Batch`, proved). With
+  Past 32 operations a batch becomes one that drops everything (`emu-a64walk`'s `Batch`, proved); native stubs get the
+  same operations as address ranges, which don't ([below](#native-user-code)). With
   translation on, `IC IVAU` goes the same way, as pages: the host's own instruction doesn't reach translated code.
 - **Exclusives.** `STXR` is a compare-and-swap of the value `LDXR` read. It succeeds where hardware would fail only when
   others changed the value and put it back in between (ABA). That is sound for code that uses the pair as a
@@ -180,10 +181,14 @@ runs the guest's EL0 in stubs (`hv/soft_arm/native_el0.rs`). It is off by defaul
 - **Mappings** (`hv/soft_arm/mirror.rs`). A stub is a TLB of the guest's. A fault looks the page up in the guest's
   tables and maps it, with the 15 pages of its 64 KiB block that translate. What `emu-rammap::stub_page` accepts is
   all the guest can name: a page of guest RAM at an address outside the stub's region (proved in `verify/`).
-- **Invalidation.** Every `TLBI` has the pages it covers looked up again, in every stub that has them, before the guest
-  goes on (on the other vCPUs, by their `DSB`, above); what the tables no longer have is taken away. No page table write is trapped: the architecture requires a
-  `TLBI` to take a mapping away. A local `TLBI VMALLE1`, with which Linux starts its ASIDs over, ends every stub.
-  An `ASID` invalidation that leaves a stub nothing ends it.
+- **Invalidation.** What a `TLBI` covers is looked up again in every stub that has it, before that stub next runs
+  guest code; what the tables no longer have is taken away. No page table write is trapped: the architecture requires a
+  `TLBI` to take a mapping away. The `TLBI`, and on the other vCPUs the shootdown their `DSB` waits for, only records
+  the address range and ASID on each stub it concerns (`emu-a64walk`'s `stale`, proved): neighboring pages are one
+  range, so a guest's page by page range flush stays one, a full set widens a range, and the kernel's half is left
+  out. An address invalidation reaches other ASIDs' stubs only if they hold a global page. A stub that never runs
+  again is never looked through; when a stub is made, those whose whole ASID was invalidated are brought up to date and
+  the empty ones ended, so an exited process's stub does not linger. A local `TLBI VMALLE1`, with which Linux starts its ASIDs over, ends every stub.
 - **Faults and calls.** A system call, a fault the tables explain and any other stop put the thread's registers back
   into the CPU, and the interpreter runs the instruction there: the guest's exception is the architecture's, with no
   second path that builds it.
@@ -384,8 +389,12 @@ a branch, or before the first instruction it doesn't translate.
 | Direct branch to another page, `BR`, `BLR`, `RET` | the jump cache of the view: 512 entries of guest and host address, in line |
 | Anything else | back to Rust, with the guest's PC and a reason |
 
-The block a lookup found for a PC, and the page a fetch went to, are remembered until the jump caches are emptied, so
-that leaving translated code for the interpreter doesn't walk the guest's tables again.
+The block a lookup found for a PC, and the page a fetch went to, are remembered until a `TLBI` or a change of code, so
+that leaving translated code for the interpreter doesn't walk the guest's tables again. They are kept for each set of
+translation registers (`TCR_EL1`, both `TTBR`s, `SCTLR_EL1`, `MAIR_EL1`) the CPU has had, 256 sets at most: a guest
+that writes a `TTBR` at every kernel entry (KPTI) and again at every return finds what it learned in each space when it
+comes back. The area's TLB and jump caches aren't tagged and are emptied at each such write. The block table's hash is
+a multiply and a fold, not `std`'s.
 
 A link within a page stays right whatever the mappings do: whoever runs the source runs that page. The jump cache
 is emptied at every invalidation. Patching a `b` while another thread runs it is allowed (Arm ARM B2.2.5), so links

@@ -105,6 +105,52 @@ fn apk_name(path: &str) -> Result<&str, String> {
 }
 
 impl Adb {
+    /// What [`sim_core::host_app_from::android_command`] asks of `package`, for `host_app {from_device}`.
+    pub fn app_look(&self, package: &str) -> Result<sim_core::host_app_from::AndroidApp, String> {
+        let package = package_name(package)?;
+        let out = self.shell_output(&sim_core::host_app_from::android_command(package), self.deadlines.query)?.1;
+        if !sim_core::host_app_from::android_answered(&out) {
+            return Err(format!("reading {package} on {}: {}", self.serial, out.trim()));
+        }
+        Ok(sim_core::host_app_from::android_app(&out, package))
+    }
+
+    /// `unzip -l` of the libraries in `apks`, which reads their directories only.
+    pub fn apk_libraries(&self, apks: &[String]) -> Result<String, String> {
+        let each: Vec<String> = apks.iter().map(|a| format!("unzip -l {} 'lib/*'", shell_quote(a))).collect();
+        Ok(self.shell_output(&each.join("; "), self.deadlines.query)?.1)
+    }
+
+    /// The size and SHA-256 of each of `apks`, read on the device.
+    pub fn apk_hashes(&self, apks: &[String]) -> Result<Vec<sim_core::host_app_from::File>, String> {
+        let all = apks.iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" ");
+        let out = self.shell(&format!("stat -c %s {all} && sha256sum {all}"), self.deadlines.install)?;
+        sim_core::host_app_from::files(&out, apks)
+    }
+
+    /// Writes the `bytes` of the APK at `path` to `to`, a piece at a time: `took` is told each piece's length, and its error
+    /// ends the copy.
+    pub fn read_apk(
+        &self,
+        path: &str,
+        bytes: u64,
+        to: &mut dyn Write,
+        took: &mut dyn FnMut(u64) -> Result<(), String>,
+    ) -> Result<(), String> {
+        const PIECE: u64 = 4 << 20;
+        for n in 0..bytes.div_ceil(PIECE) {
+            let script = format!("dd if={} bs={PIECE} skip={n} count=1 2>/dev/null", shell_quote(path));
+            let piece = self.exec_out(&script, PIECE as usize + ERR_CAP)?;
+            let want = PIECE.min(bytes - n * PIECE);
+            if piece.len() as u64 != want {
+                return Err(format!("{path}: read {} bytes of a piece of {want}: did the app change? Try again", piece.len()));
+            }
+            to.write_all(&piece).map_err(|e| e.to_string())?;
+            took(want)?;
+        }
+        Ok(())
+    }
+
     fn prop(&self, name: &str) -> String {
         self.shell(&format!("getprop {name}"), self.deadlines.query).map(|t| t.trim().to_owned()).unwrap_or_default()
     }

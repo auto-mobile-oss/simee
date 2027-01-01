@@ -104,8 +104,6 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "build_app",
     // What the next one needs, from this host and Apple (#6466).
     "host_app_setup",
-    // An app on the iOS runtime's libraries, with no simulator.
-    "host_app",
     // Pool files in the state directory and calls through the table (#3435).
     "pools",
     "pool_run",
@@ -119,7 +117,6 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "session_token",
     "session_status",
     "session_watch",
-    "device_incidents",
     "sessions",
     // The host's inspection CA: simee's state directory (#1372).
     "inspect_ca",

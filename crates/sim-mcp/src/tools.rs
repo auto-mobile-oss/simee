@@ -63,6 +63,10 @@ pub const LONG_RUNNING: &[&str] = &[
     "logs_watch",
     // Waits up to 60 s for something to happen to a session (#5461).
     "session_watch",
+    // `wait` holds until the device has been quiet, up to `timeout_s` (600 at most) (#6419).
+    "device_lease",
+    // Reads the simulator's log, for up to 30 s (#6422).
+    "device_diagnose",
     // Launches the app, then waits up to 20 s for the prototype agent to listen and 5 s for its hello (#2528).
     "prototype_launch",
     // Android presses a key every 5 ms after a console round trip: up to ~25 s at the 5,000-character cap (#1420).
@@ -167,6 +171,8 @@ pub const LONG_RUNNING: &[&str] = &[
     // A path through an app, and up to an hour of pressing (#4035).
     "navigate_to",
     "explore",
+    // A thousand cycles of a foldable, a few seconds each (#6421).
+    "fold_stress",
     // Up to two minutes of typing and scrolling (#4776).
     "set_ui_state",
     "notification",
@@ -219,6 +225,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "tooling_install",
     // The same for what `host_app` needs, or an iOS runtime of several GB (#6466).
     "host_app_setup",
+    // A boot, an install and a launch.
+    "host_app_push",
     // `install` is `tooling_install` per named image.
     "tooling_images",
     "tooling_stage",
@@ -1179,7 +1187,7 @@ pub fn run(backend: &dyn Backend, pages: &Pages, owner: &str, name: &str, args: 
     {
         return pages.page(backend, owner, name, field, args);
     }
-    backend.call(name, args)
+    sim_api::as_client(owner, || backend.call(name, args))
 }
 
 /// A result as `structuredContent`: nothing is `{}`, an object is itself, anything else is itself
@@ -1222,10 +1230,11 @@ pub fn result_with(name: &str, outcome: Result<Value, String>, era: Era, short_t
     {
         // The structure is everything but the bytes: the screen's size, and a shaped image's
         // format and size (#200).
-        let meta: serde_json::Map<String, Value> = ["width", "height", "format", "image_width", "image_height", "path", "captured_ns"]
-            .into_iter()
-            .filter_map(|k| Some((k.to_owned(), value.get(k)?.clone())))
-            .collect();
+        let meta: serde_json::Map<String, Value> =
+            ["width", "height", "format", "image_width", "image_height", "path", "captured_ns", "others_acted"]
+                .into_iter()
+                .filter_map(|k| Some((k.to_owned(), value.get(k)?.clone())))
+                .collect();
         let meta = Value::Object(meta);
         return json!({"content": [{"type": "image", "data": data, "mimeType": mime},
             {"type": "text", "text": meta.to_string()}], "structuredContent": meta});
