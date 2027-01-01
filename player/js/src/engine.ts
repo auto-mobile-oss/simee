@@ -1102,7 +1102,7 @@ class Engine implements Player {
     if (this.#disposed) return;
     this.#disposed = true;
     this.#resuming = null;
-    this.#stop.abort();
+    this.#stop.abort("closed"); // Not the default reason: Chrome keeps that DOMException, and with it the closed player.
     clearTimeout(this.#liveTimer);
     cancelAnimationFrame(this.#raf);
     this.#stage.dispose();

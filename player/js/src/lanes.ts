@@ -418,7 +418,7 @@ export class Lanes {
   }
 
   dispose() {
-    this.#stop.abort();
+    this.#stop.abort("closed"); // Not the default reason: Chrome keeps that DOMException, and with it the closed player.
     this.#sizes.disconnect();
     this.#model = null;
     // The pixels go now, not when the canvases are collected.
