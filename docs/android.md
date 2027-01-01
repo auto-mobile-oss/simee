@@ -530,6 +530,13 @@ hasn't been isolated. To do it again: `limactl start --vm-type=vz --nested-virt`
 `linux-generic-hwe-24.04`, and run `emu` there. simee publishes no arm64 Linux `adb` yet
 ([#2238](https://github.com/auto-mobile-oss/simee/issues/2238)), so install the distro's.
 
+`scripts/kvm-android.sh` (the "KVM arm64 Android" workflow, run by hand or when it changes) boots an
+API 36 `default` arm64 image under `emu` on KVM inside an emulated arm64 machine (QEMU TCG), waits for
+emu's `boot completed` line and takes a console screenshot; it needs no `adb`. Three of three runs passed
+on 2026-12-31 ([#6224](https://github.com/auto-mobile-oss/simee/issues/6224)). Boot times there vary
+widely between hosted runners and are emulated, so they aren't published. It checks that Android boots,
+not what is on the screen.
+
 Also verified: `scripts/kvm-smoke.sh` boots an arm64 Linux kernel on the board under KVM. The
 guest brings up its secondary vCPUs through in-kernel PSCI and writes 2000 lines through
 virtio-console, whose QueueNotify stores all complete in the kernel. It then powers off through

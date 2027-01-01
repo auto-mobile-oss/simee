@@ -118,9 +118,10 @@ impl<W: Write + Seek> MovWriter<W> {
             e.extend(name);
             e.extend(24u16.to_be_bytes());
             e.extend((-1i16).to_be_bytes());
-            // `colr` nclc: BT.709 primaries, transfer and matrix; the field-handling atom: progressive.
+            // `colr` nclc (QuickTime's, which has no range): a screen's colors; the field-handling atom: progressive.
+            let [primaries, transfer, matrix] = sim_core::color::Color::SCREEN.codes();
             let mut colr = b"nclc".to_vec();
-            colr.extend([0, 1, 0, 1, 0, 1]);
+            colr.extend([0, primaries, 0, transfer, 0, matrix]);
             e.extend(atom(b"colr", &colr));
             e.extend(atom(&FIELD_ATOM, &[1, 0]));
             let mut entry = Vec::new();

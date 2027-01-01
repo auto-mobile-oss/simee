@@ -446,6 +446,37 @@ VP9, and Opus when there is sound. The picture's size is the file's.
   high as its widest and highest picture, so none is shrunk; a phone that turned keeps its first picture's size, and the
   turned one is shrunk to fit. A picture is never enlarged.
 
+### Colors
+
+Every video simee writes is BT.709: its primaries and matrix, sRGB's transfer curve, limited range (black is 16, white
+235). In ITU-T H.273's numbers that is primaries 1, transfer 13, matrix 1. The H.264 SPS, the MP4's `colr` box (`nclx`), the
+WebM's color element (0x55B0) and the VP9 keyframes' header all say so, whichever host made the recording.
+
+- **Recordings from before simee#6476 may say nothing.** A Mac's segments had no label, and neither had the WebM made from
+  them. Their samples are the ones above, so read a video without a label as this one. Most players take BT.601 for a small
+  video without one, and show a red of 255 as 235. simee reads them right, and a WebM or MP4 it exports says its colors.
+- **An MP4 or a WebM that says other colors** is to be read as it says.
+
+Why sRGB's curve, and not BT.709's: a device's screen holds sRGB values, and some players convert when the label says
+otherwise. 16 greys from 0 to 255, sent as the same samples under each label, as MP4 (H.264) and WebM (VP9), on
+macOS 27.3 on 2026-12-31:
+
+| Player | Labeled BT.709's curve | Labeled sRGB's curve |
+|---|---|---|
+| AVFoundation (QuickTime Player's engine), MP4 and ProRes | up to 12 levels too light (68 shows as 77, 85 as 96) | within 1 |
+| WebKit (Safari's engine), MP4 and WebM | the same as AVFoundation | within 1 |
+| Chrome 159, MP4 and WebM | exact | exact |
+
+Firefox wasn't measured.
+
+What a video doesn't keep:
+
+- **Wide color.** A simulator's screen calls itself Display P3 and holds sRGB values as they are, so simee takes the values
+  and not the label. A Display P3 color an app draws is neither labeled nor carried.
+- **Sharp colored lines.** The video has one color sample for each 2x2 pixels (4:2:0), so thin colored text is softer than on
+  the screen. simee's own conversion (Linux) takes the four pixels' mean; VideoToolbox (Mac) takes the upper row's, so a
+  colored line one pixel high can lose its color or spread it. The ProRes 4:4:4 master keeps every pixel's color.
+
 ### The pictures
 
 A device that turns or folds changes the picture's size. `video.pictures` says from when each picture shows, its size, and
