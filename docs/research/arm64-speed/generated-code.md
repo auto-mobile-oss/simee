@@ -88,15 +88,23 @@ interpreter (`crates/emu-a64run/src/tests.rs`; the corpora of `emu-a64diff` run 
 
 ## Before and after
 
-Run 53103943798 and 53103951464 (`soft-arm-boot.yml`, API 36 `default`, a first boot with empty data, 4 vCPUs, translated,
-native user code off, seconds to `boot completed`, profile off), two runners, both orders:
+The first pair of boots (runs 53103943798 and 53103951464) ran with `EMU_ARM_TRANSLATE_PROFILE` set to an empty string by
+`soft-arm-boot.yml`, which the code took for "on": the profile counted every exit in those boots, before and after alike, and
+their times are not the ones to quote. An empty value is off now, and one pair was run again with nothing counted.
 
-| Runner | before (`b4f7f0c90`) | after (`1b6f27941`) |
-|---|---|---|
-| 1, before first | 270 | 211 (−22%) |
-| 2, after first | 155 | 130 (−16%) |
+Run 53130711920 (`soft-arm-boot.yml`, API 36 `default`, a first boot with empty data, 4 vCPUs, translated, native user
+code off, profile off), seconds to `boot completed`, the base and the head built in the same job and booted one after the
+other on one runner, a runner for each order:
 
-Blocks made by vCPU 0: 11.0 M before, 4.0 M after. Instructions the interpreter ran: 204 M before, 30 M after.
+| Runner | first boot | second boot | after vs before |
+|---|---|---|---|
+| 1, before first | before (`b4f7f0c90`) 275 | after (`93ffeed6e`) 155 | −44% |
+| 2, after first | after 90 | before 150 | −40% |
+
+Each runner is one pair, and the two runners differ by a factor of two in the same build (before: 275 and 150), so the
+size of the gain is known no better than "a third to a half"; both pairs show the after build faster.
+
+Blocks made by vCPU 0 (runner 1): 11.5 M before, 3.9 M after. Instructions the interpreter ran: 193 M before, 25 M after.
 
 The same with the app run of `scripts/soft-arm-apps.sh` after each boot (runs 53106084279, runner A, before first, and
 53106092166, runner B, after first; native user code off; cold starts are `am start -W` totals, milliseconds, median of the

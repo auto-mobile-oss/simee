@@ -64,6 +64,16 @@ section (Android 11 and later) and that the bubble floats is for a person to loo
 `playground_notifications_are_found_opened_answered_and_cleared` and `a_playground_conversation_is_answered_through_stock` in
 `apps/simee/tests/e2e_android.rs` drive it.
 
+## Fold
+
+A page for `fold_stress` (#6421) that fits a foldable's screen, or breaks as it folds. Open it with `automobile://fold?mode=good`:
+
+| Mode | What it does |
+| --- | --- |
+| `good` | Fills the screen in use, a button in its bottom corner |
+| `crash` | Ends when a fold is turned around midway: two swaps of the screens within 0.9 s |
+| `stale` | Keeps the size of the screen it was opened on |
+
 ## On a device, every week
 
 `x86-images.yml`'s `fixtures` job (#4108) installs `wear-fixture`, `automotive-fixture` and `glasses-fixture` from main's newest

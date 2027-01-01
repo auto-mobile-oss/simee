@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use crate::State;
 
 /// The owner name this window takes and forces a lease under.
-pub const OWNER: &str = "simee-desktop";
+pub const OWNER: &str = sim_core::device_lease::DESKTOP;
 
 /// How long a force asks for, in seconds.
 const FORCE_TTL_S: u64 = 60;

@@ -987,7 +987,7 @@ pub struct MenuEntry<S> {
     pub title: String,
     /// Its top-level menu: `Some("View")`, or `None` for the app menu (after About).
     pub menu: Option<&'static str>,
-    /// Its key equivalent as Rune parses it: "mod+alt+s".
+    /// Its key equivalent as Rune parses it: "mod+alt+s"; empty for none.
     pub shortcut: String,
     pub checked: bool,
     pub action: fn(&mut S, &mut Tx),
@@ -999,9 +999,11 @@ impl<S> MenuEntry<S> {
     /// the menu.
     #[cfg_attr(not(any(target_os = "macos", test)), expect(dead_code, reason = "only macOS has a menu bar to install it in"))]
     pub fn item(&self) -> rune::MenuItem<S> {
-        let shortcut = self.shortcut.parse().unwrap_or_else(|e| panic!("{}: shortcut {:?}: {e:?}", self.id, self.shortcut));
-        let item =
-            rune::MenuItem::new(self.title.clone(), self.action).id(self.id).key_equivalent(shortcut).keys_first().checked(self.checked);
+        let mut item = rune::MenuItem::new(self.title.clone(), self.action).id(self.id).checked(self.checked);
+        if !self.shortcut.is_empty() {
+            let shortcut = self.shortcut.parse().unwrap_or_else(|e| panic!("{}: shortcut {:?}: {e:?}", self.id, self.shortcut));
+            item = item.key_equivalent(shortcut).keys_first();
+        }
         match self.menu {
             Some(menu) => item.menu(menu),
             None => item,
@@ -1110,9 +1112,10 @@ pub fn toggle_highlight(t: Theme, pressed: bool) -> Color {
     t.text.alpha(if pressed { TOGGLE_PRESS_ALPHA } else { TOGGLE_HOVER_ALPHA })
 }
 
-/// Retitles the View menu when what it says changed.
+/// Retitles the View menu, and dims the Device menu's items, when what they say changed.
 fn sync_menu(s: &mut State) {
-    let now: Vec<bool> = ViewItem::ALL.iter().map(|a| a.on(s)).collect();
+    let host_app = crate::host_app::menu(s);
+    let now: Vec<bool> = ViewItem::ALL.iter().map(|a| a.on(s)).chain(host_app.iter().map(|(_, why)| why.is_none())).collect();
     if s.panes.menu.as_ref() == Some(&now) {
         return;
     }
@@ -1120,7 +1123,15 @@ fn sync_menu(s: &mut State) {
     #[cfg(target_os = "macos")]
     APP.with(|cell| {
         if let Some(app) = cell.borrow().as_ref()
-            && let Err(e) = app.set_menu(menu(s).iter().chain(&app_menu()).chain([&crate::shortcuts::menu()]).map(MenuEntry::item))
+            && let Err(e) = app.set_menu(
+                menu(s)
+                    .iter()
+                    .chain(&app_menu())
+                    .chain([&crate::shortcuts::menu()])
+                    .map(MenuEntry::item)
+                    // The Device menu: both directions of Host App, dimmed when they can't be picked (#6472).
+                    .chain(host_app.iter().map(|(e, why)| e.item().enabled(why.is_none()))),
+            )
         {
             dlog!("simee-desktop: View menu: {e}");
         }
