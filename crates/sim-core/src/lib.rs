@@ -118,8 +118,10 @@ pub mod defaults_value;
 pub mod demo;
 pub mod desktop_fetch;
 pub mod device;
+pub mod device_activity;
 pub mod device_baseline;
 pub mod device_dedupe;
+pub mod device_diagnose;
 pub mod device_getenv;
 pub mod device_groups;
 pub mod device_icons;
@@ -167,6 +169,8 @@ pub mod host_service;
 pub mod host_test;
 pub mod ips_feed;
 pub mod living_world;
+#[cfg(not(target_family = "wasm"))]
+pub mod sim_runs;
 pub mod stock_keys;
 pub mod stock_store;
 // Not on wasm (the website builds sim-core there; the browser has no OS entropy to give).
@@ -183,6 +187,7 @@ pub mod focus_identity;
 pub mod focus_nav;
 pub mod focus_walk;
 pub mod fold;
+pub mod fold_stress;
 pub mod foreground;
 pub mod form_factor;
 pub mod frame;

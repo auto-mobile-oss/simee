@@ -17,6 +17,9 @@ pub const MAX_TTL_MS: u64 = 3_600_000;
 /// The most observers one device has attached.
 pub const MAX_OBSERVERS: usize = 32;
 
+/// The owner the desktop app takes and forces a lease as: a person at the host.
+pub const DESKTOP: &str = "simee-desktop";
+
 /// A connection (one socket client, one MCP worker): a lease taken without `persist` ends with it.
 pub type ConnId = u64;
 
@@ -54,8 +57,8 @@ pub struct Holder {
 /// Why a call was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// Another owner holds the device.
-    Owned { holder: String, expires_in_ms: u64 },
+    /// Another owner holds the device; `taken_ms` ago it forced the lease from this caller (#6419).
+    Owned { holder: String, expires_in_ms: u64, taken_ms: Option<u64> },
     /// The caller is an observer of a leased device and may only read.
     Observer { holder: String, expires_in_ms: u64 },
     /// Renewing or releasing a lease the caller does not hold.
@@ -72,7 +75,14 @@ impl Refusal {
     /// The error text of the refusal on `device`: its first word is the stable code.
     pub fn message(&self, device: &str) -> String {
         match self {
-            Refusal::Owned { holder, expires_in_ms } => format!(
+            Refusal::Owned { holder, expires_in_ms, taken_ms: Some(ago) } => format!(
+                "device_owned_by_other: {who} took {device} over from you {}s ago and holds it as `{holder}` (expires in {}s); don't \
+                 retry or take it back by yourself: ask, or wait for the lease to end (`device_lease` with action `status` says when)",
+                ago / 1000,
+                expires_in_ms.div_ceil(1000),
+                who = if holder == DESKTOP { "a person in the simee desktop app" } else { "another client" },
+            ),
+            Refusal::Owned { holder, expires_in_ms, taken_ms: None } => format!(
                 "device_owned_by_other: {device} is leased by `{holder}` (expires in {}s); wait for it to end, or take it over with \
                  `simee device-lease <device> force` (API: `device_lease` with action `force`)",
                 expires_in_ms.div_ceil(1000)
@@ -114,6 +124,9 @@ struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     undo: Option<Holder>,
     observers: BTreeSet<ConnId>,
+    /// Whom the holder forced the lease from, and when (#6419).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    taken: Option<(Holder, u64)>,
 }
 
 impl Entry {
@@ -128,6 +141,15 @@ impl Entry {
                 *held = None;
             }
         }
+        if self.holder.is_none() {
+            self.taken = None;
+        }
+    }
+
+    /// How long ago the holder forced the lease from `caller`, if it did.
+    fn taken_from(&self, caller: Caller<'_>, now: u64) -> Option<u64> {
+        let (_, at) = self.taken.as_ref().filter(|(from, _)| Leases::held_by(from, caller))?;
+        Some(now.saturating_sub(*at))
     }
 
     /// Who has the device at `now`: its undo, else its lease's holder.
@@ -214,7 +236,8 @@ impl Leases {
         if let Some(h) = &entry.holder
             && h.owner != owner
         {
-            return Err(Refusal::Owned { holder: h.owner.clone(), expires_in_ms: Self::remaining(h, now) });
+            let taken_ms = entry.taken_from(Caller { conn, owner: Some(owner) }, now);
+            return Err(Refusal::Owned { holder: h.owner.clone(), expires_in_ms: Self::remaining(h, now), taken_ms });
         }
         let holder = Holder { owner: owner.to_owned(), conn, expires_ms: now.saturating_add(ttl_ms) };
         entry.holder = Some(holder.clone());
@@ -223,9 +246,17 @@ impl Leases {
 
     /// Extends the holder's lease to `ttl_ms` from now.
     pub fn renew(&mut self, device: &str, owner: &str, ttl_ms: u64, now: u64) -> Result<Holder, Refusal> {
-        let holder = self.live(device, now).and_then(|e| e.holder.as_mut()).ok_or(Refusal::NoLease)?;
+        let entry = self.live(device, now).ok_or(Refusal::NoLease)?;
+        let taken_ms = entry.taken_from(Caller { conn: None, owner: Some(owner) }, now);
+        let holder = entry.holder.as_mut().ok_or(Refusal::NoLease)?;
         if holder.owner != owner {
-            return Err(Refusal::NotHolder { holder: holder.owner.clone(), expires_in_ms: Self::remaining(holder, now) });
+            let (holder, expires_in_ms) = (holder.owner.clone(), Self::remaining(holder, now));
+            // Who held it until it was taken hears that, and not that it never had it.
+            return Err(if taken_ms.is_some() {
+                Refusal::Owned { holder, expires_in_ms, taken_ms }
+            } else {
+                Refusal::NotHolder { holder, expires_in_ms }
+            });
         }
         holder.expires_ms = now.saturating_add(ttl_ms);
         Ok(holder.clone())
@@ -238,7 +269,7 @@ impl Leases {
             Some(h) if h.owner != owner => {
                 return Err(Refusal::NotHolder { holder: h.owner.clone(), expires_in_ms: Self::remaining(h, now) });
             }
-            Some(_) => entry.holder = None,
+            Some(_) => (entry.holder, entry.taken) = (None, None),
             None => return Ok(false),
         }
         self.tidy(device);
@@ -258,6 +289,12 @@ impl Leases {
         let entry = self.devices.entry(device.to_owned()).or_default();
         let holder = Holder { owner: owner.to_owned(), conn, expires_ms: now.saturating_add(ttl_ms) };
         let previous = entry.holder.replace(holder.clone());
+        match &previous {
+            // Renewed by force.
+            Some(p) if p.owner == owner => {}
+            Some(p) => entry.taken = Some((p.clone(), now)),
+            None => entry.taken = None,
+        }
         Ok((holder, previous))
     }
 
@@ -391,7 +428,8 @@ impl Leases {
         if caller.conn.is_some_and(|c| entry.observers.contains(&c)) {
             Err(Refusal::Observer { holder, expires_in_ms })
         } else {
-            Err(Refusal::Owned { holder, expires_in_ms })
+            let taken_ms = entry.taken_from(caller, now);
+            Err(Refusal::Owned { holder, expires_in_ms, taken_ms })
         }
     }
 }
@@ -404,6 +442,29 @@ mod tests {
 
     fn caller(conn: ConnId, owner: Option<&str>) -> Caller<'_> {
         Caller { conn: Some(conn), owner }
+    }
+
+    #[test]
+    fn the_former_holder_is_told_who_took_the_device_over() {
+        let mut l = Leases::new();
+        l.acquire(D, "agent", None, 60_000, 0).expect("acquire");
+        l.force(D, DESKTOP, None, 60_000, 1_000).expect("force");
+        let refused = l.check(D, caller(1, Some("agent")), true, 4_000).expect_err("taken");
+        assert_eq!(refused, Refusal::Owned { holder: DESKTOP.into(), expires_in_ms: 57_000, taken_ms: Some(3_000) });
+        let text = refused.message(D);
+        assert!(text.starts_with("device_owned_by_other: a person in the simee desktop app took") && text.contains("3s ago"), "{text}");
+        for refused in [l.acquire(D, "agent", None, 1_000, 4_000), l.renew(D, "agent", 1_000, 4_000)] {
+            assert!(refused.expect_err("taken").message(D).contains("from you"));
+        }
+        // Nobody else lost it.
+        assert!(!l.check(D, caller(2, Some("bob")), true, 4_000).expect_err("held").message(D).contains("from you"));
+        assert_eq!(l.renew(D, "bob", 1_000, 4_000), Err(Refusal::NotHolder { holder: DESKTOP.into(), expires_in_ms: 57_000 }));
+        // The person's own force again is no second takeover, and the end of their lease ends the story.
+        l.force(D, DESKTOP, None, 60_000, 5_000).expect("again");
+        assert!(l.check(D, caller(1, Some("agent")), true, 6_000).expect_err("taken").message(D).contains("5s ago"));
+        l.release(D, DESKTOP, 7_000).expect("release");
+        l.acquire(D, "bob", None, 1_000, 8_000).expect("free");
+        assert!(!l.check(D, caller(1, Some("agent")), true, 8_500).expect_err("held").message(D).contains("from you"));
     }
 
     #[test]
@@ -431,9 +492,12 @@ mod tests {
         assert_eq!(l.check(D, caller(1, None), true, 1), Ok(()));
         assert_eq!(l.check(D, caller(2, Some("alice")), true, 1), Ok(()));
         let refused = l.check(D, caller(2, None), true, 1_000).expect_err("refused");
-        assert_eq!(refused, Refusal::Owned { holder: "alice".into(), expires_in_ms: 9_000 });
+        assert_eq!(refused, Refusal::Owned { holder: "alice".into(), expires_in_ms: 9_000, taken_ms: None });
         assert!(refused.message(D).starts_with("device_owned_by_other: dev-1 is leased by `alice` (expires in 9s)"));
-        assert_eq!(l.check(D, caller(2, Some("bob")), true, 1), Err(Refusal::Owned { holder: "alice".into(), expires_in_ms: 9_999 }));
+        assert_eq!(
+            l.check(D, caller(2, Some("bob")), true, 1),
+            Err(Refusal::Owned { holder: "alice".into(), expires_in_ms: 9_999, taken_ms: None })
+        );
         // Reads are never refused.
         assert_eq!(l.check(D, caller(2, None), false, 1), Ok(()));
         // A caller with no connection is the holder only by naming it.
@@ -473,7 +537,10 @@ mod tests {
         l.acquire(D, "alice", Some(1), 1_000, 0).expect("acquire");
         let again = l.acquire(D, "alice", Some(2), 3_000, 500).expect("again");
         assert_eq!((again.conn, again.expires_ms), (Some(2), 3_500));
-        assert_eq!(l.acquire(D, "bob", Some(3), 1_000, 600), Err(Refusal::Owned { holder: "alice".into(), expires_in_ms: 2_900 }));
+        assert_eq!(
+            l.acquire(D, "bob", Some(3), 1_000, 600),
+            Err(Refusal::Owned { holder: "alice".into(), expires_in_ms: 2_900, taken_ms: None })
+        );
     }
 
     #[test]

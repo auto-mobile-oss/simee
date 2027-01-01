@@ -614,11 +614,17 @@ enum Cmd {
     DeviceLease {
         device: String,
         /// What to do.
-        #[arg(value_parser = ["acquire", "renew", "release", "force", "status"], default_value = "status")]
+        #[arg(value_parser = ["acquire", "renew", "release", "force", "wait", "status"], default_value = "status")]
         action: String,
         /// Seconds the lease lasts from now (default 60, at most 3600).
         #[arg(long, value_name = "SECONDS")]
         ttl: Option<f64>,
+        /// `wait`: until no other client has acted on the device for this long (default 5).
+        #[arg(long, value_name = "SECONDS")]
+        quiet: Option<f64>,
+        /// `wait`: give up after this long (default 60).
+        #[arg(long, value_name = "SECONDS")]
+        timeout: Option<f64>,
     },
     /// List what a device lease changed (`journal`), or with `--revert` put it back
     /// (`journal_revert`). The journal lives in the server (`simee serve`).
@@ -1885,6 +1891,18 @@ enum Cmd {
         /// Send nothing: print what would be pressed first.
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Close and open a foldable over and over with an app in front, and stop at the first thing that
+    /// breaks: a crash, or a layout for the wrong screen. Fails when one did.
+    FoldStress {
+        device: String,
+        bundle_id: String,
+        /// A close and an open each (default 10, at most 1000).
+        #[arg(long)]
+        cycles: Option<u64>,
+        /// Repeat the sequence of an earlier run, which printed its seed.
+        #[arg(long)]
+        seed: Option<u64>,
     },
     /// Send a running app to the background (Home when it is in front); `--kill` then kills it.
     BackgroundApp {
@@ -3811,6 +3829,7 @@ fn is_broken_pipe(error: &anyhow::Error) -> bool {
 fn main() -> Result<()> {
     // A build for tests stands in for the host until a program says it is one (#2633).
     sim_api::use_real_host();
+    sim_api::name_process("simee-cli");
     // Rust ignores SIGPIPE, so a write to a closed pipe is an error (or a `println!` panic): a
     // reader that stops early is not a failure of ours, so end quietly with no panic text.
     let default_hook = std::panic::take_hook();
@@ -4184,8 +4203,22 @@ fn with_default(params: Value, key: &str, value: Option<&str>) -> Value {
     params
 }
 
+/// One line for a result's `others_acted` (#6419).
+fn others_line(r: &Value) -> Option<String> {
+    let by = r["others_acted"]["by"].as_array().filter(|b| !b.is_empty())?;
+    let each = by.iter().map(|o| {
+        let (n, ago) = (o["actions"].as_u64().unwrap_or(1), o["ago_ms"].as_u64().unwrap_or(0) / 1000);
+        format!("{} acted {n} time{} (last: {}, {ago} s ago)", text(&o["who"]), if n == 1 { "" } else { "s" }, text(&o["last"]))
+    });
+    let moved = if r["others_acted"]["app_changed"] == true { "; another app is in front now" } else { "" };
+    Some(format!("since your last command on this device {}{moved}", each.collect::<Vec<_>>().join(", ")))
+}
+
 /// One line for `device-lease`'s result: the device, whether it is held and by whom.
 fn lease_line(r: &Value) -> String {
+    if let Some(quiet) = r["quiet"].as_bool() {
+        return format!("device={} quiet={quiet} waited_ms={}", text(&r["device"]), r["waited_ms"]);
+    }
     let mut line = format!("device={} held={}", text(&r["device"]), r["held"]);
     if let Some(h) = r["holder"].as_object() {
         line.push_str(&format!(" owner={} expires_in_s={}", text(&h["owner"]), h["expires_in_s"]));
@@ -4325,7 +4358,14 @@ impl Transport {
     }
 
     /// `result`, its `failure` (the call worked, its goal wasn't met) kept for [`Transport::failure`].
+    /// What other clients did since this owner's last command (#6419) is said here, as most commands print their
+    /// own few fields of a result.
     fn noting_failure(&mut self, result: Result<Value>) -> Result<Value> {
+        if let Ok(v) = &result
+            && let Some(note) = others_line(v)
+        {
+            eprintln!("simee: {note}");
+        }
         if let Ok(v) = &result
             && let Some(why) = v["failure"].as_str()
         {
@@ -4958,14 +4998,16 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(err, "simee: not stopped: {}", text(e))?;
             }
         }
-        Cmd::DeviceLease { device, action, ttl } => {
+        Cmd::DeviceLease { device, action, ttl, quiet, timeout } => {
             let mut params = json!({"device": device, "action": action, "persist": true});
-            if let Some(ttl) = ttl {
-                params["ttl_s"] = json!(ttl);
+            for (key, secs) in [("ttl_s", ttl), ("quiet_s", quiet), ("timeout_s", timeout)] {
+                if let Some(secs) = secs {
+                    params[key] = json!(secs);
+                }
             }
             // A lease is state of the server process: taken in this command's own process it would
             // end with the command, and look taken.
-            if action != "status" && !transport.connected() {
+            if !matches!(action.as_str(), "status" | "wait") && !transport.connected() {
                 let why = transport.unused.as_deref().unwrap_or("no server answered");
                 anyhow::bail!(
                     "`simee device-lease {action}` needs a running server of this build (`simee serve`): a lease lives in the server process and would end with this command ({why})"
@@ -5968,6 +6010,13 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             let r = call("explore", p)?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?
+        }
+        Cmd::FoldStress { device, bundle_id, cycles, seed } => {
+            let r = call("fold_stress", json!({"device": device, "bundle_id": bundle_id, "cycles": cycles, "seed": seed}))?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            if let Some(f) = r.get("failure") {
+                anyhow::bail!("cycle {}: {}", f["cycle"], f["finding"].as_str().unwrap_or("the app broke"));
+            }
         }
         Cmd::BackgroundApp { device, bundle_id, kill, backend } => {
             let r = call("background_app", json!({"device": device, "bundle_id": bundle_id, "kill": kill, "backend": backend}))?;
@@ -8394,6 +8443,26 @@ mod tests {
         super::warn_with(None, &mut err);
         assert!(err.is_empty());
         assert_eq!(sim_api::deprecation("defaults_read"), None, "stays (#4641)");
+    }
+
+    #[test]
+    fn what_others_did_is_one_line_and_nothing_when_nobody_did() {
+        use serde_json::json;
+        assert_eq!(super::others_line(&json!({"ok": true})), None);
+        assert_eq!(super::others_line(&json!("ok")), None);
+        let mut r = json!({"others_acted": {"by": [{"who": "simee-desktop", "actions": 1, "last": "touch", "ago_ms": 2100}]}});
+        let one = "since your last command on this device simee-desktop acted 1 time (last: touch, 2 s ago)";
+        assert_eq!(super::others_line(&r).as_deref(), Some(one));
+        r["others_acted"]["by"].as_array_mut().unwrap().push(json!({"who": "agent-b", "actions": 3, "last": "tap", "ago_ms": 40}));
+        r["others_acted"]["app_changed"] = json!(true);
+        let two = format!("{one}, agent-b acted 3 times (last: tap, 0 s ago); another app is in front now");
+        assert_eq!(super::others_line(&r), Some(two));
+    }
+
+    #[test]
+    fn a_lease_wait_says_whether_the_device_went_quiet() {
+        let r = serde_json::json!({"device": "phone", "quiet": true, "waited_ms": 1934, "last_action_ms_ago": 2010});
+        assert_eq!(super::lease_line(&r), "device=phone quiet=true waited_ms=1934");
     }
 
     #[test]
