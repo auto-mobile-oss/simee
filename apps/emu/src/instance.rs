@@ -917,6 +917,7 @@ struct LinuxDrawing {
     /// What to say before the boot: what was passed over, and why the GPU isn't used.
     notices: Vec<String>,
     /// What [`renderer_driver`] passed over, which is a lavapipe that this host lacks the libraries of when it is the choice.
+    #[cfg_attr(not(soft), allow(dead_code))]
     passed_over: Option<String>,
     /// The host's GPU, when it draws.
     host: Option<emu_gfxstream::device::Device>,
