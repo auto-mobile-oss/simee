@@ -1,0 +1,57 @@
+{
+  "$schema": "https://ui.shadcn.com/schema/registry.json",
+  "name": "simee",
+  "homepage": "https://github.com/auto-mobile-oss/simee",
+  "items": [
+    {
+      "name": "recording-player",
+      "type": "registry:block",
+      "title": "Recording player",
+      "description": "Plays a simee recording: the device's screen, a timeline of every track, and the selected row. For shadcn's styles on Base UI, its default.",
+      "dependencies": ["lucide-react"],
+      "registryDependencies": ["alert", "badge", "button", "dropdown-menu", "kbd", "popover", "skeleton", "tooltip"],
+      "files": [
+        { "path": "recording-player/describe-row.ts", "type": "registry:component", "target": "@components/recording-player/describe-row.ts" },
+        { "path": "recording-player/recording-button.tsx", "type": "registry:component", "target": "@components/recording-player/recording-button.tsx" },
+        { "path": "recording-player/recording-details.tsx", "type": "registry:component", "target": "@components/recording-player/recording-details.tsx" },
+        { "path": "recording-player/recording-keys.tsx", "type": "registry:component", "target": "@components/recording-player/recording-keys.tsx" },
+        { "path": "recording-player/recording-player.tsx", "type": "registry:component", "target": "@components/recording-player/recording-player.tsx" },
+        { "path": "recording-player/recording-range.tsx", "type": "registry:component", "target": "@components/recording-player/recording-range.tsx" },
+        { "path": "recording-player/recording-slider.tsx", "type": "registry:component", "target": "@components/recording-player/recording-slider.tsx" },
+        { "path": "recording-player/recording-stage.tsx", "type": "registry:component", "target": "@components/recording-player/recording-stage.tsx" },
+        { "path": "recording-player/recording-timeline.tsx", "type": "registry:component", "target": "@components/recording-player/recording-timeline.tsx" },
+        { "path": "recording-player/recording-transport.tsx", "type": "registry:component", "target": "@components/recording-player/recording-transport.tsx" },
+        { "path": "recording-player/recording-view.tsx", "type": "registry:component", "target": "@components/recording-player/recording-view.tsx" },
+        { "path": "recording-player/recording-volume.tsx", "type": "registry:component", "target": "@components/recording-player/recording-volume.tsx" },
+        { "path": "recording-player/use-recording.tsx", "type": "registry:component", "target": "@components/recording-player/use-recording.tsx" },
+        { "path": "recording-ui/base/recording-ui.tsx", "type": "registry:component", "target": "@components/recording-player/recording-ui.tsx" }
+      ],
+      "docs": "Needs Tailwind CSS 4.1 or later and shadcn's components for Tailwind 4: their Base UI styles (a style whose name starts with base-); recording-player-radix is for Radix. The player itself is the npm package @simee/player, which this doesn't install. Under a Content-Security-Policy it needs script-src 'self' 'wasm-unsafe-eval' and connect-src with the recordings' host."
+    },
+    {
+      "name": "recording-player-radix",
+      "type": "registry:block",
+      "title": "Recording player (Radix)",
+      "description": "Plays a simee recording: the device's screen, a timeline of every track, and the selected row. For shadcn's styles on Radix.",
+      "dependencies": ["lucide-react"],
+      "registryDependencies": ["alert", "badge", "button", "dropdown-menu", "kbd", "popover", "skeleton", "tooltip"],
+      "files": [
+        { "path": "recording-player/describe-row.ts", "type": "registry:component", "target": "@components/recording-player/describe-row.ts" },
+        { "path": "recording-player/recording-button.tsx", "type": "registry:component", "target": "@components/recording-player/recording-button.tsx" },
+        { "path": "recording-player/recording-details.tsx", "type": "registry:component", "target": "@components/recording-player/recording-details.tsx" },
+        { "path": "recording-player/recording-keys.tsx", "type": "registry:component", "target": "@components/recording-player/recording-keys.tsx" },
+        { "path": "recording-player/recording-player.tsx", "type": "registry:component", "target": "@components/recording-player/recording-player.tsx" },
+        { "path": "recording-player/recording-range.tsx", "type": "registry:component", "target": "@components/recording-player/recording-range.tsx" },
+        { "path": "recording-player/recording-slider.tsx", "type": "registry:component", "target": "@components/recording-player/recording-slider.tsx" },
+        { "path": "recording-player/recording-stage.tsx", "type": "registry:component", "target": "@components/recording-player/recording-stage.tsx" },
+        { "path": "recording-player/recording-timeline.tsx", "type": "registry:component", "target": "@components/recording-player/recording-timeline.tsx" },
+        { "path": "recording-player/recording-transport.tsx", "type": "registry:component", "target": "@components/recording-player/recording-transport.tsx" },
+        { "path": "recording-player/recording-view.tsx", "type": "registry:component", "target": "@components/recording-player/recording-view.tsx" },
+        { "path": "recording-player/recording-volume.tsx", "type": "registry:component", "target": "@components/recording-player/recording-volume.tsx" },
+        { "path": "recording-player/use-recording.tsx", "type": "registry:component", "target": "@components/recording-player/use-recording.tsx" },
+        { "path": "recording-ui/radix/recording-ui.tsx", "type": "registry:component", "target": "@components/recording-player/recording-ui.tsx" }
+      ],
+      "docs": "Needs Tailwind CSS 4.1 or later and shadcn's components for Tailwind 4: their Radix styles (new-york, or a style whose name starts with radix-); recording-player is for Base UI. The player itself is the npm package @simee/player, which this doesn't install. Under a Content-Security-Policy it needs script-src 'self' 'wasm-unsafe-eval' and connect-src with the recordings' host."
+    }
+  ]
+}
