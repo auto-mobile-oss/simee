@@ -3124,14 +3124,17 @@ type HostAppResult struct {
 	DurationMs      int64                      `json:"duration_ms"`
 	Error           *string                    `json:"error,omitzero"`
 	Exact           bool                       `json:"exact"`
+	IdleS           *int64                     `json:"idle_s,omitzero"`
 	Network         *bool                      `json:"network,omitzero"`
 	Ok              bool                       `json:"ok"`
-	Output          string                     `json:"output"`
-	OutputTruncated bool                       `json:"output_truncated"`
+	Output          *string                    `json:"output,omitzero"`
+	OutputTruncated *bool                      `json:"output_truncated,omitzero"`
 	Package         *string                    `json:"package,omitzero"`
 	PID             int64                      `json:"pid"`
 	Platform        Platform                   `json:"platform"`
 	Refused         *HostAppResultRefused      `json:"refused,omitzero"`
+	Run             *string                    `json:"run,omitzero"`
+	Running         *bool                      `json:"running,omitzero"`
 	Runtime         HostAppResultRuntime       `json:"runtime"`
 	Sandboxed       bool                       `json:"sandboxed"`
 	Screen          HostAppResultScreen        `json:"screen"`
@@ -3198,6 +3201,28 @@ type HostAppResultStoodInItem struct {
 	Name     string                       `json:"name"`
 }
 
+// HostAppRunsResult is part of a result.
+type HostAppRunsResult struct {
+	Most int64                       `json:"most"`
+	Runs []HostAppRunsResultRunsItem `json:"runs"`
+}
+
+// HostAppRunsResultRunsItem is part of a result.
+type HostAppRunsResultRunsItem struct {
+	AgeS      int64    `json:"age_s"`
+	App       string   `json:"app"`
+	BundleID  *string  `json:"bundle_id,omitzero"`
+	Busy      bool     `json:"busy"`
+	IdleS     int64    `json:"idle_s"`
+	Network   bool     `json:"network"`
+	Package   *string  `json:"package,omitzero"`
+	PID       *int64   `json:"pid"`
+	Platform  Platform `json:"platform"`
+	Run       string   `json:"run"`
+	Sandboxed bool     `json:"sandboxed"`
+	UnusedS   int64    `json:"unused_s"`
+}
+
 // HostAppSetupResult is part of a result.
 type HostAppSetupResult struct {
 	DryRun            bool             `json:"dry_run"`
@@ -3209,6 +3234,15 @@ type HostAppSetupResult struct {
 	Ready             bool             `json:"ready"`
 	Reason            *string          `json:"reason,omitzero"`
 	Supported         bool             `json:"supported"`
+}
+
+// HostAppStopResult is part of a result.
+type HostAppStopResult struct {
+	Output          *string  `json:"output,omitzero"`
+	OutputTruncated *bool    `json:"output_truncated,omitzero"`
+	Platform        Platform `json:"platform"`
+	Run             string   `json:"run"`
+	Stopped         bool     `json:"stopped"`
 }
 
 // HostResult is part of a result.

@@ -3132,8 +3132,6 @@ class _HostAppResult(TypedDict):
     duration_ms: int
     exact: bool
     ok: bool
-    output: str
-    output_truncated: bool
     pid: int
     platform: Literal["android", "ios"]
     runtime: HostAppResultRuntime
@@ -3149,9 +3147,14 @@ class HostAppResult(_HostAppResult, total=False):
     activity: str
     bundle_id: str
     error: str
+    idle_s: int
     network: bool
+    output: str
+    output_truncated: bool
     package: str
     refused: HostAppResultRefused
+    run: str
+    running: bool
     stack: str
     start_ms: int
 
@@ -3236,6 +3239,29 @@ class HostAppResultStoodInItem(_HostAppResultStoodInItem, _HostAppResultStoodInI
     harmless: str
 
 
+class HostAppRunsResult(TypedDict):
+    most: int
+    runs: List[HostAppRunsResultRunsItem]
+
+
+class _HostAppRunsResultRunsItem(TypedDict):
+    age_s: int
+    app: str
+    busy: bool
+    idle_s: int
+    network: bool
+    pid: Optional[int]
+    platform: Literal["android", "ios"]
+    run: str
+    sandboxed: bool
+    unused_s: int
+
+
+class HostAppRunsResultRunsItem(_HostAppRunsResultRunsItem, total=False):
+    bundle_id: str
+    package: str
+
+
 class _HostAppSetupResult(TypedDict):
     dry_run: bool
     items: List[Dict[str, Any]]
@@ -3249,6 +3275,17 @@ class HostAppSetupResult(_HostAppSetupResult, total=False):
     needs_license: bool
     next: str
     reason: str
+
+
+class _HostAppStopResult(TypedDict):
+    platform: Literal["android", "ios"]
+    run: str
+    stopped: bool
+
+
+class HostAppStopResult(_HostAppStopResult, total=False):
+    output: str
+    output_truncated: bool
 
 
 class _HostResult(TypedDict):

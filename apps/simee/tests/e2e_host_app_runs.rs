@@ -89,7 +89,7 @@ impl Server {
         self.call("host_app", json!({"run": run, "steps": steps}))
     }
 
-    /// Every process this server started that is still there, however deep.
+    /// The processes of the one run there is: its first and all below it. (The server has others: after the first start it makes a boot image.)
     fn processes(&self) -> Vec<u32> {
         let table = Command::new("ps").args(["-axo", "pid=,ppid="]).output().expect("ps");
         let table: Vec<(u32, u32)> = String::from_utf8_lossy(&table.stdout)
@@ -99,19 +99,21 @@ impl Server {
                 Some((of.next()?.ok()?, of.next()?.ok()?))
             })
             .collect();
-        let mut found = vec![self.process.id()];
+        let list = self.call("host_app_runs", json!({})).expect("a list");
+        let mut found = vec![list["runs"][0]["pid"].as_u64().and_then(|p| u32::try_from(p).ok()).expect("a run")];
         let mut at = 0;
         while at < found.len() {
             let parent = found[at];
             found.extend(table.iter().filter(|(_, p)| *p == parent).map(|(pid, _)| *pid));
             at += 1;
         }
-        found.split_off(1)
+        found
     }
 
+    /// The folders of runs that stay.
     fn folders(&self) -> Vec<PathBuf> {
         let all = std::fs::read_dir(self.dir.join("tmp")).expect("a folder").flatten().map(|e| e.path());
-        all.filter(|p| p.join("run/results.jsonl").exists() || p.join("results.jsonl").exists()).collect()
+        all.filter(|p| p.join("run/results.jsonl").exists() || p.join("fed").exists()).collect()
     }
 }
 
@@ -141,6 +143,13 @@ fn is_there(pid: u32) -> bool {
     Command::new("ps").args(["-p", &pid.to_string()]).stdout(Stdio::null()).status().expect("ps").success()
 }
 
+/// Which of `pids` are there, for a message.
+fn still(pids: &[u32]) -> String {
+    let named = pids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+    let out = Command::new("ps").args(["-o", "pid=,ppid=,stat=,command=", "-p", &named]).output().expect("ps");
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
 fn all_gone(pids: &[u32]) {
     assert!(!pids.is_empty(), "an app had processes");
     until("every process of the app has ended", || !pids.iter().any(|p| is_there(*p)));
@@ -164,7 +173,7 @@ fn an_app_is_kept_driven_and_ended_by_the_same_calls() {
         let list = server.call("host_app_runs", json!({})).expect("a list");
         assert_eq!((&list["runs"][0]["run"], &list["runs"][0]["sandboxed"]), (&json!(run), &json!(true)), "{list:#}");
         server.call("host_app_stop", json!({"run": run})).expect("stops");
-        assert!(!pids.iter().any(|p| is_there(*p)), "a stop answers when its processes are gone");
+        assert_eq!(still(&pids), "", "a stop answers when its processes are gone");
         assert!(!pids.is_empty() && server.folders().is_empty(), "{:?}", server.folders());
         assert!(server.act(&run, &["observe"]).expect_err("ended").contains("host_app_stop"));
     }
@@ -195,7 +204,7 @@ fn no_app_outlives_its_server() {
             assert!(sent.success());
             until("the server ends", || server.process.try_wait().expect("wait").is_some());
             if signal == "-TERM" {
-                assert!(!pids.iter().any(|p| is_there(*p)), "gone before the server is");
+                assert_eq!(still(&pids), "", "gone before the server is");
                 assert!(server.folders().is_empty(), "{:?}", server.folders());
             }
             all_gone(&pids);

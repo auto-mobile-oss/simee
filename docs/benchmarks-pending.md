@@ -467,3 +467,7 @@ conflict. Don't put tables, headings or text that depends on order here.
 
 - Android's first boot on simee's own arm64 CPU, with and without the `boot-animation` trim (#6233, `EMU_ARM_TRIMS=none` against the default): guest seconds and instructions to `boot completed`, median of 3 or more, API 36 `default`, `EMU_ARM_NATIVE=1`, on a quiet arm64 host. Hosted-runner runs only (docs/research/arm64-translator.md), which are not publishable.
 - API per-call overhead of `help` since it answers a summary (#6390): `scripts/bench/api-call.sh` under the quiet-host protocol. The row in [api.md](api.md) was measured when `help` answered every entry whole.
+
+- What a kept `host_app` run costs (#5838): `footprint` and idle CPU per run with one to eight Playground runs kept in one `simee serve`, and the
+  time of a later call against a start, on host ART and on an iOS runtime, under the quiet-host protocol. Only one smoke run exists (M3 Max, loaded host,
+  debug build, 1 January 2027): about 50 MB a run on both, 0.1% of a core unused on host ART and 2 to 3% on iOS. The cap of eight rests on it.

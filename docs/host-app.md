@@ -314,7 +314,7 @@ Over the API these are `host_app {apk, keep: true}`, `host_app {run, steps}`, `h
 - **An unused run ends** after 300 s without a call, or `idle_s` (1 to 3600), and every run after 24 hours. Listing runs isn't a use.
 - **When the server stops, so does every app it kept**, before the server is gone. When it is killed, the app sees that its
   steps' pipe has closed and ends itself. An app too stuck to see it is ended by the next start of a kept app, which finds its record.
-- **Four runs at most** stay at once. One more is refused, and the answer names those there are.
+- **Eight runs at most** stay at once. One more is refused, and the answer names those there are.
 - **The sandbox is the one of a single run**, with the same test before the app starts. The run's folder, where the app keeps
   its data, is there as long as the run and is deleted with it.
 - A server is needed: without one a `simee` command says so, as the app would end with the command.

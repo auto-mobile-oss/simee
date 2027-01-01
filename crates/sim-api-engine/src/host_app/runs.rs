@@ -38,8 +38,9 @@ use crate::progress::call_canceled;
 
 pub const METHODS: &[&str] = &["host_app_runs", "host_app_stop"];
 
-/// How many stay at once.
-const MOST: usize = 4;
+/// How many stay at once. Measured with the Playground on an M3 Max (1 January 2027): each takes about 50 MB, and unused 0.1% of a
+/// core on host ART and 2 to 3% on iOS, so what this guards against is runs nobody stops.
+const MOST: usize = 8;
 /// How long a run stays that no call is about, and the most a call may ask for.
 const IDLE_S: u64 = 300;
 const MAX_IDLE_S: u64 = 3600;
