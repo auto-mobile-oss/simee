@@ -15,14 +15,10 @@ on:
       boots:
         description: >-
           The boots, as JSON: native ("0": guest user code interpreted, "1": native), trims (EMU_ARM_TRIMS: default, none, or
-<<<<<<< HEAD
-          names), cores (the vCPU count), cache ("shared" for one code cache for all vCPUs), cache_mb (its size), order (EMU_ARM_TRANSLATE values to boot with one after another on one runner,
-          space-separated; "+native-0" or "+native-1" after one overrides native for that boot), name (the artifact's). Several run
-=======
-          names), cores (the vCPU count), order (EMU_ARM_TRANSLATE values to boot with one after another on one runner,
+          names), cores (the vCPU count), cache ("shared" for one code cache for all vCPUs), cache_mb (its size), order (EMU_ARM_TRANSLATE
+          values to boot with one after another on one runner,
           space-separated; "+native-0" or "+native-1" after one overrides native for that boot), name (the artifact's), seq (instead of
           order: steps of scripts/soft-arm-boot-seq.sh, such as "fresh again clone", with EMU_ARM_TRANSLATE in "translate", and "kernel": "0" boots without -show-kernel). Several run
->>>>>>> origin/main
           side by side, on a runner each
         default: '[{"name":"native-1-cores-4","native":"1","cores":"4","trims":"default","order":"0 1"},{"name":"native-0-cores-4","native":"0","cores":"4","trims":"default","order":"0 1"}]'
       apps:
