@@ -66,7 +66,7 @@ fi
 if [ "${SOFT_ARM_PS:-0}" = 1 ] && grep -aq "$done_line" "$log"; then
   adb=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}/platform-tools/adb
   if [ -x "$adb" ]; then
-    timeout 600 "$adb" -s emulator-5580 shell 'head -1 /proc/stat; ps -A -o TIME,PID,PPID,NAME' </dev/null >"$dir/ps.txt" 2>&1 ||
+    timeout 900 "$adb" -s emulator-5580 wait-for-device shell 'head -1 /proc/stat; ps -A -o TIME,PID,PPID,NAME' </dev/null >"$dir/ps.txt" 2>&1 ||
       echo "soft-arm-android: no process list"
   fi
 fi
