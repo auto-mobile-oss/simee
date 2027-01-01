@@ -26,8 +26,8 @@ pub enum Class {
     Register(u16),
     /// `MSR` to a field of PSTATE.
     Pstate,
-    /// `TLBI`, `IC`, `DC`, `AT`.
-    Maintenance,
+    /// `TLBI`, `IC`, `DC`, `AT`, by the number of the operation as a system register's.
+    Maintenance(u16),
     Data,
 }
 
@@ -68,6 +68,14 @@ impl Class {
         }
     }
 
+    /// Its name and, for a system register, its number (0 for the others).
+    pub(crate) fn label(self) -> (&'static str, u16) {
+        match self {
+            Class::Register(number) | Class::Maintenance(number) => (NAMES[self.index()], number),
+            _ => (NAMES[self.index()], 0),
+        }
+    }
+
     fn index(self) -> usize {
         match self {
             Class::Simd => 0,
@@ -82,7 +90,7 @@ impl Class {
             Class::Barrier => 9,
             Class::Register(_) => 10,
             Class::Pstate => 11,
-            Class::Maintenance => 12,
+            Class::Maintenance(_) => 12,
             Class::Data => 13,
         }
     }
@@ -96,7 +104,7 @@ fn system(word: u32) -> Class {
         0 if crn == 2 => Class::Hint,
         0 if crn == 3 => Class::Barrier,
         0 => Class::Pstate,
-        1 => Class::Maintenance,
+        1 => Class::Maintenance(((word >> 5) & 0xffff) as u16),
         _ => Class::Register(((word >> 5) & 0xffff) as u16),
     }
 }
@@ -196,13 +204,13 @@ mod tests {
     #[test]
     fn words_are_classed() {
         for (word, class) in [
-            (0xd503_201f, Class::Hint),             // nop
-            (0xd503_203f, Class::Hint),             // yield
-            (0xd503_3f9f, Class::Barrier),          // dsb sy
-            (0xd508_871f, Class::Maintenance),      // tlbi vmalle1
-            (0xd538_d080, Class::Register(0xc684)), // mrs x0, tpidr_el1
-            (0xd503_4fdf, Class::Pstate),           // msr daifset, #15
-            (0xd400_0001, Class::Exception),        // svc #0
+            (0xd503_201f, Class::Hint),                // nop
+            (0xd503_203f, Class::Hint),                // yield
+            (0xd503_3f9f, Class::Barrier),             // dsb sy
+            (0xd508_871f, Class::Maintenance(0x4438)), // tlbi vmalle1
+            (0xd538_d080, Class::Register(0xc684)),    // mrs x0, tpidr_el1
+            (0xd503_4fdf, Class::Pstate),              // msr daifset, #15
+            (0xd400_0001, Class::Exception),           // svc #0
             (0xd69f_03e0, Class::Eret),
             (0xc85f_7c20, Class::Exclusive), // ldxr x0, [x1]
             (0xf820_0041, Class::Atomic),    // ldadd x0, x1, [x2]

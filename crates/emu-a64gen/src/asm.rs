@@ -49,6 +49,16 @@ pub const fn add(rd: u32, rn: u32, rm: u32) -> u32 {
     0x8b00_0000 | (rm << 16) | (rn << 5) | rd
 }
 
+/// `sub xd, xn, xm`.
+pub const fn sub(rd: u32, rn: u32, rm: u32) -> u32 {
+    0xcb00_0000 | (rm << 16) | (rn << 5) | rd
+}
+
+/// `add xd, xn, xm, lsl #amount`.
+pub const fn add_shifted(rd: u32, rn: u32, rm: u32, amount: u32) -> u32 {
+    0x8b00_0000 | (rm << 16) | ((amount & 63) << 10) | (rn << 5) | rd
+}
+
 /// `add xd|sp, xn|sp, xm, <extend> #amount`; `option` as encoded, 3 is `lsl`.
 pub const fn add_extended(rd: u32, rn: u32, rm: u32, option: u32, amount: u32) -> u32 {
     0x8b20_0000 | (rm << 16) | ((option & 7) << 13) | ((amount & 7) << 10) | (rn << 5) | rd

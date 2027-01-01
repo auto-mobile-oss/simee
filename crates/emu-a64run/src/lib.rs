@@ -18,7 +18,7 @@ use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::sync::Arc;
 use std::time::Instant;
 
-use emu_a64cpu::{CpuState, Vector, sctlr};
+use emu_a64cpu::{CpuState, Pstate, Vector, sctlr};
 #[cfg(target_arch = "aarch64")]
 use emu_a64gen::Feature;
 use emu_a64gen::{Features, Gate, Mode, Reason, area};
@@ -32,11 +32,13 @@ mod code;
 #[path = "elsewhere.rs"]
 mod code;
 mod counts;
+mod profile;
 #[cfg(all(test, target_arch = "aarch64", any(target_os = "linux", target_os = "macos")))]
 mod tests;
 
 use code::{Area, Code};
 use counts::{Class, Counts};
+use profile::{Exit, Profile};
 
 /// The code cache's size. A branch reaches 128 MiB either way, and the cache is emptied when it is
 /// full.
@@ -182,8 +184,12 @@ pub struct Translator {
     host: Features,
     /// EL0 is the caller's to run.
     leaves_at_el0: bool,
+    /// A run may end up to a block past its budget instead of at the instruction.
+    past_budget: bool,
     stats: Stats,
     counts: Box<Counts>,
+    /// Where host time goes around translated code, when `EMU_ARM_TRANSLATE_PROFILE` is set.
+    profile: Option<Box<Profile>>,
 }
 
 impl Translator {
@@ -202,7 +208,13 @@ impl Translator {
             blocks: HashMap::default(),
             pages: HashMap::default(),
             recent: vec![
-                Recent { pc: 0, mode: Mode { view: 0, memory: false, check_sp: false, host }, generation: 0, regime: 0, at: None };
+                Recent {
+                    pc: 0,
+                    mode: Mode { view: 0, memory: false, check_sp: false, host, el0_zva: false, el0_cache: false },
+                    generation: 0,
+                    regime: 0,
+                    at: None
+                };
                 RECENT
             ]
             .into(),
@@ -214,8 +226,10 @@ impl Translator {
             registers: [0; 5],
             host,
             leaves_at_el0: false,
+            past_budget: false,
             stats: Stats::default(),
             counts: Box::default(),
+            profile: std::env::var_os("EMU_ARM_TRANSLATE_PROFILE").filter(|v| !v.is_empty() && v != "0").map(|_| Box::default()),
         };
         translator.empty_tlb();
         Ok(translator)
@@ -234,13 +248,26 @@ impl Translator {
         self.leaves_at_el0 = true;
     }
 
+    /// Lets a run end after the block that spends its budget, up to [`emu_a64gen::LIMIT`] - 1
+    /// instructions past it, instead of interpreting the instructions that are left one at a
+    /// time. [`Ran::instructions`] says how many ran. For a caller that uses the budget to look
+    /// around now and then, and doesn't need it kept to the instruction.
+    pub fn run_past_budget(&mut self) {
+        self.past_budget = true;
+    }
+
     pub fn stats(&self) -> Stats {
         self.stats
     }
 
     /// What it has left to the interpreter and why it has dropped what it made, in one line.
     pub fn report(&self) -> String {
-        self.counts.report()
+        let mut out = self.counts.report();
+        if let Some(profile) = &self.profile {
+            out.push('\n');
+            out.push_str(&profile.report());
+        }
+        out
     }
 
     /// Forgets every translation of an address: the TLB and the jump caches. For an invalidation
@@ -312,6 +339,14 @@ impl Translator {
     /// back for a step that isn't [`Step::Next`], after an instruction that reached outside the
     /// CPU, and when the budget is spent.
     pub fn run<E: Env>(&mut self, cpu: &mut CpuState, mmu: &mut Mmu, env: &mut E, pending: Option<Vector>, budget: u64) -> Ran {
+        let ran = self.run_inside(cpu, mmu, env, pending, budget);
+        if let Some(profile) = &mut self.profile {
+            profile.closed();
+        }
+        ran
+    }
+
+    fn run_inside<E: Env>(&mut self, cpu: &mut CpuState, mmu: &mut Mmu, env: &mut E, pending: Option<Vector>, budget: u64) -> Ran {
         let mut ran = Ran { step: Step::Next, instructions: 0, interrupted: false };
         while ran.instructions < budget {
             if !ran.interrupted
@@ -351,6 +386,9 @@ impl Translator {
 
     /// Counts the instruction at the PC, which the interpreter is about to run.
     fn note(&mut self, cpu: &CpuState) {
+        if let Some(profile) = &mut self.profile {
+            profile.interpreting(cpu.pc, u8::from(cpu.pstate.el != 0));
+        }
         if view(cpu).is_none() || cpu.sys.sctlr & sctlr::M == 0 {
             self.counts.untranslated_state += 1;
             return;
@@ -362,13 +400,21 @@ impl Translator {
         {
             let class = Class::of(u32::from_le_bytes(word));
             self.counts.note(class);
+            if let Some(profile) = &mut self.profile {
+                let (name, register) = class.label();
+                profile.classed(name, register);
+            }
         }
     }
 
     /// One instruction on the interpreter, and whether it reached outside the CPU and the RAM.
     fn interpret<E: Env>(&mut self, cpu: &mut CpuState, mmu: &mut Mmu, env: &mut E) -> (Step, bool) {
         let mut watch = Watch { env, ram: &self.ram, outside: false, tlb: false, code: Vec::new() };
+        let began = self.profile.is_some().then(profile::ticks);
         let came = step(cpu, mmu, &mut watch);
+        if let (Some(profile), Some(began)) = (&mut self.profile, began) {
+            profile.stepped(profile::ticks().wrapping_sub(began));
+        }
         let Watch { outside, tlb, code, .. } = watch;
         if tlb {
             self.counts.flushed_tlbi += 1;
@@ -412,7 +458,15 @@ impl Translator {
 
     fn mode(&self, cpu: &CpuState, view: u32) -> Mode {
         let check = if view == 0 { sctlr::SA0 } else { sctlr::SA };
-        Mode { view, memory: cpu.sys.sctlr & sctlr::A == 0, check_sp: cpu.sys.sctlr & check != 0, host: self.host }
+        let el0 = view == 0;
+        Mode {
+            view,
+            memory: cpu.sys.sctlr & sctlr::A == 0,
+            check_sp: cpu.sys.sctlr & check != 0,
+            host: self.host,
+            el0_zva: el0 && cpu.sys.sctlr & sctlr::DZE != 0,
+            el0_cache: el0 && cpu.sys.sctlr & sctlr::UCI != 0,
+        }
     }
 
     fn ram(&self, physical: u64, len: u64) -> Option<(&Ram, u64)> {
@@ -493,24 +547,94 @@ impl Translator {
     /// Translated code from `entry` until something has to be done outside it.
     fn execute(&mut self, cpu: &mut CpuState, entry: usize, pending: bool, budget: u64, instructions: &mut u64) -> Outcome {
         // The budget's sign says it is spent.
-        let budget = budget.min(i64::MAX as u64);
-        self.load(cpu, pending, budget);
-        let view = view(cpu).unwrap_or(0);
+        let budget = budget.min(i64::MAX as u64 / 2);
+        let slack = if self.past_budget { emu_a64gen::LIMIT as u64 - 1 } else { 0 };
+        self.load(cpu, pending, budget + slack);
+        let mut view = view(cpu).unwrap_or(0);
         let mut entry = entry;
+        // The last miss that was filled and tried again.
+        let mut retried = None;
         let reason = loop {
             // Taken anew each time: what ran in between may have borrowed `cpu`.
             self.area.set(area::V, cpu.fp.v.as_mut_ptr().addr() as u64);
+            if let Some(profile) = &mut self.profile {
+                profile.entering();
+            }
             // SAFETY: the cache starts with the gate, `entry` is a block `find` made since the
-            // cache was last emptied, and the TLB's entries are pages of `ram`, which lives as
+            // cache was last emptied or, after a miss, the start of an instruction's code in
+            // such a block (an address its own code stored), and the TLB's entries are pages of `ram`, which lives as
             // long as this value (`fill`). `V` is the address of `cpu`'s 32 vector registers,
             // which nothing else touches while the code runs.
             unsafe { self.code.run(entry, &mut self.area) };
             let Some(reason) = Reason::from_code(self.area.get(area::REASON)) else { break Reason::Interpret };
+            if let Some(profile) = &mut self.profile {
+                let exit = match Exit::of(reason) {
+                    Exit::Next(_) => Exit::Next(self.area.get(area::DETAIL) as u16),
+                    exit => exit,
+                };
+                profile.came_out(exit, self.area.get(area::PC), u8::from(view != 0));
+            }
+            if let Reason::Miss { view: missed, write } = reason {
+                // Fill the entry and run the instruction again, from the area's registers: no trip
+                // through the interpreter. The same miss again, with nothing between, is one that
+                // an entry doesn't cure (an access across two pages).
+                let (pc, address) = (self.area.get(area::PC), self.area.get(area::DETAIL));
+                let again = (pc, address >> 12, missed, write);
+                let resume = self.area.get(area::RESUME);
+                let filled = retried != Some(again) && self.fill(cpu, address, missed, write);
+                // The instructions after the missing one are charged already, and given back for
+                // the interpreter or a block of its own.
+                if !filled || resume == 0 {
+                    let left = self.area.get(area::BUDGET) + self.area.get(area::REFUND);
+                    self.area.set(area::BUDGET, left);
+                }
+                if filled {
+                    retried = Some(again);
+                    self.stats.misses += 1;
+                    if resume != 0 {
+                        entry = self.code.index_of(resume);
+                        continue;
+                    }
+                    cpu.pc = pc;
+                    if let Some(found) = self.find(cpu, view) {
+                        entry = found;
+                        continue;
+                    }
+                }
+                break reason;
+            }
+            if matches!(reason, Reason::Svc | Reason::Eret) {
+                // The exception or the return is made on the area, and the code at the new
+                // level goes on at once unless the caller has something to do first.
+                let Some(target) = self.exception(cpu, reason) else {
+                    // The interpreter makes it, and counts the instruction: not charged twice.
+                    let left = self.area.get(area::BUDGET);
+                    self.area.set(area::BUDGET, left.wrapping_add(1));
+                    break reason;
+                };
+                cpu.pc = target;
+                self.area.set(area::FP, fp_area(cpu));
+                let unmasked = pending && (self.area.get(area::DAIF) >> 6) & 3 != 3;
+                let next = crate::view(cpu).filter(|_| !unmasked && !(self.leaves_at_el0 && cpu.pstate.el == 0));
+                if let Some(new) = next {
+                    view = new;
+                    if let Some(found) = self.find(cpu, view) {
+                        entry = found;
+                        continue;
+                    }
+                }
+                break Reason::Next;
+            }
             if !matches!(reason, Reason::Next | Reason::Link) {
                 break reason;
             }
             let target = self.area.get(area::PC);
             cpu.branch_to(target);
+            // An instruction that unmasks (`MSR DAIF`, `DAIFClr`) leaves this way to have the
+            // interrupt taken after it, and so may a jump cache miss: the caller looks first.
+            if reason == Reason::Next && pending && (self.area.get(area::DAIF) >> 6) & 3 != 3 {
+                break reason;
+            }
             let site = self.area.get(area::DETAIL) as usize;
             let flushes = self.stats.flushes;
             let Some(found) = self.find(cpu, view) else { break reason };
@@ -531,52 +655,106 @@ impl Translator {
             cpu.pc = self.area.get(area::PC);
         }
         self.store(cpu);
-        let done = budget - self.area.get(area::BUDGET).min(budget);
+        let done = (budget + slack) - self.area.get(area::BUDGET).min(budget + slack);
         *instructions += done;
         self.stats.translated += done;
         match reason {
             Reason::Next | Reason::Link => Outcome::Look,
             // The block at the PC is longer than what is left: the interpreter runs those.
             Reason::Budget => Outcome::Interpret,
-            Reason::Interpret => {
+            Reason::Interpret | Reason::Svc | Reason::Eret => {
                 self.stats.left += 1;
                 Outcome::Interpret
             }
-            Reason::Miss { view, write } => {
+            // A miss that came out: one that isn't RAM, or that an entry doesn't cure.
+            Reason::Miss { .. } => {
                 self.stats.misses += 1;
-                let address = self.area.get(area::DETAIL);
-                self.fill(cpu, address, view, write);
                 Outcome::Interpret
             }
         }
     }
 
+    /// `SVC` from EL0 or `ERET` from EL1 made as the interpreter makes them, on the CPU's own
+    /// state and the registers in the area (the stack pointers, `NZCV` and `DAIF`, which the
+    /// area holds while code runs). The guest's PC there, or `None` for a case the interpreter
+    /// takes: a return to EL1 with the thread's stack pointer, to another state, or one
+    /// that is illegal.
+    fn exception(&mut self, cpu: &mut CpuState, reason: Reason) -> Option<u64> {
+        let s = &mut cpu.sys;
+        let (nzcv, daif) = (((self.area.get(area::NZCV) >> 28) & 15) as u8, ((self.area.get(area::DAIF) >> 6) & 15) as u8);
+        let sp_slot = area::X + 8 * 31;
+        if reason == Reason::Svc && cpu.pstate.el == 0 {
+            let from = Pstate { nzcv, daif, el: 0, sp_sel: false, pan: cpu.pstate.pan, il: false };
+            s.esr = u64::from((0x15 << 26) | (1 << 25) | (self.area.get(area::DETAIL) as u32 & 0xffff));
+            s.spsr = from.spsr();
+            s.elr = self.area.get(area::PC).wrapping_add(4);
+            let pan = from.pan || s.sctlr & sctlr::SPAN == 0;
+            cpu.pstate = Pstate { nzcv, daif: 0xf, el: 1, sp_sel: true, pan, il: false };
+            // The kernel runs on its own stack; `SP_EL0` is the user's.
+            let user = self.area.get(sp_slot);
+            self.area.set(area::SP_EL0, user);
+            cpu.sp_el0 = user;
+            self.area.set(sp_slot, cpu.sp_el1);
+            self.area.set(area::DAIF, 0xf << 6);
+            cpu.monitor = None;
+            return Some((s.vbar & !0x7ff).wrapping_add(0x400));
+        }
+        if reason == Reason::Eret && cpu.pstate.el == 1 && cpu.pstate.sp_sel {
+            let spsr = s.spsr;
+            let el = match spsr & 0x1f {
+                0b00000 => 0,
+                0b00101 => 1,
+                _ => return None,
+            };
+            if spsr & (1 << 20) != 0 {
+                return None;
+            }
+            let (nzcv, daif) = (((spsr >> 28) & 15) as u8, ((spsr >> 6) & 15) as u8);
+            if el == 0 {
+                // Back to the user's stack, and the kernel's is kept for the next entry.
+                cpu.sp_el1 = self.area.get(sp_slot);
+                let user = self.area.get(area::SP_EL0);
+                self.area.set(sp_slot, user);
+                cpu.sp_el0 = user;
+            }
+            cpu.pstate = Pstate { nzcv, daif, el, sp_sel: el == 1, pan: spsr & (1 << 22) != 0, il: false };
+            self.area.set(area::NZCV, u64::from(nzcv) << 28);
+            self.area.set(area::DAIF, u64::from(daif) << 6);
+            cpu.monitor = None;
+            let target = cpu.sys.elr;
+            cpu.branch_to(target);
+            return Some(cpu.pc);
+        }
+        None
+    }
+
     /// Puts the page of `va` in a view's table, when an access like the one that missed may use
-    /// it.
-    fn fill(&mut self, cpu: &CpuState, va: u64, view: u32, write: bool) {
+    /// it. Whether it did.
+    fn fill(&mut self, cpu: &CpuState, va: u64, view: u32, write: bool) -> bool {
         let reach = if write { Reach::Write } else { Reach::Read };
         let mut translation = cpu.translation();
         translation.privileged_access_never = view == 2;
         let access = Access { reach, unprivileged: view == 0 };
         let physical = match cpu.sys.sctlr & sctlr::M {
-            0 => return,
+            0 => return false,
             _ => match emu_a64walk::walk(&mut Tables(&self.ram), &translation, va, access) {
                 Walked::Mapped(page) if normal(cpu, page) => emu_a64walk::physical(page, va),
                 _ => {
                     self.counts.unfilled += 1;
-                    return;
+                    return false;
                 }
             },
         };
         let Some((ram, offset)) = ram_at(&self.ram, physical & !0xfff, 0x1000) else {
             self.counts.unfilled += 1;
-            return;
+            return false;
         };
         let host = ram.host.wrapping_add(offset);
         let page = va & !0xfff;
         let slot = area::tlb(view, write) + 16 * area::page_index(va);
         self.area.set(slot, page);
         self.area.set(slot + 8, host.wrapping_sub(page));
+        true
     }
 
     fn load(&mut self, cpu: &CpuState, pending: bool, budget: u64) {
@@ -594,7 +772,7 @@ impl Translator {
         a.set(area::PENDING, u64::from(pending));
         a.set(area::BUDGET, budget);
         a.set(area::PC, cpu.pc);
-        a.set(area::FP, if fp_trapped(cpu) { area::FP_TRAPPED } else { area::FP_ALLOWED });
+        a.set(area::FP, fp_area(cpu));
         a.set(area::FPCR, cpu.fp.fpcr);
         a.set(area::FPSR, cpu.fp.fpsr);
     }
@@ -625,6 +803,11 @@ enum Outcome {
     /// Look again: at the interrupt, the budget and the block at the PC.
     Look,
     Interpret,
+}
+
+/// What the area says of floating point for the CPU's level.
+fn fp_area(cpu: &CpuState) -> u64 {
+    if fp_trapped(cpu) { area::FP_TRAPPED } else { area::FP_ALLOWED }
 }
 
 /// The view of memory the CPU has, when its code is translated in this state.

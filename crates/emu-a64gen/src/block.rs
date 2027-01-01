@@ -20,6 +20,13 @@ pub const LIMIT: usize = 32;
 /// The words of a block's head: it takes its instructions from the budget.
 const HEAD: usize = 4;
 
+/// What [`Reason::Next`] leaves in the area's detail word: which kind of branch missed the jump
+/// cache. Only a profile reads it.
+pub const NEXT_RETURN: u16 = 0;
+pub const NEXT_INDIRECT: u16 = 1;
+pub const NEXT_CALL: u16 = 2;
+pub const NEXT_DIRECT: u16 = 3;
+
 /// `DC ZVA`'s block, as `DCZID_EL0` tells the guest.
 const ZVA_BYTES: u32 = emu_a64cpu::id::ZVA_BYTES as u32;
 
@@ -37,9 +44,23 @@ struct Stub {
     at: usize,
     /// The branch with no offset.
     branch: Branch,
-    /// The guest instruction it leaves at, and why.
+    /// The guest instruction it leaves at, and how.
     index: usize,
-    reason: Reason,
+    way: Way,
+    /// For a miss: the word where that instruction's code begins, when the runtime may go on
+    /// there after filling the TLB.
+    resume: Option<usize>,
+}
+
+/// How a stub goes on.
+#[derive(Clone, Copy)]
+enum Way {
+    /// Out of translated code, for this reason, at the instruction (or after it, for
+    /// [`Reason::Next`]).
+    Leave(Reason),
+    /// To the guest address, by a link or the jump cache, after the branch at the instruction
+    /// that was taken.
+    Go(u64),
 }
 
 #[derive(Clone, Copy)]
@@ -47,6 +68,18 @@ enum Branch {
     Cbnz(u32),
     Tbnz(u32, u32),
     Cbz(u32),
+    /// A guest conditional branch, as it is.
+    Cond(u8),
+    Compare {
+        sf: bool,
+        nonzero: bool,
+        rt: u32,
+    },
+    Test {
+        set: bool,
+        rt: u32,
+        bit: u32,
+    },
 }
 
 struct Generator {
@@ -61,6 +94,9 @@ struct Generator {
     load: u32,
     /// An instruction before this one in the block has seen to it that they are loaded.
     loaded: bool,
+    /// Where the instruction being made begins, and whether V0 to V31 were loaded before it.
+    begins: usize,
+    loaded_before: bool,
 }
 
 /// What an instruction did to the block.
@@ -97,7 +133,8 @@ const RM: u32 = 16;
 /// instruction isn't translated.
 pub fn block(pc: u64, words: &[u32], mode: Mode, start: u32, gate: &Gate) -> Option<Block> {
     let (exit, load) = (gate.exit, gate.load);
-    let mut g = Generator { code: Vec::new(), stubs: Vec::new(), pc, mode, start, exit, load, loaded: false };
+    let mut g =
+        Generator { code: Vec::new(), stubs: Vec::new(), pc, mode, start, exit, load, loaded: false, begins: 0, loaded_before: false };
     g.code.resize(HEAD, 0);
     let mut count = 0;
     let mut ended = false;
@@ -151,31 +188,92 @@ impl Generator {
             asm::str(T0, SP, area::BUDGET),
         ];
         self.code[..HEAD].copy_from_slice(&head);
+        let mut tails: Vec<(Reason, usize)> = Vec::new();
         for stub in core::mem::take(&mut self.stubs) {
             let words = (self.code.len() - stub.at) as i32;
             self.code[stub.at] = match stub.branch {
                 Branch::Cbnz(rt) => asm::compare_branch(true, true, rt, words),
                 Branch::Tbnz(rt, bit) => asm::test_branch(true, rt, bit, words),
                 Branch::Cbz(rt) => asm::compare_branch(true, false, rt, words),
+                Branch::Cond(cond) => asm::b_cond(cond, words),
+                Branch::Compare { sf, nonzero, rt } => asm::compare_branch(sf, nonzero, rt, words),
+                Branch::Test { set, rt, bit } => asm::test_branch(set, rt, bit, words),
             };
-            if matches!(stub.reason, Reason::Miss { .. }) {
+            if matches!(stub.way, Way::Leave(Reason::Miss { .. })) {
                 self.push(asm::str(T0, SP, area::DETAIL));
             }
-            // The head charged the whole block; `After` has run its instruction.
-            let ran = stub.index + usize::from(stub.reason == Reason::Next);
-            if count > ran {
-                self.push(asm::ldr(T1, SP, area::BUDGET));
-                self.push(asm::add_imm(T1, T1, (count - ran) as u32, false));
-                self.push(asm::str(T1, SP, area::BUDGET));
+            // The head charged the whole block; a way that is `Reason::Next` or a taken branch has
+            // run its instruction.
+            let ran = stub.index + usize::from(matches!(stub.way, Way::Leave(Reason::Next) | Way::Go(_)));
+            match stub.way {
+                // What the stubs of a reason share is after them, once: each says how many
+                // instructions ran and goes there.
+                Way::Leave(reason) => {
+                    self.push(asm::movz(T1, ran as u16, 0));
+                    if matches!(reason, Reason::Miss { .. }) {
+                        self.push(match stub.resume {
+                            Some(begins) => asm::adr(T2, begins as i32 - self.code.len() as i32),
+                            None => asm::movz(T2, 0, 0),
+                        });
+                    }
+                    tails.push((reason, self.code.len()));
+                    self.push(0);
+                }
+                Way::Go(target) => {
+                    if count > ran {
+                        self.push(asm::ldr(T1, SP, area::BUDGET));
+                        self.push(asm::add_imm(T1, T1, (count - ran) as u32, false));
+                        self.push(asm::str(T1, SP, area::BUDGET));
+                    }
+                    self.go(target);
+                }
             }
-            self.set_pc(self.pc.wrapping_add(4 * ran as u64));
-            self.leave(stub.reason);
+        }
+        let mut done: Vec<(Reason, usize)> = Vec::new();
+        for (reason, at) in tails {
+            let here = match done.iter().find(|&&(r, _)| r == reason) {
+                Some(&(_, here)) => here,
+                None => {
+                    let here = self.code.len();
+                    // `x16` holds the instructions that ran: give back the budget of the rest, and
+                    // the PC is after them. A miss leaves the budget, which the runtime gives back
+                    // only when it doesn't go on in the block, and says where to go on.
+                    if matches!(reason, Reason::Miss { .. }) {
+                        self.push(asm::str(T2, SP, area::RESUME));
+                        self.push(asm::movz(T2, count as u16, 0));
+                        self.push(asm::sub(T2, T2, T1));
+                        self.push(asm::str(T2, SP, area::REFUND));
+                    } else {
+                        self.push(asm::ldr(T2, SP, area::BUDGET));
+                        self.push(asm::add_imm(T2, T2, count as u32, false));
+                        self.push(asm::sub(T2, T2, T1));
+                        self.push(asm::str(T2, SP, area::BUDGET));
+                    }
+                    self.immediate(T2, self.pc);
+                    self.push(asm::add_shifted(T2, T2, T1, 2));
+                    self.push(asm::str(T2, SP, area::PC));
+                    self.leave(reason);
+                    done.push((reason, here));
+                    here
+                }
+            };
+            self.code[at] = asm::b(here as i32 - at as i32);
         }
     }
 
     /// A branch to a stub that leaves at instruction `index`.
     fn check(&mut self, branch: Branch, index: usize, reason: Reason) {
-        self.stubs.push(Stub { at: self.code.len(), branch, index, reason });
+        // The code from the instruction's start can be run again by a fresh way in, unless it
+        // counts on V0 to V31 that an earlier instruction of the block loaded.
+        let resume = (matches!(reason, Reason::Miss { .. }) && !self.loaded_before).then_some(self.begins);
+        self.stubs.push(Stub { at: self.code.len(), branch, index, way: Way::Leave(reason), resume });
+        self.push(0);
+    }
+
+    /// A branch, taken when the guest's is, to a stub that goes on at `target`. The block goes on
+    /// with what follows the guest's branch.
+    fn branches(&mut self, branch: Branch, index: usize, target: u64) {
+        self.stubs.push(Stub { at: self.code.len(), branch, index, way: Way::Go(target), resume: None });
         self.push(0);
     }
 
@@ -227,12 +325,13 @@ impl Generator {
             self.leave(Reason::Link);
         } else {
             self.immediate(T0, target);
-            self.jump();
+            self.jump(NEXT_DIRECT);
         }
     }
 
-    /// Goes to the guest address in `T0` by the jump cache.
-    fn jump(&mut self) {
+    /// Goes to the guest address in `T0` by the jump cache; a miss says by `kind` which way it
+    /// came.
+    fn jump(&mut self, kind: u16) {
         self.push(asm::ubfx(T1, T0, 2, area::JUMPS.trailing_zeros()));
         self.push(asm::add_imm(T1, T1, area::jump_cache(self.mode.view) >> 4, false));
         self.push(asm::add_extended(T1, SP, T1, 3, 4));
@@ -241,6 +340,8 @@ impl Generator {
         self.push(asm::compare_branch(true, true, T1, 2));
         self.push(asm::br(T2));
         self.push(asm::str(T0, SP, area::PC));
+        self.push(asm::movz(T1, kind, 0));
+        self.push(asm::str(T1, SP, area::DETAIL));
         self.leave(Reason::Next);
     }
 
@@ -313,6 +414,7 @@ impl Generator {
             _ => return None,
         }
         let pc = self.pc.wrapping_add(4 * index as u64);
+        (self.begins, self.loaded_before) = (self.code.len(), self.loaded);
         match insn.args {
             Args::Adr { rd, offset } => {
                 let base = if insn.op == Op::Adrp { pc & !0xfff } else { pc };
@@ -363,6 +465,20 @@ impl Generator {
                 self.go(pc.wrapping_add_signed(offset));
                 return Some(Emitted::Ended);
             }
+            // A branch forward is taken less often than not: the block goes on past it.
+            Args::CondBranch { cond, offset } if self.goes_on(offset) => {
+                self.branches(Branch::Cond(cond.0), index, pc.wrapping_add_signed(offset));
+            }
+            Args::CompareBranch { sf, rt, offset } if self.goes_on(offset) => {
+                let host = self.value(rt, T0);
+                let nonzero = insn.op == Op::Cbnz;
+                self.branches(Branch::Compare { sf, nonzero, rt: host }, index, pc.wrapping_add_signed(offset));
+            }
+            Args::TestBranch { rt, bit, offset } if self.goes_on(offset) => {
+                let host = self.value(rt, T0);
+                let set = insn.op == Op::Tbnz;
+                self.branches(Branch::Test { set, rt: host, bit: u32::from(bit) }, index, pc.wrapping_add_signed(offset));
+            }
             Args::CondBranch { cond, offset } => {
                 self.either(pc, offset, |words| asm::b_cond(cond.0, words));
                 return Some(Emitted::Ended);
@@ -379,6 +495,12 @@ impl Generator {
                 self.either(pc, offset, |words| asm::test_branch(set, host, u32::from(bit), words));
                 return Some(Emitted::Ended);
             }
+            Args::BranchReg { .. } if insn.op == Op::Eret && self.mode.view != 0 => {
+                // The runtime takes the return, which changes the level the code runs at.
+                self.set_pc(pc);
+                self.leave(Reason::Eret);
+                return Some(Emitted::Ended);
+            }
             Args::BranchReg { rn, .. } => {
                 matches!(insn.op, Op::Br | Op::Blr | Op::Ret).then_some(())?;
                 let host = self.value(rn, T0);
@@ -388,7 +510,11 @@ impl Generator {
                 if insn.op == Op::Blr {
                     self.link_register(pc);
                 }
-                self.jump();
+                self.jump(match insn.op {
+                    Op::Ret => NEXT_RETURN,
+                    Op::Br => NEXT_INDIRECT,
+                    _ => NEXT_CALL,
+                });
                 return Some(Emitted::Ended);
             }
             Args::Fp { size, .. }
@@ -478,9 +604,23 @@ impl Generator {
                 }
             }
             Args::Sys { op1, crn, crm, op2, rt } => {
-                // DC ZVA; at EL0 SCTLR_EL1.DZE decides.
-                (self.mode.view != 0 && self.mode.memory && (op1, crn, crm, op2) == (3, 7, 4, 1)).then_some(())?;
-                self.zero(rt, index);
+                self.mode.memory.then_some(())?;
+                match (op1, crn, crm, op2) {
+                    // DC ZVA; at EL0 SCTLR_EL1.DZE decides.
+                    (3, 7, 4, 1) if self.mode.view != 0 || self.mode.el0_zva => self.zero(rt, index),
+                    // DC CVAC, CVAU and CIVAC, by address: a fault if a read would, else nothing
+                    // but a fence, PAN not counting; at EL0 SCTLR_EL1.UCI decides.
+                    (3, 7, 10 | 11 | 14, 1) if self.mode.view != 0 || self.mode.el0_cache => self.clean(rt, index),
+                    _ => return None,
+                }
+            }
+            Args::Imm { imm } if insn.op == Op::Svc && self.mode.view == 0 => {
+                // The runtime takes the exception, which needs only its immediate.
+                self.set_pc(pc);
+                self.immediate(T1, u64::from(imm));
+                self.push(asm::str(T1, SP, area::DETAIL));
+                self.leave(Reason::Svc);
+                return Some(Emitted::Ended);
             }
             Args::Imm { imm } => match insn.op {
                 Op::Dmb => self.push(asm::dmb(imm)),
@@ -519,6 +659,12 @@ impl Generator {
             _ => return None,
         }
         Some(Emitted::Next)
+    }
+
+    /// Whether the block goes on after a conditional branch by `offset` bytes: it does for one
+    /// forward (an error check, a skipped few instructions, a loop's exit).
+    fn goes_on(&self, offset: i64) -> bool {
+        offset > 4
     }
 
     fn link_register(&mut self, pc: u64) {
@@ -745,6 +891,19 @@ impl Generator {
         for at in (0..ZVA_BYTES).step_by(16) {
             self.push(asm::stp(ZR, ZR, T0, at as i32));
         }
+    }
+
+    /// A cache maintenance instruction by address, which only has to fault as a read of the
+    /// address would.
+    fn clean(&mut self, rt: Reg, index: usize) {
+        let value = self.value(rt, T0);
+        if value != T0 {
+            self.push(asm::mov(T0, value));
+        }
+        // PAN doesn't apply to it: at EL1 the view without it.
+        let view = if self.mode.view == 0 { 0 } else { 1 };
+        self.translate(view, false, 1, 1, index);
+        self.push(asm::dmb(0xb));
     }
 
     /// Leaves after the instruction when an interrupt waits, which it may have unmasked.

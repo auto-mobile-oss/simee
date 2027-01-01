@@ -319,6 +319,8 @@ impl Hypervisor {
             let range = RamRange::new(ram.clone(), ram.base(), len).ok_or_else(|| anyhow::anyhow!("guest RAM in pieces"))?;
             translator.map(ram.base(), Arc::new(range));
         }
+        // It looks around every `LOOK_EVERY_TRANSLATED` instructions, give or take a block.
+        translator.run_past_budget();
         if native {
             translator.leave_at_el0();
         }

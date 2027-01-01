@@ -166,10 +166,18 @@ impl Code {
         };
         // SAFETY: both ranges are inside their mappings.
         let (write, run) = unsafe { (self.write.add(at).cast_const(), self.run.add(at)) };
-        each(write, line(ctr >> 16), true);
+        // `CTR_EL0.IDC` (bit 28) says the data cache needn't be cleaned for code to see the
+        // write, `DIC` (bit 29) that the instruction cache needn't be invalidated (Arm ARM D23.2,
+        // `CTR_EL0`); the barriers stay. Each of the two loops is a broadcast that a patched
+        // branch paid for by itself.
+        if ctr & (1 << 28) == 0 {
+            each(write, line(ctr >> 16), true);
+        }
         // SAFETY: a barrier.
         unsafe { core::arch::asm!("dsb ish", options(nostack)) };
-        each(run, line(ctr), false);
+        if ctr & (1 << 29) == 0 {
+            each(run, line(ctr), false);
+        }
         // SAFETY: barriers.
         unsafe { core::arch::asm!("dsb ish", "isb", options(nostack)) };
     }
@@ -180,12 +188,17 @@ impl Code {
         self.run.addr() as u64 + 4 * entry as u64
     }
 
+    /// The word of the cache that the host address `address`, in the range the code runs in, is.
+    pub(crate) fn index_of(&self, address: u64) -> usize {
+        (address.wrapping_sub(self.run.addr() as u64) / 4) as usize
+    }
+
     /// Runs the code at word `entry` on `area`, through the gate at the cache's start.
     ///
     /// # Safety
     /// The words at 0 must be `emu_a64gen::gate`'s and `entry` the first word of a block it made
-    /// for this cache, and `area`'s TLB must name only memory that may be read and, in the write
-    /// tables, written for as long as this runs. Its `V` must be the address of 512 bytes that
+    /// for this cache or of one instruction's code in such a block, and `area`'s TLB must name
+    /// only memory that may be read and, in the write tables, written for as long as this runs. Its `V` must be the address of 512 bytes that
     /// nothing else reads or writes meanwhile.
     pub(crate) unsafe fn run(&self, entry: usize, area: &mut Area) {
         assert!(entry < self.words);

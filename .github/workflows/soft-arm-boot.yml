@@ -33,6 +33,10 @@ on:
         description: Sample what the interpreter runs (docs/research/arm64-boot-profile.md)
         type: boolean
         default: false
+      profile:
+        description: Count the translator's exits and the host time each costs (EMU_ARM_TRANSLATE_PROFILE), in the translator's lines of the log
+        type: boolean
+        default: false
   pull_request:
     paths:
       - .github/workflows/soft-arm-boot.yml
@@ -247,6 +251,7 @@ jobs:
           EMU_ARM_TRIMS: ${{ matrix.trims }}
           SECONDS_A_BOOT: ${{ inputs.seconds }}
           SAMPLE: ${{ inputs.sample }}
+          EMU_ARM_TRANSLATE_PROFILE: ${{ inputs.profile && '1' || '' }}
           EMU_ARM_SAMPLE_EVERY: "32768"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

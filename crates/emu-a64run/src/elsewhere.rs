@@ -34,6 +34,10 @@ impl Code {
         match self.0 {}
     }
 
+    pub(crate) fn index_of(&self, _address: u64) -> usize {
+        match self.0 {}
+    }
+
     pub(crate) fn address(&self, _entry: usize) -> u64 {
         match self.0 {}
     }

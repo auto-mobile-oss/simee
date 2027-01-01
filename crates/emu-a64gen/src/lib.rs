@@ -24,7 +24,7 @@ pub mod map;
 #[cfg(test)]
 mod tests;
 
-pub use block::{Block, LIMIT, block};
+pub use block::{Block, LIMIT, NEXT_CALL, NEXT_DIRECT, NEXT_INDIRECT, NEXT_RETURN, block};
 pub use emu_a64dec::Feature;
 pub use gate::{Gate, gate};
 
@@ -39,6 +39,10 @@ pub struct Mode {
     pub check_sp: bool,
     /// The optional instructions the host's CPU runs.
     pub host: Features,
+    /// At EL0 only (clear at EL1): `SCTLR_EL1.DZE` lets `DC ZVA` run, and `UCI` the data cache
+    /// maintenance by address.
+    pub el0_zva: bool,
+    pub el0_cache: bool,
 }
 
 /// A set of extensions of the architecture.
@@ -71,6 +75,11 @@ pub enum Reason {
     Miss { view: u32, write: bool },
     /// The budget doesn't cover the block at the PC.
     Budget,
+    /// `SVC` at EL0 at the PC, whose immediate is in the area: the runtime takes the exception
+    /// without the interpreter.
+    Svc,
+    /// `ERET` at EL1 at the PC.
+    Eret,
 }
 
 impl Reason {
@@ -80,6 +89,8 @@ impl Reason {
             Reason::Link => 1,
             Reason::Interpret => 2,
             Reason::Budget => 3,
+            Reason::Svc => 4,
+            Reason::Eret => 5,
             Reason::Miss { view, write } => 8 + (view as u16) * 2 + write as u16,
         }
     }
@@ -90,6 +101,8 @@ impl Reason {
             1 => Reason::Link,
             2 => Reason::Interpret,
             3 => Reason::Budget,
+            4 => Reason::Svc,
+            5 => Reason::Eret,
             8..=13 => Reason::Miss { view: ((code - 8) / 2) as u32, write: code & 1 != 0 },
             _ => return None,
         })

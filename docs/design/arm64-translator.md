@@ -380,8 +380,10 @@ instruction's own form from the translated address and its post-index made after
 ### Blocks
 
 Up to 32 instructions, not past the end of a page, keyed by virtual address, physical page and mode (the view of
-memory, whether accesses are translated, whether SP's alignment is checked, the host's features). A block ends at
-a branch, or before the first instruction it doesn't translate.
+memory, whether accesses are translated, whether SP's alignment is checked, whether EL0 may use `DC ZVA` and the data
+cache maintenance, the host's features). A block ends at a branch, or before the first instruction it doesn't
+translate. A conditional branch forward doesn't end it: the block goes on with the instruction after it, and the branch
+leads to a stub that gives back the budget of the instructions not run and links to the target.
 
 | Way out | How |
 |---|---|
@@ -426,6 +428,11 @@ GPU's blobs, unaligned atomics and whatever faults are the interpreter's. A miss
 access is allowed, and the interpreter runs the instruction. Every check comes before the instruction changes
 anything, so the state the interpreter gets is exact.
 
+A miss leaves with the address, the runtime fills the entry when the access may use it and goes on at the instruction's
+own code in the block (its host address is in the area), without the interpreter and without a lookup of the block. The
+same miss twice running, as an access across two pages is, is the interpreter's. A block that counts on V0 to V31 an
+earlier instruction of it loaded is found again at the PC instead.
+
 The TLB and jump caches are emptied by every `TLBI` and by a change of `TCR_EL1`, `TTBR0_EL1`, `TTBR1_EL1`,
 `SCTLR_EL1` or `MAIR_EL1`. Flushing by ASID and address is to come.
 
@@ -443,7 +450,9 @@ may rely on the new code only once the writer's `DSB` has returned and the runne
 ### Interrupts
 
 Each block takes its length from a budget and leaves when it isn't covered, so a run returns within its budget, to
-the instruction. An instruction that unmasks interrupts while one waits leaves after it. Timers and devices are seen
+the instruction. A caller that only looks around now and then (the board) asks for `run_past_budget`: a run then ends
+after the block that spends the budget, at most 31 instructions late, and the interpreter isn't sent the rest one
+instruction at a time. An instruction that unmasks interrupts while one waits leaves after it. Timers and devices are seen
 between runs (4,096 instructions).
 
 ### vCPUs
@@ -461,14 +470,21 @@ thread before it runs it (`membarrier` on Linux). Not built; measure what privat
 On macOS the cache is one `MAP_JIT` mapping: a thread writes it or runs it (`pthread_jit_write_protect_np`), and
 `sys_icache_invalidate` publishes. A build with the hardened runtime would need
 `com.apple.security.cs.allow-jit`. On Linux it is a memory file mapped twice, to write and to run, with
-`DC CVAU`, `DSB`, `IC IVAU`, `DSB`, `ISB` over what was written.
+`DC CVAU`, `DSB`, `IC IVAU`, `DSB`, `ISB` over what was written, the `DC` left out where `CTR_EL0.IDC` says the
+data cache needn't be cleaned and the `IC` where `DIC` says the instruction cache needn't be invalidated.
 
 ### What is the interpreter's still
 
 `FJCVTZS`, and the extensions the host lacks; exclusives (`LDXR`, `STXR`: a host monitor wouldn't outlive the TLB check); `CASP`;
-`SVC`, `HVC`, `SMC`, `BRK`, `ERET`, `WFI`, `WFE`, `DSB`; every system register but `TPIDR_EL0`, `TPIDRRO_EL0`,
-`TPIDR_EL1`, `SP_EL0`, `DAIF`, `NZCV` and `CurrentEL`; `TLBI`, `IC`, `DC` but `ZVA`; `MSR` to PSTATE but `DAIF`;
-everything while stage 1 is off, and at EL1 on `SP_EL0`.
+`HVC`, `SMC`, `BRK`, `WFI`, `WFE`, `DSB`; every system register but `TPIDR_EL0`, `TPIDRRO_EL0`,
+`TPIDR_EL1`, `SP_EL0`, `DAIF`, `NZCV` and `CurrentEL`; `TLBI`, `IC` and `DC` but `ZVA` and the cleans by address (`CVAC`,
+`CVAU`, `CIVAC`); `MSR` to PSTATE but `DAIF`; everything while stage 1 is off, and at EL1 on `SP_EL0`.
+
+`SVC` from EL0 and `ERET` from EL1 (to EL0 or EL1h) leave translated code for the runtime, which takes them on the registers
+in the area as the interpreter does (`Translator::exception`) and goes on at the new level at once.
+
+`EMU_ARM_TRANSLATE_PROFILE=1` counts what comes out and what it costs in host time, by reason, level, instruction class
+and address ([research](../research/arm64-speed/generated-code.md)).
 
 ## Pieces, in order
 

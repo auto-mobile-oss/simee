@@ -39,6 +39,12 @@ pub const FPSR: u32 = 384;
 /// The host's `FPCR` and its `d8` to `d15`, which the way in's caller wants back.
 pub const HOST_FPCR: u32 = 392;
 pub const HOST_D: u32 = 400;
+/// For a miss: the host address of the start of the instruction's code, where the runtime may go
+/// on once it has filled the TLB, or 0 when it has to find the block at the PC.
+pub const RESUME: u32 = 464;
+/// For a miss: the budget of the instructions after the missing one, which the head charged and
+/// which the runtime gives back when the instruction goes to the interpreter.
+pub const REFUND: u32 = 472;
 
 /// `CPACR_EL1.FPEN` traps them here: such an instruction is the interpreter's.
 pub const FP_TRAPPED: u64 = 0;
