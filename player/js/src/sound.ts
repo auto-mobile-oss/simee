@@ -4,7 +4,7 @@
 // than the wall's clock, which keeps both together without a jump in the sound.
 //
 // It is silent at another speed than 1x, while the page is hidden, and while the picture waits or is dragged.
-import { asPlayerError, PlayerError } from "./errors.js";
+import { asPlayerError, CLOSED, PlayerError } from "./errors.js";
 import type { Files } from "./files.js";
 import type { VideoIndex } from "./decode.js";
 import { stops } from "./modules.js";
@@ -139,13 +139,13 @@ export class Sound {
     if (!anew && index && index.form === this.#index?.form && this.#state.status !== "failed") {
       index.free();
       if (this.#opened) {
-        this.#growing.abort("read anew");
+        this.#growing.abort(CLOSED);
         this.#growing = new AbortController();
         void this.#fetch(JSON.parse(this.#index.needMore()) as Need[], this.#growing.signal).then(() => this.#notify(), () => {});
       }
       return;
     }
-    this.#growing.abort("read anew");
+    this.#growing.abort(CLOSED);
     this.#end();
     this.#index?.free();
     [this.#index, this.#opened] = [index ?? null, false];
@@ -222,9 +222,8 @@ export class Sound {
     if (this.#disposed) return;
     this.#end();
     this.#disposed = true;
-    // Not the default reason, here and above: Chrome keeps that DOMException, and with it the closed player.
-    this.#stop.abort("closed");
-    this.#growing.abort("closed");
+    this.#stop.abort(CLOSED);
+    this.#growing.abort(CLOSED);
     clearTimeout(this.#idle);
     this.#notify();
     this.#volume?.disconnect();
@@ -331,7 +330,7 @@ export class Sound {
     const run = this.#run;
     this.#run = null;
     if (!run) return;
-    run.over.abort("ended");
+    run.over.abort(CLOSED);
     const now = this.#context!.currentTime;
     run.gain.gain.cancelScheduledValues(now);
     run.gain.gain.setTargetAtTime(0, now, FADE_S / 3);

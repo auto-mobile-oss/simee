@@ -1,5 +1,5 @@
 // Reads a recording's files: whole, by range through a cache of blocks, or piece by piece as they come in.
-import { PlayerError } from "./errors.js";
+import { CLOSED, PlayerError } from "./errors.js";
 import type { RecordingSource } from "./types.js";
 
 /** The unit of a range request. */
@@ -256,7 +256,7 @@ export class Files {
   }
 
   dispose() {
-    this.#stop.abort();
+    this.#stop.abort(CLOSED);
     this.forget();
   }
 
@@ -457,7 +457,7 @@ export class Files {
         setTimeout(() => {
           if (flight.readers > 0) return;
           this.#land(flight);
-          flight.stop.abort();
+          flight.stop.abort(CLOSED);
         }, LEAVE_MS);
       };
       if (signal?.aborted) return leave();

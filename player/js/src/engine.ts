@@ -2,7 +2,7 @@
 // changes now and then is in `getState`, what changes every frame goes to `onTick`: a page can follow both without
 // drawing itself anew for each frame.
 import { type Picture, type Shown, type Sought, Video } from "./decode.js";
-import { asPlayerError, PlayerError, visible } from "./errors.js";
+import { asPlayerError, CLOSED, PlayerError, visible } from "./errors.js";
 import { Events, Listeners } from "./events.js";
 import { Files, folderSource } from "./files.js";
 import { type LanePlace, Lanes } from "./lanes.js";
@@ -118,7 +118,7 @@ class Engine implements Player {
   readonly #glass = new Map<Display, Ns | null>();
   /** The glass that is on. */
   #live: Display | null = null;
-  /** The time that the scene is drawn at. While a seek's frame is to come it stays with the one on the glass. */
+  /** The time that the scene is drawn at. Until a seek's frame is there, which may fail, it stays with the one on the glass. */
   #seen: Ns | null = null;
   /**
    * Those that went off while playing: a frame before their last may be on them, when that came too late. Finding it takes
@@ -687,7 +687,8 @@ class Engine implements Player {
       displays: () => this.#stage.displays,
       now: () => ask((r) => {
         const { playing } = r;
-        const tNs = (this.#seen = this.#video?.seeking ? this.#seen ?? r.tNs : r.tNs);
+        const behind = this.#reopening !== null || this.#video?.behind;
+        const tNs = (this.#seen = behind ? this.#seen ?? r.tNs : r.tNs);
         const held = r.stateAt(tNs);
         return {
           tNs, playing, live: this.#live ?? this.#stage.displays[0], hinge: held?.[1] ?? NaN, on: !held || this.#names.screens[held[SCREEN]] !== "off",
@@ -1059,6 +1060,7 @@ class Engine implements Player {
       const was = this.#recording?.playing;
       this.#recording?.pause();
       this.#video?.pause();
+      this.#sound.silence();
       if (was && rest) this.#rest();
       this.#wake();
     }).catch(() => {});
@@ -1161,7 +1163,7 @@ class Engine implements Player {
     if (this.#disposed) return;
     this.#disposed = true;
     this.#resuming = null;
-    this.#stop.abort();
+    this.#stop.abort(CLOSED);
     clearTimeout(this.#liveTimer);
     cancelAnimationFrame(this.#raf);
     this.#solid.dispose();

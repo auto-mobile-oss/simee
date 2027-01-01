@@ -21,8 +21,8 @@ function said(s: PlayerState): string {
   if (s.error) return s.error.message;
   if (s.status === "loading") return "Loading the recording…";
   if (s.buffering) return "Waiting for the video…";
-  if (s.sound.message && !s.muted) return `No sound: ${s.sound.message}`;
-  return s.flat ? `Flat view. ${s.flat.message}` : "";
+  const flat = s.flat ? `Flat view. ${s.flat.message}` : "";
+  return s.sound.message && !s.muted ? `${flat} No sound: ${s.sound.message}`.trim() : flat;
 }
 
 /** Puts a player into `host`, which gives it its width and, when it has one, its height. */

@@ -79,7 +79,7 @@ async function open(t, { index = new Index(), read } = {}) {
   };
   const video = await Video.open({
     files, index, picture: () => null, onError: (e) => errors.push(e),
-    onRest: () => rests.push(video.seeking),
+    onRest: () => rests.push(video.behind),
     onFrame: (s, sought) => {
       assert.equal(s.frame.closed, false);
       seen.push(Math.round(s.tNs / FRAME_NS));
@@ -107,7 +107,7 @@ test("a seek shows the frame of its time, from its keyframe, and closes the rest
 test("a seek says when it is over, also when the frame on screen is the one", async (t) => {
   const { video, seen, rests } = await open(t);
   const first = video.seek(at(37));
-  assert.equal(video.seeking, true);
+  assert.equal(video.behind, true);
   await first;
   await settle();
   await video.seek(at(37) + 5e6);

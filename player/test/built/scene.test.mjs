@@ -96,7 +96,7 @@ test("a frame that came too late doesn't stay on the glass that went off", async
 });
 
 test("without what 3D needs the picture is flat, with the reason, and the scene isn't fetched", async (t) => {
-  for (const [view, found, reason] of [["3d", null, "no-webgpu"], ["auto", { info: { isFallbackAdapter: true } }, "no-webgpu"], ["3d", { info: { isFallbackAdapter: true } }, null]]) {
+  for (const [view, found, reason] of [["3d", null, "no-webgpu"], ["auto", { info: { isFallbackAdapter: true } }, "software"], ["3d", { info: { isFallbackAdapter: true } }, null]]) {
     adapter = found;
     stage.scenes = [];
     const { p, events } = await player(t, "fold-duo", { view });
@@ -271,7 +271,7 @@ test("a script moves the camera until a hand does, and a wrong one is an error o
   key(p, "c");
   assert.equal(p.getState().camera, "script");
   p.setCamera({ script: {} });
-  assert.deepEqual([p.getState().camera, p.getState().cameraScript, p.getState().error.code], ["auto", null, "format"]);
+  assert.deepEqual([p.getState().camera, p.getState().cameraScript.name, p.getState().error.code], ["script", "tour", "format"]);
   assert.match(p.getState().error.message, /script: steps/);
   assert.deepEqual(events.slice(1), ["3d", "format"]);
   assert.equal(p.getState().view, "3d");
@@ -310,6 +310,14 @@ test("a finger that scrolls the page leaves the camera alone, and one that goes 
   touch("pointerdown", 100, 100);
   for (const y of [90, 70, 50]) touch("pointermove", 103, y);
   touch("pointercancel", 103, 50);
+  // One that sets out a little sideways, and a pen.
+  touch("pointerdown", 100, 100);
+  for (const [x, y] of [[105, 97], [108, 86], [109, 60]]) touch("pointermove", x, y);
+  touch("pointercancel", 109, 60);
+  const pen = (type, x, y) => pointer(p, type, x, { on: p.stage, y, pointerType: "pen" });
+  pen("pointerdown", 100, 100);
+  pen("pointermove", 101, 80);
+  pen("pointercancel", 101, 80);
   assert.ok(!scene.calls.some(([name]) => name === "orbit"));
   assert.equal(p.getState().camera, "auto");
   touch("pointerdown", 100, 100);
@@ -417,17 +425,69 @@ test("another pixel ratio is drawn at once", async (t) => {
 });
 
 test("a page sets the camera by its fields and reads them back", async (t) => {
-  const place = { yaw: 30, zoom: 0.5, lens_mm: 85 };
+  const place = { yaw: 30, zoom: 0.5, panX: 0.1, lensMm: 85, durationMs: 0 };
   const { p, events, scene } = await solid(t, { camera: place });
   const camera = () => [p.getState().camera, p.getState().cameraView, p.getState().cameraPlace];
-  assert.deepEqual([camera(), scene.calls.at(-1)], [["free", null, place], ["place", place]]);
+  assert.deepEqual([camera(), scene.calls.at(-1)], [["free", null, place], ["place", { yaw: 30, zoom: 0.5, pan_x: 0.1, lens_mm: 85, duration_ms: 0 }]]);
   p.setCamera("side");
   assert.deepEqual(camera(), ["free", "side", null]);
   p.setCamera({ yaw: 10 });
   key(p, "a");
   assert.deepEqual(camera(), ["free", null, null], "a hand took it from there");
-  p.setCamera({ zoom: 99 });
-  assert.deepEqual([camera(), scene.mode, p.getState().error.message], [["auto", null, null], "auto", "the camera: zoom"]);
-  assert.deepEqual(events.slice(1), ["3d", "format"]);
+  // What is told can be set again.
+  let told;
+  p.on("camerachange", (e) => (told = e.camera));
+  p.setCamera({ yaw: 20 });
+  await until(() => told);
+  p.setCamera(told);
+  assert.deepEqual(camera(), ["free", null, told]);
+  assert.deepEqual(events.slice(1), ["3d"]);
   assert.match(p.stage.attributes["aria-label"], /W, A, S and D/);
+});
+
+test("a camera that is wrong is an error of the page's, and leaves the one there was", async (t) => {
+  const script = { name: "one", steps: [] };
+  for (const view of ["3d", "2d"]) {
+    const { p } = await player(t, "fold-duo", { view });
+    if (view === "3d") await until(() => p.getState().view === "3d");
+    const errors = [];
+    p.on("error", (e) => errors.push(e.message));
+    const wrong = [
+      [null, /`null` is no camera/], ["left", /`left` is no camera/], [{ pan_x: 1 }, /no `pan_x`; it has .*panX/], [{ yaw: NaN }, /`yaw` must be a number, not NaN/],
+      [{ zoom: Infinity }, /`zoom` must be/],
+      // Only the scene knows these.
+      ...(view === "3d" ? [[{ lensMm: 999 }, /`lensMm` is too much/], [{ script: {} }, /script: steps/]] : []),
+    ];
+    for (const good of ["auto", "side", { yaw: 5 }, { script }]) {
+      p.setCamera(good);
+      const { camera, cameraView, cameraPlace, cameraScript } = p.getState();
+      for (const [mode, says] of wrong) {
+        p.setCamera(mode);
+        assert.match(errors.pop() ?? "nothing", says);
+        const now = p.getState();
+        assert.deepEqual([now.camera, now.cameraView, now.cameraPlace, now.cameraScript], [camera, cameraView, cameraPlace, cameraScript], `${JSON.stringify(mode)} after ${JSON.stringify(good)}`);
+      }
+      assert.equal(errors.length, 0);
+    }
+    p.dispose();
+  }
+});
+
+test("after a seek that failed the scene stays with the frame on the glass, until another one is there", async (t) => {
+  const { p, scene } = await solid(t);
+  const redrawn = async () => {
+    const { length } = scene.drawn;
+    p.setCamera("side");
+    await until(() => scene.drawn.length > length);
+    await sleep(60);
+    return [scene.drawn.at(-1).tNs, scene.drawn.at(-1).live];
+  };
+  assert.deepEqual(await redrawn(), [0, "outer"]);
+  codecs.breaks = () => true;
+  t.after(() => (codecs.breaks = () => false));
+  await assert.rejects(p.seek(LATE));
+  assert.deepEqual(await redrawn(), [0, "outer"]);
+  codecs.breaks = () => false;
+  await p.seek(LATE);
+  assert.deepEqual(await redrawn(), [LATE, "inner"]);
 });

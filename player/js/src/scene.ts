@@ -6,8 +6,9 @@
 // back and keeps the camera.
 import type { Gpu, Scene, SceneError, SceneScript } from "../wasm/scene/scene_web.js";
 import type { Shown } from "./decode.js";
+import { CLOSED } from "./errors.js";
 import { loadScene, type SceneModule } from "./modules.js";
-import type { Camera, CameraMode, CameraScript, CameraView, Display, FlatReason, Ns, PlayerState, View, ViewSetting } from "./types.js";
+import type { Camera, CameraMode, CameraPlace, CameraScript, CameraView, Display, FlatReason, Ns, PlayerState, View, ViewSetting } from "./types.js";
 
 /** Why there is no scene. */
 class Flat extends Error {
@@ -58,6 +59,11 @@ const STOPPED = "The 3D view stopped. Load the page again.";
 const VIEWS: readonly CameraView[] = ["front", "three_quarter", "side", "back", "face"];
 /** What moves the camera, without a script: that is kept beside it. */
 type Mode = Exclude<CameraMode, { script: CameraScript }>;
+/** What a place has, by the scene's names for it. */
+const PLACE: Record<keyof CameraPlace, string> = {
+  view: "view", yaw: "yaw", pitch: "pitch", zoom: "zoom", panX: "pan_x", panY: "pan_y", lensMm: "lens_mm", focus: "focus", focusMm: "focus_mm",
+  fNumber: "f_number", durationMs: "duration_ms",
+};
 const isView = (mode: unknown): mode is CameraView => VIEWS.includes(mode as CameraView);
 /** More pixels than these to a CSS pixel cost much and show little. */
 const MOST_RATIO = 2;
@@ -65,6 +71,8 @@ const MOST_RATIO = 2;
 const AWAY_MS = 2000;
 /** A press that moves less is a click. */
 const SLOP = 4;
+/** So far a finger goes before it says which way: a little less than what Chrome waits for before it scrolls (15). */
+const SCROLL_SLOP = 12;
 /** What a key turns, as pixels of a drag, and zooms, in stops. */
 const KEY_PX = 12;
 const KEY_STOPS = 0.25;
@@ -72,6 +80,18 @@ const KEY_STOPS = 0.25;
 const TOUCH_MS = 30;
 const RING_POINTS = 32;
 const MOST_TRAIL = 32;
+
+/** Throws for what is no camera; answers a place as the scene takes it. */
+function check(mode: CameraMode): Record<string, unknown> {
+  if (typeof mode === "string" && (isView(mode) || ["auto", "free", "script"].includes(mode))) return {};
+  if (typeof mode !== "object" || !mode) throw new Error(`\`${mode}\` is no camera`);
+  if ("script" in mode) return {};
+  return Object.fromEntries(Object.entries(mode).map(([name, value]) => {
+    if (!Object.hasOwn(PLACE, name)) throw new Error(`the camera: it has no \`${name}\`; it has ${Object.keys(PLACE).join(", ")}`);
+    if (typeof value === "number" && !Number.isFinite(value)) throw new Error(`the camera: \`${name}\` must be a number, not ${value}`);
+    return [PLACE[name as keyof CameraPlace], value];
+  }));
+}
 
 // ----- the page's device: open while a player has a scene
 
@@ -309,7 +329,7 @@ export class Solid {
     const found = await gpu?.requestAdapter?.({ powerPreference: "high-performance" }).catch(() => null);
     if (!found) throw new Flat("no-webgpu", gpu ? "This browser has no graphics card to draw 3D with." : "This browser has no WebGPU, which the 3D view needs.");
     if (this.#asked === "auto" && (found.info?.isFallbackAdapter ?? found.isFallbackAdapter)) {
-      throw new Flat("no-webgpu", "This browser would draw 3D without a graphics card, which is slow.");
+      throw new Flat("software", "This browser would draw 3D without a graphics card, which is slow.");
     }
   }
 
@@ -499,10 +519,15 @@ export class Solid {
   // ----- the camera
 
   camera(mode: CameraMode) {
-    const was = this.#script;
+    const was = [this.#mode, this.#script] as const;
+    try {
+      check(mode);
+    } catch (e) {
+      return this.#host.wrong((e as Error).message);
+    }
     this.#mode = this.#take(mode);
-    this.#host.set({ ...this.#cameraState(), ...(this.#script !== was && { cameraScript: this.#said([]) }) });
-    if (this.#scene) this.#direct();
+    if (this.#scene) this.#direct(was);
+    else this.#host.set({ ...this.#cameraState(), ...(this.#script !== was[1] && { cameraScript: this.#said([]) }) });
     this.#host.wake();
   }
 
@@ -512,26 +537,29 @@ export class Solid {
     return mode === "script" && !this.#script ? "auto" : mode;
   }
 
-  /** Gives the scene the camera that was asked for. */
-  #direct() {
+  /** Gives the scene the camera that was asked for. One that is wrong leaves the scene as it is, with the one that `was`. */
+  #direct(was: readonly [Mode, CameraScript | null] = ["auto", null]) {
     const [scene, mode, now] = [this.#scene!, this.#mode, performance.now()];
+    let skipped: string[] | null = null;
     try {
       if (isView(mode)) scene.look(mode, now);
-      else if (typeof mode === "object") scene.place(mode, now);
-      else if (mode === "script") {
-        const skipped = scene.setCamera(this.#script as SceneScript, now, (tNs) => this.#host.hingeAt(tNs));
-        this.#host.set({ cameraScript: this.#said(skipped) });
-      } else scene.setCamera(mode as "auto" | "free", now);
+      else if (typeof mode === "object") scene.place(check(mode), now);
+      else if (mode === "script") skipped = scene.setCamera(this.#script as SceneScript, now, (tNs) => this.#host.hingeAt(tNs));
+      else scene.setCamera(mode as "auto" | "free", now);
     } catch (e) {
       if (e instanceof WebAssembly.RuntimeError) return this.#lose(e);
-      const wrong = (e as Error).message;
+      const { message } = e as Error;
       // A page that hears of it may set another one.
-      if (mode === "script") this.#script = null;
-      this.#mode = "auto";
-      this.#ask(() => scene.setCamera("auto", now));
-      this.#host.set({ ...this.#cameraState(), cameraScript: this.#said([]) });
-      this.#host.wrong(mode === "script" ? `the camera's script: ${wrong}` : wrong);
+      if (mode === "script") this.#script = was[1];
+      this.#mode = was[0];
+      this.#host.set(this.#cameraState());
+      if (mode === "script" && !this.#script) this.#host.set({ cameraScript: null });
+      return this.#host.wrong(mode === "script" ? `the camera's script: ${message}` : message.replace(/`(\w+)`/g, (all, name) => {
+        const own = Object.entries(PLACE).find(([, n]) => n === name);
+        return own ? `\`${own[0]}\`` : all;
+      }));
     }
+    this.#host.set({ ...this.#cameraState(), ...(skipped && { cameraScript: this.#said(skipped) }) });
   }
 
   #cameraState(): Pick<PlayerState, "camera" | "cameraView" | "cameraPlace"> {
@@ -594,9 +622,10 @@ export class Solid {
       if (e.buttons === 0) return void down.delete(e.pointerId);
       const to = { x: e.clientX, y: e.clientY };
       const [dx, dy] = [to.x - was.x, to.y - was.y];
-      if (!moves && Math.hypot(dx, dy) < SLOP) return;
-      // A finger that goes up or down scrolls the page, which the browser says only a few moves later.
-      if (!moves && e.pointerType === "touch" && Math.abs(dy) >= Math.abs(dx)) return void down.delete(e.pointerId);
+      const scrolls = e.pointerType !== "mouse";
+      if (!moves && Math.hypot(dx, dy) < (scrolls ? SCROLL_SLOP : SLOP)) return;
+      // A finger or a pen that goes up or down scrolls the page, which the browser says only a few moves later.
+      if (!moves && scrolls && Math.abs(dy) >= Math.abs(dx)) return void down.delete(e.pointerId);
       moves = this.#dragged = true;
       root.setPointerCapture(e.pointerId);
       const other = [...down].find(([id]) => id !== e.pointerId)?.[1];
@@ -629,7 +658,7 @@ export class Solid {
 
   dispose() {
     if (this.#stop.signal.aborted) return;
-    this.#stop.abort();
+    this.#stop.abort(CLOSED);
     this.#turn++;
     this.#opening = this.#holds = this.#filled = this.#shows = false;
     clearTimeout(this.#away);

@@ -1,6 +1,6 @@
 // The timeline's two canvases: the lanes, painted from the core module's drawing when the span or the rows change, and
 // over them the range, the hover line, the playhead and the selected row, painted every frame.
-import { visible } from "./errors.js";
+import { CLOSED, visible } from "./errors.js";
 import type { CoreModule } from "./modules.js";
 import type { Hover, Ns, Theme, VideoPart } from "./types.js";
 
@@ -410,7 +410,7 @@ export class Lanes {
   }
 
   dispose() {
-    this.#stop.abort();
+    this.#stop.abort(CLOSED);
     this.#sizes.disconnect();
     this.#model = null;
     // The pixels go now, not when the canvases are collected.

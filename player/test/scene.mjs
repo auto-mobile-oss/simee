@@ -144,7 +144,9 @@ export class Scene {
     this.changed = true;
   }
   place(fields) {
-    if (Math.abs(fields.zoom ?? 0) > 4) throw new Error("the camera: zoom");
+    // Its own names and limits.
+    if ("panX" in fields) throw new Error("the camera: no `panX`");
+    for (const [name, most] of [["zoom", 2], ["lens_mm", 400]]) if (fields[name] > most) throw new Error(`the camera: \`${name}\` is too much`);
     this.#move("place", [fields], { yaw: fields.yaw ?? this.at.yaw });
   }
   #move(name, args, by) {

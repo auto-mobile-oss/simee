@@ -16,22 +16,22 @@ export interface Camera { yaw: number; pitch: number; zoom: number; panX: number
 /** Sides to look at the device from. */
 export type CameraView = "front" | "three_quarter" | "side" | "back" | "face";
 /**
- * A place for the camera, in `scene_set`'s names: degrees, `zoom` in stops, the pans in heights of the picture, the lens in
- * millimeters. What it leaves out stays. `zoom` and the pans are those that `camerachange` tells.
+ * A place for the camera: degrees, `zoom` in stops, the pans in heights of the picture, the lens in millimeters. What it
+ * leaves out stays. The `camera` that `camerachange` tells is one, too.
  */
 export interface CameraPlace {
   view?: CameraView;
   yaw?: number;
   pitch?: number;
   zoom?: number;
-  pan_x?: number;
-  pan_y?: number;
-  lens_mm?: number;
+  panX?: number;
+  panY?: number;
+  lensMm?: number;
   focus?: "screen" | "device";
-  focus_mm?: number;
-  f_number?: number;
+  focusMm?: number;
+  fNumber?: number;
   /** How long it takes to get there; 600 without it. */
-  duration_ms?: number;
+  durationMs?: number;
 }
 /** A step of `scene_record`'s script: what it changes, and when. What it leaves out stays. */
 export interface CameraStep {
@@ -118,8 +118,8 @@ export interface PlayerOptions {
   volume?: number;
 }
 
-/** Why the picture is flat although 3D was asked for. */
-export type FlatReason = "no-webgpu" | "device-lost" | "no-body" | "gpu-error";
+/** Why the picture is flat although 3D was asked for. `software`: only for `auto`, and `3d` would show it, slowly. */
+export type FlatReason = "no-webgpu" | "software" | "device-lost" | "no-body" | "gpu-error";
 /** `version`: a newer simee made the recording, or the page's wasm module is another version's than its JavaScript. */
 export type ErrorCode = "fetch" | "missing" | "format" | "version" | "decode" | "limit" | "gpu";
 
@@ -271,6 +271,7 @@ export interface Player {
   /**
    * For the 3D view. Its viewer turns the device with a drag or W, A, S and D, moves it with Shift, and zooms with a pinch,
    * Ctrl and the wheel, or + and - on the picture. 1 to 5 are the views in `CameraView`'s order, C follows the device again.
+   * One that is wrong changes nothing, and the `error` event says what is wrong with it.
    */
   setCamera(mode: CameraMode): void;
   /** 0 to 1. */

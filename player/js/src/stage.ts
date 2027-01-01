@@ -138,7 +138,7 @@ export class Stage {
   }
 
   dispose() {
-    this.#stop.abort();
+    this.#stop.abort(CLOSED);
     this.#sizes.disconnect();
     this.open([]);
     this.root.remove();

@@ -309,12 +309,18 @@ test("asked for 3D without WebGPU, the picture is flat and says why", async () =
       Object.defineProperty(navigator, "gpu", { value: has ? {} : undefined, configurable: true });
       const one = await page.mount({ src: "/r/webm", view: "3d" });
       await one.until((s) => s.flat);
-      const status = page.host.querySelector("[role=status]").textContent;
-      return { state: one.p.getState(), events: one.events.filter(([t]) => t === "viewchange"), status, on: one.glasses()[0].number };
+      const says = () => page.host.querySelector("[role=status]").textContent;
+      const [state, status, on] = [one.p.getState(), says(), one.glasses()[0].number];
+      // A reason for no sound hides none for the flat picture.
+      delete window.AudioContext;
+      one.p.play();
+      await one.until((s) => s.sound.message);
+      return { state, events: one.events.filter(([t]) => t === "viewchange"), status, both: says(), on };
     }, [gpu]);
     const reason = "no-webgpu";
     assert.deepEqual([got.state.view, got.state.flat.reason, got.events], ["2d", reason, [["viewchange", { view: "2d", reason }]]]);
     assert.match(got.status, /^Flat view\. /);
+    assert.ok(got.both.startsWith(`${got.status} No sound: `), got.both);
     assert.notEqual(got.on, null);
   }
 });

@@ -3,7 +3,7 @@
 //
 // Who owns a frame: `Video` does. The one given to `onFrame` (and `current`) stays open until the next one is given.
 // Draw it before returning.
-import { asPlayerError, PlayerError } from "./errors.js";
+import { asPlayerError, CLOSED, PlayerError } from "./errors.js";
 import type { Files } from "./files.js";
 import type { Display, Ns } from "./types.js";
 
@@ -139,6 +139,8 @@ export class Video {
 
   #next: { tNs: Ns; waiters: Waiter[] } | null = null;
   #seeking: Promise<void> | null = null;
+  /** The last seek failed. */
+  #lost = false;
   /** Gives up the bytes that the seek at work waits for. */
   #giveUp: AbortController | null = null;
   /** The bytes of the newest seek, fetched beside those. */
@@ -211,25 +213,25 @@ export class Video {
       for (const w of this.#next?.waiters ?? []) w.superseded ||= this.#next!.tNs !== tNs;
       this.#next = { tNs, waiters: [...(this.#next?.waiters ?? []), { done, fail, superseded: false }] };
       if (!this.#seeking) this.#pictured = performance.now();
-      if (performance.now() - this.#pictured < PATIENCE_MS) this.#giveUp?.abort();
+      if (performance.now() - this.#pictured < PATIENCE_MS) this.#giveUp?.abort(CLOSED);
       else this.#overtake(tNs);
       this.#startSeeking();
     });
   }
 
-  /** Whether the frame of a seek is still to come. */
-  get seeking(): boolean {
-    return this.#seeking !== null;
+  /** Whether another frame was sought than the one on the glass: it is still to come, or couldn't be had. */
+  get behind(): boolean {
+    return this.#seeking !== null || this.#lost;
   }
 
   /** Ends the wait of the seek at work once a newer one needs no wait of its own, or fails sooner. */
   #overtake(tNs: Ns) {
     const old = this.#giveUp;
     if (!old) return;
-    this.#newer?.abort();
+    this.#newer?.abort(CLOSED);
     const { signal } = (this.#newer = new AbortController());
     const over = () => {
-      if (!signal.aborted) old.abort();
+      if (!signal.aborted) old.abort(CLOSED);
     };
     this.#locate(tNs, signal).then(over, over);
   }
@@ -273,7 +275,7 @@ export class Video {
 
   /** What playing waits for may never come, and is of no use once the playhead is elsewhere. */
   #stopReading() {
-    this.#reading.abort();
+    this.#reading.abort(CLOSED);
     this.#reading = new AbortController();
   }
 
@@ -459,9 +461,9 @@ export class Video {
     this.current = null;
     const waiting = this.#next?.waiters ?? [];
     this.#next = null;
-    this.#closed.abort();
-    this.#newer?.abort();
-    this.#reading.abort();
+    this.#closed.abort(CLOSED);
+    this.#newer?.abort(CLOSED);
+    this.#reading.abort(CLOSED);
     for (const w of waiting) w.done({ shown: null, superseded: true });
     this.#notify();
   }
@@ -706,13 +708,17 @@ export class Video {
           const newer = this.#next as { tNs: Ns; waiters: Waiter[] } | null;
           for (const w of job.waiters) w.superseded ||= newer?.tNs !== job.tNs;
           newer?.waiters.unshift(...job.waiters);
-        } else for (const w of job.waiters) w.done({ shown, superseded: w.superseded });
+        } else {
+          this.#lost = false;
+          for (const w of job.waiters) w.done({ shown, superseded: w.superseded });
+        }
       } catch (e) {
         if (this.#disposed) {
           for (const w of job.waiters) w.done({ shown: null, superseded: true });
           return;
         }
         const error = asPlayerError(e, "decode");
+        this.#lost = true;
         this.#reset();
         this.#o.onError(error);
         for (const w of job.waiters) w.fail(error);
@@ -723,8 +729,8 @@ export class Video {
   async #seekTo(tNs: Ns): Promise<Shown | null | "superseded"> {
     const giveUp = (this.#giveUp = new AbortController());
     // A host that never answers holds no newer seek for longer.
-    const late = setInterval(() => this.#next && giveUp.abort(), PATIENCE_MS + LAST_MS);
-    const closed = () => giveUp.abort();
+    const late = setInterval(() => this.#next && giveUp.abort(CLOSED), PATIENCE_MS + LAST_MS);
+    const closed = () => giveUp.abort(CLOSED);
     this.#closed.signal.addEventListener("abort", closed);
     try {
       const want = await this.#locate(tNs, giveUp.signal);

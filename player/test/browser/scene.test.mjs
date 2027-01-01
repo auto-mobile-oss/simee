@@ -176,7 +176,7 @@ test("the view changes while it plays, and flat is what was there before 3D", { 
 test("3D is fetched when it is first shown, and not for software where the player may choose", { timeout: 240_000, skip: process.env.CHROME_FLAGS === "" && "for a browser without a graphics card" }, async (t) => {
   const { run } = await open(t);
   const flat = await run(async () => (await mount3d({ src: "/r/webm", view: "auto" })).p.getState().flat);
-  assert.equal(flat.reason, "no-webgpu");
+  assert.equal(flat.reason, "software");
   assert.ok(!asked.some((name) => name.includes("scene_web")), `${asked}`);
   const now = await run(async () => {
     await one.p.setView("3d");
@@ -320,13 +320,63 @@ test("a release outside the stage ends the drag, and a finger that scrolls the p
   });
   assert.deepEqual(await camera(), ["auto", false, false]);
   await tab.send("Emulation.setTouchEmulationEnabled", { enabled: true });
-  await tab.send("Input.synthesizeScrollGesture", { x: at.x + 200, y: at.y, yDistance: -150, speed: 400, gestureSourceType: "touch" });
-  assert.deepEqual(await camera(), ["auto", false, true]);
+  /** Scrolls with a finger from there, and waits for the page to have heard of it; what it saw until then is the answer. */
+  const scroll = async (x) => {
+    await run(async () => {
+      scrollTo(0, 0);
+      await page.sleep(100);
+      window.saw = [];
+      window.seeing?.abort();
+      window.seeing = new AbortController();
+      const since = performance.now();
+      for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel", "scroll"]) {
+        addEventListener(type, (e) => saw.push([Math.round(performance.now() - since), type, e.pointerType ?? "", Math.round(e.clientX ?? 0), Math.round(e.clientY ?? 0), Math.round(scrollY)].join(" ")), { capture: true, passive: true, signal: seeing.signal });
+      }
+    });
+    await tab.send("Input.synthesizeScrollGesture", { x, y: at.y, yDistance: -150, speed: 400, gestureSourceType: "touch" });
+    return run(async () => {
+      const gone = performance.now();
+      // The gesture is over for the browser before a slow page has heard of all of it.
+      while (scrollY === 0 && performance.now() - gone < 10_000) await page.sleep(50);
+      return { scrolled: scrollY > 0, waited: Math.round(performance.now() - gone), touchAction: getComputedStyle(one.p.stage).touchAction, room: document.documentElement.scrollHeight - innerHeight, saw };
+    });
+  };
+  /** A finger that sets out a little sideways, as one does; whether the page scrolled. */
+  const finger = async () => {
+    await run(async () => {
+      scrollTo(0, 0);
+      await page.sleep(100);
+    });
+    const touch = (type, ...touchPoints) => tab.send("Input.dispatchTouchEvent", { type, touchPoints });
+    const from = { x: at.x + 200, y: at.y };
+    await touch("touchStart", from);
+    for (const [x, y] of [[5, -3], [8, -14], [9, -40], [9, -80], [9, -130]]) {
+      await touch("touchMove", { x: from.x + x, y: from.y + y });
+      await run(() => page.sleep(30));
+    }
+    await touch("touchEnd");
+    return run(async () => {
+      for (const end = performance.now() + 10_000; scrollY === 0 && performance.now() < end; ) await page.sleep(50);
+      return scrollY > 0;
+    });
+  };
+  const over = await scroll(at.x + 200);
+  // Where it didn't, whether the page scrolls beside the player, and with another kind of touch, tells whose fault it is.
+  if (!over.scrolled) {
+    const [beside, touched] = [await scroll(at.x - 50), await finger()];
+    assert.fail(`the page doesn't scroll over the player: ${JSON.stringify(over)}; beside it: ${JSON.stringify(beside)}; over it with touch events: ${touched}`);
+  }
+  const seen = JSON.stringify(over);
+  assert.ok(over.saw.some((s) => s.includes("pointerdown touch")), seen);
+  assert.deepEqual(await camera(), ["auto", false, true], seen);
+  t.diagnostic(`scrolled over the player: ${seen}`);
+  await finger();
+  assert.deepEqual(await camera(), ["auto", false, true], "a finger that sets out a little sideways");
 });
 
 test("the camera goes where a page sets it, and says so", { timeout: 240_000 }, async (t) => {
   const { run, shot, differ } = await open(t);
-  const place = { yaw: 35, pitch: 5, zoom: 0.25, pan_x: 0.05, pan_y: -0.1 };
+  const place = { yaw: 35, pitch: 5, zoom: 0.25, panX: 0.05, panY: -0.1 };
   const told = await run(async (_, place) => {
     await mount3d({ src: "/r/fold-duo" });
     await still();
@@ -340,7 +390,7 @@ test("the camera goes where a page sets it, and says so", { timeout: 240_000 }, 
   const { yaw, pitch, zoom, panX, panY } = told.camera;
   for (const [is, was] of [[yaw, 35], [pitch, 5], [zoom, 0.25], [panX, 0.05], [panY, -0.1]]) assert.ok(Math.abs(is - was) < 1e-3, JSON.stringify(told));
   await shot("placed");
-  await run(async () => one.p.setCamera({ lens_mm: 24 }));
+  await run(async () => one.p.setCamera({ lensMm: 24 }));
   await shot("wide");
   assert.ok((await differ("placed", "wide")) > 0.01, `${await differ("placed", "wide")}`);
 });
