@@ -1,8 +1,8 @@
 //! `location_route` (#191): a GPX or KML route, or a list of points, played on a device as timed
 //! location updates, on both platforms. iOS gets each update through the `location` method
 //! (CoreSimulator's simulated location: latitude and longitude); Android through the console's
-//! `geo fix` with altitude and speed (`sim_core::route::geo_fix_command`). The route's pace (a
-//! constant speed, or its own timestamps) and the playback state are `sim_core::route`'s.
+//! `geo fix` with altitude and speed (`sim_guest::route::geo_fix_command`). The route's pace (a
+//! constant speed, or its own timestamps) and the playback state are `sim_guest::route`'s.
 //!
 //! A route outlives the call that starts it (as a stream does): one player thread per device, in
 //! a process-wide registry, paced against deadlines on the monotonic clock so a slow update never
@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sim_core::platform::Platform;
-use sim_core::route::{Fix, Pace, Plan, Playback, State};
+use sim_guest::route::{Fix, Pace, Plan, Playback, State};
 
 use crate::methods::Session;
 use crate::params::{opt_bool, opt_u64, str_param};
@@ -74,7 +74,7 @@ struct AndroidSink {
 
 impl Sink for AndroidSink {
     fn send(&mut self, fix: &Fix) -> Result<(), String> {
-        let command = sim_core::route::geo_fix_command(fix, SATELLITES);
+        let command = sim_guest::route::geo_fix_command(fix, SATELLITES);
         if let Some(c) = self.console.as_mut()
             && c.command(&command).is_ok()
         {
@@ -322,9 +322,9 @@ pub(crate) struct Start {
 pub(crate) fn options(p: &Value) -> Result<Start, String> {
     let given: Vec<&str> = ["gpx", "kml", "points"].into_iter().filter(|k| p.get(*k).is_some_and(|v| !v.is_null())).collect();
     let points = match given.as_slice() {
-        ["gpx"] => sim_core::route::parse_gpx(&document(p, "gpx")?)?,
-        ["kml"] => sim_core::route::parse_kml(&document(p, "kml")?)?,
-        ["points"] => sim_core::route::parse_points(&points_value(&p["points"])?)?,
+        ["gpx"] => sim_guest::route::parse_gpx(&document(p, "gpx")?)?,
+        ["kml"] => sim_guest::route::parse_kml(&document(p, "kml")?)?,
+        ["points"] => sim_guest::route::parse_points(&points_value(&p["points"])?)?,
         [] => return Err("give the route as `gpx`, `kml` or `points`".into()),
         _ => return Err(format!("give one route, not {}", given.join(" and "))),
     };
@@ -488,7 +488,7 @@ fn control(player: &Arc<Player>, action: &str) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sim_core::route::Point;
+    use sim_guest::route::Point;
 
     fn line(n: usize, step_deg: f64) -> Vec<Point> {
         (0..n).map(|i| Point::new(37.0 + i as f64 * step_deg, -122.0)).collect()

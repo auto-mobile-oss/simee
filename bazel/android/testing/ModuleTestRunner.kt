@@ -35,7 +35,7 @@ import org.junit.platform.launcher.core.LauncherFactory
  * per SDK, for its classes. `--test_filter` is a regular expression found in `package.Class#method`.
  *
  * Results go to Bazel's JUnit XML file, and as they happen to `simee-results.jsonl` in the test's
- * undeclared outputs: the records `simee host-test` reads (crates/sim-core/src/host_test.rs), the ones
+ * undeclared outputs: the records `simee host-test` reads (crates/sim-apk/src/host_test.rs), the ones
  * its host ART runner writes (crates/emu-hostart/runner/SimeeRunner.java). They say which test was
  * running when a timeout, a crash or a System.exit ended the JVM, and which classes never ran.
  */

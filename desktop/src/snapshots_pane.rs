@@ -1,5 +1,5 @@
 //! The Snapshots pane's view model (#3492): the manifests saved under
-//! `<state dir>/snapshots/<platform>/<device>/<name>/manifest.json` (`sim_core::device_snapshot`,
+//! `<state dir>/snapshots/<platform>/<device>/<name>/manifest.json` (`sim_guest::device_snapshot`,
 //! what the API's `device_snapshot` writes), listed per device newest first, with a restore preview and a retention plan. Pure but for [`scan`], which
 //! reads the manifests; no Rune, no device, no clock (retention takes `now`). The view that draws
 //! [`SnapshotsPane::rows`] and [`SnapshotsPane::text`] sits beside it.
@@ -18,8 +18,8 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use sim_core::device_baseline::State;
-use sim_core::device_snapshot::{Kind, Manifest, is_denied};
+use sim_guest::device_baseline::State;
+use sim_guest::device_snapshot::{Kind, Manifest, is_denied};
 
 /// A saved snapshot: its manifest and where it was read from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -298,12 +298,12 @@ impl SnapshotsPane {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sim_core::device_baseline::Rows;
-    use sim_core::device_snapshot::MANIFEST_VERSION;
+    use sim_guest::device_baseline::Rows;
+    use sim_guest::device_snapshot::MANIFEST_VERSION;
 
-    const SYSTEM: &str = include_str!("../../crates/sim-core/testdata/settings-list-system-api36.txt");
-    const SECURE: &str = include_str!("../../crates/sim-core/testdata/settings-list-secure-api36.txt");
-    const GLOBAL: &str = include_str!("../../crates/sim-core/testdata/settings-list-global-api36.txt");
+    const SYSTEM: &str = include_str!("../../crates/sim-guest/testdata/settings-list-system-api36.txt");
+    const SECURE: &str = include_str!("../../crates/sim-guest/testdata/settings-list-secure-api36.txt");
+    const GLOBAL: &str = include_str!("../../crates/sim-guest/testdata/settings-list-global-api36.txt");
 
     fn manifest(name: &str, device: &str, platform: &str, os: &str, time_ms: u64) -> Manifest {
         Manifest {
@@ -393,7 +393,7 @@ mod tests {
         let mut now = State { settings: saved, ..State::default() };
         let current = &mut now.settings;
         let system = current.get_mut("system").expect("system");
-        let managed = |k: &&String| !sim_core::device_baseline::system_managed("system", k);
+        let managed = |k: &&String| !sim_guest::device_baseline::system_managed("system", k);
         let changed = system.keys().find(managed).cloned().expect("a key");
         system.insert(changed.clone(), Some("edited".into()));
         let removed = system.keys().filter(managed).nth(1).cloned().expect("a second key");

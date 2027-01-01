@@ -1,4 +1,4 @@
-//! The Console panel (#3862): simee's own log, from the ring (`sim_core::devtools`), with level
+//! The Console panel (#3862): simee's own log, from the ring (`sim_ui::devtools`), with level
 //! chips, a target filter, a find box that is plain text or a regex, pause and clear, and a line
 //! for the closed command language (`help` lists it). Nothing it takes is evaluated: a command
 //! changes the filter or asks for text.
@@ -6,7 +6,7 @@
 use rune::tok::{Theme, radius, type_};
 use rune::{Align, El, Key, KeyEvent, LiveRegion, ScrollSpec, TextEdit, Tx, col, row, text};
 use serde_json::Value;
-use sim_core::devtools::{Console, Event, Level, Outcome, Ring};
+use sim_ui::devtools::{Console, Event, Level, Outcome, Ring};
 
 use super::{chip, ring};
 use crate::State;

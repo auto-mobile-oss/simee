@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
-use sim_core::input_nodes::{Axis, Kind as NodeKind};
+use sim_ui::input_nodes::{Axis, Kind as NodeKind};
 
 fn node() -> InputNode {
     let axis = |max| Axis { min: 0, max, resolution: None };

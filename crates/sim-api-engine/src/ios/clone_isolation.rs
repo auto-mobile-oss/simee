@@ -1,7 +1,7 @@
 //! A clone that runs against its own data (#3278): CoreSimulator's clone copies a booted-once
 //! template's data directory verbatim, template UDID and all, so the clone's Safari and system
 //! apps would resolve to the template's directory. [`clone`] makes the copy and then rewrites
-//! the template's UDID to the clone's (`sim_core::clone_relocate`), checkpointing each SQLite
+//! the template's UDID to the clone's (`sim_ios_guest::clone_relocate`), checkpointing each SQLite
 //! write-ahead log in process first and checking each rewritten database afterwards; a clone
 //! that can't be relocated is deleted.
 
@@ -10,8 +10,8 @@ use std::time::Instant;
 
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
-use sim_core::clone_relocate::{self, Databases, Relocation};
 use sim_coresim::{Context, Device};
+use sim_ios_guest::clone_relocate::{self, Databases, Relocation};
 
 use crate::params::err;
 use crate::settle::round;

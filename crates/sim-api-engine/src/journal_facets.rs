@@ -209,7 +209,7 @@ pub fn read(s: &mut Session, target: &Value, path: Option<&str>) -> Result<(Vec<
         CLOCK => {
             let got = call(s, "clock", on(path, target, json!({})))?;
             let skew = got["skew_s"].as_i64().ok_or("the clock didn't read")?;
-            let at = if skew.abs() <= sim_core::device_system::READ_BACK_TOLERANCE_S { ON_HOST } else { "set" };
+            let at = if skew.abs() <= sim_guest::device_system::READ_BACK_TOLERANCE_S { ON_HOST } else { "set" };
             (vec![facet(CLOCK, CLOCK, Some(at.to_owned()))], used(&got))
         }
         SCREEN_LOCK => {
@@ -246,7 +246,7 @@ pub fn write(s: &mut Session, kind: &str, target: &Value, path: Option<&str>, ba
     let facet_name = kind.split_once(':').map_or("", |(_, name)| name);
     match target["group"].as_str().unwrap_or_default() {
         "locale" => {
-            let restore = sim_core::locale::restore_params(target["setting"].as_str().unwrap_or_default(), &parsed);
+            let restore = sim_guest::locale::restore_params(target["setting"].as_str().unwrap_or_default(), &parsed);
             call(s, "locale", request(target, restore)).map(|_| None)
         }
         "status_bar" if ios => in_set(s, target, |ios| crate::ios::put_row(ios, target, "ui", "status_bar", back)).map(|()| None),

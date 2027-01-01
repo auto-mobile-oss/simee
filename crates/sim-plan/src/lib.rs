@@ -4,8 +4,8 @@
 
 pub mod coordination;
 pub mod diff;
-// The gym's task format and checks live in `sim_core::gym` (`sim-api` evaluates checks with them too).
-pub use sim_core::gym;
+// The gym's task format and checks live in `sim_ui::gym` (`sim-api` evaluates checks with them too).
+pub use sim_ui::gym;
 pub mod history;
 pub mod plan;
 pub mod recorder;

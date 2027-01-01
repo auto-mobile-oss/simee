@@ -174,6 +174,7 @@ const MAC_CRATES = [
   "simee-api-record",
   "simee-api-stream",
   "simee-api-tooling",
+  "simee-apk",
   "simee-apple-tooling",
   "simee-audio",
   "simee-body",
@@ -200,15 +201,18 @@ const MAC_CRATES = [
   "simee-emu-x86run",
   "simee-emu-x86soft",
   "simee-encode",
+  "simee-guest",
   "simee-host",
   "simee-hostapp",
   "simee-hostclock",
+  "simee-ios-guest",
   "simee-mcp",
   "simee-netshape",
   "simee-plan",
   "simee-prefs-links",
   "simee-recording",
   "simee-rtc",
+  "simee-ui",
 ];
 const onMac = MAC_CRATES.filter(has);
 // Of those, only the tests that can behave differently on macOS than on Linux, where linux already runs every

@@ -11,9 +11,9 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use sim_android::{Android, Device};
-use sim_core::device_resources::{self as res, Parts, Request, Resource, State};
 use sim_core::platform::Platform;
-use sim_core::settings_provider::{Namespace, Request as Setting};
+use sim_guest::device_resources::{self as res, Parts, Request, Resource, State};
+use sim_guest::settings_provider::{Namespace, Request as Setting};
 
 use crate::android_fault::Shell;
 use crate::android_system::Guest;
@@ -258,7 +258,7 @@ fn run<G: Guest>(phone: &Phone<'_, G>, path: &Path, req: &Request) -> Result<Val
 
 fn on_guest(guest: &impl Guest, adb: &dyn Shell, dir: &Path, req: &Request) -> Result<Value, String> {
     let out = ask(guest, "cmd activity get-current-user")?;
-    let user = sim_core::android_users::parse_current(&out).ok_or_else(|| format!("no current user in {}", out.trim()))?;
+    let user = sim_guest::android_users::parse_current(&out).ok_or_else(|| format!("no current user in {}", out.trim()))?;
     let _one = sim_android::StateLock::take(dir, RECORD_FILE)?;
     run(&Phone { guest, adb, user }, &dir.join(RECORD_FILE), req)
 }

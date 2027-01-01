@@ -1,15 +1,15 @@
 //! `wear` on Android (#2523): a Wear OS watch's ambient mode and its tile, complication and watch
 //! face. Two backends (#2428): stock is adb (the power keys, `dumpsys power` and the `DEBUG_SURFACE`
 //! broadcast); native, the guest agent, isn't built, so `backend::DECLARED` says missing and `auto`
-//! runs stock. The requests and the answers are `sim_core::wear_surface`'s.
+//! runs stock. The requests and the answers are `sim_guest::wear_surface`'s.
 
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sim_core::form_factor::FormFactor;
-use sim_core::wear_surface::faces::{self, Faces};
-use sim_core::wear_surface::providers::{self, Provider};
-use sim_core::wear_surface::{Act, Ambient, Answer, Face, Kind, Request, Surface, show_tile_command, wakefulness};
+use sim_guest::wear_surface::faces::{self, Faces};
+use sim_guest::wear_surface::providers::{self, Provider};
+use sim_guest::wear_surface::{Act, Ambient, Answer, Face, Kind, Request, Surface, show_tile_command, wakefulness};
 
 const LIMIT: Duration = Duration::from_secs(15);
 /// How long the power state gets to follow a key, and how often it is read.
@@ -52,7 +52,7 @@ pub fn wear_stock(adb: &sim_android::apps::Adb, req: &Request) -> Result<Value, 
             })
         })
         .transpose()?;
-    Ok(sim_core::wear_surface::result(req.ambient, wake.as_deref(), surface))
+    Ok(sim_guest::wear_surface::result(req.ambient, wake.as_deref(), surface))
 }
 
 fn ambient_note(state: Ambient, wake: Option<&str>) -> String {

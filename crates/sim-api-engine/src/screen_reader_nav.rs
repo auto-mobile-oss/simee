@@ -27,7 +27,7 @@ use sim_a11y::wire::ObserveFrame;
 use sim_a11y::{Bounds, Role};
 use sim_core::form_factor::FormFactor;
 use sim_core::platform::Platform;
-use sim_core::selector;
+use sim_ui::selector;
 
 use crate::observe::{Reader, code, coded};
 use crate::params::{opt_u64, str_param};

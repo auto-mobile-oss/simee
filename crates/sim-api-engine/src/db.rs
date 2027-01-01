@@ -22,7 +22,7 @@
 //!   ([`parse_sets`]).
 //! - **Core Data** (iOS, #2518): `db_query {core_data: true}` puts the store's entities in reach of the SQL by
 //!   their own names, and `db_tables` names the entity of each table and the attribute of each column.
-//!   Both come from the model the store keeps in itself ([`sim_core::core_data`]).
+//!   Both come from the model the store keeps in itself ([`sim_ios_guest::core_data`]).
 //! - **Limits**: `limit` rows (default [`DEFAULT_LIMIT`], at most [`MAX_LIMIT`]); `sqlite3`'s
 //!   output goes through `head`, so a large table stops the shell once the limit is passed rather
 //!   than printing all of it, and the result says `truncated`.
@@ -52,9 +52,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use sim_core::core_data;
 use sim_core::db_stamp::{self, DbStamp};
 use sim_core::platform::Platform;
+use sim_ios_guest::core_data;
 
 use crate::params::{need_str, opt_bool, opt_u64, str_param};
 use crate::session::Session;

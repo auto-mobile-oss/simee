@@ -15,7 +15,6 @@ simee_library(
     ],
     test_data = [
         "//:simee_core_repo_files",
-        "//crates/sim-a11y:testdata",
         "//crates/sim-debug:testdata",
     ],
     integration = {

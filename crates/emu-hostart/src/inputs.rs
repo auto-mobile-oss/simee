@@ -6,9 +6,9 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use sim_core::dex_classes;
-use sim_core::host_art::{InputKind, classify_input};
-use sim_core::host_test::{REJECTED_ENTRY, Rejected};
+use sim_apk::dex_classes;
+use sim_apk::host_art::{InputKind, classify_input};
+use sim_apk::host_test::{REJECTED_ENTRY, Rejected};
 
 use crate::{Error, Result};
 
@@ -68,7 +68,7 @@ fn archive(path: &Path) -> Result<Option<Archive>> {
     zip::ZipArchive::new(std::io::BufReader::new(file)).map(Some).map_err(|e| Error::Setup(format!("{}: {e}", path.display())))
 }
 
-/// The classes of the test files that run under Robolectric ([`sim_core::dex_classes::robolectric`]), by name.
+/// The classes of the test files that run under Robolectric ([`sim_apk::dex_classes::robolectric`]), by name.
 pub fn robolectric(tests: &[PathBuf]) -> Result<Vec<String>> {
     let mut all = Vec::new();
     let mut read = |name: &str, bytes: &[u8]| -> Result<()> {
@@ -131,7 +131,7 @@ mod tests {
 
     #[test]
     fn a_test_jar_says_what_d8_refused_and_what_robolectric_runs() {
-        const DEX: &[u8] = sim_core::dex_classes::FIXTURE;
+        const DEX: &[u8] = sim_apk::dex_classes::FIXTURE;
         let dir = sim_core::scratch::Scratch::new("emu-hostart-lists");
         let put = |name: &str, bytes: &[u8]| {
             let p = dir.join(name);

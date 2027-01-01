@@ -254,7 +254,7 @@ pub struct ExecOutput {
     pub stdout: String,
     pub stderr: String,
     /// The program's wait status as the service's termination handler reported it (a `waitpid`
-    /// status: 256 for exit code 1; decode it with `sim_core::signal::decode_wait_status`); `None`
+    /// status: 256 for exit code 1; decode it with `sim_guest::signal::decode_wait_status`); `None`
     /// when the handler didn't answer in time.
     pub status: Option<i32>,
 }

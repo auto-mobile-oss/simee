@@ -1,6 +1,6 @@
 //! A blocking client for CtrlProxy's WebSocket protocol (#2457): one connection to the service's
 //! `/ws` endpoint over an `adb forward`ed port, requests answered by `requestId`, push events kept
-//! for the caller. The message types and framing are `sim_core::ctrlproxy`.
+//! for the caller. The message types and framing are `sim_guest::ctrlproxy`.
 //!
 //! A call holds the connection until its reply arrives or its deadline passes; one thread drives a
 //! client. A dead connection is reported, never retried behind the caller's back (a replayed tap
@@ -11,8 +11,8 @@ use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
-use sim_core::ctrlproxy::{DEFAULT_PORT, Incoming, PATH, ProtocolError, Request};
 use sim_core::error_detail::prefix;
+use sim_guest::ctrlproxy::{DEFAULT_PORT, Incoming, PATH, ProtocolError, Request};
 use tungstenite::protocol::WebSocket;
 use tungstenite::{Error as WsError, Message};
 

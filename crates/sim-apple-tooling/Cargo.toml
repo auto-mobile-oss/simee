@@ -38,6 +38,7 @@ sha1.workspace = true
 # `apple_setup`: a plan's consent token.
 sha2.workspace = true
 sim-core.workspace = true
+sim-guest.workspace = true
 # `project_pins`: a project's `.simee/tooling.toml`.
 toml_edit.workspace = true
 

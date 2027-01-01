@@ -11,7 +11,7 @@ It also had four rough edges:
 - It took the executable name (`Preferences`) for Settings' module.
 
 This note records what each candidate signal gives, what it costs, which ones won, and what was
-built: `launch {nav_reader: true}` and `sim_core::ios_screen`.
+built: `launch {nav_reader: true}` and `sim_ui::ios_screen`.
 
 Measured 2026-12-13 on a Mac15,9 (M3 Max, 16 cores, macOS 26.6.2) with Xcode 27.2. Simulators
 were iPhone devices on iOS 27.2 and iOS 18.6, created for this note. The language was changed with
@@ -36,8 +36,8 @@ times below as upper bounds.
   `SCREENID_SCRIPT=1` makes each one walk its own flow. iOS 27 refuses an app without the scene
   lifecycle, so the UIKit fixture has a scene delegate.
 
-Each run's report is checked in under `crates/sim-core/testdata/ios-screen/` (app, runtime,
-language). `sim_core::ios_screen`'s tests read those reports back.
+Each run's report is checked in under `crates/sim-ui/testdata/ios-screen/` (app, runtime,
+language). `sim_ui::ios_screen`'s tests read those reports back.
 
 ## Signals
 
@@ -112,7 +112,7 @@ milliseconds on 18.6, so misses are cached too.
 
 The name is the screen's title (navigation title first). The reading carries the stack, the tab
 and the presentation beside the key. `Reading::to_navigation` turns it into the SDK channel's
-`Navigation` event, so `sim_core::nav_graph` builds the same graph it builds from Android.
+`Navigation` event, so `sim_ui::nav_graph` builds the same graph it builds from Android.
 
 ## Limits
 

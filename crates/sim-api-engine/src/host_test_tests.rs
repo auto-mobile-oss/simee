@@ -439,7 +439,7 @@ fn robolectric_tests_send_the_whole_call_to_stock_and_native_names_them() {
     installed_runtime(&d, FOUR);
     let project = gradle_project(&d, "exit 1");
     let mut h = host(&d);
-    let jar = tests_jar(&d, sim_core::dex_classes::FIXTURE, "[]");
+    let jar = tests_jar(&d, sim_apk::dex_classes::FIXTURE, "[]");
     preparing(&mut h, &d, &jar);
     let e = call(&h, json!({"tests": jar, "backend": "native"})).expect_err("Robolectric");
     assert!(e.contains("issue 4692") && e.contains("t.CustomTest, t.DirectTest, t.ExtTest, t.InheritsTest"), "{e}");

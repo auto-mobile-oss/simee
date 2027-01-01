@@ -18,10 +18,10 @@
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use sim_core::app_state::{self as app, Clock, CrashSignal, State};
 use sim_core::device::DeviceState;
 use sim_core::platform::Platform;
 use sim_coresim::Device;
+use sim_guest::app_state::{self as app, Clock, CrashSignal, State};
 
 use super::{Session, device_tree, foreground, foreground_stock, foreground_stock_check, simctl_for, stock_read};
 use crate::app_state::{Lifecycle, Read, Request};

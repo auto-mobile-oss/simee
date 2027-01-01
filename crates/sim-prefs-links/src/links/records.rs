@@ -19,9 +19,9 @@ use sim_core::platform::Platform;
 
 use sim_android::wear::{Handshake, Unbridged};
 use sim_android::wear_direct::{Prepared as DirectPrepared, Removed as DirectRemoved};
-use sim_core::wear::PairingProgress;
-use sim_core::wear_direct::Facts as DirectFacts;
-use sim_core::wear_direct::PlayFacts;
+use sim_guest::wear::PairingProgress;
+use sim_guest::wear_direct::Facts as DirectFacts;
+use sim_guest::wear_direct::PlayFacts;
 
 use super::wear::{self, WearFacts, WearSeen};
 use sim_api_core::params::{opt_bool, str_param};
@@ -1023,7 +1023,7 @@ pub fn opt_kind(p: &Value) -> Result<Option<LinkKind>, String> {
 pub mod fake {
     use std::collections::BTreeMap;
 
-    use sim_core::wear::COMPANION_PORT;
+    use sim_guest::wear::COMPANION_PORT;
 
     use super::*;
 
@@ -1222,7 +1222,7 @@ pub mod fake {
             if end == sim_android::wear::End::Finished(PairingProgress::Success) {
                 self.connected.push((phone.id.clone(), node.clone()));
             }
-            Ok(Handshake { companion: sim_core::wear::PIXEL_COMPANION.into(), node, progress, end })
+            Ok(Handshake { companion: sim_guest::wear::PIXEL_COMPANION.into(), node, progress, end })
         }
         fn wear_direct_facts(&mut self, dev: &Dev) -> Result<DirectFacts, String> {
             Ok(self.direct_facts.get(&dev.id).cloned().unwrap_or(DirectFacts {
@@ -1290,14 +1290,14 @@ pub mod fake {
                 .connected
                 .iter()
                 .filter(|(p, _)| *p == phone.id)
-                .map(|(_, n)| sim_core::wear::Peer { node: Some(n.clone()), connected: true, enabled: true })
+                .map(|(_, n)| sim_guest::wear::Peer { node: Some(n.clone()), connected: true, enabled: true })
                 .collect();
             Ok(WearSeen {
                 forward: self.forwards.contains(&(phone.id.clone(), port, COMPANION_PORT)),
                 reverse: self.reverses.contains(&(watch.id.clone(), port)),
                 companion_installed: (!direct).then_some(true),
                 watch_node: self.nodes.get(&watch.id).cloned(),
-                status: Some(sim_core::wear::PairingStatus { local: Some("phone-node".into()), peers }),
+                status: Some(sim_guest::wear::PairingStatus { local: Some("phone-node".into()), peers }),
             })
         }
         fn wear_unbridge(

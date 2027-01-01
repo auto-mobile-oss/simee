@@ -1,13 +1,13 @@
 //! `app_ops` and `notification_policy` on Android (#2472): an app's app ops, and who may listen to
 //! notifications, hold do-not-disturb access and post. Two backends (#2428), one procedure: each
-//! step is a `sim_core::app_ops::Command`, which stock runs as `appops`, `cmd notification`, `pm`,
+//! step is a `sim_guest::app_ops::Command`, which stock runs as `appops`, `cmd notification`, `pm`,
 //! `dumpsys` and `settings` over the `adb` binary, and native sends to simee's guest agent
 //! (`sim_android::settings_agent`, the app_process server `settings`, `content` and `ime` use),
 //! which runs the same arguments through the service's own shell command (`IBinder.shellCommand`,
 //! what `cmd appops`, `cmd notification` and `cmd package` are) or its dump, with no shell, from
 //! API 30 (the agent's floor). Both paths read the same output the same way into one result. `appops`
 //! and `cmd` exit 0 on failure, so each command's output is read for a refusal. The commands and
-//! the reading of their output are `sim_core::app_ops`'s and `sim_core::notification_policy`'s;
+//! the reading of their output are `sim_guest::app_ops`'s and `sim_guest::notification_policy`'s;
 //! every caller value reaches the stock shell single quoted.
 
 use std::cell::{Cell, RefCell};
@@ -18,12 +18,12 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use sim_android::apps::Adb;
 use sim_android::{Android, Device};
-use sim_core::app_ops::{self as ops, Command, Op};
 use sim_core::error_detail::coded;
-use sim_core::notification_feed::{Arrival, Cursor, package_of};
-use sim_core::notification_policy as np;
-use sim_core::notifications::{self as notes, Look, Notification};
 use sim_core::platform::Platform;
+use sim_guest::app_ops::{self as ops, Command, Op};
+use sim_guest::notification_policy as np;
+use sim_guest::notifications::{self as notes, Look, Notification};
+use sim_ios_guest::notification_feed::{Arrival, Cursor, package_of};
 
 use crate::android_ime::{Agent, DeviceAgent};
 use crate::params::{app_param, opt_bool, opt_whole, str_param};
@@ -238,7 +238,7 @@ pub fn run(g: &impl Guest, cmd: &Command, refusal: fn(&str) -> Option<String>) -
 }
 
 fn package(p: &Value) -> Result<Option<String>, String> {
-    app_param(p).map(|n| sim_core::wear::package_name(n).map(str::to_owned)).transpose()
+    app_param(p).map(|n| sim_guest::wear::package_name(n).map(str::to_owned)).transpose()
 }
 
 /// `app_ops`' parameters, checked before anything reaches the device.

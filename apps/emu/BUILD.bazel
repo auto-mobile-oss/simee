@@ -17,6 +17,7 @@ simee_binary(
         "//crates/emu-proto:simee-emu-proto",
         "//crates/emu-sdk:simee-emu-sdk",
         "//crates/emu-vmm:simee-emu-vmm",
+        "//crates/sim-apk:simee-apk",
         "//crates/sim-core:simee-core",
         "//crates/sim-hostclock:simee-hostclock",
         "//crates/sim-seqlock:simee-seqlock",

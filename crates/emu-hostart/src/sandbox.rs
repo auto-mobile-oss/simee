@@ -13,7 +13,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use sim_core::host_test::Ending;
+use sim_apk::host_test::Ending;
 
 use crate::launch::{self, Leftovers};
 use crate::{Error, Result};

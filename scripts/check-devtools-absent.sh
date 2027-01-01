@@ -6,14 +6,14 @@
 #   scripts/check-devtools-absent.sh --present BINARY   # the other way round: a `--features devtools`
 #                                                       # build must have it (proves the scan can find it)
 #
-# The host (desktop/src/devtools.rs and sim-core's devtools) is built only with the `devtools`
+# The host (desktop/src/devtools.rs and sim-ui's devtools) is built only with the `devtools`
 # Cargo feature, which release builds leave off. Its strings are the proof: the name of the
 # publisher thread, the Console's command help, the host's tab and button labels. (The `devtools`
 # API method and its error are in every build: the desktop links `sim-api`.) A binary that
 # carries any of them has the host in it. Exit 0: none found. Exit 1: found, each named.
 set -euo pipefail
 
-# What only the host has. Keep one string from the desktop's module and one from sim-core's, so a
+# What only the host has. Keep one string from the desktop's module and one from sim-ui's, so a
 # host that links in without its marker still shows.
 needles=(
   "simee-devtools-host-present-marker"

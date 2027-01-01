@@ -2,7 +2,7 @@
 //! role, label, text, bounds), searchable; inspect mode, which outlines the element under the
 //! pointer and selects it on a press; the selected element's box and computed styles, each color,
 //! font and radius with the theme token that holds it; and copies of its key, tree path or
-//! subtree as JSON. The rules are `sim_core::devtools_elements`; this reads
+//! subtree as JSON. The rules are `sim_ui::devtools_elements`; this reads
 //! [`Tx::read_elements`] into its [`Tree`] and draws it.
 //!
 //! - **The source** is the presented frame's elements, read while the panel is showing (a closed
@@ -19,7 +19,7 @@ use std::sync::Mutex;
 use rune::tok::{self, Theme, radius, type_};
 use rune::{Color, El, ElementInfo, PointerEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use serde_json::Value;
-use sim_core::devtools_elements::{self as model, Font, MAX_NODES, Node, Paint, Palette, Tree};
+use sim_ui::devtools_elements::{self as model, Font, MAX_NODES, Node, Paint, Palette, Tree};
 
 use super::{Dock, chip, dock_side, lock, size};
 use crate::State;

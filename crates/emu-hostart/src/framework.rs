@@ -1,6 +1,6 @@
 //! The framework a test sees (#4486): a system image's boot jars, copied out of the
 //! image, their `@CriticalNative` natives repointed for layoutlib's library, and layoutlib's
-//! native runtime, as a [`sim_core::host_art::Framework`] the launcher puts on the boot
+//! native runtime, as a [`sim_apk::host_art::Framework`] the launcher puts on the boot
 //! classpath. `scripts/host-art/extract-framework.sh` and `uncritical.py` did this by hand; this is
 //! the same work in one pass, kept per image build so the next run is a directory lookup.
 //!
@@ -15,8 +15,8 @@ use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use sim_core::dex_critical;
-use sim_core::host_art::{self, ApiProfile, Framework};
+use sim_apk::dex_critical;
+use sim_apk::host_art::{self, ApiProfile, Framework};
 
 use crate::{Error, Result, lock, mapped};
 
@@ -366,7 +366,7 @@ fn image_jars(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
 }
 
 /// Rewrites each boot jar so ART can map its dex, and so the classes layoutlib registers with plain JNI are called that way
-/// ([`sim_core::dex_critical`]).
+/// ([`sim_apk::dex_critical`]).
 fn patch_jars(dir: &Path, profile: &ApiProfile) -> Result<()> {
     let prefixes = rewritten(profile);
     for (_, jar) in image_jars(dir)? {

@@ -1,7 +1,7 @@
 //! `ctrlproxy` on iOS (#2458): CtrlProxy's XCTest runner (`ondevice/ios/control-proxy`, built by
 //! `scripts/ondevice-build.sh ios`) installed, started, read and stopped on a simulator. The pure
 //! half (the `.xctestrun`, the runner's environment, `/health`, the record) is
-//! `sim_core::ctrlproxy::ios`.
+//! `sim_guest::ctrlproxy::ios`.
 //!
 //! Two paths (#2428), which differ in how the apps reach the device and leave it:
 //!
@@ -25,10 +25,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use sim_core::ctrlproxy::ios::{self as runner, Action, Health, Record};
 use sim_core::device::DeviceState;
 use sim_core::platform::Platform;
 use sim_coresim::Device;
+use sim_guest::ctrlproxy::ios::{self as runner, Action, Health, Record};
 
 use super::{Session, simctl_for, simctl_found};
 use crate::params::{err, str_param};
@@ -390,7 +390,7 @@ fn now_ms() -> u64 {
 }
 
 fn ws_url(port: u16) -> String {
-    format!("ws://127.0.0.1:{port}{}", sim_core::ctrlproxy::PATH)
+    format!("ws://127.0.0.1:{port}{}", sim_guest::ctrlproxy::PATH)
 }
 
 /// The answer for a runner serving on `port`.

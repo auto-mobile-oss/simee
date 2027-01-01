@@ -23,6 +23,7 @@ sha2.workspace = true
 # `xcode_host::xcrun`: the native half is built with simee's Xcode.
 sim-apple-tooling.workspace = true
 sim-core.workspace = true
+sim-apk.workspace = true
 thiserror.workspace = true
 
 [target.'cfg(unix)'.dependencies]

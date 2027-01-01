@@ -25,8 +25,8 @@ use sim_android::ui::NOT_SENT;
 use sim_core::a11y::Role;
 use sim_core::a11y::wire::{Node, ObserveFrame};
 use sim_core::platform::Platform;
-use sim_core::selector::scroll_search::{Direction, Limits};
-use sim_core::selector::{Query, Resolved};
+use sim_ui::selector::scroll_search::{Direction, Limits};
+use sim_ui::selector::{Query, Resolved};
 
 use crate::by_selector::{Goal, Io, Target, ensure_checked, parsed, pick, scroll_to};
 use crate::observe::code;
@@ -235,14 +235,14 @@ fn field_of<'a>(frame: &'a ObserveFrame, found: &Resolved<'a>) -> Result<(&'a No
 
 /// Where a tap on `n` lands, when it is on screen and clear of the keyboard and other windows.
 fn point_on(frame: &Screen, window: i64, n: &Node) -> Option<(i64, i64)> {
-    let point = sim_core::selector::press_point(frame, window, &n.key).ok()?;
+    let point = sim_ui::selector::press_point(frame, window, &n.key).ok()?;
     let keys = frame.platform != "android" && frame.keys.is_some_and(|top| point.1 >= top);
     (!keys).then_some(point)
 }
 
 /// Where `field` is in `frame`: `Ok(None)` when it isn't on screen, an error when it never can be set.
 fn spot<'a>(frame: &'a Screen, field: &Field) -> Result<Option<Spot<'a>>, String> {
-    use sim_core::selector::Error;
+    use sim_ui::selector::Error;
     let found = match pick(frame, &field.target.query, field.goal()) {
         Ok(found) => found,
         Err(e @ (Error::Invalid(_) | Error::Ambiguous { .. })) => return Err(e.to_string()),
@@ -711,7 +711,7 @@ impl Form<'_> {
 
     /// Reads until two reads in a row say the same, for a second.
     fn settled(&mut self) -> Result<Screen, String> {
-        use sim_core::selector::scroll_search::fingerprint;
+        use sim_ui::selector::scroll_search::fingerprint;
         let from = self.io.now_ms();
         let mut frame = self.read()?;
         // A dump takes seconds: whatever moved has stopped by its end.

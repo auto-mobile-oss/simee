@@ -1,5 +1,5 @@
 //! `widgets` on Android (#3050): an app's home-screen widgets listed, bound, read and removed. Two
-//! backends (#2428), per action (`sim_core::android_widgets` has the rules and the parsing):
+//! backends (#2428), per action (`sim_guest::android_widgets` has the rules and the parsing):
 //!
 //! - `list`: stock is `dumpsys appwidget` over the `adb` binary; native is simee's guest agent
 //!   (`sim_android::settings_agent`, from API 30) calling the appwidget service's own dump. Both
@@ -18,9 +18,9 @@
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use sim_core::android_widgets::{self as w, Action};
 use sim_core::gesture::Phase;
 use sim_core::platform::Platform;
+use sim_guest::android_widgets::{self as w, Action};
 
 use crate::android_ime::{Agent, DeviceAgent};
 use crate::observe::{Automation, Reader};
@@ -307,7 +307,7 @@ mod tests {
 
     use super::*;
 
-    const DUMP: &str = include_str!("../../sim-core/testdata/dumpsys-appwidget-api35.txt");
+    const DUMP: &str = include_str!("../../sim-guest/testdata/dumpsys-appwidget-api35.txt");
 
     /// An agent that answers the dump from `dumps` in turn and records every request.
     struct Fake {

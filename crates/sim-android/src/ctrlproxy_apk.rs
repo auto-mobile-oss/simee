@@ -1,5 +1,5 @@
 //! Finding or fetching the CtrlProxy APK (#3332): the lookup order and the checks are
-//! `sim_core::ctrlproxy::artifact`; this runs them on the disk and with the host's `curl`, the way
+//! `sim_guest::ctrlproxy::artifact`; this runs them on the disk and with the host's `curl`, the way
 //! `simee ui` fetches the desktop. The artifacts are simee's own, so a caller reports
 //! `backend_used: native`.
 //!
@@ -7,12 +7,12 @@
 //! simee's version, and whose SHA-256 matched the release's `.sha256` when it was fetched. A file
 //! whose digest doesn't match is deleted and refused. Nothing is downloaded unless the caller's
 //! [`Download`] says so (the tooling policy's download class, resolved by
-//! `sim_core::ctrlproxy::artifact::approval`).
+//! `sim_guest::ctrlproxy::artifact::approval`).
 
 use std::path::{Path, PathBuf};
 
-use sim_core::ctrlproxy::artifact::{self as art, Places, Source, Step};
-use sim_core::install_identity::apk_version_name;
+use sim_apk::install_identity::apk_version_name;
+use sim_guest::ctrlproxy::artifact::{self as art, Places, Source, Step};
 
 /// Whether a download may start.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -163,7 +163,7 @@ fn curl(url: &str, to: &Path, proto: &str) -> Result<(), String> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use sim_core::install_identity::testing::apk;
+    use sim_apk::install_identity::testing::apk;
 
     struct Release {
         _dir: tempdir_lite::Dir,

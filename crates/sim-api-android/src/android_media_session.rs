@@ -1,6 +1,6 @@
 //! `media_session` on Android (#2520): the media sessions apps have open, a wait for one to report a
 //! playback state, and a transport key sent as a headset sends it. The dump's reading and what a key
-//! did are `sim_core::media_session`'s, ported from AutoMobile. Two backends (#2428) run the same
+//! did are `sim_guest::media_session`'s, ported from AutoMobile. Two backends (#2428) run the same
 //! commands: native over simee's own adb client, stock through the `adb` binary. The streams'
 //! volumes are `audio_volume`'s.
 
@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sim_android::{Android, Device};
-use sim_core::media_session::{self as media, DispatchKey, Dump, Identity, PlaybackState};
 use sim_core::platform::Platform;
+use sim_guest::media_session::{self as media, DispatchKey, Dump, Identity, PlaybackState};
 
 use crate::android_fault::Shell;
 use crate::params::str_param;
@@ -27,7 +27,7 @@ pub enum Request<'a> {
 }
 
 pub fn parse(p: &Value) -> Result<Request<'_>, String> {
-    let package = str_param(p, "bundle_id").map(sim_core::background_work::package_arg).transpose()?;
+    let package = str_param(p, "bundle_id").map(sim_guest::background_work::package_arg).transpose()?;
     let state = str_param(p, "state").map(state_named).transpose()?;
     let timeout = match p.get("timeout_ms").filter(|v| !v.is_null()) {
         None => None,
@@ -169,9 +169,9 @@ mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
 
-    const PLAYING: &str = include_str!("../../sim-core/testdata/media_session/dumpsys-media-session-playing-phone-api34.txt");
-    const PAUSED: &str = include_str!("../../sim-core/testdata/media_session/dumpsys-media-session-paused-phone-api34.txt");
-    const IDLE: &str = include_str!("../../sim-core/testdata/media_session/dumpsys-media-session-idle-phone-api34.txt");
+    const PLAYING: &str = include_str!("../../sim-guest/testdata/media_session/dumpsys-media-session-playing-phone-api34.txt");
+    const PAUSED: &str = include_str!("../../sim-guest/testdata/media_session/dumpsys-media-session-paused-phone-api34.txt");
+    const IDLE: &str = include_str!("../../sim-guest/testdata/media_session/dumpsys-media-session-idle-phone-api34.txt");
 
     /// A player that pauses and plays, a moment after its key.
     struct Player {

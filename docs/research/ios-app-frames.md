@@ -24,7 +24,7 @@ on #676 (2026-12-04, default: ground truth is the cadence or the app's own stall
 
 ## What was built
 
-`sim_core::hitches` parses `log stream --signpost --style ndjson` lines (`Commit` and
+`sim_guest::hitches` parses `log stream --signpost --style ndjson` lines (`Commit` and
 `UpdateSequence`) and keeps a bounded ring per process. `frame_stats` on iOS names an app with
 `bundle_id` or `pid`, and the first call for a device starts one in-device
 `log stream --signpost --style ndjson --predicate 'subsystem == "com.apple.coreanimation" OR subsystem == "com.apple.UIKit"'`
@@ -79,9 +79,9 @@ average 95 to 360 during the runs) and the steady app still had no janky frame, 
 here is the app's, not the host's. Before this check `slow_ui_thread` was always 0 on a device:
 the parser paired begin and end lines, which iOS 27.2 doesn't send; it now measures the events.
 
-`crates/sim-core/testdata/hitches-commit-stall-ios27.ndjson` is a capture from that run (1.1 s,
+`crates/sim-guest/testdata/hitches-commit-stall-ios27.ndjson` is a capture from that run (1.1 s,
 two logged stalls; only `backtrace` and `senderImagePath` dropped and the user's home renamed), and
-`sim_core::hitches`' tests read it. The older synthetic fixture stays for the begin/end shape.
+`sim_guest::hitches`' tests read it. The older synthetic fixture stays for the begin/end shape.
 
 ## Limits and what isn't measured
 

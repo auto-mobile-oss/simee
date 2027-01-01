@@ -20,6 +20,8 @@ path = "src/main.rs"
 emu-proto = { package = "simee-emu-proto", path = "../crates/emu-proto" }
 sim-body = { package = "simee-body", path = "../crates/sim-body" }
 sim-core = { package = "simee-core", path = "../crates/sim-core" }
+sim-guest = { package = "simee-guest", path = "../crates/sim-guest" }
+sim-ui = { package = "simee-ui", path = "../crates/sim-ui" }
 sim-plan = { package = "simee-plan", path = "../crates/sim-plan" }
 sim-recording = { package = "simee-recording", path = "../crates/sim-recording" }
 sim-coresim = { package = "simee-coresim", path = "../crates/sim-coresim" }
@@ -198,6 +200,14 @@ opt-level = 0
 [profile.ci.package.simee-bundle]
 opt-level = 0
 [profile.ci.package.simee-camera]
+opt-level = 0
+[profile.ci.package.simee-ui]
+opt-level = 0
+[profile.ci.package.simee-apk]
+opt-level = 0
+[profile.ci.package.simee-ios-guest]
+opt-level = 0
+[profile.ci.package.simee-guest]
 opt-level = 0
 [profile.ci.package.simee-core]
 opt-level = 0

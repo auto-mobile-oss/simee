@@ -1,7 +1,7 @@
 //! `app_links` on iOS (#3052): an app's associated domains as `swcd` holds them, and simee's
 //! override that routes a universal link to the app without the domain's
 //! `apple-app-site-association` file. `swcd`'s database (`swc.db`, a keyed archive in its data
-//! container) is read and changed here; `sim_core::swc` says what it holds and what to change,
+//! container) is read and changed here; `sim_guest::swc` says what it holds and what to change,
 //! and `ios.rs` stops `swcd` around a write (it rereads the file when it starts, and a running
 //! `swcd` would write its own copy back). Builds on every host; only macOS calls it outside tests.
 
@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::Engine as _;
 use serde_json::{Value, json};
-use sim_core::app_links::{Call, Request};
-use sim_core::swc::{self, Change};
+use sim_guest::app_links::{Call, Request};
+use sim_guest::swc::{self, Change};
 
 use crate::prefs::plist::{self, Plist};
 
@@ -209,8 +209,8 @@ mod tests {
 
     /// The trimmed iOS 27.2 database sim-core's tests read, as the binary archive `swcd` writes.
     fn fixture(name: &str) -> Vec<u8> {
-        let xml =
-            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-core/testdata/swc").join(name)).expect("fixture");
+        let xml = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sim-guest/testdata/swc").join(name))
+            .expect("fixture");
         xml_to_binary(&xml)
     }
 

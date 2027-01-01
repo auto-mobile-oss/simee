@@ -406,7 +406,7 @@ pub const PRIVACY_SERVICES: &[(&str, &str)] = &[
 ];
 
 /// The notification permission's identifier: neither TCC nor locationd has it, SpringBoard's
-/// BulletinBoard server does ([`crate::ios_notification_settings`]).
+/// BulletinBoard server does (`sim_ios_guest::ios_notification_settings`).
 pub const NOTIFICATIONS_SERVICE: &str = "BulletinBoard";
 
 /// Maps a short privacy service name (`photos`, `camera`, `location`, ...) to the service

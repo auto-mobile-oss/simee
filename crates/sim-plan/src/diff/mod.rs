@@ -5,9 +5,9 @@
 //! [`pixels`] diffs their screenshots, naming each changed region by a tree node, with [`delta_e`]
 //! as its CIEDE2000 metric, and [`screen`] scores whether two frames show the same screen.
 
-// The engines live in `sim_core::diff` (`sim-api` compares screens with them too); these keep the
+// The engines live in `sim_ui::diff` (`sim-api` compares screens with them too); these keep the
 // paths differential testing and the desktop already use.
-pub use sim_core::diff::{delta_e, pixels, screen, tree};
+pub use sim_ui::diff::{delta_e, pixels, screen, tree};
 pub mod report;
 pub mod spec;
 

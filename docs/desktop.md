@@ -512,7 +512,7 @@ at once, waiting up to 10 seconds in all (the window's stderr names any device l
 layout). A host input source simee has no iOS layout for leaves the device as it was (the window's
 stderr says why), and a change of the Mac's input source is followed the next time the device is
 connected. `SIMEE_FOLLOW_HOST_KEYBOARD=0` keeps each device's own layout. The window's code is
-`desktop/src/keyboard_follow.rs`; which call is owed when is `sim_core::keyboard_layout::HostFollow`.
+`desktop/src/keyboard_follow.rs`; which call is owed when is `sim_guest::keyboard_layout::HostFollow`.
 
 A control that fails says so on the status line as `<control> failed: <reason>` (`home failed: …`, `rotate failed: …`, `fold failed: …`; a shutdown, `shut down failed: <device>: <reason>`), in the main window and in pop-outs. When the same control works again its own line goes; another control's line, or any other status, stays (`controls::settle`, #251). Rotate on an iPhone Duo and Android's console jobs (rotate, fold, XR) run off the window's thread and post their failure when it comes; their success doesn't clear an older line yet.
 
@@ -1856,7 +1856,7 @@ The answers are inline (`failures_pane::fixture`), so the headless tests need no
 ## Navigation page (#3439, #3343)
 
 Navigation is the sixth page of the left pane's bottom group (a host page, like Failures). It
-draws the app's screen graph from `sim_core::nav_graph`: a box per screen in the graph's layered
+draws the app's screen graph from `sim_ui::nav_graph`: a box per screen in the graph's layered
 layout, a line per transition, the current screen outlined in the accent color and the selected
 one in the text color. Pressing a box selects the screen (again to unselect); selection is by
 screen id, so it survives updates. Zoom in, Zoom out, four Pan buttons and Reset view move the
@@ -2013,7 +2013,7 @@ scripts/check-devtools-absent.sh --build         # builds the release desktop an
 
 - **The log.** The window's own lines go through `dlog!` (an `eprintln!` that also records the line),
   into a bounded ring (5,000 events) that fills from launch, so the Console shows what happened
-  before it opened. No `tracing` dependency yet: the ring is `sim_core::devtools`, and a `tracing`
+  before it opened. No `tracing` dependency yet: the ring is `sim_ui::devtools`, and a `tracing`
   layer can feed it later.
 - **Redaction at capture.** Credential-shaped fields are replaced, and secrets in messages and
   field values are masked (`redact`'s rules plus `ghp_`/`sk-`/`xox`/AWS/JWT shapes and long mixed

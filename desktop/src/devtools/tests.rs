@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use rune::{Env, Runtime, Tx};
-use sim_core::devtools::{Dock, Level, Ring};
+use sim_ui::devtools::{Dock, Level, Ring};
 
 use super::*;
 use crate::{Action, view};
@@ -126,7 +126,7 @@ fn devtools_a_token_shaped_string_never_appears_in_a_view_snapshot_or_export() {
     let published = {
         let dir = std::env::temp_dir().join(format!("simee-devtools-desktop-{}", std::process::id()));
         publisher::write_now(&dir).expect("publish");
-        let text = std::fs::read_to_string(dir.join(sim_core::devtools_store::FILE)).expect("file");
+        let text = std::fs::read_to_string(dir.join(sim_ui::devtools_store::FILE)).expect("file");
         let _ = std::fs::remove_dir_all(&dir);
         text
     };
@@ -234,7 +234,7 @@ fn devtools_a_size_is_kept_inside_what_a_window_can_take() {
 #[test]
 fn devtools_the_registry_names_the_same_panels_as_the_model_and_each_has_a_snapshot() {
     let _turn = serial();
-    assert_eq!(PANELS.iter().map(|p| p.info.id).collect::<Vec<_>>(), sim_core::devtools::PANELS.iter().map(|p| p.id).collect::<Vec<_>>());
+    assert_eq!(PANELS.iter().map(|p| p.info.id).collect::<Vec<_>>(), sim_ui::devtools::PANELS.iter().map(|p| p.id).collect::<Vec<_>>());
     let s = crate::init();
     for (id, snap) in snapshots(&s) {
         assert_eq!(snap["panel"], id);
@@ -306,7 +306,7 @@ fn settle(rt: &mut Runtime<State>) {
 }
 
 fn fresh_actions() {
-    *actions::log() = sim_core::devtools_actions::ActionLog::default();
+    *actions::log() = sim_ui::devtools_actions::ActionLog::default();
 }
 
 fn opened(s: &mut State) {
@@ -414,7 +414,7 @@ fn devtools_the_actions_ring_and_the_state_tree_reach_the_api_and_hold_no_secret
     rt.frame(1.0 / 60.0);
     let dir = std::env::temp_dir().join(format!("simee-devtools-actions-{}", std::process::id()));
     publisher::write_now(&dir).expect("publish");
-    let host = sim_core::devtools_store::read(&dir, now_ms()).expect("read");
+    let host = sim_ui::devtools_store::read(&dir, now_ms()).expect("read");
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(host.panels["actions"]["actions"][0]["name"], "Select");
     assert!(host.panels["state"]["tree"]["selection"]["devices"].is_number());
@@ -563,14 +563,14 @@ fn devtools_the_elements_snapshot_reaches_the_api_while_the_panel_shows_and_leav
     rt.frame(1.0 / 60.0);
     let dir = std::env::temp_dir().join(format!("simee-devtools-elements-{}", std::process::id()));
     publisher::write_now(&dir).expect("publish");
-    let host = sim_core::devtools_store::read(&dir, now_ms()).expect("read");
+    let host = sim_ui::devtools_store::read(&dir, now_ms()).expect("read");
     assert_eq!(host.panels["elements"]["selected"]["path"], path.as_str());
     assert!(host.panels["elements"]["nodes"].as_array().is_some_and(|n| n.len() > 20));
     // Another panel: the tree is let go and no longer published.
     rt.update(|s, _| s.prefs.current.devtools.panel = "console".into());
     rt.frame(1.0 / 60.0);
     publisher::write_now(&dir).expect("publish");
-    let host = sim_core::devtools_store::read(&dir, now_ms()).expect("read");
+    let host = sim_ui::devtools_store::read(&dir, now_ms()).expect("read");
     let _ = std::fs::remove_dir_all(&dir);
     assert!(!host.panels.contains_key("elements"));
     assert!(rt.state.devtools.elements.tree.nodes.is_empty());
@@ -580,7 +580,7 @@ fn devtools_the_elements_snapshot_reaches_the_api_while_the_panel_shows_and_leav
 #[test]
 fn devtools_the_elements_theme_tokens_match_runes() {
     use rune::tok::{radius, type_};
-    for (name, v) in sim_core::devtools_elements::RADII {
+    for (name, v) in sim_ui::devtools_elements::RADII {
         let rune_v = match *name {
             "radius::SM" => radius::SM,
             "radius::MD" => radius::MD,
@@ -589,7 +589,7 @@ fn devtools_the_elements_theme_tokens_match_runes() {
         };
         assert_eq!(*v, rune_v, "{name}");
     }
-    for (name, size, weight) in sim_core::devtools_elements::TYPES {
+    for (name, size, weight) in sim_ui::devtools_elements::TYPES {
         let st = match *name {
             "type_::BODY" => type_::BODY,
             "type_::LABEL" => type_::LABEL,

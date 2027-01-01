@@ -1,8 +1,8 @@
-//! `wake_and_unlock` on Android (#2450): `sim_core::wake_unlock`'s plan over `adb shell`. The
+//! `wake_and_unlock` on Android (#2450): `sim_guest::wake_unlock`'s plan over `adb shell`. The
 //! lock is read with `foreground`'s one shell (`sim_core::foreground::ANDROID_COMMAND`); the screen
 //! is woken with `input keyevent KEYCODE_WAKEUP`, the keyguard dismissed with `wm
 //! dismiss-keyguard`, and a PIN typed with `input text` and `KEYCODE_ENTER` once SystemUI says the
-//! PIN bouncer is on screen (`sim_core::wake_unlock::ANDROID_BOUNCER_COMMAND`). Two backends
+//! PIN bouncer is on screen (`sim_guest::wake_unlock::ANDROID_BOUNCER_COMMAND`). Two backends
 //! (#2428) run the same commands: native over simee's own adb client (no `adb` binary or server;
 //! devices simee's emu runs), stock through the `adb` binary.
 //!
@@ -19,7 +19,7 @@ use sim_android::apps::Adb;
 use sim_android::{Android, Device};
 use sim_core::foreground::{ANDROID_COMMAND, Foreground};
 use sim_core::platform::Platform;
-use sim_core::wake_unlock::{self, ANDROID_BOUNCER_COMMAND, Pin, Plan, Unlock};
+use sim_guest::wake_unlock::{self, ANDROID_BOUNCER_COMMAND, Pin, Plan, Unlock};
 
 use crate::params::{opt_u64, str_param};
 

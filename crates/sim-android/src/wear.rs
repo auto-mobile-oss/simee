@@ -1,6 +1,6 @@
 //! Pairing a Wear OS emulator with a phone emulator, over adb (docs/research/wearos-pairing.md):
 //! the bridge between the two, the companion app's handshake, and taking both down. What the
-//! pairing reads and decides is `sim_core::wear`; this is the part that runs adb. Any two devices
+//! pairing reads and decides is `sim_guest::wear`; this is the part that runs adb. Any two devices
 //! that have an adb serial work, simee's `emu` and the stock emulator alike.
 //!
 //! The bridge is the commands Android Studio's pairing assistant runs: a forward on the phone from
@@ -11,7 +11,7 @@
 //! the saved ports of the phone's other pairs), with no [`handshake`], since Play services keeps the pairing itself.
 //!
 //! Everything put in a guest shell is checked or quoted first: package names and node ids against
-//! their grammar (`sim_core::wear`), the watch's name quoted ([`crate::apps::shell_quote`]).
+//! their grammar (`sim_guest::wear`), the watch's name quoted ([`crate::apps::shell_quote`]).
 
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader};
@@ -19,7 +19,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use sim_core::wear::{
+use sim_guest::wear::{
     self, COMPANION_PORT, Companion, EMULATOR_ACTIVITY, FIRST_BRIDGE_PORT, GMS_PACKAGE, PIXEL_COMPANION, PackageVersion, PairingProgress,
     PairingStatus,
 };
@@ -210,7 +210,7 @@ pub struct Handshake {
 /// `<companion>/.EmulatorActivity --es emulator-name <watch_name> --es emulator-id <node>`.
 /// Each `[EMULATOR_PAIRING:<state>]` line is passed to `report` as it comes; it stops at a
 /// finished state, at `CONSENT` (see [`End::Consent`]) or after `wait`. The bridge ([`bridge`])
-/// is up first, and the caller has run `sim_core::wear::preflight`.
+/// is up first, and the caller has run `sim_guest::wear::preflight`.
 pub fn handshake(
     phone: &Adb,
     phone_name: &str,
@@ -492,7 +492,7 @@ pub fn unbridge(phone: Option<&Adb>, watch: Option<&Adb>, port: u16, companion: 
 mod tests {
     use super::*;
     use crate::testing::AdbRig;
-    use sim_core::wear::{CompanionSource, LEGACY_COMPANION, LEGACY_EMULATOR_ACTIVITY_VERSION};
+    use sim_guest::wear::{CompanionSource, LEGACY_COMPANION, LEGACY_EMULATOR_ACTIVITY_VERSION};
 
     const PHONE: &str = "emulator-5554";
     const WATCH: &str = "emulator-5556";

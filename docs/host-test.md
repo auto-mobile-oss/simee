@@ -219,7 +219,7 @@ no `install` and no runtime says how to get one (34 MB downloaded, 87 MB on disk
 start, and simee spares ART both. The jars it makes or reads out of an image hold their dex stored on a multiple of 4,
 the only place ART maps one from; any other is copied into memory first. Both runtimes' boot jar comes compressed, so a
 copy like that is made once, under `<sdk>/simee/host-art/boot/<release>/` (about 11 MB). And beside each jar of the
-call's own dex simee writes a `.dm` file holding a vdex (`sim_core::vdex`), which tells ART not to check the file's checksum and structure
+call's own dex simee writes a `.dm` file holding a vdex (`sim_apk::vdex`), which tells ART not to check the file's checksum and structure
 again. It says of every class that it isn't verified, so ART verifies each one when it is first used, as it does without the file. `tests`
 and `classpath` files a caller names get none. A framework an older simee read out
 of its image with unaligned jars is read out again, once. The libraries aren't compiled ahead with `dex2oat` (#4718, closed): ART ignores compiled code once a
@@ -239,7 +239,7 @@ archive, are loaded after it, on Linux too, where they answer for `Parcel` and `
 (layoutlib's Linux library has those two, which the profile doesn't ask it to register). A runtime takes the framework of its own Android release only, so any
 other `api` is refused with why.
 
-**Hosts.** Two have a runtime (`sim_core::host_art::Build`; the gate is `emu_hostart::support()`):
+**Hosts.** Two have a runtime (`sim_apk::host_art::Build`; the gate is `emu_hostart::support()`):
 
 | Host | Runtime | `framework: true` |
 |---|---|---|

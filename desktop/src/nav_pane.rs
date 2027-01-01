@@ -1,4 +1,4 @@
-//! The Navigation pane's view model (#3439): the app's screen graph from `sim_core::nav_graph`
+//! The Navigation pane's view model (#3439): the app's screen graph from `sim_ui::nav_graph`
 //! (#3343) with its layered layout, the current screen, a selection, pan and zoom, and a graph
 //! kept per app under the state dir for an offline view. Pure: no Rune, no device, no clock; the
 //! view, [`body`], draws [`NavPane::nodes`] and [`NavPane::edges`] on the Navigation page.
@@ -21,8 +21,8 @@ use std::path::{Path, PathBuf};
 
 use rune::tok::{Theme, radius, type_};
 use rune::{El, Tx, col, el, row, text};
-use sim_core::nav_graph::{Graph, Kind, ParseError, Placed};
-use sim_core::sdk_channel::Event;
+use sim_ui::nav_graph::{Graph, Kind, ParseError, Placed};
+use sim_ui::sdk_channel::Event;
 
 use crate::State;
 use crate::sidebar::{PaneId, header};
@@ -441,7 +441,7 @@ pub fn body(s: &State, t: Theme) -> El {
 /// back), as `Event` lines the pane decodes like the live ones.
 fn demo_lines() -> Vec<String> {
     let golden: serde_json::Value =
-        serde_json::from_str(include_str!("../../crates/sim-core/testdata/sdk/event-navigation.json")).unwrap_or_default();
+        serde_json::from_str(include_str!("../../crates/sim-ui/testdata/sdk/event-navigation.json")).unwrap_or_default();
     let step = |ts: i64, dest: &str, action: Option<&str>| {
         let mut v = golden.clone();
         v["timestamp"] = ts.into();
@@ -488,7 +488,7 @@ mod tests {
     use super::*;
     use serde_json::Value;
 
-    const GOLDEN: &str = include_str!("../../crates/sim-core/testdata/sdk/event-navigation.json");
+    const GOLDEN: &str = include_str!("../../crates/sim-ui/testdata/sdk/event-navigation.json");
 
     /// The golden navigation line at `ts`, going to `dest` (with `action` in its metadata).
     fn line(ts: i64, dest: &str, action: Option<&str>) -> String {

@@ -3,13 +3,13 @@
 //! simee's guest agent (`sim_android::settings_agent`, the app_process server `settings` and
 //! `intent` use) calling the provider's `IContentProvider` directly, from API 30 (the agent's
 //! floor). Both answer the same shape. The parameters, the command's words, the agent's request
-//! and the reading of each path's answer are `sim_core::content_provider`'s.
+//! and the reading of each path's answer are `sim_guest::content_provider`'s.
 
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use sim_core::content_provider::{self as cp, Request};
-use sim_core::settings_provider::User;
+use sim_guest::content_provider::{self as cp, Request};
+use sim_guest::settings_provider::User;
 
 /// How long one call may take on either path: a large query on a loaded guest.
 const LIMIT: Duration = Duration::from_secs(30);
@@ -87,7 +87,7 @@ fn resolve_current(sh: &impl Guest, req: &Request) -> Result<Request, String> {
         return Ok(req.clone());
     }
     let (_, out) = sh.shell("am get-current-user")?;
-    let id = sim_core::android_users::parse_current(&out)
+    let id = sim_guest::android_users::parse_current(&out)
         .ok_or_else(|| format!("`am get-current-user` didn't name the current user: {}", out.trim()))?;
     Ok(Request { user: Some(User::Id(id)), ..req.clone() })
 }
@@ -97,7 +97,7 @@ fn resolve_current(sh: &impl Guest, req: &Request) -> Result<Request, String> {
 pub fn run(sh: &impl Guest, req: &Request) -> Result<Value, String> {
     let req = resolve_current(sh, req)?;
     let argv = req.argv();
-    let line = argv.iter().map(|a| sim_core::intent::quote(a)).collect::<Vec<_>>().join(" ");
+    let line = argv.iter().map(|a| sim_guest::intent::quote(a)).collect::<Vec<_>>().join(" ");
     let (ok, out) = sh.shell(&line)?;
     let action = req.action_name();
     if !ok {

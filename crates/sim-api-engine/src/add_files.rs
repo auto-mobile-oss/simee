@@ -14,7 +14,7 @@
 //! runtime in the device's data directory, then a listing of that directory. simctl has no
 //! command for the Files app, so iOS has no stock path.
 //!
-//! The formats, MIME types, locations and names are `sim_core::documents`'.
+//! The formats, MIME types, locations and names are `sim_guest::documents`'.
 
 use std::collections::HashSet;
 use std::io::Read;
@@ -22,10 +22,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use sim_android::{Android, Device};
-use sim_core::content_provider::{self as cp, Request};
-use sim_core::documents::{self as docs, Location};
-use sim_core::media::{self, android as cmd};
 use sim_core::platform::Platform;
+use sim_guest::content_provider::{self as cp, Request};
+use sim_guest::documents::{self as docs, Location};
+use sim_guest::media::{self, android as cmd};
 
 use crate::android_content::Agent;
 use crate::android_fault::Shell;

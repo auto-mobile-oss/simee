@@ -1,7 +1,7 @@
 //! `nav_graph`, `navigate_to` and `explore` (#4035): an app's screens, learned from what its
 //! accessibility tree shows, with no code in the app (AutoMobile's `getNavigationGraph`,
-//! `navigateTo` and `explore`). The model is `sim_core::screen_graph` and the choice of what to
-//! press `sim_core::explore`; here is what reads the screen, sends the calls and keeps the files.
+//! `navigateTo` and `explore`). The model is `sim_ui::screen_graph` and the choice of what to
+//! press `sim_ui::explore`; here is what reads the screen, sends the calls and keeps the files.
 //!
 //! - **Learning.** `explore` presses its way through an app. `nav_graph {action: "record"}` learns
 //!   from the caller's own calls instead: each that can change the screen ([`METHODS`]) is read
@@ -19,10 +19,10 @@ use std::sync::{Mutex, PoisonError};
 
 use serde_json::{Map, Value, json};
 use sim_core::a11y::wire::ObserveFrame;
-use sim_core::explore::{Candidate, Mode, Strategy, Tried, back_button, candidates};
 use sim_core::platform::Platform;
-use sim_core::screen_graph::{Graph, METHODS, Sighting, Step, route_may_lag, selector_at, selector_for, sight};
-use sim_core::selector::scroll_search::{Direction, Limits};
+use sim_ui::explore::{Candidate, Mode, Strategy, Tried, back_button, candidates};
+use sim_ui::screen_graph::{Graph, METHODS, Sighting, Step, route_may_lag, selector_at, selector_for, sight};
+use sim_ui::selector::scroll_search::{Direction, Limits};
 
 use crate::by_selector::{Io, Target, parsed, scroll_to};
 use crate::params::{opt_bool, opt_u64, str_param};

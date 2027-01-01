@@ -10,10 +10,10 @@
 //! A row the device can't say is left out, and one it hasn't set is `None`.
 
 use serde_json::{Value, json};
-use sim_core::accessibility::Request as Accessibility;
 use sim_core::debug::{CONTENT_SIZES, content_size};
-use sim_core::device_baseline::Rows;
 use sim_coresim::{Appearance, Device, StatusBar};
+use sim_guest::accessibility::Request as Accessibility;
+use sim_guest::device_baseline::Rows;
 
 use crate::params::err;
 
@@ -104,7 +104,7 @@ pub(super) fn put(set: Option<&str>, d: &Device, namespace: &str, key: &str, val
         ("accessibility", _) => super::accessibility(set, d, Some(Accessibility::parse(&json!({(key): parsed()?}))?)).map(drop),
         ("locale", _) => {
             let value = if value.is_some() { parsed()? } else { Value::Null };
-            let p = sim_core::locale::restore_params(key, &value);
+            let p = sim_guest::locale::restore_params(key, &value);
             super::locale(set, d, &p).map(drop)
         }
         _ => Err(format!("iOS has no `{namespace}/{key}` setting")),

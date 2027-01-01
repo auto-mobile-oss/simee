@@ -1,11 +1,11 @@
 //! A test run: the input files checked, the tests' classes listed and split over `jobs`
 //! processes, each shard run by [`crate::launch`], and the results merged into one
-//! [`sim_core::host_test::Run`].
+//! [`sim_apk::host_test::Run`].
 //!
 //! With one job there is one process that scans the tests' files itself. With more, one short
 //! process lists the candidate classes first (the runner's `--list`: ART's own view of what is in
 //! the dex, nested and synthetic classes left out), the class part of the filter narrows them,
-//! [`sim_core::host_test::shard`] splits them, and the shards run side by side, each in its own
+//! [`sim_apk::host_test::shard`] splits them, and the shards run side by side, each in its own
 //! scratch directory with its own deadline.
 
 use std::path::{Path, PathBuf};
@@ -13,9 +13,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use sim_apk::host_art::{self, Framework};
+use sim_apk::host_test::{self, Run};
 use sim_core::child_wait::Pace;
-use sim_core::host_art::{self, Framework};
-use sim_core::host_test::{self, Run};
 
 use crate::launch::{self, Outcome, Request};
 use crate::runtime::Runtime;
@@ -30,7 +30,7 @@ pub struct Job<'a> {
     pub tests: &'a [PathBuf],
     /// Dex, jar or APK files the tests need (the app, its libraries, JUnit): on the classpath, not scanned.
     pub classpath: &'a [PathBuf],
-    /// `Class`, `Class#method` or `pkg.*` ([`sim_core::host_test::check_filter`]).
+    /// `Class`, `Class#method` or `pkg.*` ([`sim_apk::host_test::check_filter`]).
     pub filter: Option<&'a str>,
     /// Each process's deadline.
     pub timeout: Duration,

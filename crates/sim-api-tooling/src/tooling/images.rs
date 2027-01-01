@@ -12,8 +12,8 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-use sim_core::android_image::ImageSpec;
-use sim_core::android_project::{self, Project};
+use sim_apk::android_image::ImageSpec;
+use sim_apk::android_project::{self, Project};
 
 use super::cleanup::{self, CleanView};
 use super::install::{self, InstallView};
@@ -126,7 +126,7 @@ fn envelope(action: &str) -> Value {
 
 /// The image's short name and parts for an SDK package id, when it is a system image.
 fn parts(package: &str, abi: &str) -> Option<(String, ImageSpec)> {
-    let spec = sim_core::android_image::resolve_spec(package, abi).ok().filter(|s| s.package() == package)?;
+    let spec = sim_apk::android_image::resolve_spec(package, abi).ok().filter(|s| s.package() == package)?;
     Some((android_project::short_name(&spec), spec))
 }
 

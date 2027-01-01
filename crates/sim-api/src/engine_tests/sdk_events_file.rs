@@ -6,7 +6,7 @@ mod of_source {
     pub(super) use serde_json::{Value, json};
     pub(super) use sim_api_engine::sdk_events::*;
     pub(super) use sim_core::platform::Platform;
-    pub(super) use sim_core::sdk_channel::feed::{self, Cursor, MAX_PAGE};
+    pub(super) use sim_ui::sdk_channel::feed::{self, Cursor, MAX_PAGE};
     pub(super) use std::time::{Duration, Instant};
 }
 mod of_file {

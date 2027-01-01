@@ -12,9 +12,9 @@ use std::process::Command;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
-use sim_core::host_app::{Shape, Step};
-use sim_core::host_art::Framework;
-use sim_core::host_test::Ending;
+use sim_apk::host_app::{Shape, Step};
+use sim_apk::host_art::Framework;
+use sim_apk::host_test::Ending;
 use sim_core::spans;
 
 use crate::launch::{self, Confined, Leftovers};
@@ -262,7 +262,7 @@ pub struct Request<'a> {
     pub shape: Option<&'a Shape>,
     /// The run's own names and name servers, in the lines the loader reads (`emu-elfload`'s `names.rs`). Only with `online`.
     pub dns: Option<&'a str>,
-    /// Ends the run at the first stand-in that isn't on this list (`sim_core::host_app::reviewed`).
+    /// Ends the run at the first stand-in that isn't on this list (`sim_apk::host_app::reviewed`).
     pub strict: Option<&'a str>,
     /// Has the app stay after its steps, to take changes until the other end of the socket is gone (`app/src/Live.kt`).
     pub live: Option<Live<'a>>,
@@ -339,7 +339,7 @@ fn shared_libraries(resources: &Path) -> Vec<PathBuf> {
     jars
 }
 
-/// Runs the app. Its results are `sim_core::host_app`'s to read.
+/// Runs the app. Its results are `sim_apk::host_app`'s to read.
 pub fn run(req: &Request<'_>) -> Result<launch::Outcome> {
     run_with(req, &More::default())
 }
@@ -380,7 +380,7 @@ pub(crate) struct More<'a> {
 }
 
 /// [`run`], with more of the runtime's own options. With `record_app`, the app's APK is also on the runtime's class path,
-/// whose code is what ART records ([`sim_core::host_art::record_app_profile`]).
+/// whose code is what ART records ([`sim_apk::host_art::record_app_profile`]).
 pub(crate) fn run_with(req: &Request<'_>, more: &More<'_>) -> Result<launch::Outcome> {
     let put = |name: &str, bytes: &[u8]| {
         let path = req.work.join(name);

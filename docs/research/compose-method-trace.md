@@ -84,7 +84,7 @@ Nothing is kept: a record of the capture belongs with trace capture (#668), whic
   the agent is expected, not shown.
 - The trace's version on API levels other than 36, and on images where `am profile` writes the older
   non-streaming format: the reader says which version it refused.
-- An R8-minified profileable build lists obfuscated names; retracing with `sim_core::r8` is not wired.
+- An R8-minified profileable build lists obfuscated names; retracing with `sim_guest::r8` is not wired.
 - A kept record of the window (the perf store) and a Performance pane view.
 
 ## Wall-clock unit (#744, #4201)

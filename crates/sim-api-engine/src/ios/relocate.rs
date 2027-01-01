@@ -1,6 +1,6 @@
 //! `relocate` of a simulator (#5613): shut down, into another device set, on any volume.
 //!
-//! The order of the steps, and how a killed move is finished, is `sim_core::sim_move`'s. Here is
+//! The order of the steps, and how a killed move is finished, is `sim_ios_guest::sim_move`'s. Here is
 //! what it asks for, by two paths: CoreSimulator in process (`cloneDevice:name:toSet:error:`), or
 //! `simctl clone <device> <name> <set>`, `rename` and `delete`. Both make the copy refer to itself the same way.
 
@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sim_core::platform::Platform;
-use sim_core::sim_move::{self, Note, Original, Repath, Sims};
 use sim_coresim::{Context, Device};
+use sim_ios_guest::sim_move::{self, Note, Original, Repath, Sims};
 
 use super::stock_settings::simctl_within;
 use super::{clone_isolation, golden, simctl_found};

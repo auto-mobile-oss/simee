@@ -2,10 +2,10 @@
 //! iOS. `action: capture` records what the device holds (its apps; on Android the settings
 //! provider's system, secure and global tables; on iOS the appearance, text size, contrast, status bar,
 //! accessibility and language rows of `ios/rows.rs`) in `<simee state>/baselines/<platform>/<id>.json`;
-//! `action: apply` (never the default: no `action` reads `status`, #4207) reads it again and carries out `sim_core::device_baseline`'s plan:
+//! `action: apply` (never the default: no `action` reads `status`, #4207) reads it again and carries out `sim_guest::device_baseline`'s plan:
 //! apps installed since are uninstalled, the baseline apps' data cleared, changed settings rows
 //! put back and added ones deleted, and on Android the files added to shared storage removed with
-//! their media store rows (#5585, `sim_core::shared_files`). The AutoMobile driver and the apps `keep` names are left alone
+//! their media store rows (#5585, `sim_guest::shared_files`). The AutoMobile driver and the apps `keep` names are left alone
 //! with their settings rows (#3097; `keep_driver: false` resets the driver too). `status` shows the
 //! plan without running it, `forget` drops the record, and deleting or erasing the device drops it
 //! too ([`forget`]). A step that fails is reported (`failed`) and the rest still run; `clean` says
@@ -17,9 +17,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use sim_core::device_baseline::{self as baseline, Baseline, Keep, Plan, Rows, State};
 use sim_core::error_detail::coded;
-use sim_core::shared_files;
+use sim_guest::device_baseline::{self as baseline, Baseline, Keep, Plan, Rows, State};
+use sim_guest::shared_files;
 
 use crate::params::{opt_bool, str_param};
 
@@ -372,9 +372,9 @@ pub struct AndroidTarget<'a, P: crate::android_settings_provider::Provider> {
 
 const PM_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 
-fn request(namespace: &str) -> Result<sim_core::settings_provider::Request, String> {
-    let ns = sim_core::settings_provider::Namespace::parse(namespace)?;
-    Ok(sim_core::settings_provider::Request { namespace: ns, user: None, action: sim_core::settings_provider::Action::List })
+fn request(namespace: &str) -> Result<sim_guest::settings_provider::Request, String> {
+    let ns = sim_guest::settings_provider::Namespace::parse(namespace)?;
+    Ok(sim_guest::settings_provider::Request { namespace: ns, user: None, action: sim_guest::settings_provider::Action::List })
 }
 
 impl<P: crate::android_settings_provider::Provider> Target for AndroidTarget<'_, P> {

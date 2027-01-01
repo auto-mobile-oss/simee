@@ -3,7 +3,7 @@
 //! paths (#2428) run the same requests: native through simee's own adb client (sync `SEND`/`RECV`
 //! to adbd, no `adb` binary), stock through the `adb` binary's `push`, `pull` and `shell`; `pm
 //! path` and the directory check quote their path. The device paths are
-//! `sim_core::device_path`'s to accept, and host paths must be absolute. A pull lands in
+//! `sim_guest::device_path`'s to accept, and host paths must be absolute. A pull lands in
 //! `<host_path>.simee-partial` and is renamed over `host_path` only once complete. (`push` is the FCM method; `read`/`write` are the
 //! app-container methods in `android_files.rs`.)
 
@@ -12,9 +12,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sim_android::{Android, Device, apps::Adb};
-use sim_core::device_path as dp;
-use sim_core::intent::quote;
 use sim_core::platform::Platform;
+use sim_guest::device_path as dp;
+use sim_guest::intent::quote;
 
 use crate::params::{need_str, opt_bool, str_param};
 

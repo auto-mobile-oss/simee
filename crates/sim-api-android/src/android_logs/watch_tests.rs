@@ -65,12 +65,12 @@ fn line(stamp: &str, tag: &str, msg: &str) -> String {
     format!("{stamp}  1000  1000 I {tag}: {msg}")
 }
 
-fn at(time: &str, seen: usize) -> sim_core::log_feed::Cursor {
-    sim_core::log_feed::Cursor { time: time.into(), seen, boot: String::new() }
+fn at(time: &str, seen: usize) -> sim_guest::log_feed::Cursor {
+    sim_guest::log_feed::Cursor { time: time.into(), seen, boot: String::new() }
 }
 
-fn cursor_of(v: &Value) -> sim_core::log_feed::Cursor {
-    sim_core::log_feed::Cursor::parse(v["cursor"].as_str().expect("cursor")).expect("a cursor")
+fn cursor_of(v: &Value) -> sim_guest::log_feed::Cursor {
+    sim_guest::log_feed::Cursor::parse(v["cursor"].as_str().expect("cursor")).expect("a cursor")
 }
 
 fn lines_of(v: &Value) -> Vec<String> {
@@ -83,7 +83,7 @@ fn logs_watch_starts_at_where_the_log_stands() {
     let g = Guest::new("2026 12-09 09:00:05", &[&["--------- beginning of main", &a, &b]]);
     let got = watch(&g, &json!({"wait_ms": 5_000}), POLL).expect("start");
     assert_eq!(got["lines"], json!([]), "the first call says where the log stands");
-    let cursor = sim_core::log_feed::Cursor::parse(got["cursor"].as_str().expect("cursor")).expect("cursor");
+    let cursor = sim_guest::log_feed::Cursor::parse(got["cursor"].as_str().expect("cursor")).expect("cursor");
     assert_eq!((cursor.time.as_str(), cursor.seen), ("12-09 09:00:01.000", 1));
     assert!(g.logcats()[0].contains("-t \"$@\" ") || g.logcats()[0].contains("exec logcat -d -v threadtime -t"), "{:?}", g.logcats());
 }
@@ -92,7 +92,7 @@ fn logs_watch_starts_at_where_the_log_stands() {
 fn logs_watch_an_empty_log_starts_at_the_guests_clock() {
     let g = Guest::new("2026 12-09 09:00:05", &[&[]]);
     let got = watch(&g, &json!({}), POLL).expect("start");
-    let cursor = sim_core::log_feed::Cursor::parse(got["cursor"].as_str().expect("cursor")).expect("cursor");
+    let cursor = sim_guest::log_feed::Cursor::parse(got["cursor"].as_str().expect("cursor")).expect("cursor");
     assert_eq!((cursor.time.as_str(), cursor.seen), ("12-09 09:00:05.000", 0));
 }
 

@@ -264,12 +264,12 @@ fn launch_with(
     super::add_app_shim(&mut env, crate::app_shim::launch_env(Path::new(&d.data_path()), bundle), || super::app_shim(d))?;
     let wait_alive = launch.wait_alive_ms;
     let pid = start(bundle, &strings(p, "args"), &env, launch.restart)
-        .map_err(|e| launch_failed(sim_core::ios_error_text::launch_failed(bundle, &e, || super::is_installed(d, bundle))))?;
+        .map_err(|e| launch_failed(sim_ios_guest::ios_error_text::launch_failed(bundle, &e, || super::is_installed(d, bundle))))?;
     // An app that dies at once still gets a pid from the service (#4203): watch it.
     let alive = || u32::try_from(pid).is_ok_and(crate::process_alive);
     let pause = |ms| std::thread::sleep(Duration::from_millis(ms));
-    if let Some(after) = sim_core::launch::watch_alive(wait_alive, alive, pause) {
-        return Err(launch_failed(sim_core::launch::exited_message(bundle, pid, after)));
+    if let Some(after) = sim_guest::launch::watch_alive(wait_alive, alive, pause) {
+        return Err(launch_failed(sim_guest::launch::exited_message(bundle, pid, after)));
     }
     if !nav_reader {
         return Ok(json!({"pid": pid}));

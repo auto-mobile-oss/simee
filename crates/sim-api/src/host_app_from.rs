@@ -313,7 +313,7 @@ impl IosSource<'_> {
                 self.device, self.runtime_id
             ));
         };
-        sim_core::host_app_ios::choose(installed, Some(&wanted), self.force).cloned()
+        sim_apk::host_app_ios::choose(installed, Some(&wanted), self.force).cloned()
     }
 }
 

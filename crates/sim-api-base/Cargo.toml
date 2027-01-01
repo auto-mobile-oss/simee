@@ -26,6 +26,9 @@ base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sim-core.workspace = true
+sim-apk.workspace = true
+sim-guest.workspace = true
+sim-ui.workspace = true
 # The argument helpers, call progress and the launchd environment.
 sim-api-core.workspace = true
 sim-a11y.workspace = true

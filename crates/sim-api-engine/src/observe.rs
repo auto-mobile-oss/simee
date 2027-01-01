@@ -786,7 +786,7 @@ fn stock_prints() -> MutexGuard<'static, Prints> {
 /// (a pressed button flips it, #4660), but a gesture sent with an older frame must be refused when two
 /// overlapping views swapped places, as the same point then lands on the other one.
 fn stock_print(frame: &ObserveFrame) -> u64 {
-    sim_core::act_settle::Snapshot::of(frame).fingerprint_ordered()
+    sim_ui::act_settle::Snapshot::of(frame).fingerprint_ordered()
 }
 
 /// One stock read of the device `adb` reaches, as an observe frame; what it looked like is kept
@@ -1211,7 +1211,7 @@ fn call_with(
             )?;
             // From the frame as it was read: a `view` or a `scope` leaves out what covers a node.
             let suggested =
-                suggest.map(|n| ObserveFrame::from_value(&frame).map(|f| sim_core::selector::suggest::suggest(&f, n))).transpose()?;
+                suggest.map(|n| ObserveFrame::from_value(&frame).map(|f| sim_ui::selector::suggest::suggest(&f, n))).transpose()?;
             if let Some(key) = view.view {
                 let api = key.automobile.then(|| reader.api_level(device)).flatten();
                 frame = observe_view::view_of(&frame, key, api)?;
@@ -1336,7 +1336,7 @@ fn call_with(
             let act =
                 Act::new(window, key, action, p.get("args").unwrap_or(&Value::Null))?.expecting(p.get("expect").unwrap_or(&Value::Null))?;
             // Only `act_around` leaves the parameter on the call: the reader then holds its answer (#4559).
-            let quiet = sim_core::act_settle::Options::parse(p.get("wait_settled"), false)?.and_then(|o| o.quiet());
+            let quiet = sim_ui::act_settle::Options::parse(p.get("wait_settled"), false)?.and_then(|o| o.quiet());
             let act = Act { quiet, ..act };
             let answer = |acted: Acted| {
                 let mut out = json!({"accepted": acted.accepted, "offered": acted.offered, "window": window, "key": key, "action": action});

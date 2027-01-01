@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use sim_core::ctrlproxy::Request;
-use sim_core::ctrlproxy::ime::{self, Delivery};
+use sim_guest::ctrlproxy::Request;
+use sim_guest::ctrlproxy::ime::{self, Delivery};
 use unicode_normalization::UnicodeNormalization;
 
 /// CtrlProxy's input method, as `ime list` names it.
@@ -107,7 +107,7 @@ pub trait Keyboard {
     fn wait(&mut self, time: Duration);
 }
 
-fn request(r: Result<Request, sim_core::ctrlproxy::ProtocolError>) -> Result<Request, String> {
+fn request(r: Result<Request, sim_guest::ctrlproxy::ProtocolError>) -> Result<Request, String> {
     r.map_err(|e| e.to_string())
 }
 

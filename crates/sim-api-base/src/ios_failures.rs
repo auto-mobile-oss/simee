@@ -1,14 +1,14 @@
 //! `failures_watch` on iOS (#4241): the crash reports the host files for a simulator's processes, the
-//! ones `crash_reports` lists, as a long poll by cursor ([`sim_core::ips_feed`]). And `crash_reports`
-//! itself, whose `wait_ms` waits for the reports still to come ([`sim_core::crash_drain`], #4283).
+//! ones `crash_reports` lists, as a long poll by cursor ([`sim_guest::ips_feed`]). And `crash_reports`
+//! itself, whose `wait_ms` waits for the reports still to come ([`sim_guest::crash_drain`], #4283).
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use sim_core::app_state::{Clock, HostClock, Poll};
-use sim_core::crash_drain;
-use sim_core::ips_feed::{Cursor, File, failure, page};
+use sim_guest::app_state::{Clock, HostClock, Poll};
+use sim_guest::crash_drain;
+use sim_guest::ips_feed::{Cursor, File, failure, page};
 
 /// The longest one call waits.
 const MAX_WAIT: Duration = Duration::from_secs(60);
@@ -176,7 +176,7 @@ mod tests {
     use super::*;
 
     const UDID: &str = "6F1C2B7E-0000-4000-8000-000000000001";
-    const SETTINGS: &str = include_str!("../../sim-core/testdata/ips-settings-abort-ios27.ips");
+    const SETTINGS: &str = include_str!("../../sim-guest/testdata/ips-settings-abort-ios27.ips");
 
     struct Reports(sim_core::scratch::Scratch);
 

@@ -9,9 +9,9 @@ mod of_source {
     pub(super) use emu_avd::recommend::{Facts, Fit, Image, OVERRIDES, Place, Renderer, Source, decided_by, recommend};
     pub(super) use serde_json::Value;
     pub(super) use sim_api_engine::recommend::*;
-    pub(super) use sim_core::android_pins::{self, Pinned};
+    pub(super) use sim_apk::android_pins::{self, Pinned};
+    pub(super) use sim_apk::host_class::HostClass;
     pub(super) use sim_core::form_factor::FormFactor;
-    pub(super) use sim_core::host_class::HostClass;
     pub(super) use sim_core::platform::Platform;
     pub(super) use sim_core::support::Kvm;
     pub(super) use sim_host::admission::{Item, Profile};

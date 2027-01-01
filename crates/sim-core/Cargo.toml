@@ -25,8 +25,6 @@ sim-trace.workspace = true
 base64.workspace = true
 # `screenshot`: JPEG screenshots.
 jpeg-encoder.workspace = true
-# `dex_critical`: a dex file's SHA-1 signature.
-sha1.workspace = true
 # `cert`.
 sha2.workspace = true
 # `highlight`: labels' 8x8 bitmap font.
@@ -59,8 +57,6 @@ libm.workspace = true
 # `entropy`: not for wasm, where getrandom needs a JS backend this crate has no use for.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 getrandom.workspace = true
-# `sdk_channel`: JSON kept as it came. Not for wasm: it makes every reader of a `Value` bring a second JSON reader along.
-serde_json = { workspace = true, features = ["raw_value"] }
 # `kernel::ikconfig`: the kernel's embedded config is a gzip stream. Not for wasm, which has no use
 # for guest kernels.
 flate2.workspace = true

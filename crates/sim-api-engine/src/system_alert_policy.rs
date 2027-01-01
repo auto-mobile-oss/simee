@@ -1,7 +1,7 @@
 //! `system_alert_policy` (#4471): a device's opt-in answer to system alerts, applied by
 //! `act_around.rs` before and after each input (its `METHODS`) and plan step. Off by default.
 //!
-//! The policy is `sim_core::alert_policy`'s: a mode (`report`, `allow`, `deny`, `allow_once`) and
+//! The policy is `sim_ui::alert_policy`'s: a mode (`report`, `allow`, `deny`, `allow_once`) and
 //! optional `match` entries that name a button for an alert whose text contains something, or leave it. It is
 //! kept in the memory of the process that serves the API (as a `watch` feed is), per device, and
 //! ends with that process: a CLI call that runs in-process (no `simee serve` to forward to) sets
@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
 use serde_json::Value;
-use sim_core::alert_policy::{Mode, Policy};
+use sim_ui::alert_policy::{Mode, Policy};
 
 use crate::table::alerts;
 

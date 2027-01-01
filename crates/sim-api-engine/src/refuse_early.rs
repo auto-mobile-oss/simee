@@ -78,7 +78,7 @@ pub const IOS: &[(&str, Early)] = &[
     ("trace", |p| crate::trace::options("trace", Platform::Ios, p).map(drop)),
     ("focus_navigate", |p| crate::focus_navigate::early(Platform::Ios, p)),
     ("screen_reader_nav", |p| crate::screen_reader_nav::early(Platform::Ios, p)),
-    ("device_resources", |p| sim_core::device_resources::Request::parse(Platform::Ios, p).map(drop)),
+    ("device_resources", |p| sim_guest::device_resources::Request::parse(Platform::Ios, p).map(drop)),
     ("device_snapshot", |p| crate::device_snapshot::params(p).map(drop)),
     ("tap", |p| {
         crate::backend::refuse_on_bypass("tap", p, "on iOS")?;
@@ -270,7 +270,7 @@ pub fn key_usage(p: &Value) -> Result<u32, String> {
             .ok_or_else(|| format!("`{name}` has no key on an iOS keyboard (`button` presses the device's own buttons)"));
     }
     refuse_android_key_params(p)?;
-    sim_core::input_check::hid_usage(opt_u64(p, "usage").ok_or("missing number parameter `usage`")?)
+    sim_guest::input_check::hid_usage(opt_u64(p, "usage").ok_or("missing number parameter `usage`")?)
 }
 
 /// `key` on iOS presses a HID `usage` once: `modifiers`, `long_press` and `hold_ms` belong to
@@ -331,7 +331,7 @@ pub fn location_request(p: &Value) -> Result<Option<(f64, f64)>, String> {
         return Err("a `latitude` needs its `longitude`".into());
     }
     let (latitude, longitude) = (need_f64(p, "latitude")?, need_f64(p, "longitude")?);
-    sim_core::input_check::location(latitude, longitude)?;
+    sim_guest::input_check::location(latitude, longitude)?;
     Ok(Some((latitude, longitude)))
 }
 
@@ -352,7 +352,7 @@ pub fn post_request(p: &Value) -> Result<(Value, &str), String> {
         ));
     }
     let text = need_str(p, "text")?;
-    let (_, title, text) = sim_core::notifications::post_args(None, str_param(p, "title"), text)?;
+    let (_, title, text) = sim_guest::notifications::post_args(None, str_param(p, "title"), text)?;
     let mut alert = json!({"body": text});
     if let Some(title) = title {
         alert["title"] = json!(title);
@@ -376,7 +376,7 @@ pub fn ca_debug_request(p: &Value) -> Result<(u32, bool), String> {
 
 /// iOS `exec`'s program, after the refusal of `root` (a simulator has no root to give).
 pub fn exec_request(p: &Value) -> Result<&str, String> {
-    sim_core::root_access::refuse_on_ios(opt_bool(p, "root")?.unwrap_or(false))?;
+    sim_guest::root_access::refuse_on_ios(opt_bool(p, "root")?.unwrap_or(false))?;
     need_str(p, "program")
 }
 
@@ -444,7 +444,7 @@ pub fn status_bar_values(p: &Value, held: &StatusBar) -> Result<StatusBar, Strin
     };
     let level = |key: &str, max: u64| -> Result<Option<u64>, String> {
         let given = p.get(key).is_some_and(|v| !v.is_null());
-        sim_core::input_check::bounded(p, key, max, max).map(|n| given.then_some(n))
+        sim_guest::input_check::bounded(p, key, max, max).map(|n| given.then_some(n))
     };
     let pair = |mode: Option<u64>, level: Option<u64>, held: Option<(u64, u64)>, default: (u64, u64)| {
         let (m, l) = held.unwrap_or(default);
@@ -453,7 +453,7 @@ pub fn status_bar_values(p: &Value, held: &StatusBar) -> Result<StatusBar, Strin
     let (wifi_bars, cellular_bars, battery_level) = (level("wifi_bars", 3)?, level("cellular_bars", 4)?, level("battery_level", 100)?);
     let time = str_param(p, "time");
     if let Some(time) = time {
-        sim_core::input_check::status_time(time)?;
+        sim_guest::input_check::status_time(time)?;
     }
     if p.get("hide_notifications").is_some_and(|v| !v.is_null()) {
         return Err(
@@ -512,7 +512,7 @@ pub fn refuse_nav_reader_without_restart(nav_reader: bool, restart: bool) -> Res
 /// An intent's parameters are Android's: an iOS app starts with its bundle id and arguments.
 /// `backend` is iOS's too (#2451).
 pub fn refuse_intent_keys(p: &Value) -> Result<(), String> {
-    if let Some(key) = sim_core::launch::INTENT_KEYS.iter().find(|k| **k != "backend" && p.get(**k).is_some_and(|v| !v.is_null())) {
+    if let Some(key) = sim_guest::launch::INTENT_KEYS.iter().find(|k| **k != "backend" && p.get(**k).is_some_and(|v| !v.is_null())) {
         return Err(format!("`launch` takes `{key}` for Android devices only (an Android app starts from an intent: see `intent`)"));
     }
     Ok(())
@@ -528,7 +528,7 @@ pub fn launch_flags(p: &Value) -> Result<LaunchRequest, String> {
     let nav_reader = opt_bool(p, "nav_reader")?.unwrap_or(false);
     let restart = launch_restart(p)?;
     refuse_nav_reader_without_restart(nav_reader, restart)?;
-    let wait_alive_ms = sim_core::launch::wait_alive_ms(p)?;
+    let wait_alive_ms = sim_guest::launch::wait_alive_ms(p)?;
     Ok(LaunchRequest { restart, shaped, malloc_stack_logging, ui_trace, nav_reader, wait_alive_ms })
 }
 

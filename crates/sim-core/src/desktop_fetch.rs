@@ -9,7 +9,7 @@
 //! `<state dir>/desktop/<version>/`, then a download of the release asset for the CLI's own
 //! version: `simee-desktop-v<version>-<target>.tar.gz` (`.zip` on Windows) with its `.sha256` in
 //! `shasum -a 256` format, from the `v<version>` GitHub release. The first download goes through
-//! the tooling approval policy's download class (`sim_core::tooling_policy`) as the item
+//! the tooling approval policy's download class (`crate::tooling_policy`) as the item
 //! [`ITEM`] at the revision `<version>`.
 
 use std::path::{Path, PathBuf};

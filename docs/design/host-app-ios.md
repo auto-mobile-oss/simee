@@ -45,9 +45,9 @@ on the list is refused before a process starts, unless `force`.
 ## The sandbox
 
 On unless the caller says `sandbox: false`; `force` is about the iOS version alone. The launcher is told by its MODE argument
-(`sim_core::host_app_ios::launch_mode`), not by anything in the app or the environment: `open` confines nothing, `offline` only takes the
+(`sim_apk::host_app_ios::launch_mode`), not by anything in the app or the environment: `open` confines nothing, `offline` only takes the
 network away. Everything below is about a sandboxed run. A run is three confined
-programs, four with the network, each with a profile of its own (`sim_core::host_app_ios::profiles`):
+programs, four with the network, each with a profile of its own (`sim_apk::host_app_ios::profiles`):
 
 | Program | What it may do |
 | --- | --- |

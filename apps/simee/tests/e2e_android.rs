@@ -1991,7 +1991,7 @@ fn emu_keeps_running_while_apps_are_force_stopped_and_launched() {
 #[ignore = "needs a running AVD and the CtrlProxy APK; removes CtrlProxy from the device"]
 fn ctrlproxy_installs_answers_and_goes_through_both_backends() {
     use sim_android::ctrlproxy::{Client, Timeouts};
-    use sim_core::ctrlproxy::Request;
+    use sim_guest::ctrlproxy::Request;
     use std::time::{Duration, Instant};
     let Some(avd) = avd() else { return };
     let apk = std::env::var("SIMEE_E2E_CTRLPROXY_APK").expect("SIMEE_E2E_CTRLPROXY_APK names the APK");

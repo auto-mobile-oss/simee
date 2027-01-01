@@ -42,8 +42,10 @@ exceed them.
 - Front ends drive Android devices the way any tool can: the console port (stock text protocol)
   and `<avd>/simee/display.sock` (`sim_core::stream`). `sim-android` is that client; it never
   links the VMM.
-- Pure logic (device selection, gestures, key maps, pixel conversion, frames and PNG encoding,
-  geometry) goes in `crates/sim-core` with unit tests; FFI crates stay thin.
+- Pure logic goes in a crate without FFI, with unit tests; FFI crates stay thin. `crates/sim-core` holds
+  what everything shares (devices, gestures, key maps, pixels, frames, geometry); logic that only higher
+  crates use goes in the crate above it for its subject (`sim-ui`, `sim-apk`, `sim-guest`,
+  `sim-ios-guest`), so a change to it rebuilds less.
 - macOS-only crates gate themselves with a crate-level `#![cfg(target_os = "macos")]` and
   target-specific dependencies, so the shared core, the API and the CLI build and test on Linux.
   Callers gate their use the same way (`sim-api`'s `ios.rs` vs `ios_unavailable.rs`).
@@ -181,6 +183,10 @@ name: describe a new module there, never here (`repo-rules.toml`'s `map` rules a
 map names; its baseline lists those that predate it and only shrinks). A new crate gets a `MAP.md` and a line here.
 
 - `crates/sim-core`: pure logic shared by every front end (device models, form factors, gestures, recordings, perf store, parsers), no FFI; modules in [crates/sim-core/MAP.md](crates/sim-core/MAP.md).
+- `crates/sim-ui`: what is on a device's screen and acting on it (selectors, tree diffs, settle and retry, screen graphs, the agent gym, the DevTools protocol); above `sim-core`; modules in [crates/sim-ui/MAP.md](crates/sim-ui/MAP.md).
+- `crates/sim-apk`: app packages and running them on the host (APK signing, manifests, dex, `host_test` and `host_app` plans); above `sim-core`; modules in [crates/sim-apk/MAP.md](crates/sim-apk/MAP.md).
+- `crates/sim-ios-guest`: data inside an iOS simulator or Apple device (notifications, the cover sheet, Core Data, device moves, `devicectl`); above `sim-core`; modules in [crates/sim-ios-guest/MAP.md](crates/sim-ios-guest/MAP.md).
+- `crates/sim-guest`: the state inside a running device, Android above all (framework dumps and settings, intents, permissions, faults, the on-device helper's protocol); above `sim-core`, `sim-apk` and `sim-ios-guest`; modules in [crates/sim-guest/MAP.md](crates/sim-guest/MAP.md).
 - `crates/sim-trace`: trace and profile formats: Perfetto, ART, hprof, Android memory reports, AttributeGraph, xctrace, gfxinfo frames; below `sim-core`, which re-exports it; modules in [crates/sim-trace/MAP.md](crates/sim-trace/MAP.md).
 - `crates/sim-apple-tooling`: iOS tooling and Xcode host logic above sim-core: the Xcode in use, tooling inventory and check, setup, runtime staging, iOS cleanup and goldens; modules in [crates/sim-apple-tooling/MAP.md](crates/sim-apple-tooling/MAP.md).
 - `crates/sim-coresim`: the iOS service boundary: devices, display, HID (Objective-C FFI); modules in [crates/sim-coresim/MAP.md](crates/sim-coresim/MAP.md).

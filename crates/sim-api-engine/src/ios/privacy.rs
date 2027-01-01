@@ -20,8 +20,8 @@ use sim_core::device::{
     privacy_service_name, tcc_services, tcc_state, unknown_privacy_service,
 };
 use sim_core::form_factor::FormFactor;
-use sim_core::ios_notification_settings::{self, Authorization};
 use sim_coresim::Device;
+use sim_ios_guest::ios_notification_settings::{self, Authorization};
 
 use crate::params::{err, need_str, str_param};
 use crate::prefs::plist::{self, Plist};
@@ -314,8 +314,8 @@ mod tests {
     fn with_notifications(d: &Path) {
         let file = d.join(ios_notification_settings::STORE);
         std::fs::create_dir_all(file.parent().expect("folder")).expect("folder");
-        let recorded =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-core/testdata/ios-notification-settings/VersionedSectionInfo.plist");
+        let recorded = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../sim-ios-guest/testdata/ios-notification-settings/VersionedSectionInfo.plist");
         std::fs::copy(recorded, file).expect("store");
     }
 

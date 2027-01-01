@@ -138,7 +138,7 @@ fn an_app_may_read_the_images_shared_libraries() {
 #[test]
 fn both_halves_name_the_same_screen() {
     let services = include_str!("../app/src/Services.kt");
-    use sim_core::host_app::{DPI, HEIGHT, WIDTH};
+    use sim_apk::host_app::{DPI, HEIGHT, WIDTH};
     for (name, n) in [("WIDTH", WIDTH), ("HEIGHT", HEIGHT), ("DPI", DPI)] {
         assert!(services.contains(&format!("const val {name} = {n}\n")), "{name}");
     }
@@ -165,8 +165,8 @@ fn an_apks_libraries_are_listed_once_whatever_the_abi() {
 
 #[cfg(unix)]
 mod on_unix {
-    use sim_core::host_app;
-    use sim_core::host_art::LINUX_X86_64;
+    use sim_apk::host_app;
+    use sim_apk::host_art::LINUX_X86_64;
     use sim_core::script::write_script;
 
     use super::*;
@@ -383,9 +383,9 @@ exit $code
     /// An APK with a signer: a run reads who signed its app.
     fn signed_app(dir: &Path) -> std::path::PathBuf {
         let apk = dir.join("app.apk");
-        let plain = sim_core::apk_sign::testing::zip(&[("AndroidManifest.xml", b"m", false)]);
-        let cert = sim_core::apk_sign::testing::fake_cert(7, "someone");
-        std::fs::write(&apk, sim_core::apk_sign::testing::signed(&plain, 0x7109_871a, &cert)).expect("written");
+        let plain = sim_apk::apk_sign::testing::zip(&[("AndroidManifest.xml", b"m", false)]);
+        let cert = sim_apk::apk_sign::testing::fake_cert(7, "someone");
+        std::fs::write(&apk, sim_apk::apk_sign::testing::signed(&plain, 0x7109_871a, &cert)).expect("written");
         apk
     }
 

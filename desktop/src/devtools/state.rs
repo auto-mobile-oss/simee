@@ -1,6 +1,6 @@
 //! The State panel (#3849): a read-only tree of the desktop's own state: selection, panes,
 //! settings and the device on stage. It is read from [`State`] each frame the host is open, never
-//! changed, and redacted ([`sim_core::devtools_actions::redact_tree`]) before anything shows or
+//! changed, and redacted ([`sim_ui::devtools_actions::redact_tree`]) before anything shows or
 //! publishes it. A folded node is the panel's only state.
 
 use std::collections::BTreeSet;
@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use rune::tok::{Theme, type_};
 use rune::{El, ScrollSpec, col, row, text};
 use serde_json::{Value, json};
-use sim_core::devtools_actions::redact_tree;
+use sim_ui::devtools_actions::redact_tree;
 
 use super::chip;
 use crate::State;
@@ -53,7 +53,7 @@ pub fn tree(s: &State) -> Value {
 
 /// The State panel's snapshot as the window shows it.
 pub fn snapshot(s: &State) -> Value {
-    json!({"panel": "state", "version": sim_core::devtools::SNAPSHOT_VERSION, "tree": tree(s)})
+    json!({"panel": "state", "version": sim_ui::devtools::SNAPSHOT_VERSION, "tree": tree(s)})
 }
 
 /// One line of the outline: its depth, key, path, a scalar's text or a container's size.

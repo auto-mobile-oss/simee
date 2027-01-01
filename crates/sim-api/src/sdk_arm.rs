@@ -21,7 +21,7 @@ use std::thread::JoinHandle;
 use serde_json::json;
 use sim_android::files::{Allow, locate};
 use sim_android::{Android, Device};
-use sim_core::sdk_channel::{ChannelFile, Endpoint};
+use sim_ui::sdk_channel::{ChannelFile, Endpoint};
 
 use crate::sdk_host::{Listener, SdkHost};
 

@@ -4,21 +4,21 @@
 //! which lists through IInputMethodManager and runs the changes through the input_method service's
 //! own shell command, from API 30 (the agent's floor). `ime` exits 0 on a refusal, so its output is
 //! read for one and every change is read back, on both paths, into one result
-//! (`sim_core::device_ime::outcome`). The parameters, commands, the agent's request and the reading
-//! of each path's output are `sim_core::device_ime`'s.
+//! (`sim_guest::device_ime::outcome`). The parameters, commands, the agent's request and the reading
+//! of each path's output are `sim_guest::device_ime`'s.
 
 use std::time::Duration;
 
 use serde_json::Value;
-use sim_core::device_ime::{self as ime, Action, ImeRequest};
-use sim_core::settings_provider::{self as provider, Namespace, User};
+use sim_guest::device_ime::{self as ime, Action, ImeRequest};
+use sim_guest::settings_provider::{self as provider, Namespace, User};
 
 use crate::android_settings_provider::SettingsCmd;
 
 /// How long one native call may take: the agent's shell command is one synchronous transaction.
 const LIMIT: Duration = Duration::from_secs(30);
 
-/// What `ime` needs of a guest: its `ime` command (one line of `sim_core::device_ime`'s words,
+/// What `ime` needs of a guest: its `ime` command (one line of `sim_guest::device_ime`'s words,
 /// which are validated and need no quoting), its `settings` command and `am get-current-user`.
 pub trait Guest: SettingsCmd {
     /// Runs `ime <args>`: its output and whether it exited 0.
@@ -35,7 +35,7 @@ impl Guest for sim_android::apps::Adb {
 
     fn current_user(&self) -> Result<u32, String> {
         let (_, out) = self.shell_output("am get-current-user", self.deadlines.query)?;
-        sim_core::android_users::parse_current(&out)
+        sim_guest::android_users::parse_current(&out)
             .ok_or_else(|| format!("`am get-current-user` didn't name the current user: {}", out.trim()))
     }
 }
@@ -97,7 +97,7 @@ pub fn run_native(agent: &impl Agent, req: &ImeRequest) -> Result<Value, String>
 
 /// `ime <args>` as one shell line, each word single-quoted: an id may hold `$` (a nested class).
 fn ime_line(args: &[String]) -> String {
-    let words: Vec<String> = args.iter().map(|a| sim_core::intent::quote(a)).collect();
+    let words: Vec<String> = args.iter().map(|a| sim_guest::intent::quote(a)).collect();
     format!("ime {}", words.join(" "))
 }
 
@@ -171,7 +171,7 @@ mod tests {
     use super::*;
     use crate::android_settings_provider::SettingsCmd;
     use serde_json::json;
-    use sim_core::settings_provider as provider;
+    use sim_guest::settings_provider as provider;
     use std::cell::RefCell;
 
     const LATIN: &str = "com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME";

@@ -282,7 +282,7 @@ pub fn clips_box(role: Role, bounds: Option<Bounds>) -> bool {
 /// Where a walk of an iOS tree stands in the clipping ancestors ([`clips`]) around the node it is
 /// at, so a row scrolled out of its list (#4190) is found the same way by the reader's
 /// [`mark_clipped`] and by whatever reads a wire frame, which an older sender gives no `visible`
-/// (`sim_core::selector`'s `on_screen`, #4508). Start with `ClipScope::default()` at a window's
+/// (`sim_ui::selector`'s `on_screen`, #4508). Start with `ClipScope::default()` at a window's
 /// root and, at each node, [`enter`](ClipScope::enter) it, ask [`hides`](ClipScope::hides), and
 /// give its children [`within`](ClipScope::within).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -10,10 +10,10 @@ mod of_source {
     pub(super) use serde_json::{Value, json};
     pub(super) use sim_android::{Android, Device};
     pub(super) use sim_api_engine::add_files::*;
-    pub(super) use sim_core::content_provider::{self as cp, Request};
-    pub(super) use sim_core::documents::{self as docs, Location};
-    pub(super) use sim_core::media::{self, android as cmd};
     pub(super) use sim_core::platform::Platform;
+    pub(super) use sim_guest::content_provider::{self as cp, Request};
+    pub(super) use sim_guest::documents::{self as docs, Location};
+    pub(super) use sim_guest::media::{self, android as cmd};
     pub(super) use std::collections::HashSet;
     pub(super) use std::io::Read;
     pub(super) use std::path::{Path, PathBuf};

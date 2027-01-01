@@ -11,7 +11,8 @@
 use serde_json::{Value, json};
 use sim_android::state::{DemoStatusBar, Radio};
 use sim_android::{Android, Device};
-use sim_core::{debug, input_check};
+use sim_core::debug;
+use sim_guest::input_check;
 
 use crate::params::{need_bool, opt_bool, str_param};
 

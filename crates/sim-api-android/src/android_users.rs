@@ -4,7 +4,7 @@
 //! `ime` use) calling IUserManager and ActivityManager, from API 30 (the agent's floor). `getprop`:
 //! stock is the `adb` binary's `getprop`; native is the same read over simee's own adb client
 //! (devices simee's emu runs; Java has no call that lists every property). Each path reads into one
-//! result (`sim_core::android_users::to_json`, `sim_core::getprop::to_json`). Neither read takes
+//! result (`sim_guest::android_users::to_json`, `sim_guest::getprop::to_json`). Neither read takes
 //! caller text into the guest's shell: `getprop` lists every property and the caller's keys are
 //! picked here. `setprop` (#4779) sets one property the same two ways, as root where the shell may not.
 
@@ -21,7 +21,7 @@ pub fn stock_adb(d: &sim_android::Device, android: &sim_android::Android) -> Res
 /// `users`' stock path.
 pub fn users_stock(adb: &sim_android::apps::Adb) -> Result<Value, String> {
     let (users, current) = adb.users()?;
-    Ok(sim_core::android_users::to_json(&users, current))
+    Ok(sim_guest::android_users::to_json(&users, current))
 }
 
 /// `users`' native check: the device has adb and this host can supply the agent. Touches no
@@ -35,9 +35,9 @@ pub fn users_native_check<'a>(d: &sim_android::Device, android: &'a sim_android:
 /// `users`' native path: the agent's IUserManager read, as the same result as stock's.
 pub fn users_native(agent: &impl Agent) -> Result<Value, String> {
     // The agent's own refusal already names the call (`users: java.lang...`).
-    let reply = agent.request(&sim_core::android_users::agent_request())?;
-    let (users, current) = sim_core::android_users::from_agent(&reply)?;
-    Ok(sim_core::android_users::to_json(&users, current))
+    let reply = agent.request(&sim_guest::android_users::agent_request())?;
+    let (users, current) = sim_guest::android_users::from_agent(&reply)?;
+    Ok(sim_guest::android_users::to_json(&users, current))
 }
 
 /// `getprop`'s `keys`, checked before anything reaches the device.
@@ -57,17 +57,17 @@ pub fn keys(p: &Value) -> Result<Option<Vec<String>>, String> {
 
 /// `getprop` over `adb`: the binary (stock) or simee's own client (native), the same read.
 pub fn getprop(adb: &sim_android::apps::Adb, keys: Option<&[String]>) -> Result<Value, String> {
-    Ok(sim_core::getprop::to_json(&adb.properties()?, keys))
+    Ok(sim_guest::getprop::to_json(&adb.properties()?, keys))
 }
 
 /// `setprop`'s name and value.
 pub fn assignment(p: &Value) -> Result<(String, String), String> {
-    sim_core::getprop::assignment(crate::params::need_str(p, "key")?, p.get("value").unwrap_or(&Value::Null))
+    sim_guest::getprop::assignment(crate::params::need_str(p, "key")?, p.get("value").unwrap_or(&Value::Null))
 }
 
 /// Sets `key` and reads it back: `{key, value, prior, commands}`, `prior` null when the device had none.
 pub fn setprop(sh: &impl Shell, key: &str, value: &str) -> Result<Value, String> {
-    let read = || sh.run(&["getprop".to_owned()]).map(|(out, _)| sim_core::getprop::parse(&out).remove(key));
+    let read = || sh.run(&["getprop".to_owned()]).map(|(out, _)| sim_guest::getprop::parse(&out).remove(key));
     let prior = read()?;
     let argv = ["setprop".to_owned(), key.to_owned(), value.to_owned()];
     let shown = |prefix: &[String]| [prefix, &argv[..2], &[format!("'{value}'")]].concat().join(" ");

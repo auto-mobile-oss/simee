@@ -4,7 +4,7 @@
 //! leaves the feature off and gets `devtools_off.rs`, whose every function does nothing, and
 //! `scripts/check-devtools-absent.sh` proves the binary has none of this.
 //!
-//! - **The ring** is [`sim_core::devtools::Ring`] behind a process-wide lock: [`dlog!`] (the
+//! - **The ring** is [`sim_ui::devtools::Ring`] behind a process-wide lock: [`dlog!`] (the
 //!   desktop's replacement for `eprintln!`) prints the line as before and records it, redacted as
 //!   it enters, from launch and from any thread, whether or not the host is open.
 //! - **Closed, it costs nothing**: [`dock`] returns the window unchanged, [`poll`] asks for no
@@ -12,12 +12,12 @@
 //!   ([`OPEN`]). A test asserts it.
 //! - **The panels** are rows of [`PANELS`]: a type with a view and a JSON `snapshot`. The
 //!   snapshots reach the API through [`publisher`]: a thread that writes them to
-//!   `<state dir>/devtools/host.json` (`sim_core::devtools_store`) a moment after they change,
+//!   `<state dir>/devtools/host.json` (`sim_ui::devtools_store`) a moment after they change,
 //!   which the `devtools` method reads. It is not the window's thread and wakes no frame.
 //! - **Persistence**: the dock side, the size and the selected panel are the settings'
 //!   `devtools` ([`crate::settings::DevtoolsPrefs`]), written like every other setting.
 //!
-//! The ring, the filters and the commands are `sim_core::devtools` (no Rune types); the Console's
+//! The ring, the filters and the commands are `sim_ui::devtools` (no Rune types); the Console's
 //! view is `devtools/console.rs`.
 
 #[cfg(not(test))]
@@ -29,7 +29,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rune::tok::{Theme, radius, type_};
 use rune::{Color, El, KeyEvent, Tx, Waker, col, row, text};
 use serde_json::Value;
-use sim_core::devtools::{self, Dock, Level, PanelInfo, Ring};
+use sim_ui::devtools::{self, Dock, Level, PanelInfo, Ring};
 
 use crate::State;
 use crate::shortcut_label::Shortcut;
@@ -124,7 +124,7 @@ pub struct Panel {
     pub snapshot: fn(&State) -> Value,
 }
 
-/// The registered panels, in tab order; `sim_core::devtools::PANELS` names the same ones.
+/// The registered panels, in tab order; `sim_ui::devtools::PANELS` names the same ones.
 pub static PANELS: &[Panel] = &[
     Panel { info: &devtools::PANELS[0], view: console::view, snapshot: console::snapshot },
     Panel { info: &devtools::PANELS[1], view: state::view, snapshot: state::snapshot },
@@ -193,7 +193,7 @@ pub fn start(waker: Waker) {
     if !crate::headless()
         && let Some(dir) = crate::state_dir::get()
     {
-        publisher::start(sim_core::devtools_store::dir_in(&dir));
+        publisher::start(sim_ui::devtools_store::dir_in(&dir));
     }
 }
 
@@ -208,7 +208,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let mut changed = std::mem::replace(&mut s.devtools.drawn_seq, seq) != seq;
     // The State panel follows the state, and the API's copy of it follows the panel.
     let tree = state::tree(s);
-    let digest = sim_core::devtools_actions::digest(&tree);
+    let digest = sim_ui::devtools_actions::digest(&tree);
     if s.devtools.actions.tree_digest.replace(digest) != Some(digest) {
         *lock(&state::PUBLISHED) = Some(tree);
         publisher::dirty();

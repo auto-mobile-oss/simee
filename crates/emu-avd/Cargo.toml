@@ -29,6 +29,7 @@ emu-proto.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sim-core.workspace = true
+sim-apk.workspace = true
 thiserror.workspace = true
 
 [target.'cfg(unix)'.dependencies]
@@ -44,6 +45,7 @@ sim-winpipe = { workspace = true, features = ["pipe"] }
 [dev-dependencies]
 # `app_key`: signs the small template app (`apk_stamp::testing`).
 sim-core = { workspace = true, features = ["testing"] }
+sim-apk = { workspace = true, features = ["testing"] }
 
 [features]
 # Fixture system images for other crates' tests (`testing`).

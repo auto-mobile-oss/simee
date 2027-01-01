@@ -1,10 +1,10 @@
 //! The iOS devices a window drives type the host's keyboard layout (#1244): a German Mac's `z`
 //! types `z` on the device. Connecting a device reads its keyboards (`keyboard_layout`'s
 //! `restore_to`) and asks `keyboard_layout {layout: "host", save: false}` (the Mac's current input
-//! source, mapped by `sim_core::keyboard_layout`); letting the last window on it go asks `restore`
+//! source, mapped by `sim_guest::keyboard_layout`); letting the last window on it go asks `restore`
 //! with what that read answered, so the device gets back what it had when the window took it, and
 //! the saved state a plain `restore` (the CLI's) reads is never touched. Which call is owed when is
-//! `sim_core::keyboard_layout::HostFollow`.
+//! `sim_guest::keyboard_layout::HostFollow`.
 //!
 //! Each call takes seconds (the device's keyboard switch settles), so each device's calls run in
 //! order on a thread of its own, never on the UI thread, and devices run side by side. A shutdown
@@ -21,10 +21,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use sim_core::keyboard_layout::{FOLLOW_HOST, HostFollow, RESTORE};
+use sim_guest::keyboard_layout::{FOLLOW_HOST, HostFollow, RESTORE};
 
 /// How long quitting waits for the restores still owed, all devices together (they run side by
-/// side): one restore's switch and settle twice over (`sim_core::keyboard_layout::SETTLE`), with
+/// side): one restore's switch and settle twice over (`sim_guest::keyboard_layout::SETTLE`), with
 /// room for a set still running.
 pub const QUIT_WAIT: Duration = Duration::from_secs(10);
 

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use sim_api_core::Methods;
-use sim_core::apk_check::{self, Apk, DeviceFacts};
+use sim_apk::apk_check::{self, Apk, DeviceFacts};
 use sim_core::device::{DeviceInfo, DeviceState};
 use sim_core::platform::Platform;
 

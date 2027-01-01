@@ -15,9 +15,9 @@ use serde_json::{Value, json};
 use sim_android::apps::Adb;
 use sim_android::ctrlproxy::{Client, Timeouts, setup};
 use sim_android::{Android, Device};
-use sim_core::ctrlproxy::Incoming;
-use sim_core::keystore as wire;
 use sim_core::platform::Platform;
+use sim_guest::ctrlproxy::Incoming;
+use sim_guest::keystore as wire;
 
 use crate::params::{need_str, opt_bool, str_param};
 
@@ -159,7 +159,7 @@ mod device_tests {
 
     use super::*;
 
-    const CHAIN: &str = include_str!("../../sim-core/testdata/attestation/emulator-api35-attestation-chain.json");
+    const CHAIN: &str = include_str!("../../sim-guest/testdata/attestation/emulator-api35-attestation-chain.json");
 
     #[test]
     fn list_and_reset_agree_over_both_adb_clients() {

@@ -1,5 +1,5 @@
 //! `hang_watch` on Android (#184): the system's own ANR, caught the moment ActivityManager logs it.
-//! A watch polls the `ActivityManager` tag of `logcat` for `ANR in <package>` (what `sim_core::anr`
+//! A watch polls the `ActivityManager` tag of `logcat` for `ANR in <package>` (what `sim_guest::anr`
 //! reads; ANRs already in the buffer when the watch starts aren't events), then pulls the main
 //! thread's stack from the trace ART wrote to `/data/anr` (readable on a rooted image only) or
 //! from the DropBox `*_anr` entry that follows within seconds, and keeps one `{kind: "hang",
@@ -7,7 +7,7 @@
 //! `since`, stop) is `ios_hang::Watches`.
 //!
 //! With `threshold_ms` (500 to 4999) the watch also finds a stall under the system's 5 s (longer where `ro.hw_timeout_multiplier` says so), no root
-//! needed: every `sim_core::thread_stall::interval` (a quarter to a whole second, half the threshold)
+//! needed: every `sim_guest::thread_stall::interval` (a quarter to a whole second, half the threshold)
 //! one `adb shell sh` reads the main thread's `stat`, `schedstat` and `wchan`, and
 //! `thread_stall::Detector` turns the readings into one `{kind: "hang", source: "stall"}` event per
 //! stall. That is the only added cost: no logcat read is added, and a responsive app costs the one
@@ -23,9 +23,9 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use sim_android::apps::Adb;
 use sim_android::procs::ExecLimits;
-use sim_core::anr::{self, LogAnr};
-use sim_core::dropbox::Kind;
-use sim_core::thread_stall::{self, Detector, Read};
+use sim_guest::anr::{self, LogAnr};
+use sim_guest::dropbox::Kind;
+use sim_guest::thread_stall::{self, Detector, Read};
 
 use crate::ios_hang::{Action, Sink, Target, Watches};
 use crate::params::str_param;

@@ -193,7 +193,7 @@ screen on the phone may stay manual. Two mechanisms:
    stays `pending`, with the companion's reported state as `reason`, until the phone logs the
    watch connected. Wear OS has no "active watch" switch, so `active` is ignored on Android.
 
-   Built (#445, `crates/sim-prefs-links/src/links/wear.rs`; the state rules are `sim_core::wear::pair_state`):
+   Built (#445, `crates/sim-prefs-links/src/links/wear.rs`; the state rules are `sim_guest::wear::pair_state`):
 
    - The record: `kind: watch-phone`, `mechanism: adb-forward`, `params {phone_port, node,
      companion}` (the host port the phone forwards to the companion, the watch's Data Layer
@@ -220,7 +220,7 @@ screen on the phone may stay manual. Two mechanisms:
      `params.removed`, the next `rev`): it outranks every older copy, is never listed or linked,
      and the next boot of that device applies it (takes its half down) and deletes it. Its port
      stays reserved until then.
-   **Account-free pairing** (#1230, from #424's device research; `sim_core::wear_direct`,
+   **Account-free pairing** (#1230, from #424's device research; `sim_guest::wear_direct`,
    `sim_android::wear_direct`): on a phone with no Play Store, `link` doesn't need a companion
    app, a Google account or the Play Store. The phone's Play services refuse to start Wear
    without a companion unless its Phenotype flag `may_run_without_wearable_app` (package
@@ -292,7 +292,7 @@ screen on the phone may stay manual. Two mechanisms:
      line from its running-instance advertisement (`cmdline`, which emu and stock 37.x with gRPC
      write), else from the process table (stock 36.x), keeping everything but the program, the
      AVD, the port, what simee's launch sets itself (logcat, `-no-boot-anim`, `-no-audio`) and the
-     one-shot `-wipe-data` and `-dry-run` (`sim_core::relaunch`). So `-memory`, `-cores`, `-gpu`
+     one-shot `-wipe-data` and `-dry-run` (`sim_guest::relaunch`). So `-memory`, `-cores`, `-gpu`
      and `-prop` survive. Everything from `-qemu` on is dropped (emu ignores it, and its parser
      gives every word after `-qemu` to QEMU), and simee's own flags (`-debug-boot`) come before
      the carried ones. A phone running with `-read-only` is refused before it is stopped: what

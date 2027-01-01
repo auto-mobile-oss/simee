@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use sim_core::host_app_ios::{End, WALKED};
+use sim_apk::host_app_ios::{End, WALKED};
 use sim_core::scratch::Scratch;
 
 use super::*;

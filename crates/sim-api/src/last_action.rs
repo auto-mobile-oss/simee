@@ -49,7 +49,7 @@ pub(crate) fn logs_params(s: &mut Session, p: &Value) -> Result<(Value, Option<&
     if ["since", "stream", "clear"].iter().any(|k| p.get(k).is_some_and(|v| !v.is_null() && *v != false)) {
         return Err("since_last_action is where the read starts: give it no since, stream or clear".into());
     }
-    let window = sim_core::input_check::last_window(str_param(p, "last").unwrap_or("1m"))?;
+    let window = sim_guest::input_check::last_window(str_param(p, "last").unwrap_or("1m"))?;
     let at = last(s, p)?;
     let mut q = p.clone();
     if let Some(o) = q.as_object_mut() {

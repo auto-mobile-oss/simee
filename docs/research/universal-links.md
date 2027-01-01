@@ -41,7 +41,7 @@ signature that claims `com.apple.developer.*` entitlements can't be spawned on t
 
 ## What simee builds on it
 
-- `app_links {action: get}` on iOS reads `swc.db` in process (`sim_core::swc`) and answers in
+- `app_links {action: get}` on iOS reads `swc.db` in process (`sim_guest::swc`) and answers in
   Android's shape: each `applinks` domain's state (`verified`, `denied` or `none`), its approvals,
   mode, last check, error and whether simee's override holds it; a domain the entitlement claims
   that `swcd` hasn't registered yet reads `registered: false`.

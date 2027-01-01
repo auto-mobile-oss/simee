@@ -3,7 +3,7 @@
 //!
 //! - **`selector`** (`tap`, `type`; `drag_and_drop`'s `from` and `to` are one in place of a point) is
 //!   an object of the keys a plan step takes (`text`, `elementId`, `testTag`, `container`, `index`,
-//!   ...), found by the same resolver (`sim_core::selector`): AutoMobile's rules, the default there
+//!   ...), found by the same resolver (`sim_ui::selector`): AutoMobile's rules, the default there
 //!   too. `search_ms` looks again until the element shows (AutoMobile's `searchUntil`).
 //! - **`tap`** presses the element's clickable owner, off the keyboard and any window over it.
 //!   `ensure_checked` reads the toggle first: one already in that state isn't tapped (`skipped:
@@ -14,7 +14,7 @@
 //! - **`type`** taps the field unless it has the focus already, waits for the focus, then types: text
 //!   never goes to whatever else had it.
 //! - **`swipe`** and **`scroll`** take `direction`, across 80% of the `container` or of the
-//!   scrollable `sim_core::selector::scroll_search` picks (AutoMobile's `getSwipeWithinBounds` and
+//!   scrollable `sim_ui::selector::scroll_search` picks (AutoMobile's `getSwipeWithinBounds` and
 //!   auto target), and with `look_for` go on until the element shows (its `lookFor`).
 //!
 //! An element that isn't there, or a selector that names several when it asked for one, sends
@@ -30,9 +30,9 @@ use serde_json::{Map, Value, json};
 use sim_core::a11y::wire::{Node, ObserveFrame};
 use sim_core::a11y::{Bounds, Role};
 use sim_core::platform::Platform;
-use sim_core::selector::scroll_search::{self, Direction, Ended, Limits, Move, Surface};
-use sim_core::selector::stable_tap::same_place;
-use sim_core::selector::{self as lookup, Intent, Query, Resolved};
+use sim_ui::selector::scroll_search::{self, Direction, Ended, Limits, Move, Surface};
+use sim_ui::selector::stable_tap::same_place;
+use sim_ui::selector::{self as lookup, Intent, Query, Resolved};
 
 use crate::act_around::{Found, with_found};
 use crate::params::{opt_bool, opt_u64, str_param};

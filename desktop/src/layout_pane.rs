@@ -13,7 +13,7 @@
 //!   query shows the matches and their ancestors, whatever the collapse state, and selects the
 //!   first match when the selection isn't one.
 //! - **Diff mode** compares the current frame with the one before it using
-//!   `sim_core::diff::tree` and marks rows added, changed or moved; a removed node, which the
+//!   `sim_ui::diff::tree` and marks rows added, changed or moved; a removed node, which the
 //!   current frame no longer has, is a row after its window's rows.
 
 #![cfg_attr(not(test), allow(dead_code))]
@@ -26,8 +26,8 @@ use std::sync::Arc;
 use serde_json::Value;
 use sim_core::a11y::wire::{Node, ObserveFrame, Window};
 use sim_core::a11y::{Bounds, Role, act};
-use sim_core::diff::tree::{self as tree_diff, TreeDiff};
-use sim_core::selector;
+use sim_ui::diff::tree::{self as tree_diff, TreeDiff};
+use sim_ui::selector;
 
 /// A multiply-and-rotate hasher (the one rustc uses). Its inputs are strings the device's app
 /// chose (identifiers, labels, roles), so a crafted app could force collisions; that costs only
@@ -597,7 +597,7 @@ impl LayoutPane {
         &self,
         frame: &'a ObserveFrame,
         diff: &'a TreeDiff,
-    ) -> Vec<(usize, &'a Window, &'a sim_core::diff::tree::WindowDiff)> {
+    ) -> Vec<(usize, &'a Window, &'a sim_ui::diff::tree::WindowDiff)> {
         let mut used = vec![false; diff.windows.len()];
         let mut out = Vec::new();
         for (win, w) in frame.windows.iter().enumerate() {

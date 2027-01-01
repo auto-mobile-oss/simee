@@ -127,7 +127,7 @@ fn level(name: &str) -> Option<char> {
 /// stream, and its filters.
 pub fn options(p: &Value) -> Result<Options, String> {
     let last = str_param(p, "last").unwrap_or("1m");
-    let window = sim_core::input_check::last_window(last)?;
+    let window = sim_guest::input_check::last_window(last)?;
     if p.get("predicate").is_some_and(|v| !v.is_null()) {
         return Err("`predicate` is an iOS log predicate; an Android device's log has no predicate to filter by".into());
     }
@@ -184,7 +184,7 @@ fn writes_file(android: &Android, d: &sim_android::Device, r: &emu_avd::Running)
     };
     match android.instance_command_line(r) {
         _ if !r.simee => false,
-        Some((words, sim_core::relaunch::Source::Advertised)) => named(&words),
+        Some((words, sim_guest::relaunch::Source::Advertised)) => named(&words),
         _ => file.exists(),
     }
 }
@@ -1025,8 +1025,8 @@ pub fn logs_watch(android: &Android, d: &sim_android::Device, p: &Value) -> Resu
 /// What `logs_watch` reads from its parameters: where to start, how long to wait and the filters.
 /// Read before the device's clock is, so a bad call is refused alike before and after an unpark
 /// (`android::EARLY`).
-pub fn watch_request(p: &Value) -> Result<(Option<sim_core::log_feed::Cursor>, Duration, Filters), String> {
-    let cursor = str_param(p, "cursor").map(sim_core::log_feed::Cursor::parse).transpose()?;
+pub fn watch_request(p: &Value) -> Result<(Option<sim_guest::log_feed::Cursor>, Duration, Filters), String> {
+    let cursor = str_param(p, "cursor").map(sim_guest::log_feed::Cursor::parse).transpose()?;
     let wait = match p.get("wait_ms") {
         None | Some(Value::Null) => Duration::ZERO,
         Some(v) => Duration::from_millis(v.as_u64().ok_or_else(|| format!("`wait_ms` must be a whole number of milliseconds, not {v}"))?),
@@ -1036,7 +1036,7 @@ pub fn watch_request(p: &Value) -> Result<(Option<sim_core::log_feed::Cursor>, D
 }
 
 fn watch(sh: &impl Shell, p: &Value, poll: Duration) -> Result<Value, String> {
-    use sim_core::log_feed::{Cursor, Start, page};
+    use sim_guest::log_feed::{Cursor, Start, page};
     let (cursor, wait, filters) = watch_request(p)?;
     let began = Instant::now();
     let deadline = began + wait;
@@ -1082,7 +1082,7 @@ fn guest_now(sh: &impl Shell) -> Result<(u32, String, String), String> {
     let (date, boot) = out.trim().split_once('\n').unwrap_or((out.trim(), ""));
     let bad = || format!("the guest's `date` printed {date:?}, not `<year> <MM-DD> <HH:MM:SS>`");
     let (year, rest) = date.trim().split_once(' ').ok_or_else(bad)?;
-    Ok((year.parse().map_err(|_| bad())?, format!("{rest}.000"), sim_core::log_feed::boot_id(boot).to_owned()))
+    Ok((year.parse().map_err(|_| bad())?, format!("{rest}.000"), sim_guest::log_feed::boot_id(boot).to_owned()))
 }
 
 fn month_day(stamp: &str) -> (u32, u32) {
@@ -1093,8 +1093,13 @@ fn month_day(stamp: &str) -> (u32, u32) {
 /// One `logcat -d` in the guest: from the cursor's time (`-T`, which repeats the lines at it), the
 /// newest [`WATCH_START`] lines to see where the log stands, or all it holds after a reboot. Filtered as `logs` filters (an app by uid, or on
 /// API 30 by the uid column).
-fn watch_read(sh: &impl Shell, filters: &Filters, from: &sim_core::log_feed::Start, today: (u32, u32, u32)) -> Result<Vec<String>, String> {
-    use sim_core::log_feed::Start;
+fn watch_read(
+    sh: &impl Shell,
+    filters: &Filters,
+    from: &sim_guest::log_feed::Start,
+    today: (u32, u32, u32),
+) -> Result<Vec<String>, String> {
+    use sim_guest::log_feed::Start;
     let mut args = match from {
         Start::After(c) => vec![
             "-c".to_owned(),

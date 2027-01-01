@@ -1729,9 +1729,9 @@ fn a_stock_frame_is_stale_when_two_overlapping_views_swap_their_drawing_order() 
     assert_ne!(stock_print(&overlapping(1, 2)), stock_print(&overlapping(2, 1)));
     assert_eq!(stock_print(&overlapping(1, 2)), stock_print(&overlapping(1, 2)));
     // ...while the tap's own judgment (retry_if_no_change) still leaves it out (#4660).
-    let judged = |f: &ObserveFrame| sim_core::act_settle::Snapshot::of(f).fingerprint();
+    let judged = |f: &ObserveFrame| sim_ui::act_settle::Snapshot::of(f).fingerprint();
     assert_eq!(
-        sim_core::act_settle::judge(Some(judged(&overlapping(1, 2))), Some(judged(&overlapping(2, 1)))),
-        sim_core::act_settle::Judgment::Unchanged
+        sim_ui::act_settle::judge(Some(judged(&overlapping(1, 2))), Some(judged(&overlapping(2, 1)))),
+        sim_ui::act_settle::Judgment::Unchanged
     );
 }

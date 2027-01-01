@@ -17,7 +17,7 @@ use super::*;
 const APP: &str = "com.example.app";
 
 fn golden(name: &str) -> Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-core/testdata/sdk").join(name);
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../sim-ui/testdata/sdk").join(name);
     serde_json::from_str(std::fs::read_to_string(path).unwrap().trim_end()).unwrap()
 }
 

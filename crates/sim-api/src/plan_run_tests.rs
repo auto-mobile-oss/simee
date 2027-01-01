@@ -2066,7 +2066,7 @@ fn a_cancel_between_the_two_taps_sends_no_second_tap() {
 // ---- a tap is judged against the frame its target was found in (#4649) -----------------------------------
 
 fn print_of(frame: &Value) -> u64 {
-    sim_core::act_retry::fingerprint_of(frame).expect("a frame")
+    sim_ui::act_retry::fingerprint_of(frame).expect("a frame")
 }
 
 #[test]

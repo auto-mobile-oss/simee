@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{Error, Result, lock};
 
-/// What an image consists of, in the folder of its instruction set (`sim_core::host_art::Build::isa`), which ART adds to the location it is given.
+/// What an image consists of, in the folder of its instruction set (`sim_apk::host_art::Build::isa`), which ART adds to the location it is given.
 pub const FILES: [&str; 4] = ["boot.art", "boot.oat", "boot.vdex", FONTS];
 /// The system's fonts as the runner reads them (`SimeeRunner.readFonts`), which a run would else build at its start.
 pub const FONTS: &str = "fonts.map";

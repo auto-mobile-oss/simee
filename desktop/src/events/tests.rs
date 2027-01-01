@@ -253,7 +253,7 @@ fn events_written_out_of_order_are_listed_by_time() {
 
 // ----- the live source (#3442) ------------------------------------------------------------------
 
-use sim_core::sdk_channel::view::{Entry as SdkEntry, parse_export};
+use sim_ui::sdk_channel::view::{Entry as SdkEntry, parse_export};
 
 fn live_window() -> Runtime<crate::State> {
     window(SCENES[6].1)
@@ -271,8 +271,8 @@ fn live_rows_append_in_cursor_order_from_the_feeds_cursor() {
         let mut calls = CALLS.lock().unwrap();
         calls.push(p.clone());
         let page = |kind: &str, seq: u64, line: &str| json!({"bundle_id": "b", "kind": kind, "seq": seq, "event": serde_json::from_str::<Value>(line).unwrap()});
-        let nav = include_str!("../../../crates/sim-core/testdata/sdk/event-navigation.json");
-        let crash = include_str!("../../../crates/sim-core/testdata/sdk/event-crash.json");
+        let nav = include_str!("../../../crates/sim-ui/testdata/sdk/event-navigation.json");
+        let crash = include_str!("../../../crates/sim-ui/testdata/sdk/event-crash.json");
         Ok(match calls.len() {
             1 => json!({"events": [page("navigation", 1, nav)], "cursor": "c1", "dropped": 0, "connected": true}),
             2 => json!({"events": [page("crash", 2, crash)], "cursor": "c2", "dropped": 0, "connected": true}),
@@ -337,7 +337,7 @@ fn dropped_events_are_a_gap_row() {
 fn a_disconnected_device_says_so_instead_of_an_empty_list() {
     let mut rt = window(|s| {
         live_window_scene(s);
-        let mut feed = sim_core::sdk_channel::view::Feed::default();
+        let mut feed = sim_ui::sdk_channel::view::Feed::default();
         feed.absorb(&json!({"events": [], "cursor": null, "dropped": 0, "connected": false})).unwrap();
         s.debug.recordings.finds.live = live::LiveSource::fixed("d", feed);
     });

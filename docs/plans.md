@@ -13,7 +13,7 @@ simee plan-cancel <run>
 - `plan` is a plan file's absolute path or the YAML itself. `screenshots` is `on_failure` (the
   default: a failed step saves an `observe` frame) or `never`.
 - A step that names an element (`tapOn`, `waitFor`, `highlight`, a swipe's container) is resolved
-  against a fresh `observe` by AutoMobile's resolver (#4459, #4456), `sim_core::selector`, on Android and
+  against a fresh `observe` by AutoMobile's resolver (#4459, #4456), `sim_ui::selector`, on Android and
   iOS alike. A selector that matches nothing fails the step and names itself. See
   [Finding an element](#finding-an-element).
 - `tapOn` and `sendKeys` look again every 100 ms until their element can be pressed, for 1.5 s, or for the step's
@@ -159,7 +159,7 @@ decision on #4459 and #4456). They change what existing plans match: see "Going 
 - **Ignored keys are in the record** (#5109): a step's `ignored` lists its parameters nothing read; it is absent when there are none.
 - **`retryIfNoChange: true`** on its own (#4639; Android, a selector) is read as AutoMobile reads it
   (`TapExecution.ts:788-789`), without `ensureTap`: the retry and no wait for stability. The retry is `tap`'s
-  `retry_if_no_change`, and it follows AutoMobile's rules, which `sim_core::act_retry` holds in one place
+  `retry_if_no_change`, and it follows AutoMobile's rules, which `sim_ui::act_retry` holds in one place
   (file and line are of `kaeawc/auto-mobile` at `cd44d9a9`, `src/features/action/`):
 
   | Rule | AutoMobile | simee |
@@ -180,7 +180,7 @@ decision on #4459 and #4456). They change what existing plans match: see "Going 
   unchanged, then waits. A pair whose first or second tap failed is not judged. The step reads the screen
   once between its two taps to find the element again, as it always did.
 
-  The two taps of a pair, the step's first and the one sent again, are 100 ms apart (`sim_core::act_retry::DOUBLE_TAP_GAP_MS`, #4655):
+  The two taps of a pair, the step's first and the one sent again, are 100 ms apart (`sim_ui::act_retry::DOUBLE_TAP_GAP_MS`, #4655):
   Android's `GestureDetector` takes a second down less than 40 ms after the first up for another single tap,
   and none after 300 ms is a double tap either. AutoMobile spaces them 200 ms start to start
   (`tapAtGesture.ts:8`). The 100 ms is counted from the end of the first tap on the run's clock, less what has
@@ -192,7 +192,7 @@ decision on #4459 and #4456). They change what existing plans match: see "Going 
   What it compares with (#4649): AutoMobile hashes the hierarchy the target was found in, which can be older
   than the tap (it answers "changed", so no retry, when the screen moved between the two). `plan_run` hands
   `tap` that frame in-process (`act_around::Found`, a thread-local; no parameter): the last frame of the
-  stability loop, else the step's own look, fingerprinted by `sim_core::act_retry::fingerprint_of`, the
+  stability loop, else the step's own look, fingerprinted by `sim_ui::act_retry::fingerprint_of`, the
   function the judging read goes through. The read before the tap is skipped. Frames of different paths
   never fingerprint alike, so the frame is used only when the judging read goes by its path: the reader's
   frame for `backend: native` and `auto`, a `uiautomator` frame for `stock` and for `auto` on a device whose
@@ -208,7 +208,7 @@ decision on #4459 and #4456). They change what existing plans match: see "Going 
 ## Scrolling until an element shows: `lookFor` (#4461, #4456)
 
 A `swipeOn` or `scroll` step with `lookFor` swipes until the element it names shows, as AutoMobile's
-scroll search does, on Android and on iOS through the same step (`sim_core::selector::scroll_search`).
+scroll search does, on Android and on iOS through the same step (`sim_ui::selector::scroll_search`).
 
 ```yaml
 - tool: swipeOn

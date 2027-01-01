@@ -11,9 +11,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use sim_apk::host_art::{self, Framework, Input};
+use sim_apk::host_test::Ending;
 use sim_core::child_wait::Pace;
-use sim_core::host_art::{self, Framework, Input};
-use sim_core::host_test::Ending;
 use sim_core::hostfs::CommandExt as _;
 use sim_core::spans::span;
 
@@ -75,7 +75,7 @@ pub struct Request<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outcome {
     pub ending: Ending,
-    /// The runner's results file ([`sim_core::host_test::parse`] reads it).
+    /// The runner's results file ([`sim_apk::host_test::parse`] reads it).
     pub results: String,
     /// The last bytes of the process's stdout and stderr.
     pub output: Vec<u8>,
@@ -497,7 +497,7 @@ pub fn read_text(path: &Path, most: u64) -> Result<String> {
 mod tests {
     use std::sync::atomic::AtomicU32;
 
-    use sim_core::host_test::{self, Status};
+    use sim_apk::host_test::{self, Status};
 
     use super::*;
     use crate::runtime::tests::fake_runtime;

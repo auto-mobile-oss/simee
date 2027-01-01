@@ -10,8 +10,8 @@
 use base64::Engine;
 use serde_json::{Value, json};
 use sim_android::{Android, Device};
-use sim_core::display_inventory::{self as inventory, AppDisplay};
 use sim_core::platform::Platform;
+use sim_guest::display_inventory::{self as inventory, AppDisplay};
 
 use crate::android_ime::{Agent, DeviceAgent};
 use crate::params::{shaped_png_result, str_param};
@@ -84,7 +84,7 @@ pub fn call(android: &Android, d: &Device, method: &str, p: &Value, name: &str) 
                 &mut (),
                 |_| None,
                 (
-                    |_: &mut ()| Ok((sim_core::motion_inject::finger(&samples, on.id)?, agent()?)),
+                    |_: &mut ()| Ok((sim_guest::motion_inject::finger(&samples, on.id)?, agent()?)),
                     |_: &mut (), (touch, agent): (Value, DeviceAgent<'_>)| {
                         agent.request(&touch).map(|_| json!({})).map_err(|e| format!("{method} on {}: {e}", on.key))
                     },
@@ -104,7 +104,7 @@ pub fn call(android: &Android, d: &Device, method: &str, p: &Value, name: &str) 
 fn on_display(on: &AppDisplay, samples: &[sim_core::gesture::Sample]) -> Result<(), String> {
     let (w, h) = (f64::from(on.size.width), f64::from(on.size.height));
     samples.iter().try_for_each(|s| {
-        sim_core::input_check::point_on_screen(s.point.x, s.point.y, w, h).map_err(|e| format!("display {}: {e}", on.key))
+        sim_guest::input_check::point_on_screen(s.point.x, s.point.y, w, h).map_err(|e| format!("display {}: {e}", on.key))
     })
 }
 

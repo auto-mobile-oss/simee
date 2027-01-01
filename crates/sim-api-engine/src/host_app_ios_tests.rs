@@ -1,5 +1,5 @@
-use sim_core::host_app_ios::{End, Report};
-use sim_core::host_test::Ending;
+use sim_apk::host_app_ios::{End, Report};
+use sim_apk::host_test::Ending;
 use sim_core::scratch::Scratch;
 
 use super::*;

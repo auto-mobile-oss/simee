@@ -5,7 +5,7 @@ mod of_source {
     pub(super) use crate::table::alerts;
     pub(super) use serde_json::Value;
     pub(super) use sim_api_engine::system_alert_policy::*;
-    pub(super) use sim_core::alert_policy::{Mode, Policy};
+    pub(super) use sim_ui::alert_policy::{Mode, Policy};
     pub(super) use std::collections::HashMap;
     pub(super) use std::sync::{Mutex, MutexGuard};
 }

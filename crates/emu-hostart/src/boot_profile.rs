@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use sim_core::axml_edit::{ANDROID, Attr, Node, Value};
-use sim_core::host_app::Step;
-use sim_core::host_art;
-use sim_core::host_test::Ending;
+use sim_apk::axml_edit::{ANDROID, Attr, Node, Value};
+use sim_apk::host_app::Step;
+use sim_apk::host_art;
+use sim_apk::host_test::Ending;
 
 use crate::app::{self, DEX, Host, Limits, More};
 use crate::image::{self, Made, Store};
@@ -40,7 +40,7 @@ fn manifest() -> Vec<u8> {
     let scope = |start| Node::Namespace { start, line: 1, prefix: Some("android".into()), uri: ANDROID.into() };
     let named = |n: &str| Attr::android("name", 0x0101_0003, n);
     let package = Attr { namespace: None, name: "package".into(), id: None, raw: Some(PACKAGE.into()), value: Value::Text(PACKAGE.into()) };
-    sim_core::axml_edit::write(&[
+    sim_apk::axml_edit::write(&[
         scope(true),
         start("manifest", vec![typed("versionCode", 0x0101_021b, 0x10, 1), package]),
         start("uses-sdk", vec![typed("minSdkVersion", 0x0101_020c, 0x10, 26), typed("targetSdkVersion", 0x0101_0270, 0x10, 36)]),
@@ -238,7 +238,7 @@ mod tests {
     fn the_sample_is_an_app_with_one_screen() {
         let apk = apk().expect("an APK");
         let size = apk.len() as u64;
-        let read = sim_core::apk_check::read("sample.apk", &mut Cursor::new(apk), size).expect("read");
+        let read = sim_apk::apk_check::read("sample.apk", &mut Cursor::new(apk), size).expect("read");
         let manifest = read.manifest.expect("a manifest");
         assert_eq!((manifest.package.as_str(), manifest.version_code), (PACKAGE, 1));
         assert!(DEX.windows(ACTIVITY.len()).any(|w| w == b"simee/host/Sample"), "its code is in the program's dex");

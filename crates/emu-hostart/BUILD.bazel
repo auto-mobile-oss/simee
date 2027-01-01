@@ -10,6 +10,7 @@ simee_library(
         "//crates/emu-avd:simee-emu-avd",
         "//crates/emu-elfload:simee-emu-elfload",
         "//crates/emu-ext4:simee-emu-ext4",
+        "//crates/sim-apk:simee-apk",
         "//crates/sim-core:simee-core",
         "//crates/sim-netshape:simee-netshape",
     ],

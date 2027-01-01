@@ -1,9 +1,9 @@
 //! An installed runtime directory: what `emu-sdk` unpacked (`Sdk::install_host_art`), checked
-//! against the files a run of its build loads ([`sim_core::host_art::Build`]).
+//! against the files a run of its build loads ([`sim_apk::host_art::Build`]).
 
 use std::path::{Path, PathBuf};
 
-use sim_core::host_art::Build;
+use sim_apk::host_art::Build;
 
 use crate::{Error, Result, mapped};
 
@@ -68,7 +68,7 @@ pub fn missing(root: &Path, build: &Build) -> Vec<String> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use sim_core::host_art::{LINUX_X86_64, MACOS_ARM64};
+    use sim_apk::host_art::{LINUX_X86_64, MACOS_ARM64};
 
     use super::*;
 
@@ -110,7 +110,7 @@ pub(crate) mod tests {
         fake_runtime(&dir);
         assert_eq!(Runtime::at(&*dir, &LINUX_X86_64).expect("whole").root(), &*dir);
         // Both hosts load the same files, each its own libraries: the compiler is one of them.
-        let compiler = dir.join(sim_core::host_art::COMPILER);
+        let compiler = dir.join(sim_apk::host_art::COMPILER);
         std::fs::rename(&compiler, dir.join("away")).expect("moved");
         for build in [&LINUX_X86_64, &MACOS_ARM64] {
             let e = Runtime::at(&*dir, build).expect_err("no compiler").to_string();

@@ -287,8 +287,8 @@ impl RecordHost for Hosts<'_> {
     }
     fn wear_observe(&mut self, phone: &Dev, watch: &Dev, port: u16, direct: bool) -> Result<wear::WearSeen, String> {
         let (phone, watch) = (self.adb(phone)?, self.adb(watch)?);
-        let forward = phone.forwards()?.contains(&(port, sim_core::wear::COMPANION_PORT));
-        let reverse = watch.reverse_tunnels()?.iter().any(|t| t.listen == sim_core::wear::COMPANION_PORT && t.target == port);
+        let forward = phone.forwards()?.contains(&(port, sim_guest::wear::COMPANION_PORT));
+        let reverse = watch.reverse_tunnels()?.iter().any(|t| t.listen == sim_guest::wear::COMPANION_PORT && t.target == port);
         let watch_status = watch.pairing_status().ok();
         // An account-free pair has no companion, and its phone says what it is connected to in the
         // Wearable service's dump.
@@ -299,7 +299,7 @@ impl RecordHost for Hosts<'_> {
         };
         Ok(wear::WearSeen { forward, reverse, companion_installed, watch_node: watch_status.and_then(|s| s.local), status })
     }
-    fn wear_direct_facts(&mut self, dev: &Dev) -> Result<sim_core::wear_direct::Facts, String> {
+    fn wear_direct_facts(&mut self, dev: &Dev) -> Result<sim_guest::wear_direct::Facts, String> {
         self.adb(dev)?.direct_facts()
     }
     fn wear_direct_prepare(&mut self, phone: &Dev) -> Result<sim_android::wear_direct::Prepared, String> {
@@ -326,7 +326,7 @@ impl RecordHost for Hosts<'_> {
     fn wear_direct_remove(&mut self, phone: &Dev) -> Result<sim_android::wear_direct::Removed, String> {
         sim_android::wear_direct::remove(&self.adb(phone)?, false)
     }
-    fn wear_play_facts(&mut self, phone: &Dev, watch: &Dev) -> Result<sim_core::wear_direct::PlayFacts, String> {
+    fn wear_play_facts(&mut self, phone: &Dev, watch: &Dev) -> Result<sim_guest::wear_direct::PlayFacts, String> {
         let (phone_adb, watch_adb) = (self.adb(phone)?, self.adb(watch)?);
         let companion = watch_adb.companion()?.package;
         let android = self.0.android.backend();

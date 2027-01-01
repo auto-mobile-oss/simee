@@ -106,7 +106,7 @@ fn make(pipes: &[&Path]) -> Result<()> {
     let mut command = Command::new("/usr/bin/mkfifo");
     command.args(["-m", "600"]).args(pipes);
     let seen = launch::supervise(&mut command, launch::Leftovers::Kill, std::time::Duration::from_secs(20), 4 << 10, &|_| {}, &|| false)?;
-    if seen.ending == sim_core::host_test::Ending::Completed {
+    if seen.ending == sim_apk::host_test::Ending::Completed {
         return Ok(());
     }
     Err(Error::Setup(format!("mkfifo: {}", String::from_utf8_lossy(&seen.output).trim())))

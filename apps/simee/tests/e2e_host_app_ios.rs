@@ -14,8 +14,8 @@ use std::path::Path;
 use std::process::Command;
 
 use serde_json::{Value, json};
+use sim_apk::host_app_ios::WALKED;
 use sim_core::frame::decode_png;
-use sim_core::host_app_ios::WALKED;
 
 /// The app's tabs, which are screens of their own.
 const TABS: [&str; 3] = ["Demos", "Files", "Settings"];

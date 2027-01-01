@@ -209,7 +209,7 @@ pub fn before(s: &mut Session, method: &str, p: &Value) -> Option<Pending> {
         "status_bar" if p.get("read").is_some_and(|r| r == true) => return None,
         "status_bar" => vec![setting(s, "global", DEMO_ALLOWED)],
         "system" => {
-            let req = sim_core::device_system::SystemRequest::parse(p).ok()?;
+            let req = sim_guest::device_system::SystemRequest::parse(p).ok()?;
             req.puts().iter().map(|(ns, key, _)| setting(s, ns.as_str(), key)).collect()
         }
         _ if group.is_some() => Vec::new(),

@@ -11,10 +11,10 @@ use std::time::Duration;
 
 use emu_hostart::launch::{self, Leftovers};
 use serde_json::Value;
+use sim_apk::host_app::Step;
+use sim_apk::host_app_ios::{self as pure, Bundle, End, Paths, Report};
+use sim_apk::host_test::Ending;
 use sim_core::apple_runtime::Runtime;
-use sim_core::host_app::Step;
-use sim_core::host_app_ios::{self as pure, Bundle, End, Paths, Report};
-use sim_core::host_test::Ending;
 
 use crate::native::Native;
 use crate::runtime::Files;
@@ -72,7 +72,7 @@ pub struct Request<'a> {
     pub app: &'a App,
     pub steps: &'a [Step],
     pub network: bool,
-    /// The run's own names, one `host NAME ADDRESS` or `server ADDRESS:PORT` a line (`sim_core::host_app::dns`).
+    /// The run's own names, one `host NAME ADDRESS` or `server ADDRESS:PORT` a line (`sim_apk::host_app::dns`).
     pub dns: Option<&'a str>,
     /// False runs the app's processes unconfined, as this user: only for an app of the caller's own.
     pub sandbox: bool,

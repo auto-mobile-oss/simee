@@ -469,8 +469,8 @@ pub mod ios {
 }
 
 /// iOS's `frame_stats` (#676): per-app frames from Core Animation's `Commit` signposts
-/// ([`sim_core::hitches`]). The stream is one `log stream --signpost` in the device, filtered
-/// there; it feeds a bounded [`Tap`](sim_core::hitches::Tap) per device and runs while calls
+/// ([`sim_guest::hitches`]). The stream is one `log stream --signpost` in the device, filtered
+/// there; it feeds a bounded [`Tap`](sim_guest::hitches::Tap) per device and runs while calls
 /// keep coming. Nothing here needs macOS: the caller opens the stream, so tests feed a reader.
 pub mod signposts {
     use std::collections::HashMap;
@@ -480,8 +480,8 @@ pub mod signposts {
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use serde_json::{Value, json};
-    use sim_core::hitches::{Hitches, Tap, UNAVAILABLE};
     use sim_core::platform::Platform;
+    use sim_guest::hitches::{Hitches, Tap, UNAVAILABLE};
 
     use super::lock;
 
@@ -812,12 +812,12 @@ pub mod signposts {
 
         /// [`stream_of_now`], setting `drained` once the watch has taken in every line.
         fn stream_of_now_noting(drained: Arc<AtomicBool>) -> Stream {
-            let fixture = include_str!("../../sim-core/testdata/hitches-commit-stall-synthetic.ndjson");
-            let last = fixture.lines().filter_map(sim_core::hitches::parse).map(|s| s.t_ns).max().expect("commits");
+            let fixture = include_str!("../../sim-guest/testdata/hitches-commit-stall-synthetic.ndjson");
+            let last = fixture.lines().filter_map(sim_guest::hitches::parse).map(|s| s.t_ns).max().expect("commits");
             let shift = unix_ns().saturating_sub(last) as i128;
             let lines: Vec<String> = fixture
                 .lines()
-                .map(|l| match sim_core::hitches::parse(l) {
+                .map(|l| match sim_guest::hitches::parse(l) {
                     Some(s) => restamp(l, (i128::from(s.t_ns) + shift) as u64),
                     None => l.to_owned(),
                 })

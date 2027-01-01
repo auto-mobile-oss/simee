@@ -3,13 +3,13 @@
 //! resumable download and checked against its pinned size and SHA-256 before anything is unpacked, never at
 //! build time.
 //!
-//! The runtime's archive is small (about 29 MB); a run loads nearly all of it, and what [`sim_core::host_art::Build`]
+//! The runtime's archive is small (about 29 MB); a run loads nearly all of it, and what [`sim_apk::host_art::Build`]
 //! names is kept under `<sdk>/simee/host-art/<release>/`, the rest dropped after the unpack and the archive
 //! deleted. From layoutlib's jar only the native library, ICU data, keyboard layout
 //! and fonts are kept, under `<sdk>/simee/host-art/layoutlib-<version>/`.
 use std::path::{Path, PathBuf};
 
-use sim_core::host_art::{ApiProfile, Build};
+use sim_apk::host_art::{ApiProfile, Build};
 
 use crate::archive::Archive;
 use crate::{Download, Error, Result, Revision, Sdk, io, stage};
@@ -41,7 +41,7 @@ pub const RUNTIME_MACOS: Pinned = Pinned {
 
 /// The archive of `build`.
 pub fn runtime_pin(build: &Build) -> &'static Pinned {
-    if build.release == sim_core::host_art::MACOS_ARM64.release { &RUNTIME_MACOS } else { &RUNTIME_LINUX }
+    if build.release == sim_apk::host_art::MACOS_ARM64.release { &RUNTIME_MACOS } else { &RUNTIME_LINUX }
 }
 
 /// layoutlib's `layoutlib-runtime` 16.0.1 for Linux, matched to Android 16's framework, from Google's Maven.
@@ -215,7 +215,7 @@ mod tests {
     #[cfg(unix)]
     use std::process::Command;
 
-    use sim_core::host_art::{LINUX_X86_64, MACOS_ARM64};
+    use sim_apk::host_art::{LINUX_X86_64, MACOS_ARM64};
 
     use super::*;
 

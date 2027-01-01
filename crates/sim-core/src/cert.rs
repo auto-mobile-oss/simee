@@ -249,9 +249,9 @@ pub fn datetime_ms(unix_ms: i64) -> String {
 }
 
 /// One DER element: its tag, its contents, what follows it, and the whole element.
-pub(crate) type Element<'a> = (u8, &'a [u8], &'a [u8], &'a [u8]);
+pub type Element<'a> = (u8, &'a [u8], &'a [u8], &'a [u8]);
 
-pub(crate) fn element(b: &[u8]) -> Option<Element<'_>> {
+pub fn element(b: &[u8]) -> Option<Element<'_>> {
     let (&tag, rest) = b.split_first()?;
     let (&first, mut rest) = rest.split_first()?;
     let len = if first < 0x80 {
@@ -273,7 +273,7 @@ pub(crate) fn element(b: &[u8]) -> Option<Element<'_>> {
 }
 
 /// The elements in `b`, one after another; `None` if one doesn't parse.
-pub(crate) fn elements(mut b: &[u8]) -> Option<Vec<Element<'_>>> {
+pub fn elements(mut b: &[u8]) -> Option<Vec<Element<'_>>> {
     let mut out = Vec::new();
     while !b.is_empty() {
         let e = element(b)?;
@@ -284,17 +284,17 @@ pub(crate) fn elements(mut b: &[u8]) -> Option<Vec<Element<'_>>> {
 }
 
 /// What is read of a TBSCertificate (names whole, with tag and length).
-pub(crate) struct Tbs<'a> {
+pub struct Tbs<'a> {
     /// 0 for version 1, 2 for version 3.
     version: u8,
     issuer: &'a [u8],
     validity: &'a [u8],
     subject: &'a [u8],
     /// The contents of `[3]`: the Extensions SEQUENCE.
-    pub(crate) extensions: Option<&'a [u8]>,
+    pub extensions: Option<&'a [u8]>,
 }
 
-pub(crate) fn tbs(cert: &[u8]) -> Option<Tbs<'_>> {
+pub fn tbs(cert: &[u8]) -> Option<Tbs<'_>> {
     let (0x30, certificate, _, _) = element(cert)? else { return None };
     let (0x30, tbs, _, _) = element(certificate)? else { return None };
     let all = elements(tbs)?;
@@ -417,12 +417,12 @@ fn string(tag: u8, b: &[u8]) -> String {
     }
 }
 
-pub(crate) fn hex(b: &[u8]) -> String {
+pub fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 /// Days since 1970-01-01 of a civil date (Howard Hinnant's `days_from_civil`).
-pub(crate) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -433,7 +433,7 @@ pub(crate) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 }
 
 /// The civil date of a day count since 1970-01-01 (Howard Hinnant's `civil_from_days`).
-pub(crate) fn civil(days: i64) -> (i64, u32, u32) {
+pub fn civil(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;

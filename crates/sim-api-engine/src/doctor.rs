@@ -303,7 +303,7 @@ pub fn call(s: &mut crate::session::Session, p: &Value) -> Result<Value, String>
         id: "project_file",
         status: core::Level::Fail,
         finding: format!("the project file can't be used, so a boot with it stops, and its pins aren't judged: {why}"),
-        fix: Some(core::Fix::Doc { doc: sim_core::android_pins::DOC.to_owned() }),
+        fix: Some(core::Fix::Doc { doc: sim_apk::android_pins::DOC.to_owned() }),
     }));
     let recommended = recommend
         .then(|| {

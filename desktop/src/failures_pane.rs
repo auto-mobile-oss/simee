@@ -1,5 +1,5 @@
 //! The Failures pane's view model (#3438): the crashes, ANRs and native crashes of `failures_watch`
-//! feeds, grouped by `sim_core::failure_group` signature across devices, with each group's count,
+//! feeds, grouped by `sim_guest::failure_group` signature across devices, with each group's count,
 //! devices, first and last seen, a timeline and the `crash_reports` entry to open. Pure: no Rune,
 //! no device, no clock; the view that draws [`FailuresPane::rows`] and [`FailuresPane::text`]
 //! sits beside it.
@@ -25,8 +25,8 @@ use std::fmt::Write as _;
 use rune::tok::{Theme, radius, type_};
 use rune::{El, Tx, col, el, row, text};
 use serde_json::{Value, json};
-use sim_core::dropbox::{Entry, Kind};
-use sim_core::failure_group::{self, Failure, Group, IosCrash, Report};
+use sim_guest::dropbox::{Entry, Kind};
+use sim_guest::failure_group::{self, Failure, Group, IosCrash, Report};
 
 use crate::State;
 use crate::sidebar::{PaneId, header};
@@ -714,13 +714,13 @@ pub static SCENES: &[crate::Scene] = &[("pane-failures-empty", empty_scene), ("p
 mod tests {
     use super::*;
     use serde_json::json;
-    use sim_core::dropbox;
+    use sim_guest::dropbox;
 
     const FIXTURES: [&str; 4] = [
-        include_str!("../../crates/sim-core/testdata/failure-group/mock-failure-group-1.txt"),
-        include_str!("../../crates/sim-core/testdata/failure-group/mock-failure-group-2.txt"),
-        include_str!("../../crates/sim-core/testdata/failure-group/mock-failure-group-3.txt"),
-        include_str!("../../crates/sim-core/testdata/failure-group/mock-failure-group-4.txt"),
+        include_str!("../../crates/sim-guest/testdata/failure-group/mock-failure-group-1.txt"),
+        include_str!("../../crates/sim-guest/testdata/failure-group/mock-failure-group-2.txt"),
+        include_str!("../../crates/sim-guest/testdata/failure-group/mock-failure-group-3.txt"),
+        include_str!("../../crates/sim-guest/testdata/failure-group/mock-failure-group-4.txt"),
     ];
 
     fn mock(i: usize) -> Vec<Entry> {
@@ -1013,13 +1013,13 @@ mod tests {
 
     #[test]
     fn an_ios_watch_answer_is_the_same_failure_as_its_list_item() {
-        let text = include_str!("../../crates/sim-core/testdata/ips-settings-abort-ios27.ips");
+        let text = include_str!("../../crates/sim-guest/testdata/ips-settings-abort-ios27.ips");
         let path = "/L/Preferences-2026-12-25-061204.ips";
         let mut p = FailuresPane::new();
         p.took("ios", &json!([{"path": path, "text": text}]));
         let listed = p.rows();
         assert_eq!((listed.len(), listed[0].count, listed[0].kind), (1, 1, "ios"));
-        let item = sim_core::ips_feed::failure(path, text);
+        let item = sim_guest::ips_feed::failure(path, text);
         assert_eq!(p.took("ios", &json!({"cursor": "i1|1|[]", "failures": [item]})), 0, "counted once");
         assert_eq!(p.rows(), listed);
         // Alone, it is the same failure.

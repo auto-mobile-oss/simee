@@ -341,16 +341,16 @@ pub fn software_mode() -> bool {
 
 /// [`software_mode`] of an `emu` started with `flags`: also where they, or the project file they name (#6174), turn KVM off.
 pub fn software_mode_with(flags: &[String]) -> bool {
-    software_mode() || (sim_core::host_class::HostClass::HOST == PINNABLE_CPU && own_cpu_asked(flags, |var| std::env::var(var).ok()))
+    software_mode() || (sim_apk::host_class::HostClass::HOST == PINNABLE_CPU && own_cpu_asked(flags, |var| std::env::var(var).ok()))
 }
 
 /// The one class of host with a CPU of simee's own beside KVM.
-const PINNABLE_CPU: sim_core::host_class::HostClass = sim_core::host_class::HostClass::LinuxX86_64;
+const PINNABLE_CPU: sim_apk::host_class::HostClass = sim_apk::host_class::HostClass::LinuxX86_64;
 
 /// Whether `flags` ask for simee's own CPU on a host of class [`PINNABLE_CPU`], as emu reads them: a flag, else a variable, which
 /// the pin gives way to, else the pin.
 fn own_cpu_asked(flags: &[String], env: impl Fn(&str) -> Option<String>) -> bool {
-    use sim_core::relaunch::flag_value;
+    use sim_guest::relaunch::flag_value;
     if flags.iter().any(|f| f == "-no-accel") {
         return true;
     }
@@ -360,7 +360,7 @@ fn own_cpu_asked(flags: &[String], env: impl Fn(&str) -> Option<String>) -> bool
     if emu_avd::recommend::decided_by("accel", env).is_some() {
         return false;
     }
-    let pinned = flag_value(flags, "project-file").and_then(|f| sim_core::android_pins::read(Path::new(f), PINNABLE_CPU).ok().flatten());
+    let pinned = flag_value(flags, "project-file").and_then(|f| sim_apk::android_pins::read(Path::new(f), PINNABLE_CPU).ok().flatten());
     pinned.is_some_and(|p| p.pins.accel.as_deref() == Some("off"))
 }
 
@@ -549,13 +549,13 @@ impl Android {
     /// The command line the running instance `r` was started with, its program first, and where it
     /// was read: its advertisement's `cmdline` (emu writes one; stock 37.x does with gRPC on), else
     /// the process's own as the host lists it (words split at spaces); `None` when neither says.
-    pub fn instance_command_line(&self, r: &Running) -> Option<(Vec<String>, sim_core::relaunch::Source)> {
-        use sim_core::relaunch::Source;
+    pub fn instance_command_line(&self, r: &Running) -> Option<(Vec<String>, sim_guest::relaunch::Source)> {
+        use sim_guest::relaunch::Source;
         let advertised = self
             .running_dir
             .as_ref()
             .and_then(|dir| std::fs::read_to_string(dir.join(format!("pid_{}.ini", r.pid))).ok())
-            .and_then(|text| emu_avd::parse_ini(&text).get("cmdline").map(|v| sim_core::relaunch::parse_cmdline(v)))
+            .and_then(|text| emu_avd::parse_ini(&text).get("cmdline").map(|v| sim_guest::relaunch::parse_cmdline(v)))
             .filter(|words| !words.is_empty());
         advertised.map(|w| (w, Source::Advertised)).or_else(|| {
             let words: Vec<String> = self.stock.host_args(r.pid)?.split_whitespace().map(String::from).collect();
@@ -577,7 +577,7 @@ impl Android {
     /// The project file whose pinned settings the running instance `r` advertises it was started with (#6174).
     pub fn pinned_in(&self, r: &Running) -> Option<String> {
         let text = std::fs::read_to_string(self.running_dir.as_ref()?.join(format!("pid_{}.ini", r.pid))).ok()?;
-        emu_avd::parse_ini(&text).remove(sim_core::android_pins::ADVERTISED_KEY)
+        emu_avd::parse_ini(&text).remove(sim_apk::android_pins::ADVERTISED_KEY)
     }
 
     /// Every AVD with its directory resolved once ([`Env::content_dir`], `None` where its pointer
@@ -701,7 +701,7 @@ impl Android {
             return None;
         }
         let line = self.running_of(name).and_then(|r| self.instance_command_line(&r));
-        let started = line.and_then(|(argv, _)| sim_core::relaunch::flag_value(&argv, "cores")?.parse().ok());
+        let started = line.and_then(|(argv, _)| sim_guest::relaunch::flag_value(&argv, "cores")?.parse().ok());
         started.or_else(|| self.describe(name, &[]).avd.map(|a| a.cpus()))
     }
 
@@ -905,7 +905,7 @@ impl Android {
         device: Option<&str>,
         created_by: Option<&str>,
     ) -> Result<DeviceInfo, String> {
-        self.create_device_with(name, system_image, form_factor, device, created_by, &sim_core::android_hw::CreateHw::default())
+        self.create_device_with(name, system_image, form_factor, device, created_by, &sim_apk::android_hw::CreateHw::default())
     }
 
     /// [`Android::create_device`] with `hw`'s screen, RAM, heap, cores and data partition in place
@@ -917,7 +917,7 @@ impl Android {
         form_factor: Option<FormFactor>,
         device: Option<&str>,
         created_by: Option<&str>,
-        hw: &sim_core::android_hw::CreateHw,
+        hw: &sim_apk::android_hw::CreateHw,
     ) -> Result<DeviceInfo, String> {
         if let Some(tag) = created_by.filter(|t| !sim_core::storage::valid_tag(t)) {
             return Err(format!("`created_by` '{tag}' isn't a tag (lowercase letters, digits, - and _, at most 32)"));
@@ -936,7 +936,7 @@ impl Android {
         };
         let sysdir = sysdir_path(system_image)?;
         let installed: Vec<String> = self.runtimes().into_iter().map(|r| r.identifier).collect();
-        sim_core::android_image::check_installed(&sysdir, &installed)?;
+        sim_apk::android_image::check_installed(&sysdir, &installed)?;
         let tag = sysdir.split('/').nth(2).unwrap_or_default().to_owned();
         let image = android_profile(|k| (k == "tag.id").then(|| tag.clone())).kind.form_factor;
         let wanted = form_factor.unwrap_or(image);
@@ -2185,7 +2185,7 @@ impl Device {
         };
         cmd.args(["-avd", &self.info.udid, "-no-boot-anim"]);
         // Only a project file the caller named (`-project-file`) pins settings, never one at this process's directory.
-        cmd.env(sim_core::android_pins::LOOKUP_VAR, "off");
+        cmd.env(sim_apk::android_pins::LOOKUP_VAR, "off");
         if !audio {
             cmd.arg("-no-audio");
         }
@@ -3207,7 +3207,7 @@ impl Device {
 
     /// Simulated location.
     pub fn set_location(&self, latitude: f64, longitude: f64) -> Result<(), String> {
-        sim_core::input_check::location(latitude, longitude)?;
+        sim_guest::input_check::location(latitude, longitude)?;
         // The console takes longitude first.
         self.console(&[format!("geo fix {longitude} {latitude}")]).map(drop)
     }
@@ -5794,7 +5794,7 @@ esac
         assert!(!asks(&["-accel", "auto", "-project-file", &off]), "a flag wins over the pin");
         let flags = ["-project-file".to_owned(), off.clone()];
         assert!(!own_cpu_asked(&flags, |var| (var == "EMU_X86_CPU").then(|| "kvm".to_owned())), "so does a variable");
-        let here = sim_core::host_class::HostClass::HOST == PINNABLE_CPU;
+        let here = sim_apk::host_class::HostClass::HOST == PINNABLE_CPU;
         assert_eq!(software_mode_with(&flags), here || software_mode());
     }
 
@@ -5970,7 +5970,7 @@ esac
         f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
         let d = f.android.device("phone").expect("device");
         for cmd in [d.launch_command(None, false), d.farm_launch_command(5600, &[])] {
-            let off = cmd.get_envs().any(|(k, v)| k == sim_core::android_pins::LOOKUP_VAR && v.is_some_and(|v| v == "off"));
+            let off = cmd.get_envs().any(|(k, v)| k == sim_apk::android_pins::LOOKUP_VAR && v.is_some_and(|v| v == "off"));
             assert!(off && !cmd.get_args().any(|a| a == "-project-file"), "{cmd:?}");
         }
     }
@@ -7219,16 +7219,16 @@ mod relaunch_tests {
         )
         .expect("ad");
         let (simee, source) = android.instance_command_line(&running(7)).expect("advertised");
-        assert_eq!(source, sim_core::relaunch::Source::Advertised);
+        assert_eq!(source, sim_guest::relaunch::Source::Advertised);
         assert_eq!(simee, ["/x/emu", "-avd", "pixel", "-memory", "4096", "-gpu", "swiftshader_indirect"]);
-        assert_eq!(sim_core::relaunch::carried_flags(&simee), ["-memory", "4096", "-gpu", "swiftshader_indirect"]);
+        assert_eq!(sim_guest::relaunch::carried_flags(&simee), ["-memory", "4096", "-gpu", "swiftshader_indirect"]);
         assert_eq!(android.pinned_in(&running(7)), None);
         std::fs::write(dir.join("pid_7.ini"), "port.serial=5556\navd.name=pixel\nproject.file=/p/a b/simee.toml\n").expect("ad");
         assert_eq!(android.pinned_in(&running(7)).as_deref(), Some("/p/a b/simee.toml"));
         // Stock 36.x advertises nothing: its command line is the process's.
         let (stock, source) = android.instance_command_line(&running(42)).expect("from ps");
-        assert_eq!(source, sim_core::relaunch::Source::ProcessTable);
-        assert_eq!(sim_core::relaunch::carried_flags(&stock), ["-cores", "6"]);
+        assert_eq!(source, sim_guest::relaunch::Source::ProcessTable);
+        assert_eq!(sim_guest::relaunch::carried_flags(&stock), ["-cores", "6"]);
         assert_eq!(android.instance_command_line(&running(43)), None, "gone, and never advertised");
         let _ = std::fs::remove_dir_all(&root);
     }

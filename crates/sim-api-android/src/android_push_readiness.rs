@@ -1,4 +1,4 @@
-//! `push_readiness` on Android (#5631): what `sim_core::push_readiness` judges, read by
+//! `push_readiness` on Android (#5631): what `sim_guest::push_readiness` judges, read by
 //! `dumpsys` and `appops` as the shell user, and in a debuggable app's own files by `run-as` (the
 //! agent can't be the app, so the native path runs that line over simee's own adb client), never root. Two backends, as `app_ops` has them: the
 //! same commands over the `adb` binary (stock) or through simee's guest agent (native, API 30+).
@@ -10,10 +10,10 @@ use std::time::Duration;
 use serde_json::Value;
 use sim_android::apps::Adb;
 use sim_android::{Android, Device};
-use sim_core::app_ops::{self as ops, Command};
-use sim_core::notification_policy as np;
 use sim_core::platform::Platform;
-use sim_core::push_readiness as push;
+use sim_guest::app_ops::{self as ops, Command};
+use sim_guest::notification_policy as np;
+use sim_guest::push_readiness as push;
 
 use crate::android_app_ops::{Guest, POST_OP, api_level, dump_notification, native_check, read_ops, run, run_native};
 use crate::android_ime::DeviceAgent;
@@ -24,7 +24,7 @@ const TOKENS_LIMIT: Duration = Duration::from_secs(15);
 /// The app asked about.
 pub fn request(p: &Value) -> Result<String, String> {
     let id = app_param(p).ok_or("missing `bundle_id` (the app's package)")?;
-    sim_core::wear::package_name(id).map(str::to_owned)
+    sim_guest::wear::package_name(id).map(str::to_owned)
 }
 
 pub fn call(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {

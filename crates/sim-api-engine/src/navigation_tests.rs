@@ -1,4 +1,4 @@
-use sim_core::selector::{Intent, Query, resolve};
+use sim_ui::selector::{Intent, Query, resolve};
 
 use super::*;
 use crate::by_selector::tests::{button, node, screen};

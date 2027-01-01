@@ -96,16 +96,16 @@ fn reject_ios_boot_params(method: &str, p: &Value) -> Result<(), String> {
 /// SpringBoard's screen read through the accessibility helper or `simctl`. `ready: "booted"` asks
 /// for what an Android boot does anyway.
 fn reject_ios_ready(method: &str, p: &Value) -> Result<(), String> {
-    match sim_core::boot_ready::Ready::parse(p.get("ready"))? {
-        sim_core::boot_ready::Ready::Ui => Err(format!(
+    match sim_guest::boot_ready::Ready::parse(p.get("ready"))? {
+        sim_guest::boot_ready::Ready::Ui => Err(format!(
             "`{method}` takes `ready: \"ui\"` for iOS devices only (SpringBoard's screen); an Android boot waits for \
              sys.boot_completed, and `settle` for system_server"
         )),
-        sim_core::boot_ready::Ready::Booted if p.get("backend").is_some_and(|v| !v.is_null()) => {
+        sim_guest::boot_ready::Ready::Booted if p.get("backend").is_some_and(|v| !v.is_null()) => {
             let picks = if method == "boot" { "CoreSimulator or `simctl boot`" } else { "how `ready: \"ui\"` waits" };
             Err(format!("`{method}` takes `backend` for iOS devices only (it picks {picks})"))
         }
-        sim_core::boot_ready::Ready::Booted => Ok(()),
+        sim_guest::boot_ready::Ready::Booted => Ok(()),
     }
 }
 
@@ -119,12 +119,12 @@ fn whole(p: &Value, key: &str) -> Result<Option<u64>, String> {
 
 /// `boot`'s hardware options on Android (#2515): `cold`, `wipe_data`, `gpu`, `memory_mb`, `cores`,
 /// checked, as emu flags.
-pub fn boot_hw(p: &Value) -> Result<sim_core::android_hw::BootHw, String> {
+pub fn boot_hw(p: &Value) -> Result<sim_apk::android_hw::BootHw, String> {
     let gpu = match p.get("gpu") {
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_str().ok_or("gpu must be a mode name (auto, host, swiftshader_indirect, ...)")?),
     };
-    sim_core::android_hw::BootHw::new(
+    sim_apk::android_hw::BootHw::new(
         opt_bool(p, "cold")?.unwrap_or(false),
         opt_bool(p, "wipe_data")?.unwrap_or(false),
         gpu,
@@ -134,12 +134,12 @@ pub fn boot_hw(p: &Value) -> Result<sim_core::android_hw::BootHw, String> {
 }
 
 /// `create`'s hardware options on Android (#2515): `lcd`, `ram_mb`, `heap_mb`, `cores`, `disk_mb`, checked.
-pub fn create_hw(p: &Value) -> Result<sim_core::android_hw::CreateHw, String> {
+pub fn create_hw(p: &Value) -> Result<sim_apk::android_hw::CreateHw, String> {
     let lcd = match p.get("lcd") {
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_str().ok_or("lcd must be `WIDTHxHEIGHT` or `WIDTHxHEIGHT@DPI`")?),
     };
-    sim_core::android_hw::CreateHw::new(lcd, whole(p, "ram_mb")?, whole(p, "heap_mb")?, whole(p, "cores")?, whole(p, "disk_mb")?)
+    sim_apk::android_hw::CreateHw::new(lcd, whole(p, "ram_mb")?, whole(p, "heap_mb")?, whole(p, "cores")?, whole(p, "disk_mb")?)
 }
 
 /// The hardware options an iOS `boot` or `create` was given: refused, not dropped (#2515).
@@ -177,27 +177,27 @@ fn reject_ios_params(method: &str, p: &Value, params: &[(&str, &str)]) -> Result
 
 /// What an Android `install` call asks for (#2441), read and checked before anything runs.
 struct InstallPlan {
-    options: sim_core::android_install::Options,
+    options: sim_guest::android_install::Options,
     /// `existing`: the package another user has, to install for `options.user`.
     existing: Option<String>,
     /// `path` then `paths`: the APKs of one app, or one `.aab` or `.apks`.
     files: Vec<std::path::PathBuf>,
     /// What bundletool is told about an `.aab` or `.apks` (#4780).
-    bundle: sim_core::android_install::Bundle,
+    bundle: sim_guest::android_install::Bundle,
     /// The `.aab`'s built APK set, or the `.apks` given: [`InstallPlan::prepare`] fills it.
     set: Option<sim_android::install::ApkSet>,
 }
 
 impl InstallPlan {
     fn read(p: &Value) -> Result<InstallPlan, String> {
-        let options = sim_core::android_install::Options::from_params(p)?;
+        let options = sim_guest::android_install::Options::from_params(p)?;
         let existing = match p.get("existing") {
             None | Some(Value::Null) => None,
             Some(Value::String(package)) => Some(sim_android::apps::package_name(package)?.to_owned()),
             Some(_) => return Err("`existing` is the package name another user has installed".into()),
         };
         let files = crate::install_guard::files(p)?;
-        let bundle = sim_core::android_install::Bundle::from_params(p)?;
+        let bundle = sim_guest::android_install::Bundle::from_params(p)?;
         if existing.is_some() {
             if !files.is_empty() {
                 return Err("`existing` installs a package the device already has: it takes no `path`".into());
@@ -353,7 +353,7 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
         "uninstall" => {
             let (package, user) = package_user(p)?;
             let keep_data = opt_bool(p, "keep_data")?.unwrap_or(false);
-            let signers = sim_core::android_install::signers(p)?;
+            let signers = sim_guest::android_install::signers(p)?;
             let adb = d.adb(android)?;
             if let Some(expected) = &signers {
                 crate::install_guard::before_uninstall(&adb, package, user.as_ref(), expected)?;
@@ -444,7 +444,7 @@ fn url_param(p: &Value) -> Result<&str, String> {
 }
 
 /// The package and the optional `user` of `uninstall` and `terminate`.
-fn package_user(p: &Value) -> Result<(&str, Option<sim_core::intent::User>), String> {
+fn package_user(p: &Value) -> Result<(&str, Option<sim_guest::intent::User>), String> {
     Ok((need_str(p, "bundle_id")?, user_param(p)?))
 }
 
@@ -466,14 +466,14 @@ fn launch_request<'a>(p: &'a Value) -> Result<LaunchRequest<'a>, String> {
     let package = need_str(p, "bundle_id")?;
     reject_ios_params("launch", p, IOS_LAUNCH_PARAMS)?;
     let restart = opt_bool(p, "restart")?.unwrap_or(true);
-    let wants_intent = sim_core::launch::wants_intent(p);
+    let wants_intent = sim_guest::launch::wants_intent(p);
     let backtraces = opt_bool(p, "malloc_stack_logging")?.unwrap_or(false);
     let mut intent = None;
     if wants_intent {
         if backtraces {
             return Err(format!(
                 "`malloc_stack_logging` starts the app's launcher activity: leave out {}",
-                sim_core::launch::INTENT_KEYS.map(|k| format!("`{k}`")).join(", ")
+                sim_guest::launch::INTENT_KEYS.map(|k| format!("`{k}`")).join(", ")
             ));
         }
         intent = Some(intent_plan(package, p)?);
@@ -493,18 +493,18 @@ fn no_process(package: &str, pid: Option<u32>) -> Option<String> {
 }
 
 /// The optional `user` of `uninstall` and `terminate`: an id, `current` or `all`.
-fn user_param(p: &Value) -> Result<Option<sim_core::intent::User>, String> {
-    p.get("user").filter(|v| !v.is_null()).map(sim_core::intent::User::parse).transpose()
+fn user_param(p: &Value) -> Result<Option<sim_guest::intent::User>, String> {
+    p.get("user").filter(|v| !v.is_null()).map(sim_guest::intent::User::parse).transpose()
 }
 
 /// An intent launch's `wait_foreground` and named component, with the extras, flags and user read
 /// before anything runs, against the component (or a stand-in for the launcher activity, which is
 /// looked up on the device).
 fn intent_plan(package: &str, p: &Value) -> Result<(bool, Option<String>), String> {
-    let wait = sim_core::launch::wait_foreground(p)?;
-    let named = sim_core::launch::activity(p)?.map(|a| sim_core::launch::component(package, a)).transpose()?;
+    let wait = sim_guest::launch::wait_foreground(p)?;
+    let named = sim_guest::launch::activity(p)?.map(|a| sim_guest::launch::component(package, a)).transpose()?;
     let probe = named.clone().unwrap_or_else(|| format!("{package}/.Launcher"));
-    sim_core::intent::Intent::parse(&sim_core::launch::intent_params(&probe, p))?;
+    sim_guest::intent::Intent::parse(&sim_guest::launch::intent_params(&probe, p))?;
     Ok((wait, named))
 }
 
@@ -524,16 +524,16 @@ fn launch_intent(
 ) -> Result<Value, String> {
     let user = user_param(p)?;
     let start = |adb: &sim_android::apps::Adb,
-                 send: &dyn Fn(&sim_android::apps::Adb, &sim_core::intent::Intent) -> Result<Value, String>| {
+                 send: &dyn Fn(&sim_android::apps::Adb, &sim_guest::intent::Intent) -> Result<Value, String>| {
         let (component, leanback) = match &named {
             Some(c) => (c.clone(), false),
             None => adb.launcher(package, user.as_ref()).map(|l| (l.component, l.leanback)).map_err(launch_failed)?,
         };
-        let mut params = sim_core::launch::intent_params(&component, p);
+        let mut params = sim_guest::launch::intent_params(&component, p);
         if leanback {
             params["categories"] = json!(["android.intent.category.LEANBACK_LAUNCHER"]);
         }
-        let intent = sim_core::intent::Intent::parse(&params)?;
+        let intent = sim_guest::intent::Intent::parse(&params)?;
         if restart {
             adb.terminate_for(package, user.as_ref())?;
         }
@@ -605,12 +605,12 @@ fn kill_request(p: &Value) -> Result<Kill<'_>, String> {
     match (pid, str_param(p, "bundle_id")) {
         (Some(_), Some(_)) => Err("give `pid` or `bundle_id`, not both".into()),
         // A stop ends the app, as only these two signals do: STOP or 0 must not.
-        (None, Some(package)) => match sim_core::input_check::signal(p.get("signal"), sim_core::input_check::Os::Linux)? {
+        (None, Some(package)) => match sim_guest::input_check::signal(p.get("signal"), sim_guest::input_check::Os::Linux)? {
             9 | 15 => Ok(Kill::Stop(package)),
             _ => Err("on Android `bundle_id` stops the app: any `signal` but SIGTERM and SIGKILL goes with `pid`".into()),
         },
         (Some(pid), None) => {
-            let signal = sim_core::input_check::signal(p.get("signal"), sim_core::input_check::Os::Linux)?;
+            let signal = sim_guest::input_check::signal(p.get("signal"), sim_guest::input_check::Os::Linux)?;
             Ok(Kill::Signal { pid, signal, force })
         }
         (None, None) => Err("give `pid` (a signal) or `bundle_id` (an app stop)".into()),
@@ -797,7 +797,7 @@ fn abis_of(d: &sim_android::Device, android: &sim_android::Android) -> Value {
     abis_value(d.running.is_some(), parked, || {
         let adb = d.adb(android)?;
         let limit = adb.deadlines.query;
-        adb.shell_output(sim_core::native_bridge::PROPS_COMMAND, limit)
+        adb.shell_output(sim_guest::native_bridge::PROPS_COMMAND, limit)
     })
 }
 
@@ -812,7 +812,7 @@ pub fn abis_value(running: bool, parked: bool, read: impl FnOnce() -> Result<(bo
     }
     match read() {
         Ok((true, text)) => {
-            let abis = sim_core::native_bridge::Abis::from_props(&text);
+            let abis = sim_guest::native_bridge::Abis::from_props(&text);
             let mut out = json!(abis);
             out["note"] = json!(abis.arm_only_note());
             json!({"abis": out})
@@ -1531,7 +1531,7 @@ pub fn tap_request(p: &Value) -> Result<(Vec<sim_core::gesture::Sample>, (String
 fn tap_on_screen(d: &sim_android::Device, samples: &[sim_core::gesture::Sample]) -> Result<(), String> {
     let Ok((w, h)) = d.screen_size() else { return Ok(()) };
     let side = f64::from(w.max(h));
-    samples.iter().try_for_each(|s| sim_core::input_check::point_on_screen(s.point.x, s.point.y, side, side))
+    samples.iter().try_for_each(|s| sim_guest::input_check::point_on_screen(s.point.x, s.point.y, side, side))
 }
 
 /// What `type` reads from its parameters, checked before anything reaches the device.
@@ -1562,9 +1562,9 @@ impl ProxyKeyboard<'_> {
 
 impl crate::ime_typing::Keyboard for ProxyKeyboard<'_> {
     fn ime(&mut self, p: Value) -> Result<Value, String> {
-        crate::android_ime::run_ime(&self.d.adb(self.android)?, &sim_core::device_ime::ImeRequest::parse(&p)?)
+        crate::android_ime::run_ime(&self.d.adb(self.android)?, &sim_guest::device_ime::ImeRequest::parse(&p)?)
     }
-    fn ask(&mut self, r: sim_core::ctrlproxy::Request) -> Result<serde_json::Map<String, Value>, String> {
+    fn ask(&mut self, r: sim_guest::ctrlproxy::Request) -> Result<serde_json::Map<String, Value>, String> {
         crate::prototype::ask(self.android, self.d, r)
     }
     fn before(&mut self) -> Option<crate::ime_typing::Before> {
@@ -1623,7 +1623,7 @@ fn select_request(p: &Value) -> Result<(Extent, u32), String> {
 fn rotary_request(p: &Value) -> Result<(Option<i32>, Option<&str>), String> {
     match (str_param(p, "press"), p.get("ticks").is_some_and(|v| !v.is_null())) {
         (Some(_), true) => Err("`rotary` takes `ticks` or `press`, not both".into()),
-        (Some(press), false) => sim_core::car_rotary::press(press).map(|_| (None, Some(press))),
+        (Some(press), false) => sim_ui::car_rotary::press(press).map(|_| (None, Some(press))),
         (None, _) => rotary_ticks(p).map(|t| (Some(t), None)),
     }
 }
@@ -1633,8 +1633,8 @@ fn rotary(android: &sim_android::Android, d: &sim_android::Device, p: &Value) ->
     let (ticks, press) = rotary_request(p)?;
     if d.info.kind().is_some_and(|k| k.form_factor == sim_core::form_factor::FormFactor::Auto) {
         let line = match press {
-            Some(name) => sim_core::car_rotary::press(name)?.to_owned(),
-            None => sim_core::car_rotary::turn(ticks.unwrap_or_default())?,
+            Some(name) => sim_ui::car_rotary::press(name)?.to_owned(),
+            None => sim_ui::car_rotary::turn(ticks.unwrap_or_default())?,
         };
         let adb = d.adb(android)?;
         return said(adb.shell_output(&line, adb.deadlines.query)?, "the car's rotary input").map(drop);
@@ -1660,7 +1660,7 @@ fn stylus_request(p: &Value, step: Duration) -> Result<(Vec<sim_core::stylus::Pe
         Some(v) => {
             let tilt = v.as_f64().ok_or("`tilt` must be a number of radians")?;
             let samples = sim_core::stylus::finer(&samples, duration, step);
-            Some(sim_core::motion_inject::tilted_pen(&samples, tilt, duration)?)
+            Some(sim_guest::motion_inject::tilted_pen(&samples, tilt, duration)?)
         }
     };
     Ok((samples, duration, tilted))
@@ -1801,7 +1801,7 @@ pub const EARLY: &[(&str, Early)] = &[
     ("uninstall", |p| {
         package_user(p)?;
         opt_bool(p, "keep_data")?;
-        sim_core::android_install::signers(p).map(drop)
+        sim_guest::android_install::signers(p).map(drop)
     }),
     ("terminate", |p| package_user(p).map(drop)),
     ("apk_check", |p| crate::apk_check::files(p).map(drop)),
@@ -1817,16 +1817,16 @@ pub const EARLY: &[(&str, Early)] = &[
     ("media_session", |p| crate::android_media_session::parse(p).map(drop)),
     ("audio_mute", |p| crate::params::need_bool(p, "on").map(drop)),
     ("settings", |p| crate::android_settings_provider::parse(p).map(drop)),
-    ("system", |p| sim_core::device_system::SystemRequest::parse(p).map(drop)),
-    ("clock", |p| sim_core::device_system::ClockRequest::parse(p).map(drop)),
-    ("ime", |p| sim_core::device_ime::ImeRequest::parse(p).map(drop)),
-    ("content", |p| sim_core::content_provider::Request::parse(p).map(drop)),
+    ("system", |p| sim_guest::device_system::SystemRequest::parse(p).map(drop)),
+    ("clock", |p| sim_guest::device_system::ClockRequest::parse(p).map(drop)),
+    ("ime", |p| sim_guest::device_ime::ImeRequest::parse(p).map(drop)),
+    ("content", |p| sim_guest::content_provider::Request::parse(p).map(drop)),
     ("seed", crate::content_seed::early),
     ("device_resources", crate::android_resources::early),
-    ("intent", |p| sim_core::intent::Intent::parse(p).map(drop)),
-    ("app_links", |p| sim_core::app_links::Call::parse(p).map(drop)),
+    ("intent", |p| sim_guest::intent::Intent::parse(p).map(drop)),
+    ("app_links", |p| sim_guest::app_links::Call::parse(p).map(drop)),
     ("getprop", |p| crate::android_users::keys(p).map(drop)),
-    ("integrity", |p| sim_core::integrity::Request::parse(p).map(drop)),
+    ("integrity", |p| sim_guest::integrity::Request::parse(p).map(drop)),
     ("setprop", |p| crate::android_users::assignment(p).map(drop)),
     ("button", button_early),
     ("focus_navigate", |p| crate::focus_navigate::early(sim_core::platform::Platform::Android, p)),
@@ -2161,7 +2161,7 @@ fn on_device(s: &mut Session, method: &str, p: &Value, udid: &str, android: Andr
             |_| d.api_level(&android),
             (
                 |_: &mut ()| {
-                    let req = sim_core::device_system::SystemRequest::parse(p)?;
+                    let req = sim_guest::device_system::SystemRequest::parse(p)?;
                     let adb = d.adb(&android)?;
                     sim_android::settings_agent::available(&android)?;
                     Ok((req, crate::android_ime::DeviceAgent { adb, android: &android }))
@@ -2170,7 +2170,7 @@ fn on_device(s: &mut Session, method: &str, p: &Value, udid: &str, android: Andr
             ),
             (
                 |_: &mut ()| {
-                    let req = sim_core::device_system::SystemRequest::parse(p)?;
+                    let req = sim_guest::device_system::SystemRequest::parse(p)?;
                     let adb = d.adb(&android)?;
                     adb.binary()?;
                     Ok((req, adb))
@@ -2199,7 +2199,7 @@ fn on_device(s: &mut Session, method: &str, p: &Value, udid: &str, android: Andr
                     },
                     |_: &mut (), agent| {
                         crate::android_system::run_native(&agent, |g| {
-                            let (value, priors) = crate::android_system::screen_awake(g, &plan, sim_core::awake::stay_on_mask(api()))?;
+                            let (value, priors) = crate::android_system::screen_awake(g, &plan, sim_guest::awake::stay_on_mask(api()))?;
                             crate::awake::recorded(udid, &priors);
                             Ok(value)
                         })
@@ -2212,7 +2212,7 @@ fn on_device(s: &mut Session, method: &str, p: &Value, udid: &str, android: Andr
                         Ok(adb)
                     },
                     |_: &mut (), adb| {
-                        let (value, priors) = crate::android_system::screen_awake(&adb, &plan, sim_core::awake::STAY_ON_ALL)?;
+                        let (value, priors) = crate::android_system::screen_awake(&adb, &plan, sim_guest::awake::STAY_ON_ALL)?;
                         crate::awake::recorded(udid, &priors);
                         Ok(value)
                     },
@@ -2234,7 +2234,7 @@ fn on_device(s: &mut Session, method: &str, p: &Value, udid: &str, android: Andr
             |_| d.api_level(&android),
             (
                 |_: &mut ()| {
-                    let req = sim_core::device_system::ClockRequest::parse(p)?;
+                    let req = sim_guest::device_system::ClockRequest::parse(p)?;
                     let adb = d.adb(&android)?;
                     sim_android::settings_agent::available(&android)?;
                     Ok((req, crate::android_ime::DeviceAgent { adb, android: &android }))
@@ -2247,7 +2247,7 @@ fn on_device(s: &mut Session, method: &str, p: &Value, udid: &str, android: Andr
             ),
             (
                 |_: &mut ()| {
-                    let req = sim_core::device_system::ClockRequest::parse(p)?;
+                    let req = sim_guest::device_system::ClockRequest::parse(p)?;
                     let adb = d.adb(&android)?;
                     adb.binary()?;
                     Ok((req, adb))
@@ -2268,7 +2268,7 @@ fn on_device(s: &mut Session, method: &str, p: &Value, udid: &str, android: Andr
             ),
             (
                 |_: &mut ()| {
-                    let req = sim_core::device_ime::ImeRequest::parse(p)?;
+                    let req = sim_guest::device_ime::ImeRequest::parse(p)?;
                     let adb = d.adb(&android)?;
                     adb.binary()?;
                     Ok((req, adb))
@@ -2289,7 +2289,7 @@ fn on_device(s: &mut Session, method: &str, p: &Value, udid: &str, android: Andr
             ),
             (
                 |_: &mut ()| {
-                    let req = sim_core::content_provider::Request::parse(p)?;
+                    let req = sim_guest::content_provider::Request::parse(p)?;
                     let adb = d.adb(&android)?;
                     adb.binary()?;
                     Ok((req, adb))
@@ -2642,12 +2642,12 @@ fn on_device(s: &mut Session, method: &str, p: &Value, udid: &str, android: Andr
         "fault_state" => crate::android_fault::call(&android, &d, method, p),
         // What an app's root and emulator checks find (#2514).
         "integrity" => {
-            let req = sim_core::integrity::Request::parse(p)?;
+            let req = sim_guest::integrity::Request::parse(p)?;
             crate::integrity::call(&d.adb(&android)?, crate::android_fault::record_path(&d).as_deref(), &req)
         }
         m if crate::android_transfer::METHODS.contains(&m) => crate::android_transfer::call(&android, &d, m, p),
         m if crate::android_display_profile::METHODS.contains(&m) => crate::android_display_profile::call(&android, &d, p),
-        // Wake and unlock (#2450): `sim_core::wake_unlock`'s plan over simee's adb client or the `adb` binary.
+        // Wake and unlock (#2450): `sim_guest::wake_unlock`'s plan over simee's adb client or the `adb` binary.
         m if crate::android_wake_unlock::METHODS.contains(&m) => crate::android_wake_unlock::call(&android, &d, p),
         m if crate::android_screen_lock::METHODS.contains(&m) => crate::android_screen_lock::call(&android, &d, p),
         // Vibrations apps asked for (#2954): `dumpsys vibrator_manager` over simee's adb client or the `adb` binary.

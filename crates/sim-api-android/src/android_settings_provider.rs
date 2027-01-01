@@ -4,12 +4,12 @@
 //! which calls the provider directly over a guest socket; stock is adb's `settings` command
 //! (`sim_android::settings`). Both are a [`Provider`]: put and delete read the key back, and a
 //! reading that isn't what they did is an error. The request and the reading of each path's
-//! output are `sim_core::settings_provider`'s.
+//! output are `sim_guest::settings_provider`'s.
 
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
-use sim_core::settings_provider::{self as provider, Action, Request, User};
+use sim_guest::settings_provider::{self as provider, Action, Request, User};
 
 use crate::params::need_str;
 

@@ -3,9 +3,9 @@
 
 use std::path::Path;
 
-use sim_core::android_pins::{self, Pinned};
+use sim_apk::android_pins::{self, Pinned};
+use sim_apk::host_class::HostClass;
 use sim_core::form_factor::FormFactor;
-use sim_core::host_class::HostClass;
 
 use crate::args::Opts;
 
@@ -63,7 +63,7 @@ pub fn apply(opts: &mut Opts, pinned: &Pinned, form_factor: FormFactor, env: imp
 }
 
 /// The advertisement's line about the file whose pins this boot has: a boot simee makes again
-/// ([`sim_core::relaunch::with_project_file`]) reads it, since simee's own launches look for none. A path with a line end in it is
+/// ([`sim_guest::relaunch::with_project_file`]) reads it, since simee's own launches look for none. A path with a line end in it is
 /// left out.
 #[cfg_attr(not(boots), allow(dead_code))]
 pub fn advertised(opts: &Opts) -> String {
@@ -74,7 +74,7 @@ pub fn advertised(opts: &Opts) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sim_core::android_pins::Pins;
+    use sim_apk::android_pins::Pins;
 
     fn pinned() -> Pinned {
         let pins = Pins {
@@ -177,7 +177,7 @@ mod tests {
         for doc in emu_avd::recommend::fixtures::documents() {
             assert!(has_anchor(&doc), "{doc}");
         }
-        assert!(has_anchor(sim_core::android_pins::DOC));
+        assert!(has_anchor(sim_apk::android_pins::DOC));
         assert!(!has_anchor("docs/benchmarks.md#no-such-heading"));
     }
 

@@ -412,7 +412,7 @@ impl Adb {
         // A nonzero exit is a device without `su` unless adb itself said it couldn't reach the device.
         let uid = |command: &str| {
             let (ok, text) = self.run(&["shell", command], q)?;
-            if !ok && sim_core::root_access::is_adb_failure(&text) {
+            if !ok && sim_guest::root_access::is_adb_failure(&text) {
                 return Err(last_line(&text).to_owned());
             }
             Ok(ok && text.trim() == "0")

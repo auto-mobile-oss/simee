@@ -3,7 +3,7 @@
 //! `host_test`'s do. `prototype` on `host-art` alone keeps its app running ([`Staying`]).
 //!
 //! No system runs behind the app. `emu-hostart`'s program answers what it asks of one, and the answer of this method
-//! says where that answer was only a default (`stood_in`, `exact`: `sim_core::host_app`), so a caller can tell what a
+//! says where that answer was only a default (`stood_in`, `exact`: `sim_apk::host_app`), so a caller can tell what a
 //! run proves. The runtime, layoutlib and the framework are the ones `host_test` installs and keeps.
 //!
 //! One backend so far. The stock path, the same steps on a booted device, is #5583. An iOS app (`app`) goes to `host_app_ios.rs`.
@@ -15,8 +15,8 @@ use emu_hostart::app;
 use emu_hostart::runtime::Runtime;
 use emu_hostart::sandbox::Sandbox;
 use serde_json::{Value, json};
-use sim_core::host_app::{self, NetSeen, Shape, Step, StoodIn};
-use sim_core::host_art::{Build, Framework};
+use sim_apk::host_app::{self, NetSeen, Shape, Step, StoodIn};
+use sim_apk::host_art::{Build, Framework};
 use sim_core::platform::Platform;
 use sim_core::spans::span;
 use sim_netshape::Profile;

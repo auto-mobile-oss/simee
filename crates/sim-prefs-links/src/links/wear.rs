@@ -18,8 +18,8 @@ use sim_android::wear::{End, Handshake, Unbridged};
 use sim_core::form_factor::FormFactor;
 use sim_core::link::{self, LinkKind, LinkState, Params, Record, RecordMember, Role};
 use sim_core::platform::Platform;
-use sim_core::wear::{self, COMPANION_PORT, LEGACY_COMPANION, Observed, PairingProgress, PairingStatus};
-use sim_core::wear_direct as account_free;
+use sim_guest::wear::{self, COMPANION_PORT, LEGACY_COMPANION, Observed, PairingProgress, PairingStatus};
+use sim_guest::wear_direct as account_free;
 
 use super::records::{self, Dev, RecordHost};
 
@@ -175,7 +175,7 @@ fn link_held(host: &mut dyn RecordHost, devs: &[Dev], roles: &[Role], p: &Value,
     }
     let (pf, wf) = (host.wear_facts(phone)?, host.wear_facts(watch)?);
     // A phone without the Play Store has no companion to pair through: the account-free path
-    // (sim_core::wear_direct) when the phone can do it, else the companion's, saying why not.
+    // (sim_guest::wear_direct) when the phone can do it, else the companion's, saying why not.
     let (direct, why_not) = match host.wear_direct_facts(phone) {
         Ok(f) if !pf.play_store => {
             let why = account_free::preflight(&phone.name, &f);

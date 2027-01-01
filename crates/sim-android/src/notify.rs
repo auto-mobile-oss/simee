@@ -202,9 +202,9 @@ impl Adb {
 
     /// An error unless the receiver `component` (`package/class`) is declared and enabled for `user`
     /// (`None`: the current one). `am broadcast -n` says `Broadcast completed` either way.
-    pub fn receiver_exists(&self, component: &str, user: Option<&sim_core::intent::User>) -> Result<(), String> {
+    pub fn receiver_exists(&self, component: &str, user: Option<&sim_guest::intent::User>) -> Result<(), String> {
         let (package, class) = component.split_once('/').ok_or_else(|| format!("`{component}` isn't a component (`package/class`)"))?;
-        let user = user.filter(|u| **u != sim_core::intent::User::All).map(|u| format!("--user {} ", u.arg())).unwrap_or_default();
+        let user = user.filter(|u| **u != sim_guest::intent::User::All).map(|u| format!("--user {} ", u.arg())).unwrap_or_default();
         let line = format!("cmd package query-receivers --brief --components {user}-n {}", shell_quote(component));
         let found = self.shell(&line, self.deadlines.query)?;
         if launcher_component(&found, package).is_some() {
@@ -418,7 +418,7 @@ mod tests {
             let err = f.adb.broadcast("com.example.REFRESH", Some("com.example.ap"), &[]).expect_err("a mistyped package");
             assert!(err.starts_with("com.example.ap isn't installed"), "{err}");
             assert_eq!(f.adb.receiver_exists("com.example.app/.Ping", None), Ok(()));
-            let err = f.adb.receiver_exists("com.example.app/.Pong", Some(&sim_core::intent::User::Id(10))).expect_err("no receiver");
+            let err = f.adb.receiver_exists("com.example.app/.Pong", Some(&sim_guest::intent::User::Id(10))).expect_err("no receiver");
             assert!(err.starts_with("com.example.app has no enabled receiver `.Pong`"), "{err}");
             let err = f.adb.receiver_exists("com.example.ap/.Ping", None).expect_err("no package");
             assert!(err.starts_with("com.example.ap isn't installed"), "{err}");

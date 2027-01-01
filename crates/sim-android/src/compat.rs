@@ -1,7 +1,7 @@
 //! The app compatibility framework's commands over a chosen adb transport (#2589): `dumpsys
 //! platform_compat` and the setters run through simee's own adb client (the native path) or the
 //! `adb` binary (the stock path), never one in place of the other, so a call can say which ran.
-//! The commands and the reading of their output are `sim_core::compat`'s.
+//! The commands and the reading of their output are `sim_guest::compat`'s.
 
 use std::time::Duration;
 

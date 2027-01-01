@@ -1,9 +1,9 @@
 //! An app's keystore from the host (#2517): `keystore_cli_v2`, in every system image, run as the
 //! app's uid, which is whose keys the keystore serves. No code in the app: `run-as` reaches a
 //! debuggable app on any image, `su <uid>` any app on an image with root. User 0's app.
-//! `sim_core::keystore::cli` reads what it prints.
+//! `sim_guest::keystore::cli` reads what it prints.
 
-use sim_core::keystore::cli::{LIST, Listing, check_deletable};
+use sim_guest::keystore::cli::{LIST, Listing, check_deletable};
 
 use crate::apps::{Adb, shell_quote};
 use crate::files::{Access, Allow, locate};

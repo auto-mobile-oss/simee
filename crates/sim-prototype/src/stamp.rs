@@ -1,6 +1,6 @@
 //! What a prototype's own Android app is (#4050), or its iOS simulator app (#4052), decided from its spec: a package and a link scheme of
 //! its own, the permissions its modules need and no others, the colors of its icon and splash screen, and
-//! whether the template app can show it at all. `sim_core::apk_stamp` writes the app.
+//! whether the template app can show it at all. `sim_apk::apk_stamp` writes the app.
 //!
 //! The package and scheme are the ones AutoMobile gave a disposable app whose slug is the spec's id
 //! (`disposableAppId.ts`), and the permission table is the contract both renderers use.

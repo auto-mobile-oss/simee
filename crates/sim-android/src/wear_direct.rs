@@ -1,6 +1,6 @@
 //! Account-free Wear OS pairing on a rooted `google_apis` phone (#1230, docs/design/device-links.md
 //! "Wear OS without a companion"): what runs over adb. The commands, the SQL and what the
-//! WearableService dump says are `sim_core::wear_direct`.
+//! WearableService dump says are `sim_guest::wear_direct`.
 //!
 //! The phone is made to serve the watch itself, once: the Phenotype override that lets Play
 //! services run Wear without a companion app, Play services stopped, the server row written into
@@ -11,8 +11,8 @@
 
 use std::time::Duration;
 
-use sim_core::wear::{self, COMPANION_PORT, PairingStatus};
-use sim_core::wear_direct::{self as direct, Facts, Root};
+use sim_guest::wear::{self, COMPANION_PORT, PairingStatus};
+use sim_guest::wear_direct::{self as direct, Facts, Root};
 
 use crate::apps::Adb;
 use crate::clock::{self, Scope};
@@ -42,7 +42,7 @@ impl Default for Pace {
 }
 
 impl Adb {
-    /// What the phone has for the account-free pairing (`sim_core::wear_direct::preflight` decides).
+    /// What the phone has for the account-free pairing (`sim_guest::wear_direct::preflight` decides).
     pub fn direct_facts(&self) -> Result<Facts, String> {
         let query = self.deadlines.query;
         let gms = self.package_version(wear::GMS_PACKAGE)?;

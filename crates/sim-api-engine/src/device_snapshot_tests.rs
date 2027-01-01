@@ -1,8 +1,8 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
-use sim_core::device_baseline::Rows;
 use sim_core::scratch::Scratch;
+use sim_guest::device_baseline::Rows;
 
 use super::*;
 

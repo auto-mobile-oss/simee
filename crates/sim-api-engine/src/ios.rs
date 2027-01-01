@@ -637,7 +637,7 @@ fn attach_opened(sockets: &mut [sim_debug::net::Socket], pids: &[i32]) {
 /// `exec`'s answer: the output, and how the program ended: `exit_code` (null when a signal ended
 /// it, or the service never reported), `signal`, and the raw `status`.
 fn exec_result(out: &sim_coresim::ExecOutput) -> Value {
-    use sim_core::signal::{Ended, decode_wait_status};
+    use sim_guest::signal::{Ended, decode_wait_status};
     let ended = out.status.map(decode_wait_status);
     json!({"pid": out.pid, "stdout": out.stdout, "stderr": out.stderr, "status": out.status,
         "exit_code": match ended { Some(Ended::Exited(c)) => json!(c), _ => Value::Null },
@@ -869,7 +869,7 @@ fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
             // window, through CoreSimulator (native) or `simctl spawn` (stock): the same `log`.
             crate::ui_uikit::refuse_trace_options(p)?;
             let log_pid = u32::try_from(pid).map_err(|_| format!("pid {pid} isn't a process id"))?;
-            let args = sim_core::uikit_updates::log_args(log_pid);
+            let args = sim_ios_guest::uikit_updates::log_args(log_pid);
             let (numer, denom) = sim_hostclock::mach_timebase();
             let clock = sim_core::signpost::StreamClock {
                 timebase: sim_core::signpost::Timebase { numer, denom },
@@ -2412,7 +2412,7 @@ fn foreground_native_answer(
     Ok(sim_core::foreground::ios(lockstate.ok(), blanked, Some(interface), form_factor, o.ok().as_ref()).to_json())
 }
 
-/// `wake_and_unlock`'s native path on iOS (#2450): `sim_core::wake_unlock`'s plan with Home to
+/// `wake_and_unlock`'s native path on iOS (#2450): `sim_guest::wake_unlock`'s plan with Home to
 /// wake the screen and a swipe up from the bottom edge to dismiss the lock screen (simulators have
 /// no passcode), each through the device's input worker as `button` and `swipe` send them, and
 /// SpringBoard's lock and blanking states read through CoreSimulator between steps.
@@ -2426,7 +2426,7 @@ fn wake_and_unlock(s: &mut Session, p: &Value, device: Device) -> Result<Value, 
         target["set"] = set.clone();
     }
     let mut u = IosUnlock { s, target, device, start: Instant::now() };
-    sim_core::wake_unlock::run(&mut u, &plan).map(|o| o.to_json())
+    sim_guest::wake_unlock::run(&mut u, &plan).map(|o| o.to_json())
 }
 
 /// An iOS device driven by `wake_and_unlock`; `target` names it (and its set) for the input calls.
@@ -2437,7 +2437,7 @@ struct IosUnlock<'a> {
     start: Instant,
 }
 
-impl sim_core::wake_unlock::Unlock for IosUnlock<'_> {
+impl sim_guest::wake_unlock::Unlock for IosUnlock<'_> {
     fn read(&mut self) -> Result<sim_core::foreground::Foreground, String> {
         use sim_core::foreground::{IOS_BLANKED, IOS_LOCKSTATE};
         let lockstate = self.device.notification_state(IOS_LOCKSTATE).map_err(|e| format!("SpringBoard's lock state: {e}"))?;
@@ -2467,7 +2467,7 @@ impl sim_core::wake_unlock::Unlock for IosUnlock<'_> {
         Err("iOS simulators have no passcode".into())
     }
 
-    fn enter(&mut self, _: &sim_core::wake_unlock::Pin) -> Result<(), String> {
+    fn enter(&mut self, _: &sim_guest::wake_unlock::Pin) -> Result<(), String> {
         Err("iOS simulators have no passcode".into())
     }
 
@@ -2706,7 +2706,7 @@ fn declared_domains(data: &Path, bundle_id: &str) -> Result<Vec<String>, String>
 /// `app_links` on iOS (#3052): swcd's entries for the app, and `set`, `reset` and `verify` as
 /// changes to its database. swcd is stopped (SIGKILL: it saves its own copy on SIGTERM) before
 /// the database is read for a change and again after it is written; launchd restarts it on demand.
-fn app_links(d: &Device, call: &sim_core::app_links::Call) -> Result<Value, String> {
+fn app_links(d: &Device, call: &sim_guest::app_links::Call) -> Result<Value, String> {
     let data = std::path::PathBuf::from(d.data_path());
     let declared = declared_domains(&data, &call.package);
     let booted = d.state() == DeviceState::Booted;
@@ -2769,8 +2769,8 @@ fn open_url(s: &mut Session, d: &Device, p: &Value, open: impl FnOnce(&Device, &
             let data = std::path::PathBuf::from(d.data_path());
             let declared = declared_domains(&data, bundle)?;
             let entries = crate::ios_links::entries(&data)?;
-            if let Some(domain) = sim_core::swc::route_domain(url, bundle, &declared, &entries)? {
-                let set = sim_core::app_links::Call::parse(
+            if let Some(domain) = sim_guest::swc::route_domain(url, bundle, &declared, &entries)? {
+                let set = sim_guest::app_links::Call::parse(
                     &json!({"bundle_id": bundle, "action": "set", "domains": [domain], "state": "verified"}),
                 )?;
                 links = app_links(d, &set)?;
@@ -2876,7 +2876,7 @@ fn wait_idle(s: &mut Session, p: &Value) -> Result<Value, String> {
                 screens.pick(which)?.0
             }
         };
-        sim_core::idle::wait_idle_after(&mut Watched::new(display, &device), quiet, timeout, sim_core::idle::HASH_EVERY, input)
+        sim_guest::idle::wait_idle_after(&mut Watched::new(display, &device), quiet, timeout, sim_guest::idle::HASH_EVERY, input)
     })?;
     let mut result = crate::idle::answer(&still);
     if with_shot && let Value::Object(shot) = screenshot(s, p)? {
@@ -3193,7 +3193,7 @@ impl<'a> Watched<'a> {
     }
 }
 
-impl sim_core::idle::Probe for Watched<'_> {
+impl sim_guest::idle::Probe for Watched<'_> {
     fn seed(&mut self) -> Result<u32, String> {
         sim_coresim::autoreleasepool(|| self.display.stamp()).map(|s| s.seed).map_err(err)
     }
@@ -3636,7 +3636,7 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
                 let screen = screen.ok_or("no screen size")?;
                 let (size, first) = (screen.size(), request.samples.first().ok_or("no point to touch")?);
                 if matches!(first.phase, PenPhase::Down | PenPhase::Hover) {
-                    sim_core::input_check::point_on_screen(first.point.x, first.point.y, size.width, size.height)?;
+                    sim_guest::input_check::point_on_screen(first.point.x, first.point.y, size.width, size.height)?;
                 }
                 if let Some(touches) = &touches {
                     paced(touches, |s| hid.pencil(screen.on_panel(s.point, None).0, s.phase).map_err(err))?;
@@ -3717,7 +3717,7 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
                         let type_it = |input: &mut Input| {
                             input.run(udid, false, |hid, _| {
                                 if clear {
-                                    let a_types_a = sim_core::keyboard_layout::types_as_given(&keyboards, "a");
+                                    let a_types_a = sim_guest::keyboard_layout::types_as_given(&keyboards, "a");
                                     send_chords(hid, &sim_core::textedit::ios_select_all(a_types_a))?;
                                     sleep(paste::SELECT_SETTLE);
                                     send_keys(hid, &sim_core::textedit::ios_delete_selected(text))?;
@@ -3758,7 +3758,7 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
                         // Cmd+A is another chord where the A key types another letter (#4851).
                         let keys = match extent {
                             sim_core::textedit::Extent::All => {
-                                sim_core::textedit::ios_select_all(sim_core::keyboard_layout::types_as_given(&keyboards, "a"))
+                                sim_core::textedit::ios_select_all(sim_guest::keyboard_layout::types_as_given(&keyboards, "a"))
                             }
                             _ => vec![sim_core::textedit::ios_select_events(extent, count)],
                         };
@@ -3877,7 +3877,7 @@ pub fn appearance_now(s: &mut Session, p: &Value) -> Result<&'static str, String
 }
 
 fn appearance_of(set: Option<&str>, d: &Device) -> Result<&'static str, String> {
-    use sim_core::awake::{IOS_STYLE_DOMAIN, IOS_STYLE_KEY, ios_style};
+    use sim_guest::awake::{IOS_STYLE_DOMAIN, IOS_STYLE_KEY, ios_style};
     let args = ["read".to_owned(), IOS_STYLE_DOMAIN.to_owned(), IOS_STYLE_KEY.to_owned()];
     let (out, _) = run_defaults(set, d, &args, None)?;
     Ok(ios_style(&out))
@@ -3941,9 +3941,9 @@ fn locale_saved_path(d: &Device) -> std::path::PathBuf {
 
 /// `locale` (#164): the device's languages, region format, an app's languages, the time zone and
 /// right-to-left, through the device's own `defaults` and `launchctl`, each read back
-/// (`sim_core::locale::ios_apply`). Apps pick each up when they launch.
+/// (`sim_guest::locale::ios_apply`). Apps pick each up when they launch.
 fn locale(set: Option<&str>, d: &Device, p: &Value) -> Result<Value, String> {
-    use sim_core::locale::{Change, Request, Wanted};
+    use sim_guest::locale::{Change, Request, Wanted};
     let reset = opt_bool(p, "reset")?.unwrap_or(false);
     let req = Request::new(sim_core::platform::Platform::Ios, need_str(p, "setting")?, p.get("value"), reset, str_param(p, "bundle_id"))?;
     if let Change::Set(Wanted::Zone(zone)) = &req.change {
@@ -3969,7 +3969,7 @@ fn locale(set: Option<&str>, d: &Device, p: &Value) -> Result<Value, String> {
     };
     // Held across the read, the device's defaults and the write, so a concurrent call can't drop
     // an original this one saved (or the reverse).
-    let (out, kept) = sim_core::locale::update_saved(&path, |saved| sim_core::locale::ios_apply(&mut run, &req, saved));
+    let (out, kept) = sim_guest::locale::update_saved(&path, |saved| sim_guest::locale::ios_apply(&mut run, &req, saved));
     let out = out?;
     kept.map_err(|e| format!("keeping what the device's languages were ({}): {e}", path.display()))?;
     Ok(out)
@@ -3978,7 +3978,7 @@ fn locale(set: Option<&str>, d: &Device, p: &Value) -> Result<Value, String> {
 /// The device's own `defaults` (through its helper), `launchctl` and `notifyutil`, as the
 /// accessibility settings run them.
 struct AccessibilityExec<'a>(Option<&'a str>, &'a Device);
-impl sim_core::accessibility::Exec for AccessibilityExec<'_> {
+impl sim_guest::accessibility::Exec for AccessibilityExec<'_> {
     fn run(&mut self, argv: &sim_core::android_settings::Argv) -> Result<String, String> {
         let out = self.read(argv)?;
         if out.contains("rror") { Err(out.trim().to_owned()) } else { Ok(out) }
@@ -3986,7 +3986,7 @@ impl sim_core::accessibility::Exec for AccessibilityExec<'_> {
 
     fn read(&mut self, argv: &sim_core::android_settings::Argv) -> Result<String, String> {
         let (program, args) = argv.split_first().ok_or("an empty command")?;
-        if let Some(out) = sim_core::accessibility::host_side(argv).and_then(|h| self.on_host(h)) {
+        if let Some(out) = sim_guest::accessibility::host_side(argv).and_then(|h| self.on_host(h)) {
             return Ok(out);
         }
         let (out, stderr) = if program == "defaults" {
@@ -4002,8 +4002,8 @@ impl sim_core::accessibility::Exec for AccessibilityExec<'_> {
 impl AccessibilityExec<'_> {
     /// Does `what` from the host (#5160) and answers what the device's program would print; `None`
     /// where the program has to do it: the service can't, or there is a process to stop.
-    fn on_host(&self, what: sim_core::accessibility::HostSide<'_>) -> Option<String> {
-        use sim_core::accessibility::{HostSide, service_line};
+    fn on_host(&self, what: sim_guest::accessibility::HostSide<'_>) -> Option<String> {
+        use sim_guest::accessibility::{HostSide, service_line};
         match what {
             HostSide::Post(name) => self.1.post_notification(name).ok().map(|()| String::new()),
             HostSide::Runs(label) => Some(service_line(self.service(label).ok()?)),
@@ -4027,8 +4027,8 @@ impl AccessibilityExec<'_> {
 /// through its own `defaults` (Reduce Motion's change notification through its `notifyutil`, #473;
 /// VoiceOver's too, and its service through `launchctl`, #4753);
 /// every other field answers unavailable with its reason.
-fn accessibility(set: Option<&str>, d: &Device, req: Option<sim_core::accessibility::Request>) -> Result<Value, String> {
-    use sim_core::accessibility as a;
+fn accessibility(set: Option<&str>, d: &Device, req: Option<sim_guest::accessibility::Request>) -> Result<Value, String> {
+    use sim_guest::accessibility as a;
     if let Some(req) = &req {
         // Refused before the device is asked anything, as on Android.
         a::check(sim_core::platform::Platform::Ios, 0, req)?;
@@ -4050,7 +4050,7 @@ pub fn voiceover_runs(s: &mut Session, p: &Value) -> Result<bool, String> {
     if d.state() != DeviceState::Booted {
         return Err("boot the device first: a screen reader runs on a booted device".into());
     }
-    sim_core::accessibility::reader_runs(&mut AccessibilityExec(set.as_deref(), &d), sim_core::platform::Platform::Ios)
+    sim_guest::accessibility::reader_runs(&mut AccessibilityExec(set.as_deref(), &d), sim_core::platform::Platform::Ios)
 }
 
 /// Why the VoiceOver that runs on the simulator `p` names leaves touches to the app, if it may: one
@@ -4058,8 +4058,8 @@ pub fn voiceover_runs(s: &mut Session, p: &Value) -> Result<bool, String> {
 pub fn voiceover_ignores_touches(s: &mut Session, p: &Value) -> Result<Option<String>, String> {
     let set = s.set()?;
     let d = s.device(p)?;
-    if sim_core::accessibility::voiceover_always_takes_touches(&d.info().runtime_id)
-        || sim_core::accessibility::voiceover_takes_touches(&mut AccessibilityExec(set.as_deref(), &d))?
+    if sim_guest::accessibility::voiceover_always_takes_touches(&d.info().runtime_id)
+        || sim_guest::accessibility::voiceover_takes_touches(&mut AccessibilityExec(set.as_deref(), &d))?
     {
         return Ok(None);
     }
@@ -4082,7 +4082,7 @@ pub fn action_refusal(s: &mut Session, p: &Value) -> Result<Option<String>, Stri
 /// language's; one whose preferences can't be read has none, which reads as a US keyboard.
 fn keyboards(data: &Path) -> Vec<String> {
     use crate::prefs::plist::{Plist, decode};
-    use sim_core::keyboard_layout as kl;
+    use sim_guest::keyboard_layout as kl;
     let Some(global) = std::fs::read(data.join("Library/Preferences/.GlobalPreferences.plist")).ok().and_then(|b| decode(&b).ok()) else {
         return Vec::new();
     };
@@ -4092,7 +4092,10 @@ fn keyboards(data: &Path) -> Vec<String> {
         None => None,
     };
     strings(kl::APPLE_KEYBOARDS).filter(|k| !k.is_empty()).unwrap_or_else(|| {
-        vec![kl::device_language(strings(sim_core::locale::APPLE_LOCALE).as_deref(), strings(sim_core::locale::APPLE_LANGUAGES).as_deref())]
+        vec![kl::device_language(
+            strings(sim_guest::locale::APPLE_LOCALE).as_deref(),
+            strings(sim_guest::locale::APPLE_LANGUAGES).as_deref(),
+        )]
     })
 }
 
@@ -4104,20 +4107,20 @@ fn keyboard_saved(data: &Path, language: &str) {
     let of = |s: &str| s.replace('-', "_").to_ascii_lowercase();
     let wanted = of(language);
     let end = Instant::now() + KEYBOARD_SAVED_WITHIN;
-    while Instant::now() < end && !keyboards(data).iter().any(|k| of(sim_core::keyboard_layout::locale_of(k)).starts_with(&wanted)) {
+    while Instant::now() < end && !keyboards(data).iter().any(|k| of(sim_guest::keyboard_layout::locale_of(k)).starts_with(&wanted)) {
         sleep(Duration::from_millis(50));
     }
 }
 
 /// `keyboard_layout` (#1244): the hardware keyboard's layout through the device's own `defaults`
-/// (`sim_core::keyboard_layout::apply`), what it had kept for `restore` in the device's data
+/// (`sim_guest::keyboard_layout::apply`), what it had kept for `restore` in the device's data
 /// directory, then the Darwin notification the keyboard rereads its preferences on and the switch
 /// to the layout's language through the device's bridge (`setKeyboardLanguage:`, #1830), which is
 /// what makes keys type it. `host` follows the Mac's current keyboard input source. A set with
 /// `save: false` keeps nothing for a plain `restore`, and a `restore` given `restore_to` (a read's)
 /// writes exactly that back, leaving the saved state alone: the desktop's follow (#1244).
 fn keyboard_layout(set: Option<&str>, d: &Device, p: &Value) -> Result<Value, String> {
-    use sim_core::keyboard_layout as kl;
+    use sim_guest::keyboard_layout as kl;
     let wanted = kl::wanted(str_param(p, "layout"), || {
         let out = std::process::Command::new("defaults")
             .args(["read", "com.apple.HIToolbox", "AppleCurrentKeyboardLayoutInputSourceID"])
@@ -4146,7 +4149,7 @@ fn keyboard_layout(set: Option<&str>, d: &Device, p: &Value) -> Result<Value, St
     let note = kl::note(wanted);
     // The whole write, notification and switch runs under the device's saved-state lock, so two
     // sets on one device (threads or simee processes) can't interleave their writes and switches.
-    let (out, kept) = sim_core::locale::update_saved(&path, |file| -> Result<kl::Outcome, String> {
+    let (out, kept) = sim_guest::locale::update_saved(&path, |file| -> Result<kl::Outcome, String> {
         // `restore_to` and `save: false` work on their own copy, so the file stays as it was.
         let mut own = restore_to.unwrap_or_default();
         let saved = if own.is_empty() && save { file } else { &mut own };
@@ -4226,7 +4229,7 @@ fn add_media(d: &Device, p: &Value) -> Result<Value, String> {
         return Err("boot the device first: media is added to a booted device's Photos library".into());
     }
     let library = photo_library::Library::at(std::path::Path::new(&d.data_path()));
-    let done = |sent: Result<(), String>| photo_library::confirm(&mut sim_core::app_state::HostClock, &files, sent, || library.gained());
+    let done = |sent: Result<(), String>| photo_library::confirm(&mut sim_guest::app_state::HostClock, &files, sent, || library.gained());
     crate::backend::run(
         "add_media",
         sim_core::platform::Platform::Ios,
@@ -4609,7 +4612,7 @@ fn play_checked(
         if !on_screen {
             return Ok(());
         }
-        samples.iter().try_for_each(|s| sim_core::input_check::point_on_screen(s.point.x, s.point.y, size.width, size.height))
+        samples.iter().try_for_each(|s| sim_guest::input_check::point_on_screen(s.point.x, s.point.y, size.width, size.height))
     };
     let played = input.run_on(udid, (!carplay).then_some(which), panel, |hid, screen| match screen {
         Some(screen) => {
@@ -5029,7 +5032,7 @@ fn pointer_marked(input: &mut Input, udid: &str, p: &Value, mark: &mut PointerMa
         // A drag may end past an edge; where it starts, or a click, is on the screen (#4858). A
         // move or a release stops at the edge: a button held must always be let go.
         if pressing {
-            sim_core::input_check::point_on_screen(at.x, at.y, screen.width, screen.height)?;
+            sim_guest::input_check::point_on_screen(at.x, at.y, screen.width, screen.height)?;
         }
         let (across, down) = per_point.scale(hid, screen);
         let points = Size::new(screen.width / across, screen.height / down);
@@ -5577,7 +5580,7 @@ pub fn boot_plan_text(p: &Value, many: bool) -> Result<String, String> {
 /// `logs`' window, predicate and whether it answers from the device's stream (`stream`, default false).
 pub fn log_options(p: &Value) -> Result<(&str, Option<&str>, bool), String> {
     let last = str_param(p, "last").unwrap_or("1m");
-    sim_core::input_check::last_window(last)?;
+    sim_guest::input_check::last_window(last)?;
     Ok((last, str_param(p, "predicate"), opt_bool(p, "stream")?.unwrap_or(false)))
 }
 
@@ -6683,7 +6686,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let start = std::time::Instant::now();
             // `ready: "ui"` (#2485): SpringBoard's screen readable first, then the quiet wait in
             // what is left of `timeout_s`; both times count from the call's start.
-            let ui = if ready == sim_core::boot_ready::Ready::Ui {
+            let ui = if ready == sim_guest::boot_ready::Ready::Ui {
                 let (set, udid) = (s.set()?, d.info().udid);
                 let deadline = start + timeout;
                 let ui = ready::run_ui(
@@ -6977,8 +6980,8 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             s,
             |_| None,
             (
-                |s: &mut Session| Ok((s.device(p)?, sim_core::app_links::Call::parse(p)?)),
-                |_: &mut Session, (d, call): (Device, sim_core::app_links::Call)| app_links(&d, &call),
+                |s: &mut Session| Ok((s.device(p)?, sim_guest::app_links::Call::parse(p)?)),
+                |_: &mut Session, (d, call): (Device, sim_guest::app_links::Call)| app_links(&d, &call),
             ),
             (
                 |_: &mut Session| -> Result<(), String> { Err("simctl has no associated-domains command: no stock app_links".into()) },
@@ -7004,7 +7007,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                     let d = s.device(p)?;
                     Ok((crate::app_list::query(p)?, d))
                 },
-                |_: &mut Session, (q, d): (sim_core::app_list::Query, Device)| {
+                |_: &mut Session, (q, d): (sim_guest::app_list::Query, Device)| {
                     let records: Vec<Value> = d.installed_app_records().map_err(err)?.into_iter().map(|r| json!(r)).collect();
                     Ok(crate::app_list::ios(&records, &q))
                 },
@@ -7014,7 +7017,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                     let d = booted_with_simctl(s, p)?;
                     Ok((crate::app_list::query(p)?, d))
                 },
-                |_: &mut Session, (q, d): (sim_core::app_list::Query, Device)| Ok(crate::app_list::ios(&stock_app_records(&d)?, &q)),
+                |_: &mut Session, (q, d): (sim_guest::app_list::Query, Device)| Ok(crate::app_list::ios(&stock_app_records(&d)?, &q)),
             ),
         ),
         "apps" => {
@@ -7026,7 +7029,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             serde_json::to_value(apps).map_err(err)
         }
         "appearance" => stock_settings::appearance(s, p),
-        // A simulator never locks itself (`sim_core::awake`): nothing to change, nothing to put back.
+        // A simulator never locks itself (`sim_guest::awake`): nothing to change, nothing to put back.
         "screen_awake" => {
             s.device(p)?;
             Ok(json!({"on": true, "changed": false, "prior": null, "backend_used": "native",
@@ -7118,7 +7121,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             Ok(json!({"on": on, "backend_used": "native"}))
         }
         // The display accommodations by one set of names on both platforms (#674).
-        "accessibility" => accessibility(s.set()?.as_deref(), &s.device(p)?, Some(sim_core::accessibility::Request::parse(p)?)),
+        "accessibility" => accessibility(s.set()?.as_deref(), &s.device(p)?, Some(sim_guest::accessibility::Request::parse(p)?)),
         "accessibility_reset" => accessibility(s.set()?.as_deref(), &s.device(p)?, None),
         "dynamic_island" => ok(s.device(p)?.set_dynamic_island_suppressed(need_bool(p, "suppressed")?)),
         "backlight" => {
@@ -7127,10 +7130,10 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             Ok(json!({"on": on, "backend_used": "native"}))
         }
         "keyboard_language" => {
-            let language = &sim_core::ios_error_text::keyboard_locale(need_str(p, "language")?)?;
+            let language = &sim_ios_guest::ios_error_text::keyboard_locale(need_str(p, "language")?)?;
             let d = s.device(p)?;
             let set =
-                ok(d.set_keyboard_language(language)).map_err(|e| sim_core::ios_error_text::keyboard_language_failed(language, &e))?;
+                ok(d.set_keyboard_language(language)).map_err(|e| sim_ios_guest::ios_error_text::keyboard_language_failed(language, &e))?;
             keyboard_saved(Path::new(&d.data_path()), language);
             Ok(set)
         }
@@ -7187,8 +7190,8 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         "notify" => {
             let d = s.device(p)?;
-            let name = sim_core::input_check::notification_name(need_str(p, "name")?)?;
-            let state = sim_core::input_check::notification_state(p)?;
+            let name = sim_guest::input_check::notification_name(need_str(p, "name")?)?;
+            let state = sim_guest::input_check::notification_state(p)?;
             if let Some(state) = state {
                 d.set_notification_state(name, state).map_err(err)?;
             }
@@ -7276,7 +7279,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             // `pid`, or the running app `bundle_id` names, as help says (scripts/e2e-harness.sh found it refused).
             let tree = device_tree(&s.device(p)?.info().udid)?;
             let pid = app_pid(&tree, p)?;
-            let signal = sim_core::input_check::signal(p.get("signal"), sim_core::input_check::Os::Darwin)?;
+            let signal = sim_guest::input_check::signal(p.get("signal"), sim_guest::input_check::Os::Darwin)?;
             kill_in(&tree, i64::from(pid), signal)
         }
         "connections" => {
@@ -7352,7 +7355,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 if d.state() != DeviceState::Booted {
                     return Err(format!("{} isn't booted, so its log can't say what crashed", d.info().name));
                 }
-                DeviceLog(&d).show("2m", Some(sim_core::crash_drain::IOS_PREDICATE))
+                DeviceLog(&d).show("2m", Some(sim_guest::crash_drain::IOS_PREDICATE))
             })
         }
         "info" => {
@@ -7761,7 +7764,7 @@ fn frame_stats(s: &mut Session, p: &Value) -> Result<Value, String> {
     let package = str_param(p, "bundle_id").map_or_else(|| format!("pid {pid}"), str::to_owned);
     let pid = u32::try_from(pid).map_err(|_| format!("pid {pid} isn't a process id"))?;
     crate::frames::signposts::frame_stats(&udid, pid, &package, window, hz, || {
-        let args: Vec<String> = sim_core::hitches::LOG_ARGS.iter().map(|a| (*a).to_owned()).collect();
+        let args: Vec<String> = sim_guest::hitches::LOG_ARGS.iter().map(|a| (*a).to_owned()).collect();
         let (log_pid, reader) = device.exec_stream("log", &args, &[]).map_err(err)?;
         // As the kept log streams stop theirs: a signal, only while the output is open (#139).
         let stop = move || {
@@ -7924,7 +7927,7 @@ impl crate::device_reset::Target for IosSnapshotSource<'_> {
     fn namespaces(&self) -> &'static [&'static str] {
         self.target.namespaces()
     }
-    fn list(&self, namespace: &str) -> Result<sim_core::device_baseline::Rows, String> {
+    fn list(&self, namespace: &str) -> Result<sim_guest::device_baseline::Rows, String> {
         self.target.list(namespace)
     }
     fn uninstall(&self, app: &str) -> Result<(), String> {
@@ -7985,7 +7988,7 @@ impl crate::device_reset::Target for IosResetTarget<'_> {
         &rows::NAMESPACES
     }
 
-    fn list(&self, namespace: &str) -> Result<sim_core::device_baseline::Rows, String> {
+    fn list(&self, namespace: &str) -> Result<sim_guest::device_baseline::Rows, String> {
         rows::list(self.set, self.d, namespace)
     }
 
@@ -8125,7 +8128,7 @@ mod tests {
             let p = super::startup_launch_params(restart);
             assert_eq!(p["wait_alive_ms"], 0);
             assert_eq!(p["restart"], restart);
-            assert_eq!(sim_core::launch::wait_alive_ms(&p), Ok(0));
+            assert_eq!(sim_guest::launch::wait_alive_ms(&p), Ok(0));
         }
     }
 

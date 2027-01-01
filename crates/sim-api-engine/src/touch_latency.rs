@@ -311,8 +311,8 @@ pub mod android {
     use emu_avd::display_link::{self, Stream};
     use sim_android::display::{Display, Frames};
     use sim_core::gesture::Phase;
-    use sim_core::settings_provider::{Namespace, Request};
     use sim_core::stream::Input;
+    use sim_guest::settings_provider::{Namespace, Request};
 
     use super::{Overlay, Seen};
     use crate::android_settings_provider::{Provider, Stock};
@@ -390,7 +390,7 @@ pub mod android {
     const KEY: &str = "pointer_location";
 
     fn system() -> Request {
-        Request { namespace: Namespace::System, user: None, action: sim_core::settings_provider::Action::List }
+        Request { namespace: Namespace::System, user: None, action: sim_guest::settings_provider::Action::List }
     }
 
     impl Overlay for Setting<'_> {

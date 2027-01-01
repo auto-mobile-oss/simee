@@ -9,15 +9,15 @@
 //! wall clock is set the way stock sets it, through AlarmManagerService's `set-time`, not through
 //! the emulator: neither the stock emulator's console nor the goldfish RTC sets a running guest's
 //! wall time (the kernel reads the RTC once, at boot). The parameters, commands and the reading
-//! of their output are `sim_core::device_system`'s.
+//! of their output are `sim_guest::device_system`'s.
 
 use std::cell::Cell;
 
 use serde_json::{Value, json};
-use sim_core::awake::{self, Setting};
-use sim_core::device_system::{self as sys, ClockRequest, Dnd, SystemRequest};
 use sim_core::fault::refusal;
-use sim_core::settings_provider::{self as provider, Namespace, Request};
+use sim_guest::awake::{self, Setting};
+use sim_guest::device_system::{self as sys, ClockRequest, Dnd, SystemRequest};
+use sim_guest::settings_provider::{self as provider, Namespace, Request};
 
 use crate::android_fault::Shell;
 use crate::android_ime::Agent;
@@ -383,7 +383,7 @@ pub fn clock(sh: &impl Guest, req: ClockRequest, host_s: i64) -> Result<Value, S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sim_core::settings_provider as provider;
+    use sim_guest::settings_provider as provider;
     use std::cell::RefCell;
     use std::collections::BTreeMap;
 

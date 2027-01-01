@@ -5,13 +5,13 @@
 //! does (#4387): `install -r -S` for one file, one session (`install-create`, `install-write`,
 //! `install-commit`) for splits. A device that can't stream (Android 6 and older) gets the files
 //! pushed and `pm install -r` or `install-write` from the pushed path. No adb binary on the host.
-//! The argument building and the error text are `sim_core::android_install`'s.
+//! The argument building and the error text are `sim_guest::android_install`'s.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use sim_core::android_install::{self as plan, Bundle, Options};
+use sim_guest::android_install::{self as plan, Bundle, Options};
 
 use crate::adb::AdbOps;
 use crate::adb::native::NativeAdb;

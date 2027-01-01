@@ -2,7 +2,7 @@
 //! `native/navreader.m` into a simulator app, built on first use for the device's simulator SDK
 //! (cached by source hash, as the SwiftUI tracer is). The library appends a JSON line to
 //! `$TMPDIR/simee-nav/<pid>.jsonl` each time the front window's controller tree changes, and
-//! `sim_core::ios_screen::Reader` turns those lines into screens with a key that is the same in
+//! `sim_ui::ios_screen::Reader` turns those lines into screens with a key that is the same in
 //! every language (docs/research/ios-screen-identity.md).
 //!
 //! The methods that read it (`app_nav`, a cursor form, `nav_graph` from it) are #4036's design and
@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
-use sim_core::ios_screen::{DIR, Reader, Reading};
+use sim_ui::ios_screen::{DIR, Reader, Reading};
 
 /// The library's source.
 pub const SOURCE: &str = include_str!("../native/navreader.m");
@@ -43,8 +43,8 @@ mod tests {
 
     #[test]
     fn the_library_writes_the_version_and_directory_the_reader_reads() {
-        let version = format!("#define PROTOCOL {}\n", sim_core::ios_screen::VERSION);
-        assert!(SOURCE.contains(&version), "navreader.m's PROTOCOL is sim_core::ios_screen::VERSION");
+        let version = format!("#define PROTOCOL {}\n", sim_ui::ios_screen::VERSION);
+        assert!(SOURCE.contains(&version), "navreader.m's PROTOCOL is sim_ui::ios_screen::VERSION");
         assert!(SOURCE.contains(&format!("\"%s%s{DIR}\"")), "navreader.m writes under {DIR}");
         // No hook in Swift's error path: the spike's crashed an app (#4086).
         assert!(!SOURCE.contains("swift_willThrow"));

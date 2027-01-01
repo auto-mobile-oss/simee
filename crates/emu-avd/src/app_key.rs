@@ -10,7 +10,7 @@ use std::path::Path;
 
 use rsa::pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey, LineEnding};
 use rsa::{Pkcs1v15Sign, PrivateKey};
-use sim_core::apk_signer::{Hash, certificate};
+use sim_apk::apk_signer::{Hash, certificate};
 use sim_core::hostfs::OpenOptionsExt as _;
 
 const BITS: usize = 2048;
@@ -119,7 +119,7 @@ mod tests {
     use super::*;
     use rsa::PublicKey;
     use rsa::pkcs8::DecodePublicKey as _;
-    use sim_core::apk_signer::{self, Signer, sha256};
+    use sim_apk::apk_signer::{self, Signer, sha256};
     use sim_core::scratch::Scratch;
 
     /// The committed test key: making one takes seconds unoptimized.
@@ -143,11 +143,11 @@ mod tests {
 
     #[test]
     fn a_signed_app_passes_a_check_that_apksigners_own_passes() {
-        let template = sim_core::apk_stamp::testing::TEMPLATE;
+        let template = sim_apk::apk_stamp::testing::TEMPLATE;
         let theirs = apk_signer::testing::verify(template, &rsa_verify).unwrap();
         assert_eq!(theirs.iter().map(|(scheme, _)| *scheme).collect::<Vec<_>>(), [2, 3], "apksigner's");
         // Over 1 MB, so there is more than one chunk.
-        let mut zip = sim_core::apk_zip::Archive::read(template).unwrap();
+        let mut zip = sim_apk::apk_zip::Archive::read(template).unwrap();
         zip.put("big", (0..2_500_000u32).map(|i| (i % 251) as u8).collect(), false).unwrap();
         let out = signed(&zip.write().unwrap());
         let ours = apk_signer::testing::verify(&out, &rsa_verify).unwrap();
@@ -160,9 +160,9 @@ mod tests {
         }
         // The reader `apk_check` and `app_info` use names the same signer.
         let block = |apk: &[u8]| {
-            let at = sim_core::apk_sign::central_directory_offset(&apk[apk.len() - 22..]).unwrap() as usize;
-            let len = sim_core::apk_sign::block_len(&apk[at - 24..at]).unwrap() as usize;
-            sim_core::apk_sign::signers(&apk[at - len..at])
+            let at = sim_apk::apk_sign::central_directory_offset(&apk[apk.len() - 22..]).unwrap() as usize;
+            let len = sim_apk::apk_sign::block_len(&apk[at - 24..at]).unwrap() as usize;
+            sim_apk::apk_sign::signers(&apk[at - len..at])
         };
         let hex: String = sha256(&key().certificate).iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!((block(&out).scheme, block(&out).certificates), (Some("v3"), vec![hex]));

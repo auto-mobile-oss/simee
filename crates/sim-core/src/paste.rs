@@ -86,7 +86,7 @@ pub fn split_runs_whole(text: &str) -> Vec<Run> {
 }
 
 /// `text` pasted whole except its control keys, whatever the US key map has keys for: iOS under a
-/// keyboard whose keys would type other characters (#4851, [`crate::keyboard_layout::types_as_given`]).
+/// keyboard whose keys would type other characters (#4851, `sim_guest::keyboard_layout::types_as_given`).
 pub fn split_runs_pasted(text: &str) -> Vec<Run> {
     let clusters: Vec<&str> = text.graphemes(true).collect();
     let pasted: Vec<bool> = clusters.iter().map(|g| !(typeable(g) && g.chars().any(char::is_control))).collect();

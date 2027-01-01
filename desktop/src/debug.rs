@@ -3444,10 +3444,10 @@ mod tests {
     static FILED: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
 
     fn crash_report(at: &str, pid: u32) -> String {
-        sim_core::dropbox::Entry {
+        sim_guest::dropbox::Entry {
             time: at.into(),
             tag: "data_app_crash".into(),
-            kind: sim_core::dropbox::Kind::Crash,
+            kind: sim_guest::dropbox::Kind::Crash,
             process: Some("com.example.app".into()),
             pid: Some(pid),
             package: Some("com.example.app".into()),

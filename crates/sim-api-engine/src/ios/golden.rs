@@ -9,10 +9,10 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{Value, json};
 use sim_apple_tooling::ios_golden::{self as reg, Ensure, Golden, Validity};
 use sim_core::boot_watch::{self, Watchdog};
-use sim_core::clone_slots::{Outcome, Slots};
 use sim_core::device::{DeviceState, RuntimeInfo};
 use sim_core::platform::Platform;
 use sim_coresim::{Context, Device};
+use sim_ios_guest::clone_slots::{Outcome, Slots};
 
 use super::{Session, boot_device, boot_plan, shutdown_device};
 use crate::params::{err, need_str, opt_bool, str_param};

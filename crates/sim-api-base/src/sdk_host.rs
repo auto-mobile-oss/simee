@@ -1,6 +1,6 @@
 //! The SDK channel's host end (#3323, docs/design/sdk-channel.md): the thread that owns each
-//! accepted stream, runs `sim_core::sdk_channel::conn`'s state machine over it, and keeps the
-//! per-bundle event logs (`sim_core::sdk_channel::ring`).
+//! accepted stream, runs `sim_ui::sdk_channel::conn`'s state machine over it, and keeps the
+//! per-bundle event logs (`sim_ui::sdk_channel::ring`).
 //!
 //! It takes any accepted stream (a Unix socket or loopback TCP); what a stream's endpoint is (emu's
 //! `<avd>/simee/sdk.sock`, an `adb reverse` port, a loopback port) and the channel file on the
@@ -21,9 +21,9 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use sim_a11y::screen::SdkRoute;
 use sim_core::net::{UnixListener, UnixStream};
-use sim_core::sdk_channel::conn::{Action, Armed, Conn};
-use sim_core::sdk_channel::ring::{self, Ring};
-use sim_core::sdk_channel::{AckResult, Event, RequestKind, ResError, Split, Typed, split_line};
+use sim_ui::sdk_channel::conn::{Action, Armed, Conn};
+use sim_ui::sdk_channel::ring::{self, Ring};
+use sim_ui::sdk_channel::{AckResult, Event, RequestKind, ResError, Split, Typed, split_line};
 
 /// The hosts of this process, by device id: `sdk_events` finds a device's channel here.
 static HOSTS: LazyLock<Mutex<HashMap<String, SdkHost>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -415,7 +415,7 @@ impl Session<'_> {
         while let Some(action) = todo.pop_front() {
             match action {
                 Action::Send(message) => {
-                    let line = sim_core::sdk_channel::Message::Known(message).encode_line();
+                    let line = sim_ui::sdk_channel::Message::Known(message).encode_line();
                     if writer.write_all(line.as_bytes()).and_then(|()| writer.flush()).is_err() {
                         over = true;
                     }

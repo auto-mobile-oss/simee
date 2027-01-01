@@ -48,6 +48,10 @@ emu-proto.workspace = true
 sim-a11y.workspace = true
 sim-body.workspace = true
 sim-core.workspace = true
+sim-apk.workspace = true
+sim-guest.workspace = true
+sim-ios-guest.workspace = true
+sim-ui.workspace = true
 # Below this crate: argument parsing, call progress, the transport and the signal shutdown, and the
 # seam a method reaches the table through (`simee-api-core`, #3380).
 sim-api-core.workspace = true
@@ -113,6 +117,8 @@ sim-winpipe = { workspace = true, features = ["testing"] }
 [dev-dependencies]
 # `dex_classes::FIXTURE`, the dex `host_test`'s tests read.
 sim-core = { workspace = true, features = ["testing"] }
+sim-apk = { workspace = true, features = ["testing"] }
+sim-ios-guest = { workspace = true, features = ["testing"] }
 sim-api-core = { workspace = true, features = ["testing"] }
 sim-api-android = { workspace = true, features = ["testing"] }
 sim-api-base = { workspace = true, features = ["testing"] }

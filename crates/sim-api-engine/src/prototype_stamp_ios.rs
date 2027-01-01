@@ -8,7 +8,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use sim_core::app_icon;
+use sim_apk::app_icon;
 use sim_core::desktop_fetch::sha256_hex;
 use sim_core::prototype_agent::{self as agent, VIEWER_ENV, VIEWER_EXECUTABLE};
 use sim_prototype::stamp::{self as plan, IosApp, Options};
@@ -160,12 +160,12 @@ fn make(app: &Path, template: &Path, plan: &IosApp, spec: &Value, files: &[File]
     write(&info, &plist::encode(&plist)?)?;
 
     let mut program = read(&executable)?;
-    let entitlements = sim_core::codesign::read(&program).and_then(|s| s.entitlements_xml).unwrap_or_default();
+    let entitlements = sim_apk::codesign::read(&program).and_then(|s| s.entitlements_xml).unwrap_or_default();
     if !entitlements.contains(TEMPLATE_ID) {
         return Err(not_one(format!("its entitlements don't name {TEMPLATE_ID}")));
     }
     let own = entitlements.replace(TEMPLATE_ID, &plan.bundle_id);
-    sim_core::codesign::replace_entitlements(&mut program, &own).map_err(not_one)?;
+    sim_apk::codesign::replace_entitlements(&mut program, &own).map_err(not_one)?;
     write(&executable, &program)?;
 
     let saved = app.join(SAVED);
@@ -261,7 +261,7 @@ fn info_plist(template: Plist, app: &IosApp) -> Result<Plist, String> {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
-    use sim_core::codesign::testing::{macho, superblob};
+    use sim_apk::codesign::testing::{macho, superblob};
     use sim_core::scratch::Scratch;
 
     const INFO: &str = include_str!("../../../ondevice/ios/prototype-agent/Viewer/Info.plist");
@@ -305,7 +305,7 @@ mod tests {
         assert_eq!(text("NSLocationWhenInUseUsageDescription").as_deref(), Some("To show shops near you."));
         assert_eq!((text("NSCameraUsageDescription"), text("NSFaceIDUsageDescription")), (None, None));
         assert!(format!("{:?}", info.get("CFBundleURLTypes")).contains("amp-news-reader"));
-        let signed = sim_core::codesign::read(&std::fs::read(app.join(VIEWER_EXECUTABLE)).unwrap()).unwrap().entitlements_xml.unwrap();
+        let signed = sim_apk::codesign::read(&std::fs::read(app.join(VIEWER_EXECUTABLE)).unwrap()).unwrap().entitlements_xml.unwrap();
         assert!(signed.matches(id).count() == 2 && !signed.contains(TEMPLATE_ID), "{signed}");
         let icon = app_icon::read_png(&std::fs::read(app.join("PrototypeViewerIcon60x60@3x.png")).unwrap()).unwrap();
         assert_eq!((icon.width, icon.height, &icon.rgba[..4]), (180, 180, &[0x2e, 0x59, 0xbf, 255][..]));

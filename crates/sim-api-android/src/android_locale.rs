@@ -3,7 +3,7 @@
 //! put in force by simee's guest agent, as Settings does; without it by a framework restart (every
 //! app stops), whose cost the result says. Neither runs when the configuration in force is already
 //! what was asked for. The commands and the
-//! reading of their output are `sim_core::locale`'s.
+//! reading of their output are `sim_guest::locale`'s.
 
 use std::time::{Duration, Instant};
 
@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 use sim_android::{Android, Device};
 use sim_core::backend::Requested;
 use sim_core::fault::refusal;
-use sim_core::locale::{self as locale, Argv, Change, Request, Setting, Wanted, android as cmd};
 use sim_core::platform::Platform;
+use sim_guest::locale::{self as locale, Argv, Change, Request, Setting, Wanted, android as cmd};
 
 use crate::android_fault::Shell;
 use crate::params::{need_str, opt_bool, str_param};

@@ -14,8 +14,8 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use crate::{Android, Device};
-use sim_core::android_install::{Bundle, Options};
 use sim_core::device::DeviceState;
+use sim_guest::android_install::{Bundle, Options};
 
 /// How long `launch` waits, by default, for the app's process to show up after `am start -W`
 /// returned.
@@ -377,18 +377,18 @@ impl Adb {
 
     /// `pm uninstall [--user id]`: with a user, the app is removed for that user only. `pm` takes
     /// a user id there, so `current` and `all` are refused.
-    pub fn uninstall_for(&self, package: &str, user: Option<&sim_core::intent::User>) -> Result<(), String> {
+    pub fn uninstall_for(&self, package: &str, user: Option<&sim_guest::intent::User>) -> Result<(), String> {
         self.uninstall_with(package, user, false)
     }
 
     /// [`Adb::uninstall_for`]; `keep_data` leaves the app's data and cache (`pm uninstall -k`), which
     /// the next install of an app with its name and key finds.
-    pub fn uninstall_with(&self, package: &str, user: Option<&sim_core::intent::User>, keep_data: bool) -> Result<(), String> {
+    pub fn uninstall_with(&self, package: &str, user: Option<&sim_guest::intent::User>, keep_data: bool) -> Result<(), String> {
         let package = package_name(package)?;
         let keep = if keep_data { "-k " } else { "" };
         let flag = match user {
             None => keep.to_owned(),
-            Some(sim_core::intent::User::Id(id)) => format!("{keep}--user {id} "),
+            Some(sim_guest::intent::User::Id(id)) => format!("{keep}--user {id} "),
             Some(other) => return Err(format!("`user` for uninstall must be a user id, not `{}`", other.arg())),
         };
         install_result(true, &self.shell(&format!("pm uninstall {flag}{package}"), self.deadlines.install)?)
@@ -400,10 +400,10 @@ impl Adb {
     /// without one, `pm` failed with `DELETE_FAILED_INTERNAL_ERROR` and no user has the package
     /// (`pm uninstall` removes it for all users, `pm path` alone asks about one). Any other failure
     /// stays an error.
-    pub fn uninstall_if_installed(&self, package: &str, user: Option<&sim_core::intent::User>, keep_data: bool) -> Result<bool, String> {
+    pub fn uninstall_if_installed(&self, package: &str, user: Option<&sim_guest::intent::User>, keep_data: bool) -> Result<bool, String> {
         match self.uninstall_with(package, user, keep_data) {
             Ok(()) => Ok(true),
-            Err(e) if matches!(user, Some(sim_core::intent::User::Id(id)) if sim_core::already::pm_uninstall_not_installed_for_user(&e, *id)) => {
+            Err(e) if matches!(user, Some(sim_guest::intent::User::Id(id)) if sim_core::already::pm_uninstall_not_installed_for_user(&e, *id)) => {
                 Ok(false)
             }
             Err(e) if sim_core::already::pm_uninstall_found_nothing(&e) && !self.is_installed_for(package, user)? => Ok(false),
@@ -412,13 +412,13 @@ impl Adb {
     }
 
     /// [`Adb::is_installed`] for `user`, or for any user on the device when there is none.
-    pub fn is_installed_for(&self, package: &str, user: Option<&sim_core::intent::User>) -> Result<bool, String> {
+    pub fn is_installed_for(&self, package: &str, user: Option<&sim_guest::intent::User>) -> Result<bool, String> {
         if user.is_some() {
             return self.is_installed(package, user);
         }
         let (_, out) = self.shell_output("pm list users", self.deadlines.query)?;
-        for u in sim_core::android_users::parse_list_exact(&out)? {
-            if self.is_installed(package, Some(&sim_core::intent::User::Id(u.id)))? {
+        for u in sim_guest::android_users::parse_list_exact(&out)? {
+            if self.is_installed(package, Some(&sim_guest::intent::User::Id(u.id)))? {
                 return Ok(true);
             }
         }
@@ -427,9 +427,9 @@ impl Adb {
 
     /// Whether `pm path` knows `package` for `user` (`pm path --user id`; without one, the user `pm`
     /// defaults to). It prints nothing, and exits 1, for one it doesn't.
-    pub fn is_installed(&self, package: &str, user: Option<&sim_core::intent::User>) -> Result<bool, String> {
+    pub fn is_installed(&self, package: &str, user: Option<&sim_guest::intent::User>) -> Result<bool, String> {
         let flag = match user {
-            Some(sim_core::intent::User::Id(id)) => format!("--user {id} "),
+            Some(sim_guest::intent::User::Id(id)) => format!("--user {id} "),
             _ => String::new(),
         };
         let command = format!("pm path {flag}{}", package_name(package)?);
@@ -468,7 +468,7 @@ impl Adb {
         // The device's clock names the start: the log is asked for what is younger than it.
         let line = format!("logcat -b crash -d -v raw -T \"$(($(date +%s) - {})).0\"", since.elapsed().as_secs() + 1);
         let log = self.shell(&line, self.deadlines.query).unwrap_or_default();
-        match sim_core::launch::crash_of(&log, package) {
+        match sim_guest::launch::crash_of(&log, package) {
             Some(crash) => Err(format!("{package} crashed as it started: {crash} (`crash_reports` has the stack)")),
             None => Ok(None),
         }
@@ -526,8 +526,8 @@ impl Adb {
 
     /// `package`'s launcher activity (a checked package name) for `user` (`None`: the current one),
     /// else the one only a TV's launcher lists.
-    pub fn launcher(&self, package: &str, user: Option<&sim_core::intent::User>) -> Result<LauncherActivity, String> {
-        use sim_core::intent::User;
+    pub fn launcher(&self, package: &str, user: Option<&sim_guest::intent::User>) -> Result<LauncherActivity, String> {
+        use sim_guest::intent::User;
         // An activity is looked up for one user: with `all`, the current one's.
         let one = user.filter(|u| **u != User::All);
         let user = one.map(|u| format!("--user {} ", u.arg())).unwrap_or_default();
@@ -695,7 +695,7 @@ impl Adb {
     }
 
     /// `am force-stop [--user id|current|all]`.
-    pub fn terminate_for(&self, package: &str, user: Option<&sim_core::intent::User>) -> Result<(), String> {
+    pub fn terminate_for(&self, package: &str, user: Option<&sim_guest::intent::User>) -> Result<(), String> {
         let package = package_name(package)?;
         let flag = user.map(|u| format!("--user {} ", u.arg())).unwrap_or_default();
         self.shell(&format!("am force-stop {flag}{package}"), self.deadlines.query).map(|_| ())
@@ -704,7 +704,7 @@ impl Adb {
     /// [`Adb::terminate_for`], with whether the package had a process (`pidof`) when it ran
     /// (#4205): `false` means it wasn't running, which the caller answers as already stopped. The
     /// stop runs either way, so a process `pidof` doesn't match (a `:service` one) still goes.
-    pub fn terminate_reporting(&self, package: &str, user: Option<&sim_core::intent::User>) -> Result<bool, String> {
+    pub fn terminate_reporting(&self, package: &str, user: Option<&sim_guest::intent::User>) -> Result<bool, String> {
         let running = self.pid(package_name(package)?)?.is_some();
         self.terminate_for(package, user)?;
         Ok(running)
@@ -756,7 +756,7 @@ impl Adb {
     /// The signing of the APK at `apk` on the device: its v2/v3 block, or with none (`None`) the
     /// v1 signature files of an APK signed with that alone (#2675).
     fn signing(&self, apk: &str) -> Result<ApkSigning, String> {
-        use sim_core::apk_sign::{TAIL_LEN, end_record};
+        use sim_apk::apk_sign::{TAIL_LEN, end_record};
         let q = shell_quote(apk);
         let tail = self.exec_out(&format!("tail -c {TAIL_LEN} {q}"), TAIL_LEN as usize + 1)?;
         let (cd, cd_size) = end_record(&tail).ok_or_else(|| format!("{apk} isn't a ZIP file this can read"))?;
@@ -781,7 +781,7 @@ impl Adb {
 
     /// The v2/v3 signing block just before the central directory at `cd`; `None` when it has none.
     fn signing_block(&self, q: &str, cd: u64) -> Result<Option<Vec<u8>>, String> {
-        use sim_core::apk_sign::{FOOTER_LEN, block_len};
+        use sim_apk::apk_sign::{FOOTER_LEN, block_len};
         let Some(footer_at) = cd.checked_sub(FOOTER_LEN) else { return Ok(None) };
         let footer = self.range(q, footer_at, FOOTER_LEN)?;
         let Some(len) = block_len(&footer) else { return Ok(None) };
@@ -792,7 +792,7 @@ impl Adb {
     /// The `META-INF/*.RSA|DSA|EC` files of the APK `q`, inflated: the central directory, then
     /// each file's local header and bytes, small ranges all (#2675).
     fn v1_signatures(&self, q: &str, cd: u64, cd_size: u64) -> Result<Vec<Vec<u8>>, String> {
-        use sim_core::apk_sign::{LOCAL_HEADER_LEN, MAX_DIRECTORY, data_offset, signature_entries, v1_signature};
+        use sim_apk::apk_sign::{LOCAL_HEADER_LEN, MAX_DIRECTORY, data_offset, signature_entries, v1_signature};
         if cd_size > MAX_DIRECTORY {
             return Ok(Vec::new());
         }
@@ -811,7 +811,7 @@ impl Adb {
     /// the service. A package that isn't installed prints nothing of its own.
     pub fn dump_jobs(&self, package: Option<&str>) -> Result<String, String> {
         let command = match package {
-            Some(p) => format!("dumpsys jobscheduler {}", sim_core::background_work::package_arg(p)?),
+            Some(p) => format!("dumpsys jobscheduler {}", sim_guest::background_work::package_arg(p)?),
             None => "dumpsys jobscheduler".to_owned(),
         };
         self.shell(&command, self.deadlines.query)
@@ -824,22 +824,22 @@ impl Adb {
 
     /// `cmd jobscheduler run` for one of `package`'s jobs (#2513), its output whether or not it
     /// exited 0: it prints why a job didn't start and may exit 0 or not by release.
-    pub fn run_job(&self, package: &str, job: &sim_core::background_work::Target, force: bool) -> Result<String, String> {
-        let command = sim_core::background_work::run_command(sim_core::background_work::package_arg(package)?, job, force)?;
+    pub fn run_job(&self, package: &str, job: &sim_guest::background_work::Target, force: bool) -> Result<String, String> {
+        let command = sim_guest::background_work::run_command(sim_guest::background_work::package_arg(package)?, job, force)?;
         Ok(self.run(&["shell", &command], self.deadlines.query)?.1)
     }
 
     /// WorkManager's work as the log has it (#2513), from `since` on or all of it.
-    pub fn logged_work(&self, since: Option<&str>) -> Result<Vec<sim_core::background_work::Work>, String> {
-        let log = self.shell(&sim_core::background_work::diagnostics_command(since), self.deadlines.query)?;
-        Ok(sim_core::background_work::parse_work(&log))
+    pub fn logged_work(&self, since: Option<&str>) -> Result<Vec<sim_guest::background_work::Work>, String> {
+        let log = self.shell(&sim_guest::background_work::diagnostics_command(since), self.deadlines.query)?;
+        Ok(sim_guest::background_work::parse_work(&log))
     }
 
     /// Asks `package`'s WorkManager to log its work, and returns the device's time just before.
     pub fn ask_for_work(&self, package: &str) -> Result<String, String> {
-        let since = sim_core::background_work::parse_now(&self.shell("date +%s.%N", self.deadlines.query)?)?;
-        let package = sim_core::background_work::package_arg(package)?;
-        let action = sim_core::background_work::DIAGNOSTICS_ACTION;
+        let since = sim_guest::background_work::parse_now(&self.shell("date +%s.%N", self.deadlines.query)?)?;
+        let package = sim_guest::background_work::package_arg(package)?;
+        let action = sim_guest::background_work::DIAGNOSTICS_ACTION;
         let out = self.shell(&format!("am broadcast -a {action} -p {package}"), self.deadlines.start)?;
         match am_error(&out) {
             Some(e) => Err(format!("asking {package} for its WorkManager work: {e}")),
@@ -1098,7 +1098,7 @@ pub(crate) fn capture(
 /// `name` if it is a package name: dot-separated segments of letters, digits and underscores,
 /// each starting with a letter, at least two (Android's rule), so it is safe in a shell line.
 pub fn package_name(name: &str) -> Result<&str, String> {
-    sim_core::wear::package_name(name)
+    sim_guest::wear::package_name(name)
 }
 
 /// `url` if it starts with a scheme (`https:`, `myapp:`).
@@ -1592,7 +1592,7 @@ mod tests {
 
     #[test]
     fn a_launcher_activity_is_looked_up_for_the_user_asked_for() {
-        use sim_core::intent::User;
+        use sim_guest::intent::User;
         let f = fixture("launcheruser");
         assert!(f.adb.launcher("com.example.work", None).expect_err("not the current user's").contains("no launcher activity"));
         let found = f.adb.launcher("com.example.work", Some(&User::Id(10)));
@@ -1805,7 +1805,7 @@ mod tests {
     #[test]
     fn the_already_uninstalled_check_asks_about_the_users_it_was_given() {
         let f = fixture("already-user");
-        let work = sim_core::intent::User::Id(10);
+        let work = sim_guest::intent::User::Id(10);
         let err = f.adb.uninstall_if_installed("com.work.app", None, false).expect_err("installed for user 10: a real failure");
         assert!(err.contains("DELETE_FAILED_INTERNAL_ERROR"), "{err}");
         assert_eq!(f.adb.uninstall_if_installed("com.missing.app", Some(&work), false), Ok(false), "not installed for 10");
@@ -1847,7 +1847,7 @@ mod tests {
     fn not_installed_for_another_user_is_not_already_uninstalled() {
         let f = fixture("already-other-user");
         let err =
-            f.adb.uninstall_if_installed("com.missing.app", Some(&sim_core::intent::User::Id(1)), false).expect_err("another user's text");
+            f.adb.uninstall_if_installed("com.missing.app", Some(&sim_guest::intent::User::Id(1)), false).expect_err("another user's text");
         assert!(err.contains("not installed for 10"), "{err}");
         std::fs::remove_dir_all(&f.root).ok();
     }

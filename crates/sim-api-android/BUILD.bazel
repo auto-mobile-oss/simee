@@ -13,11 +13,15 @@ simee_library(
         "//crates/sim-android:simee-android",
         "//crates/sim-api-base:simee-api-base",
         "//crates/sim-api-core:simee-api-core",
+        "//crates/sim-apk:simee-apk",
         "//crates/sim-core:simee-core",
+        "//crates/sim-guest:simee-guest",
+        "//crates/sim-ios-guest:simee-ios-guest",
         "//crates/sim-trace:simee-trace",
     ],
     test_data = [
         "//crates/sim-core:testdata",
+        "//crates/sim-guest:testdata",
         "//crates/sim-trace:testdata",
     ],
 )

@@ -24,6 +24,7 @@ base64.workspace = true
 serde_json.workspace = true
 sim-api-core.workspace = true
 sim-core.workspace = true
+sim-guest.workspace = true
 sim-android.workspace = true
 # iOS user defaults' in-device tool is built with the SDK `simee-netshape` finds.
 sim-netshape.workspace = true

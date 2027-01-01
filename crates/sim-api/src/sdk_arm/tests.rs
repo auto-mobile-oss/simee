@@ -13,7 +13,7 @@ use sim_android::files::fake::{FakeFiles, Root, fake_files_adb};
 use sim_android::testing::{FakeEmulator, fake_emulator, fake_stock_emulator};
 use sim_android::{Android, Device};
 use sim_core::scratch::Scratch;
-use sim_core::sdk_channel::ChannelFile;
+use sim_ui::sdk_channel::ChannelFile;
 
 use super::*;
 
@@ -76,7 +76,7 @@ impl Fixture {
 }
 
 fn golden(name: &str) -> Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-core/testdata/sdk").join(name);
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../sim-ui/testdata/sdk").join(name);
     serde_json::from_str(std::fs::read_to_string(path).unwrap().trim_end()).unwrap()
 }
 
@@ -120,7 +120,7 @@ fn sdk_arm_writes_the_channel_file_through_run_as_shaped_like_the_golden() {
     let text = std::fs::read_to_string(f.fake.on_device(FILE)).unwrap();
     assert_eq!(text, file.encode());
     let parsed = ChannelFile::parse(&text).unwrap();
-    let golden = ChannelFile::parse(&std::fs::read_to_string("../sim-core/testdata/sdk/channel-file.json").unwrap()).unwrap();
+    let golden = ChannelFile::parse(&std::fs::read_to_string("../../../sim-ui/testdata/sdk/channel-file.json").unwrap()).unwrap();
     assert_eq!((parsed.v, parsed.device.as_str()), (golden.v, f.serial().as_str()));
     assert_eq!(parsed.token.len(), golden.token.len());
     assert!(parsed.token.bytes().all(|b| b.is_ascii_hexdigit()));

@@ -30,7 +30,7 @@ import kotlin.system.exitProcess
  * is an error of the run. `assert` is on, as in Gradle's and Bazel's test JVMs.
  */
 object HostArtDexer {
-  /** `sim_core::host_test::REJECTED_ENTRY`. */
+  /** `sim_apk::host_test::REJECTED_ENTRY`. */
   private const val REJECTED = "META-INF/simee/rejected.json"
 
   private class ClassOrigin(val entry: String) : Origin(root()) {
