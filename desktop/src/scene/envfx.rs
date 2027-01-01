@@ -218,6 +218,11 @@ pub fn note_reduced_motion(s: &State, on: bool) {
     s.split.envs.note_reduced_motion(on);
 }
 
+/// Whether the window last asked for reduced motion.
+pub fn reduced(s: &State) -> bool {
+    s.scene.envfx.reduced.load(Ordering::Relaxed)
+}
+
 /// Reduced motion holds every environment's motion (a hand's sway, a walk, a run) still where it
 /// is, as a pause does, and lets it carry on from there when it is turned off.
 fn hold_for_reduced_motion(s: &mut State) {

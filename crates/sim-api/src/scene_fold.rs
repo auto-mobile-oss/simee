@@ -80,6 +80,28 @@ impl Shown {
     }
 }
 
+/// Which frame each glass shows at a time ([`Fold::which`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Which {
+    /// The screen in use.
+    pub live: Display,
+    /// The live glass's frame, by its place in the index; none is dark glass.
+    pub first: Option<usize>,
+    /// The other glass's: the last it showed.
+    pub other: Option<usize>,
+}
+
+/// How a recording says its device was held at `t_ns`: the hinge's angle on the line to the next row while it moves, and
+/// where the device couldn't be read or didn't say it, the last one it said (none before that); and whether the screen is on.
+pub fn held_at(states: &DeviceStates, t_ns: u64) -> Held {
+    let t = i64::try_from(t_ns).unwrap_or(i64::MAX);
+    let rows = states.rows();
+    let rows = &rows[..rows.partition_point(|r| r.t <= t)];
+    let now = states.at(t).and_then(|r| r.state.angle);
+    let before = || rows.iter().rev().find_map(|r| r.state.angle);
+    Held { angle: now.or_else(before), on: rows.last().is_none_or(|r| r.state.screen != Some(Screen::Off)) }
+}
+
 /// Takes each decoded frame, by its place in the index.
 type Out<'a> = &'a mut dyn FnMut(usize, Frame);
 /// Decodes frames `from..=to` of the index, as [`RecordingDecoder::decode`] does: the pictures of `to` and of the
@@ -87,7 +109,7 @@ type Out<'a> = &'a mut dyn FnMut(usize, Frame);
 type Decode<'a> = &'a mut dyn FnMut(&FrameIndex, usize, usize, bool, Out<'_>) -> Result<(), String>;
 
 /// A foldable's recording, read for the scene.
-pub(crate) struct Fold {
+pub struct Fold {
     body: Arc<Body>,
     states: DeviceStates,
     pictures: Vec<Picture>,
@@ -109,6 +131,16 @@ impl Fold {
     /// without the track or without pictures. An error says why one that has both is drawn without
     /// its fold.
     pub fn open(dir: &Path, manifest: &Manifest, body: &Arc<Body>) -> Result<Option<Fold>, String> {
+        Fold::open_with(dir, manifest, body, |video| read_index(dir, video))
+    }
+
+    /// [`Fold::open`] with the frames a caller has read already, by whose places it then names them.
+    pub fn open_with(
+        dir: &Path,
+        manifest: &Manifest,
+        body: &Arc<Body>,
+        index: impl FnOnce(&Video) -> Result<FrameIndex, String>,
+    ) -> Result<Option<Fold>, String> {
         let two = body.fold.is_some() && [Display::Outer, Display::Inner].iter().all(|d| body.screen(*d).is_some());
         let Some(video) = manifest.video.as_ref().filter(|_| two) else { return Ok(None) };
         let Some(states) = read_device_states(dir, &manifest.tracks)?.filter(|s| !s.rows().is_empty()) else { return Ok(None) };
@@ -125,7 +157,7 @@ impl Fold {
             on: r.state.screen != Some(Screen::Off),
         });
         let replay = Replay::new(shown, signs);
-        let index = read_index(dir, video)?;
+        let index = index(video)?;
         if index.is_empty() {
             return Err("the recording's video has no frame".into());
         }
@@ -141,19 +173,15 @@ impl Fold {
     }
 
     fn held(&self, t: u64) -> Held {
-        let t_ns = i64::try_from(t).unwrap_or(i64::MAX);
-        let now = self.states.at(t_ns).and_then(|r| r.state.angle);
-        let rows = self.states.rows();
-        let before = || rows[..rows.partition_point(|r| r.t <= t_ns)].iter().rev().find_map(|r| r.state.angle);
-        Held { angle: now.or_else(before), on: self.replay.on(t) }
+        held_at(&self.states, t)
     }
 
     /// What the glasses show at `t`, the hinge at `script`'s angle where the caller moves it
     /// (`sim_body::scene::record::Pose::hinge`) and else at the recorded one.
     pub fn at(&mut self, t: u64, script: Option<f32>, decode: Decode<'_>) -> Result<Shown, String> {
-        let live = self.replay.live(t, self.index.times()).ok_or("the recording's video shows no screen")?;
-        let off = if live == Display::Inner { Display::Outer } else { Display::Inner };
-        let (first, other) = (self.glass(live, t, decode)?, self.glass(off, t, decode)?);
+        let Which { live, first, other } = self.which(t, decode)?;
+        let first = first.map(|i| self.frame(i, decode)).transpose()?;
+        let other = other.map(|i| self.frame(i, decode)).transpose()?;
         // Dark glass still lies the way its picture would.
         let size = |f: &Arc<Frame>| (f.width, f.height);
         let picture = picture_at(&self.pictures, t).map(|p| (p.width, p.height));
@@ -164,14 +192,20 @@ impl Fold {
         Ok(Shown { glasses: Some(glasses), live: first, other })
     }
 
+    /// Which frame each glass shows at `t`, for a caller that keeps the frames itself. It decodes only where frames may be
+    /// blank: in a posture change, each of them once.
+    pub fn which(&mut self, t: u64, decode: Decode<'_>) -> Result<Which, String> {
+        let live = self.replay.live(t, self.index.times()).ok_or("the recording's video shows no screen")?;
+        let off = if live == Display::Inner { Display::Outer } else { Display::Inner };
+        Ok(Which { live, first: self.glass(live, t, decode)?, other: self.glass(off, t, decode)? })
+    }
+
     /// The frame `display`'s glass shows at `t`; none is dark glass.
-    fn glass(&mut self, display: Display, t: u64, decode: Decode<'_>) -> Result<Option<Arc<Frame>>, String> {
+    fn glass(&mut self, display: Display, t: u64, decode: Decode<'_>) -> Result<Option<usize>, String> {
         // Each turn notes the verdict of every frame it wanted, and `Replay::frame` looks back over so many only.
         loop {
             let shown = self.replay.frame(display, t, self.index.times(), |i| self.blank.get(&i).copied());
-            let Some(wanted) = shown.wanted else {
-                return shown.frame.map(|i| self.frame(i, decode)).transpose();
-            };
+            let Some(wanted) = shown.wanted else { return Ok(shown.frame) };
             self.look(wanted, decode)?;
         }
     }
@@ -266,7 +300,7 @@ impl Fold {
 }
 
 /// The picture in the frame at `t_ns`, without the WebM's bars around it.
-fn alone(dir: &Path, pictures: &[Picture], t_ns: u64, frame: Frame) -> Frame {
+pub fn alone(dir: &Path, pictures: &[Picture], t_ns: u64, frame: Frame) -> Frame {
     let Some(p) = picture_at(pictures, t_ns).filter(|p| (p.width, p.height) != (frame.width, frame.height)) else { return frame };
     // The transcode ended since the segments were read: the decoder has gone over to the WebM, whose bars
     // only the manifest of now knows, and whose times are whole milliseconds.

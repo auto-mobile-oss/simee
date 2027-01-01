@@ -11,6 +11,7 @@ simee's 3D device scene on Rune's GPU layer, for the desktop, the website and th
 - `environment/jog.rs` (the run's block, `environment_jog.wgsl`)
 - `gpu.rs` (the one pass and shader, `scene.wgsl`: `Shot` (body, mesh, placement, hinge, camera, light) makes a `Job`; `Stage` is the target's size and the screen's picture; `Gpu::draw` renders into its own MSAA targets and `Gpu::blit` (`blit.wgsl`) lays the result in a window; `Job::pick` and `project` go between the slot and the drawn screen)
 - `gpu/compositor.rs` (feature `compose`: draws the scenes of any `Target` window in the effect slots of Rune's frame)
+- `gpu/played.rs` (feature `compose`: a recording's device in a slot, #6297: `Played` has the body, where both glasses' pictures lie, the camera and the pictures, which are uploaded only when they change; `Played::pick` finds places on the glass)
 - `gputime.rs` (the pass's GPU time from timestamp queries, #1479, a frame or more late and never waited for)
 - `layout.rs` (the vertex bytes and what each part of a body is made of)
 - `margins.rs` (where the flat screen lies in the slot, and `BAND`, the points kept round it)

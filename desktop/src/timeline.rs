@@ -634,6 +634,7 @@ pub fn scene(s: &mut State) {
         markers: data.markers.items.iter().map(|i| i.t).collect(),
         touches: Default::default(),
         pictures: Vec::new(),
+        device: None,
     };
     let crash = 47_000_000_000;
     let mut session = crate::player::PlaybackSession::fixed("20261201-110000", opened, &crate::player::counter_frame(w, h, 47), crash);

@@ -36,6 +36,7 @@ mod colors;
 mod headset;
 mod interior;
 mod mesh;
+mod recorded;
 mod sculpt;
 mod table;
 #[cfg(test)]
@@ -52,6 +53,7 @@ pub use car::PAIR_UNIT;
 pub use colors::{Colorway, colorways};
 pub use interior::CLUSTER_ASPECT;
 pub use mesh::{CUTOUT_LIFT, Detail, MIN_RADIUS, Mesh, Part, Role, cached_mesh, cached_mesh_at, mesh, mesh_at, opening_radius};
+pub use recorded::Recorded;
 pub use sculpt::{Form, Knurl, Sculpt};
 
 use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo};

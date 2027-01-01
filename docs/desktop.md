@@ -1711,6 +1711,33 @@ Not yet: shift-click to record with audio (`record_start` has no audio option), 
 on quit whether to save a ring that holds data.
 
 
+## A recording in 3D (#6297)
+
+A recording on the stage is drawn on its device's body, in the web player's three views: `auto` (3D, or flat where the
+window draws without a graphics card, which the switch's tooltip then says), `3d` and `2d`. The cube in the transport and
+⌘3 switch between 3D and flat at any time, while it plays too; the choice holds for the next recording opened, until the app
+quits. A device simee has no body for stays flat.
+
+- **The fold** is the recorded one: the hinge's angle comes from the recording's device-state track, the screen in use shows
+  its picture and the other the last one it had. Both are always of one recorded time. While the frame for a seek is still
+  being decoded, the earlier moment stays as a whole; when a frame is late in playback, the hinge waits with it.
+- **The camera** moves by itself: it looks from a side that follows the hinge and keeps the body, as folded, in the stage.
+  A drag orbits, a shift-drag or a trackpad's scroll pans, the wheel, ⌘ and a scroll, a pinch and + / - zoom; `1` to `5` are front,
+  three quarters, side, back and face, W A S D orbit (with shift they pan). From then on it is moved by hand, until `C` or the
+  eye in the transport lets it follow the device again. None of this stops the recording.
+- **Touches** lie on the glass where they were made, with a gap where the body hides them.
+
+Paused and with the camera at rest nothing is drawn. Closing the recording or going flat gives the GPU memory back. Code:
+`desktop/src/player/solid.rs`, `player/scene/src/gpu/played.rs`. Scenes: `playback-3d`, `playback-3d-light`, `playback-3d-flat`.
+
+**A camera script.** While the Storyboard pane shows with a script open, its script moves the camera (and the device, where it
+flips, spins or folds it) on the recording's clock, as `scene_record` would draw it: its time 0 is the recording's start. A
+drag pauses the script's camera, not the recording, and `C` or the eye gives it back. Saving the file plays the new one; what
+of a script isn't drawn here (`environment`, `finish`) is said under the picture. Leave the pane and the camera follows the
+device.
+
+Not yet: a script kept with the recording, and a take (`scene_record`) of the recording started from the player.
+
 ## Recording timeline (#1066)
 
 A recording playing on the stage (the player, #1054) has its timeline under the transport: one

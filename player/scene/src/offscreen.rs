@@ -273,7 +273,7 @@ impl Offscreen {
 
 /// A target no larger than the device allows, with the limit in the message. Tiling a larger one is
 /// #3004's.
-fn check_size((w, h): (u32, u32), max_side: u32) -> Result<(), String> {
+pub(super) fn check_size((w, h): (u32, u32), max_side: u32) -> Result<(), String> {
     if w == 0 || h == 0 {
         return Err(format!("a {w}x{h} target has no pixels"));
     }
@@ -300,8 +300,21 @@ fn check_readback((w, h): (u32, u32), bytes: u32, max_buffer: u64) -> Result<(),
 
 /// Where the flat screen `rect` (`[x, y, w, h]`) lies in a target of `size`, as the camera frames
 /// it: its center off the target's center, and its height.
-fn flat_center([x, y, w, h]: [f32; 4], size: (u32, u32)) -> [f32; 3] {
+pub(super) fn flat_center([x, y, w, h]: [f32; 4], size: (u32, u32)) -> [f32; 3] {
     [x + w / 2.0 - size.0 as f32 / 2.0, y + h / 2.0 - size.1 as f32 / 2.0, h]
+}
+
+/// A device for the tests of what draws on one it is given, or None on a host without an adapter (`tests::gpu`'s rule).
+#[cfg(test)]
+pub(super) fn test_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    match Offscreen::new() {
+        Ok(Offscreen { device, queue, .. }) => Some((device, queue)),
+        Err(e) => {
+            assert!(e.contains("no GPU adapter") && std::env::var_os("SIMEE_REQUIRE_GPU").is_none(), "{e}");
+            eprintln!("SKIP: {e}");
+            None
+        }
+    }
 }
 
 /// The picture dark glass shows: one black texel.

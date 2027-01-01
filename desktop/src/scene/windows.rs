@@ -135,7 +135,9 @@ impl Target for State {
     }
 
     fn scenes(f: &Frame<'_, State>) -> Scenes {
-        let job = job(&f.rt.state);
+        // While a recording shows, its own device is the stage's (#6297) and the live one's targets go.
+        let played = crate::player::scene_of(&f.rt.state);
+        let job = job(&f.rt.state).filter(|_| !f.rt.state.player.showing());
         // An environment lights the glass (#1378): the window's device's for its scene, and each
         // split pane's own device's for that pane's (#1460).
         let env = envfx::draw_of(&f.rt.state);
@@ -155,7 +157,7 @@ impl Target for State {
         if !metered {
             environment::unmetered();
         }
-        Scenes { job, env, panes, metered, metering, bg: super::background() }
+        Scenes { job, env, panes, played, metered, metering, bg: super::background() }
     }
 }
 
@@ -184,7 +186,15 @@ impl Target for crate::popout::Window {
             })
             .collect();
         let metered = metered(false, false, panes.iter().map(|(.., e)| e.is_some()));
-        Scenes { job: None, env: None, panes, metered, metering: Metering { govern: false, drawn: None }, bg: super::background() }
+        Scenes {
+            job: None,
+            env: None,
+            panes,
+            played: None,
+            metered,
+            metering: Metering { govern: false, drawn: None },
+            bg: super::background(),
+        }
     }
 }
 

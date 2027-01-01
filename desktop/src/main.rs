@@ -1614,6 +1614,9 @@ fn coalesce_moves(inputs: Vec<Input>) -> Vec<Input> {
 
 /// Runs one queued action ([`poll`]'s loop): what a press, a key or the API asked of the window.
 fn perform(s: &mut State, action: Action, t: f64, tx: &mut Tx) {
+    if player::takes(s, &action, t) {
+        return;
+    }
     if action == Action::ToggleView3d {
         toggle_view3d(s);
         // The stage's screen is the scene's texture (#954): it lands where it goes in full
@@ -1655,7 +1658,7 @@ fn perform(s: &mut State, action: Action, t: f64, tx: &mut Tx) {
         return;
     }
     if let Action::Playback(op) = action {
-        player::apply(s, op);
+        player::apply(s, op, t);
         return;
     }
     if let Action::Share(op) = action {
@@ -2375,7 +2378,7 @@ fn on_key(s: &mut State, k: &rune::KeyEvent, tx: &mut Tx) -> bool {
     } else if keys::map(k) == KeyAction::Screenshot {
         Action::Screenshot
     } else if let Some(c) = scene::Command::for_key(k)
-        && scene::active(s).is_some()
+        && (scene::active(s).is_some() || s.player.showing())
     {
         Action::View3d(c)
     } else {
@@ -2768,6 +2771,7 @@ scene_sets![
     placement::SCENES,
     player::LATE_SCENES,
     player::SCENES,
+    player::SOLID_SCENES,
     popout::MAIN_SCENES,
     prefs_pane::SCENES,
     presentation::SCENES,

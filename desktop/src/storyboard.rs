@@ -25,6 +25,7 @@
 //! one, or take the script's), so what it draws doesn't depend on which device is on screen.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use rune::tok::{Theme, radius, type_};
@@ -192,6 +193,18 @@ pub struct Doc {
     pub cursor: Cursor,
 }
 
+/// A script as it was written, by the number of its load.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Source {
+    pub load: u64,
+    pub script: Value,
+}
+
+/// The script in the pane, while it is the one on screen: what moves the camera of a recording that plays in 3D.
+pub fn for_recording(s: &Window) -> Option<Arc<Source>> {
+    s.storyboard.source.clone().filter(|_| crate::sidebar::on_screen(s) == Some(PaneId::Storyboard))
+}
+
 /// The pane's own state: the file it follows and what it has loaded from it.
 #[derive(Default)]
 pub struct State {
@@ -204,6 +217,8 @@ pub struct State {
     /// How many times a script has been put in, so a new one's lanes don't reuse the last one's memo.
     loads: u64,
     pub doc: Option<Doc>,
+    /// The script of `doc` as it was written, and which load it was: a recording's camera plays it (#6297).
+    source: Option<Arc<Source>>,
     /// Why the file isn't (or no longer) read, or what the last write did.
     pub error: Option<String>,
     pub note: Option<String>,
@@ -255,6 +270,7 @@ impl State {
                 cursor.seek(t);
                 cursor.playing = playing && cursor.t_ns < total;
                 self.doc = Some(Doc { plan, timeline, cursor });
+                self.source = serde_json::from_str(text).ok().map(|script| Arc::new(Source { load: self.loads, script }));
                 self.error = None;
             }
             Err(e) => self.error = Some(e),

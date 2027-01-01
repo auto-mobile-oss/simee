@@ -296,7 +296,7 @@ pub use record::{
     check_once, client_rows, host_codec, is_plain_file, no_recording, note_input, open_file_in, open_recording, open_recording_file,
     set_log_sources,
 };
-pub use scene_fold::Shown;
+pub use scene_fold::{Fold as RecordedFold, Shown, Which as GlassFrames, alone as picture_alone, held_at};
 pub use scene_renderer::{GpuTake, RenderError, SceneRenderer, TakeSpec, register_renderer};
 pub use sim_api_camera::device::source_kind;
 pub use sim_camera::device::DeviceKind;

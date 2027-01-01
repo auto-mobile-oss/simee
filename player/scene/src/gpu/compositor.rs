@@ -17,6 +17,7 @@ use rune::compose::{Compositor, DeviceKey, Frame};
 use rune::render::{EffectPhase, EffectSite};
 
 use super::super::environment::{self, Draw, Metering};
+use super::played::{self, Played};
 use super::{COLOR, Gpu, Job, Slot, Stage, is_software};
 
 /// The effect mark of the slot a window's own 3D view is drawn in; a pane's is its own.
@@ -29,6 +30,8 @@ pub struct Scenes {
     pub env: Option<Draw>,
     /// Each 3D pane's scene, by its slot's effect mark, each lit by its own device's environment.
     pub panes: Vec<Lit>,
+    /// A recording's device ([`played::MARK`]), which comes with its own pictures.
+    pub played: Option<Played>,
     /// Whether every scene's pass is timed, and what the governor is told of the frame.
     pub metered: bool,
     pub metering: Metering,
@@ -56,6 +59,8 @@ pub struct Scene {
     /// A split view's other 3D panes (#1457), by their slot's mark: each its own targets, camera
     /// and draw, at the same time as the focused one's.
     panes: Vec<(u32, Gpu)>,
+    /// A recording's device: there while a frame has one ([`Scenes::played`]).
+    played: Option<played::Screen>,
     drew: bool,
     /// The Rune device last drawn on ([`Scene::note_adapter`]).
     device: Option<DeviceKey>,
@@ -77,6 +82,7 @@ impl<S: Target> Compositor<S> for Scene {
     fn release_gpu(&mut self) {
         self.gpu = None;
         self.panes.clear();
+        self.played = None;
         self.drew = false;
         self.device = None;
     }
@@ -101,6 +107,7 @@ impl Scene {
             self.device = Some(key);
             self.gpu = None;
             self.panes.clear();
+            self.played = None;
             S::adapter(is_software(f.device.adapter_info().device_type));
         }
     }
@@ -109,7 +116,7 @@ impl Scene {
     /// (`panes`, by effect mark, each lit by its own) behind the UI, every scene's pass timed for
     /// the governor when the frame is `metered`.
     fn render_jobs<S: Target>(&mut self, f: &mut Frame<'_, S>, scenes: Scenes) {
-        let Scenes { job, env, panes, metered, metering, bg } = scenes;
+        let Scenes { job, env, panes, played, metered, metering, bg } = scenes;
         // A pane that left 3D lets go of its targets.
         self.panes.retain(|(mark, _)| panes.iter().any(|(m, ..)| m == mark));
         if job.is_none() {
@@ -120,7 +127,11 @@ impl Scene {
                 gpu.cache.clear();
             }
         }
-        if job.is_none() && panes.is_empty() {
+        if played.is_none() {
+            // The player closed, or went flat: its pictures and targets go.
+            self.played = None;
+        }
+        if job.is_none() && panes.is_empty() && played.is_none() {
             self.drew = false;
             f.draw_ui();
             return;
@@ -132,6 +143,10 @@ impl Scene {
             }
         }
         let (device, queue) = (f.device, f.queue);
+        let mut recorded = played.as_ref().map(|p| (p, self.played.get_or_insert_with(|| played::Screen::new(device, queue))));
+        if let Some((_, screen)) = &mut recorded {
+            screen.gpu.ready = false;
+        }
         let clear = f.rt.clear_color();
         f.prepare_ui();
         gpu.ready = false;
@@ -139,6 +154,14 @@ impl Scene {
         side.iter_mut().for_each(|(_, g)| g.ready = false);
         let began = metered.then(|| environment::frame_begin(S::now()));
         f.ui.draw_with_backdrop(f.encoder, f.target, clear, &mut |phase, site| {
+            if site.mark == played::MARK {
+                let Some((played, screen)) = &mut recorded else { return };
+                match phase {
+                    EffectPhase::Backdrop(encoder) => screen.draw_slot((device, queue), encoder, &slot_of(site), played, bg),
+                    EffectPhase::Draw(pass) => screen.gpu.blit(device, queue, pass, &slot_of(site), (site.size, site.format)),
+                }
+                return;
+            }
             let (gpu, job, lit) = match (site.mark == MARK, &job) {
                 (true, Some(job)) => (&mut *gpu, job, env.as_ref()),
                 (true, None) => return,
@@ -158,7 +181,7 @@ impl Scene {
                 EffectPhase::Draw(pass) => gpu.blit(device, queue, pass, &slot_of(site), (site.size, site.format)),
             }
         });
-        self.drew = gpu.ready || side.iter().any(|(_, g)| g.ready);
+        self.drew = gpu.ready || recorded.is_some_and(|(_, s)| s.gpu.ready) || side.iter().any(|(_, g)| g.ready);
         if let Some(began) = began {
             environment::frame_end(began, S::now(), metering);
         }

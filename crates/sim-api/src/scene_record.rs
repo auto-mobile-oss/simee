@@ -548,7 +548,7 @@ impl Take {
                 unsupported
                     .push(at("`studio` isn't drawn by the software renderer: it has no environment, case color or studio light".into()));
             }
-            let mut e = crate::scene::edit(&a.params).map_err(at)?;
+            let mut e = sim_body::scene::Edit::from_params(&a.params).map_err(at)?;
             e.device = a.params["device"].as_str().and_then(|d| resolved.get(d)).cloned();
             let drawn = e.device.as_deref() == Some(device);
             if drawn && let Some(h) = e.hinge {

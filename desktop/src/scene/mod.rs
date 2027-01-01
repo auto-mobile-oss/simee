@@ -208,7 +208,7 @@ fn take_asked(var: Option<&str>, scripted: bool) -> bool {
 }
 
 /// Whether the scene steps down for a CPU adapter: it is on one and no take is rendering.
-fn software() -> bool {
+pub fn software() -> bool {
     steps_down(SOFTWARE.load(Ordering::Relaxed), take())
 }
 
@@ -420,7 +420,7 @@ pub struct View {
 }
 
 /// Zoom per point of a precise scroll, as Rune's Ctrl + wheel zoom: `1 + dy / 200`.
-const ZOOM_PER_POINT: f32 = 1.0 / 200.0;
+pub const ZOOM_PER_POINT: f32 = 1.0 / 200.0;
 
 impl View {
     pub fn new(preset: Preset) -> View {

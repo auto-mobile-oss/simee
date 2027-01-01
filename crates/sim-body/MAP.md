@@ -3,7 +3,7 @@
 <!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
 
 - `lib.rs` (the module list; the 3D device bodies and scenes, moved out of `sim-core` in #2638 so the emulator side doesn't build them; the module-by-module description of what moved is below)
-- `body/` (device bodies for the desktop's 3D view, #151: what each device type looks like from the outside as plain data in mm, the generated mesh and its cache, sculpts, interiors, and the per-kind tables for phones, watches, TVs, cars and headsets; `tests.rs` holds the mesh and sculpt tests)
+- `body/` (device bodies for the desktop's 3D view, #151: what each device type looks like from the outside as plain data in mm, the generated mesh and its cache, which body a recording's device gets (`recorded.rs`, #6297), sculpts, interiors, and the per-kind tables for phones, watches, TVs, cars and headsets; `tests.rs` holds the mesh and sculpt tests)
 - `environment.rs` (environment effects, #1378: a sun at a time of day, sky, lights, weather, glass coating and the device's pose over time, as data and logic with no GPU)
 - `environment/` (the starter environments built on it: city night, daylight, forest, highway, jog and direct sunlight)
 - `examples/scene_throughput.rs` (how fast the software scene renderer draws a take at a size, #3004: seconds of render per second of output and peak memory; scripts/bench/scene-throughput.sh)
@@ -17,10 +17,12 @@
 - `scene/glasses.rs` (a foldable's two screens, each with its own picture, #6295: how a recording says the device was held, the live display's place, and the other's roll and light; the software renderer and the GPU pass draw from it)
 - `scene/layout.rs` (where the scene's devices stand, #156: `arrange` puts bodies in a row, grid, fan or free positions from their real sizes, in mm on the floor plane, never overlapping and the same every time)
 - `scene/motion.rs` (eased, interruptible motion on a clock: `Motion` and `Lerp`, with the scene's `Ease`)
+- `scene/params.rs` (`scene_set`'s parameters read as an `Edit`: the API's calls, a take's and a player's script)
 - `scene/pointer.rs` (demo interaction math, #3603: a seeded minimum-jerk pointer path with a slight curve, overshoot and settle, Fitts's-law durations, scroll momentum, typing cadence with seeded jitter and optional typos, and each step's published `Target`; no std transcendentals, so it replays the same on every OS and wasm; the script steps are not wired yet, #3605)
 - `scene/post.rs` (CPU references for the scene's post-processing curves, #3003: exposure, ACES tonemap, vignette, lift/gamma/gain, bloom threshold, `.cube` 3D LUTs and linear-light subframe averaging; the GPU passes must agree with them)
 - `scene/record.rs` (the scene on a fixed clock for `scene_record`: a `Track` applies a script's edits at their times and reads the camera, turn and hinge at any frame time, over the angle a recording has the hinge at)
 - `scene/rig.rs` (camera-rig math, #3601: a critically damped spring stepped analytically so it is frame-rate independent, seeded handheld noise, a crane's pivot and arm, and a framing solver with a dead zone and rule-of-thirds anchors; the rail constraint and script steps are not here yet)
 - `scene/studio.rs` (the studio light, #2157: key, fill and rim strengths and the key's direction, an edit of them, and the frame uniform's packing)
 - `scene/timeline.rs` (scripted 3D runs, #254: the script format, its planner into timed `scene_set` calls and the built-in demos; `sim-api`'s `scene_play.rs` runs a plan)
+- `scene/viewer.rs` (the camera while a recording plays, #6293: `auto` follows the hinge and frames the body as it is folded, `free` is moved by hand, `Script` is `scene_record`'s format through the same `Track`; it says which state it carries, and less motion)
 - `screen_hold.rs` (a foldable's screens through a posture change, #896: both stay on, as on a physical device; `Replay` says which frame of a recording each one shows, #6295)

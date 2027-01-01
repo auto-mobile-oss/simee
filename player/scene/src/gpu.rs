@@ -63,6 +63,8 @@ use super::wgpu;
 pub mod compositor;
 #[path = "offscreen.rs"]
 pub mod offscreen;
+#[cfg(any(feature = "compose", test))]
+pub mod played;
 
 const SAMPLES: u32 = 4;
 /// The color format the window draws the scene in: sRGB-encoded on store, so the shader's linear

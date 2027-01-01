@@ -779,6 +779,8 @@ canvas into **playback mode**:
   through ffmpeg too for now. A WebM the decoder can't read (a codec IVF can't carry) falls back to
   `recording_frame` per frame. The surface handoff and the bezel and rotation from recorded events
   are still to come.
+- **In 3D** (#6297, `desktop/src/player/solid.rs`): the device's body with the recorded fold, both screens' pictures, a
+  camera that follows or is moved by hand, and the touches on the glass ([docs/desktop.md](../desktop.md)).
 - **Timeline**: one lane per track under the screen, in this order: video filmstrip (hover shows
   `recording_frame`; a 1 fps strip is generated on demand and cached in memory, not stored);
   input (taps as dots, swipes as ranges); device events; app lifecycle and crashes; network (flows
