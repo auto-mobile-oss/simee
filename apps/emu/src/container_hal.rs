@@ -93,11 +93,37 @@ mod tests {
         let native = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/emu-container/native");
         let read = |name: &str| std::fs::read(native.join(name)).expect(name);
         let sum = |name: &str| format!("{}  {name}\n", sim_core::desktop_fetch::sha256_hex(read(name).as_slice()).expect("sum"));
-        for class in ["SimeeSensors", "SimeeRadio", "SimeeAudio"] {
+        for class in ["SimeeSensors", "SimeeRadio", "SimeeFingerprint", "SimeeAudio"] {
             let now = sum(&format!("{class}.java")) + &sum(&format!("{class}.dex"));
             let recorded = String::from_utf8(read(&format!("{class}.sha256"))).expect("text");
             assert_eq!(recorded, now, "run crates/sim-android/native/build.sh");
         }
+    }
+
+    #[test]
+    fn a_finger_on_the_console_reaches_the_guests_reader() {
+        use emu_vmm::pipe::fingerprint::{Fingerprint, FingerprintService};
+        let path = std::env::temp_dir().join(format!("emu-finger-{}", std::process::id()));
+        let fingerprint = Arc::new(Fingerprint::default());
+        let path = listen(&path, "qemud:fingerprintlisten", FingerprintService { fingerprint: fingerprint.clone() }).expect("listening");
+        let mut guest = UnixStream::connect(&path).expect("connects");
+        guest.set_read_timeout(Some(std::time::Duration::from_secs(20))).expect("a timeout");
+        guest.write_all(b"0006listen").expect("listens");
+        let heard = std::time::Instant::now();
+        while !fingerprint.touch(7) {
+            assert!(heard.elapsed().as_secs() < 20, "nobody listens");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(fingerprint.remove());
+        let mut got = [0; 15];
+        guest.read_exact(&mut got).expect("a finger");
+        assert_eq!(&got, b"0004on:70003off");
+        drop(guest);
+        while fingerprint.remove() {
+            assert!(heard.elapsed().as_secs() < 20, "it still listens");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
