@@ -842,7 +842,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "recording_attach",
-        "{id: string, attached: {name: string, path: string, kind: string, t0_ns: integer, t1_ns: integer, record_id?: string, source?: string}, attachments: [object]}",
+        "{id: string, attached: {name: string, path: string, kind: string, t0_ns: integer, t1_ns: integer, record_id?: string, source?: string}, attachment_count: integer}",
     ),
     (
         "recording_track_import",

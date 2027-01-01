@@ -356,6 +356,9 @@ a branch, or before the first instruction it doesn't translate.
 | Direct branch to another page, `BR`, `BLR`, `RET` | the jump cache of the view: 512 entries of guest and host address, in line |
 | Anything else | back to Rust, with the guest's PC and a reason |
 
+The block a lookup found for a PC, and the page a fetch went to, are remembered until the jump caches are emptied, so
+that leaving translated code for the interpreter doesn't walk the guest's tables again.
+
 A link within a page stays right whatever the mappings do: whoever runs the source runs that page. The jump cache
 is emptied at every invalidation. Patching a `b` while another thread runs it is allowed (Arm ARM B2.2.5), so links
 can be made in a shared cache. To come: cross-page links that compare a page number, as x86-64's do, and host
@@ -391,8 +394,10 @@ The TLB and jump caches are emptied by every `TLBI` and by a change of `TCR_EL1`
 
 ### Changing code
 
-A guest that writes code must run `IC` before the new code runs, so only `IC` matters: `IC IVAU` of a page that has
-blocks, or `IC IALLU`, empties the whole code cache. No write is watched. `CTR_EL0` must keep `DIC` clear.
+A guest that writes code must run `IC` before the new code runs, so only `IC` matters. `IC IVAU` of a page that has
+blocks drops that page's blocks and empties the jump caches: blocks are linked only within a page, so nothing else
+leads into them. Their code stays in the cache until it is full. `IC IALLU` empties the whole cache. No write is
+watched. `CTR_EL0` must keep `DIC` clear.
 
 Between a store and the `DSB` that completes its `IC`, a vCPU may run the old instruction or the new, and here it can
 run the new one and then the old: the interpreter reads RAM, a block made earlier doesn't. A guest, a test's included,

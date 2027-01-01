@@ -13,6 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
+use sim_core::hostfs;
 use sim_core::perf::record::{self as perf_record, Records};
 use sim_recording::recording::attach::{
     file_name, kind_of_record, overlaps_recording, record_range, resolve_range, unique_name, valid_kind,
@@ -85,7 +86,7 @@ impl Recorders {
         let request =
             Request { kind, name: str_param(p, "name").map(str::to_owned), t0: opt_int(p, "t0_ns")?, t1: opt_int(p, "t1_ns")?, source };
         let (attached, all) = attach(&self.store, &device, &manifest, request)?;
-        Ok(json!({"id": id, "attached": attached, "attachments": all}))
+        Ok(json!({"id": id, "attached": attached, "attachment_count": all.len()}))
     }
 }
 
@@ -263,19 +264,24 @@ pub(super) const MAX_DEPTH: usize = 16;
 /// is `O_NONBLOCK|O_NOFOLLOW` for a path swapped for one meanwhile, and the opened file and the
 /// path's own `lstat` must be the same file.
 pub(super) fn open_plain(src: &Path) -> Result<(fs::File, u64), String> {
-    use sim_core::hostfs::MetadataExt as _;
+    open_plain_after(src, || {})
+}
+
+/// [`open_plain`], which calls `looked` between its look at the file and the open, for a test to change the file there.
+pub(super) fn open_plain_after(src: &Path, looked: impl FnOnce()) -> Result<(fs::File, u64), String> {
     let named = || format!("{}: a regular file or a directory is attached, not a link, a pipe or a device", src.display());
-    let path = fs::symlink_metadata(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    let (path, seen) = hostfs::look(src).map_err(|e| format!("{}: {e}", src.display()))?;
     if !path.is_file() {
         return Err(named());
     }
+    looked();
     let mut open = fs::OpenOptions::new();
     open.read(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, (rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::NOFOLLOW).bits() as i32);
     let file = open.open(src).map_err(|e| format!("{}: {e}", src.display()))?;
     let opened = file.metadata().map_err(|e| e.to_string())?;
-    if !opened.is_file() || (opened.dev(), opened.ino()) != (path.dev(), path.ino()) {
+    if !opened.is_file() || hostfs::file_id(&file).map_err(|e| e.to_string())? != seen {
         return Err(named());
     }
     Ok((file, opened.len()))
@@ -298,28 +304,30 @@ pub(super) fn copy_file(src: &Path, dest: &Path, budget: &mut Budget) -> Result<
     to.flush().map_err(|e| e.to_string())
 }
 
+/// Whether the directory at `src` is still the one with this id ([`hostfs::look`]).
+pub(super) fn still_the_dir(src: &Path, id: (u64, u64)) -> std::io::Result<bool> {
+    hostfs::look(src).map(|(now, now_id)| now.is_dir() && now_id == id)
+}
+
 fn copy_tree(src: &Path, dest: &Path, depth: usize, budget: &mut Budget) -> Result<(), String> {
-    use sim_core::hostfs::MetadataExt as _;
     if depth > MAX_DEPTH {
         return Err("a directory nested more than 16 levels".into());
     }
     budget.entries = budget.entries.checked_sub(1).ok_or_else(|| format!("more than {MAX_ENTRIES} files and directories"))?;
-    let before = fs::symlink_metadata(src).map_err(|e| format!("{}: {e}", src.display()))?;
-    if !before.is_dir() {
+    let (dir, before) = hostfs::look(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    if !dir.is_dir() {
         return Err(format!("{}: a regular file or a directory is attached, not a link or a device", src.display()));
     }
     let entries: Vec<_> =
         fs::read_dir(src).map_err(|e| format!("{}: {e}", src.display()))?.collect::<Result<_, _>>().map_err(|e| e.to_string())?;
     // The directory is still the one that was checked, not a link put in its place meanwhile.
-    let after = fs::symlink_metadata(src).map_err(|e| e.to_string())?;
-    if !after.is_dir() || (before.dev(), before.ino()) != (after.dev(), after.ino()) {
+    if !still_the_dir(src, before).map_err(|e| e.to_string())? {
         return Err(format!("{} changed while it was read", src.display()));
     }
     sim_core::perf::private_dir(dest).map_err(|e| e.to_string())?;
     for entry in entries {
         // Each child is resolved through `src`: it must still be the directory that was checked.
-        let now = fs::symlink_metadata(src).map_err(|e| e.to_string())?;
-        if !now.is_dir() || (before.dev(), before.ino()) != (now.dev(), now.ino()) {
+        if !still_the_dir(src, before).map_err(|e| e.to_string())? {
             return Err(format!("{} changed while it was read", src.display()));
         }
         let (from, to) = (entry.path(), dest.join(entry.file_name()));

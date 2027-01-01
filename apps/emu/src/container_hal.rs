@@ -13,24 +13,39 @@ use emu_container::launch::Hal;
 use emu_vmm::pipe::{PipeCtx, PipeService, WorkerEvent};
 
 /// Serves `service`'s `pipe` to the guest's `program`: `<name>.sock` and `<name>.dex` in the AVD's state directory.
-pub fn serve(state: &Path, name: &str, program: &[u8], pipe: &'static str, service: impl PipeService + 'static) -> Result<Hal> {
+pub fn serve(state: &Path, name: &'static str, program: &[u8], pipe: &'static str, service: impl PipeService + 'static) -> Result<Hal> {
+    serve_with(state, name, program, move |stream, conn| answer(stream, conn, pipe, &service))
+}
+
+/// Serves the guest's `program` with `answer`, which gets each connection and its number and must not wait on it.
+pub fn serve_with(
+    state: &Path,
+    name: &'static str,
+    program: &[u8],
+    answer: impl Fn(UnixStream, u64) -> Result<()> + Send + 'static,
+) -> Result<Hal> {
     let dex = state.join(format!("{name}.dex"));
     std::fs::write(&dex, program).with_context(|| format!("writing {}", dex.display()))?;
-    let socket = listen(&state.join(format!("{name}.sock")), pipe, service)?;
+    let socket = listen_with(&state.join(format!("{name}.sock")), name, answer)?;
     Ok(Hal { socket, program: dex })
 }
 
+#[cfg(test)]
 pub fn listen(path: &Path, pipe: &'static str, service: impl PipeService + 'static) -> Result<PathBuf> {
+    listen_with(path, pipe, move |stream, conn| answer(stream, conn, pipe, &service))
+}
+
+fn listen_with(path: &Path, name: &'static str, answer: impl Fn(UnixStream, u64) -> Result<()> + Send + 'static) -> Result<PathBuf> {
     // Stale after a crash.
     let _ = std::fs::remove_file(path);
     let what = || format!("making the socket {}", path.display());
     let listener = UnixListener::bind(path).with_context(what)?;
     // The guest's users aren't this one, and the directory lets no other user of the host in.
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666)).with_context(what)?;
-    std::thread::Builder::new().name(pipe.into()).spawn(move || {
+    std::thread::Builder::new().name(name.into()).spawn(move || {
         for (stream, conn) in listener.incoming().flatten().zip(1..) {
-            if let Err(e) = answer(stream, conn, pipe, &service) {
-                eprintln!("emu: {pipe}: {e:#}");
+            if let Err(e) = answer(stream, conn) {
+                eprintln!("emu: {name}: {e:#}");
             }
         }
     })?;
@@ -78,7 +93,7 @@ mod tests {
         let native = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/emu-container/native");
         let read = |name: &str| std::fs::read(native.join(name)).expect(name);
         let sum = |name: &str| format!("{}  {name}\n", sim_core::desktop_fetch::sha256_hex(read(name).as_slice()).expect("sum"));
-        for class in ["SimeeSensors", "SimeeRadio"] {
+        for class in ["SimeeSensors", "SimeeRadio", "SimeeAudio"] {
             let now = sum(&format!("{class}.java")) + &sum(&format!("{class}.dex"));
             let recorded = String::from_utf8(read(&format!("{class}.sha256"))).expect("text");
             assert_eq!(recorded, now, "run crates/sim-android/native/build.sh");

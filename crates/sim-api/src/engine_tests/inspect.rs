@@ -33,6 +33,8 @@ fn body_limits_and_listings() {
     assert!(sim_api_engine::inspect::reveals_secrets("network_flows", &json!({"reveal": true})));
     assert!(!sim_api_engine::inspect::reveals_secrets("network_flows", &json!({"reveal": false, "seq": 3})));
     assert!(!sim_api_engine::inspect::reveals_secrets("network_state", &json!({"reveal": true})));
+    assert!(sim_api_engine::inspect::reveals_secrets("recording", &json!({"reveal": true})));
+    assert!(!sim_api_engine::inspect::reveals_secrets("recording", &json!({"keep": true})));
     assert!(sim_api_engine::inspect::reveals_secrets("network_har", &json!({"bodies": true})));
     assert!(sim_api_engine::inspect::reveals_secrets("network_har", &json!({"reveal": true})));
     assert!(!sim_api_engine::inspect::reveals_secrets("network_har", &json!({"path": "/tmp/x.har", "bodies": false})));

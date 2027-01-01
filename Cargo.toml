@@ -426,6 +426,10 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.simee-emu-a64interp]
 opt-level = 2
+# Its tests compare the interpreter's memory with the host's after every case. At opt-level 0 one of them ran past nextest's
+# 120 s on a macOS runner (#6409).
+[profile.dev.package.simee-emu-a64diff]
+opt-level = 2
 [profile.dev.package.simee-emu-a64gen]
 opt-level = 2
 [profile.dev.package.simee-emu-a64run]

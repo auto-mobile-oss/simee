@@ -114,7 +114,7 @@ pub fn state(key: &str) -> (bool, Vec<String>) {
 
 /// Whether a call asks for secrets: a `network_flows` listing of decrypted bodies and credential
 /// headers as they were sent (`reveal: true`), or a `network_har` that writes either to a file
-/// (`bodies: true` or `reveal: true`), or a `recording_events` with `reveal: true`. The MCP server classes such a call as more than a read, and
+/// (`bodies: true` or `reveal: true`), or a `recording_events` or `recording` with `reveal: true`. The MCP server classes such a call as more than a read, and
 /// asks it through this one rule (`catalog::call_effect`), so a new secret-bearing parameter is added here.
 pub fn reveals_secrets(method: &str, p: &Value) -> bool {
     let set = |k: &str| p.get(k).is_some_and(|v| v != &Value::Bool(false) && !v.is_null());
@@ -123,6 +123,8 @@ pub fn reveals_secrets(method: &str, p: &Value) -> bool {
         "network_har" => set("reveal") || set("bodies"),
         // A recording's rows as they were recorded: arguments typed, log messages, credential headers.
         "recording_events" => set("reveal"),
+        // Its manifest as recorded: attachments, and labels and paths as they were given.
+        "recording" => set("reveal"),
         "recording_export" => set("reveal"),
         // The same, and attachments, behind the URL that the MCP server's answer carries.
         "recording_files" => set("reveal"),

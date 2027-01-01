@@ -863,7 +863,9 @@ an IDR the server asked for when it joined.
 - **Backpressure.** A viewer's queue in the encoder hub holds 8 units: a viewer that falls behind
   loses units there, the hub asks for an IDR and holds the rest back until it, so the viewer skips
   ahead instead of watching a picture that falls further behind. A write that blocks for 2 s (a
-  viewer that stopped reading) ends that stream and frees its subscription. At most 8 streams run
+  viewer that stopped reading) ends that stream and frees its subscription, and so does a unit that takes
+  over 10 s to send (a viewer that reads a little now and then); the server's stop and the ticket's end are looked at
+  within a unit too, and a stream that ends there ends without an `end` envelope. At most 8 streams run
   at once (503 past that).
 - Over stdio there is no stream: the view polls `screenshot` once a second, as before.
 

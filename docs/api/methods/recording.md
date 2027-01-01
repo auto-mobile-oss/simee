@@ -5,6 +5,6 @@
 - **Platforms:** Android, iOS
 - **Physical devices:** yes
 - **MCP toolsets:** `record`
-- **Parameters:** `id, keep?, label?`
+- **Parameters:** `id, keep?, label?, reveal?`
 
-A recording's whole manifest (readable while it is written), with files_cursor as record_status has it; keep pins it against pruning (true) or unpins it (false); label names it (an empty label clears the name)
+A recording's manifest (readable while it is written), with files_cursor as record_status has it. It is redacted, as in a `bundle`: no attachments (recording_files lists their files), no tracks of a newer simee, tokens and passwords out of client tracks' labels, home directories as `~`; reveal: true answers it as recorded, which a read-only client can't ask for and everyone else confirms. keep pins it against pruning (true) or unpins it (false); label names it (an empty label clears the name)

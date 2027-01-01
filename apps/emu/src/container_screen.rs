@@ -5,6 +5,7 @@
 //! client is about to get it, as a renderer's is.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
@@ -16,13 +17,18 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use emu_container::launch::{Display, SCREEN, SCREEN_PROGRAM};
+use emu_proto::grpc::controller::{Failure, KeyEventType, KeyboardEvent, TouchEvent};
+use emu_proto::grpc::status;
 use emu_vmm::display::{DisplaySink, FrameStore};
 use sim_core::gesture::Phase;
 
 use crate::display_server::Controls;
+use crate::{grpc, grpc_machine};
 
 /// Where it is in the guest.
 const GUEST_DEX: &str = "/data/local/tmp/simee-screen.dex";
+/// The keycode of the left shift key.
+const SHIFT: u16 = 42;
 /// The file's frame slots (the program's `SLOTS`).
 const SLOTS: u64 = 3;
 
@@ -257,7 +263,6 @@ fn geo_line(words: &[&str]) -> Result<String, String> {
 /// The guest program's lines for the console's `event` command, as a machine's console reads it.
 fn event_lines(words: &[&str]) -> Result<Vec<String>, String> {
     use sim_core::hid::{keystroke, linux_keycode};
-    const SHIFT: u16 = 42;
     match words {
         ["send", events @ ..] => events
             .iter()
@@ -300,7 +305,10 @@ fn event_lines(words: &[&str]) -> Result<Vec<String>, String> {
 impl Screen {
     /// The console's `event` command. No false OK: before Android has booted nothing takes its keys.
     pub fn event(&self, words: &[&str]) -> Result<(), String> {
-        let lines = event_lines(words)?;
+        self.say(&event_lines(words)?)
+    }
+
+    fn say(&self, lines: &[String]) -> Result<(), String> {
         let mut guest = lock(&self.guest);
         if guest.stdin.is_none() {
             return Err(STARTING.into());
@@ -335,6 +343,66 @@ impl Screen {
             Ok(why) => Err(why.into()),
             Err(_) => Err("the device didn't answer".into()),
         }
+    }
+}
+
+/// The screen and the input for gRPC's unary methods.
+pub struct Remote {
+    screen: Arc<Screen>,
+    /// The fingers down, by the identifier the client gave them.
+    down: Mutex<BTreeMap<i32, (i32, i32)>>,
+}
+
+impl Remote {
+    pub fn new(screen: Arc<Screen>) -> Remote {
+        Remote { screen, down: Mutex::default() }
+    }
+}
+
+/// The guest program's lines for one key event.
+fn key_lines(event: &KeyboardEvent) -> Result<Vec<String>, Failure> {
+    let word = match event.event_type {
+        KeyEventType::KeyDown => "keydown",
+        KeyEventType::KeyUp => "keyup",
+        KeyEventType::KeyPress => "key",
+        KeyEventType::Other(v) => return Err(Failure::new(status::INVALID_ARGUMENT, format!("unknown key event type {v}"))),
+    };
+    let lines = grpc_machine::keystrokes(event)?.into_iter().flat_map(|(code, shift)| {
+        let held = |word: &str| shift.then(|| format!("{word} {SHIFT}"));
+        [held("keydown"), Some(format!("{word} {code}")), held("keyup")]
+    });
+    Ok(lines.flatten().collect())
+}
+
+impl grpc::Input for Remote {
+    fn touch(&self, event: &TouchEvent) -> Result<(), Failure> {
+        // Nothing to send, but an answer when nothing takes it.
+        self.screen.say(&[]).map_err(|why| Failure::new(status::UNAVAILABLE, why))?;
+        let screen = &self.screen;
+        grpc_machine::fingers(&mut lock(&self.down), event, |x, y, on| screen.touch(x, y, on), |at, phase| screen.touches(at, phase));
+        Ok(())
+    }
+
+    fn key(&self, event: &KeyboardEvent) -> Result<(), Failure> {
+        self.screen.say(&key_lines(event)?).map_err(|why| Failure::new(status::UNAVAILABLE, why))
+    }
+}
+
+impl grpc::Frames for Remote {
+    /// Watches for as long as a frame takes to come: with nobody watching, the guest sends none.
+    fn latest(&self) -> Option<grpc::RawFrame> {
+        const LIMIT: Duration = Duration::from_secs(3);
+        self.screen.watching(true);
+        let until = std::time::Instant::now() + LIMIT;
+        let frame = loop {
+            let frame = self.screen.frames.latest_upright(|c| grpc::RawFrame { width: c.width, height: c.height, rgba: c.rgba.clone() });
+            if frame.is_some() || std::time::Instant::now() >= until {
+                break frame;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        self.screen.watching(false);
+        frame
     }
 }
 
@@ -406,6 +474,34 @@ mod tests {
         ] {
             assert!(lines(bad).expect_err(bad).contains(why), "{bad}");
         }
+    }
+
+    #[test]
+    fn grpc_reaches_the_program_and_says_when_there_is_none() {
+        use crate::grpc::{Frames as _, Input as _};
+        let key = |text: &str, event_type| KeyboardEvent { text: text.into(), event_type, ..Default::default() };
+        assert_eq!(
+            key_lines(&key("aB", KeyEventType::KeyPress)).ok(),
+            Some(["key 30", "keydown 42", "key 48", "keyup 42"].map(String::from).to_vec())
+        );
+        assert_eq!(key_lines(&key("a", KeyEventType::KeyDown)).ok(), Some(vec!["keydown 30".into()]));
+        let screen = Arc::new(screen("remote"));
+        let remote = Remote::new(screen.clone());
+        assert_eq!(remote.key(&key("a", KeyEventType::KeyPress)).expect_err("no program").code, status::UNAVAILABLE);
+        assert_eq!(remote.touch(&TouchEvent::default()).expect_err("no program").code, status::UNAVAILABLE);
+        let guest = std::thread::spawn({
+            let screen = screen.clone();
+            move || {
+                while lock(&screen.guest).watchers == 0 {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                draw(&screen, 1, 4, 2, 10);
+            }
+        });
+        let frame = remote.latest().expect("a frame");
+        assert_eq!((frame.width, frame.height, frame.rgba[0]), (4, 2, 10));
+        guest.join().expect("drawn");
+        assert_eq!(lock(&screen.guest).watchers, 0);
     }
 
     const DISPLAY: Display = Display { width: 4, height: 2, dpi: 160, fps: Some(60) };
