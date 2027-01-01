@@ -580,7 +580,7 @@ in the logs:
 
 - **The cached commit trails main.** An incremental run still compiles 17 workspace crates,
   `simee-core` and its dependents among them, whatever the pull request touches. Run 48199322461
-  changes one file, `crates/sim-api/src/ios.rs`, and compiles 17: its cached commit was 07ad9df,
+  changes one file, `crates/sim-api-engine/src/ios.rs`, and compiles 17: its cached commit was 07ad9df,
   and main had changed `crates/sim-core/src/lib.rs` and three other `sim-core` files since. The
   13 it skips (`simee-emu`, `simee-emu-vmm`, `simee-debug`, `simee-rtc`, `simee-trace` and
   others) are the ones the changed files don't reach. A one-crate pull request rebuilds only its
