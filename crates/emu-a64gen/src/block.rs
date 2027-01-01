@@ -604,7 +604,12 @@ impl Generator {
             self.check(Branch::Cbnz(T1), index, Reason::Interpret);
         }
         self.push(asm::ubfx(T1, T0, 12, area::PAGES.trailing_zeros()));
-        self.push(asm::add_imm(T1, T1, area::tlb(view, write) >> 4, false));
+        // The table's place in 16-byte entries from the area: two adds when it doesn't fit 12 bits.
+        let units = area::tlb(view, write) >> 4;
+        if units >= 1 << 12 {
+            self.push(asm::add_imm(T1, T1, units >> 12, true));
+        }
+        self.push(asm::add_imm(T1, T1, units & 0xfff, false));
         self.push(asm::add_extended(T1, SP, T1, 3, 4));
         self.push(asm::ldp(T1, T2, T1, 0));
         // The offset in the page where the entry is the address's page, and more than a page

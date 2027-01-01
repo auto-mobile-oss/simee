@@ -62,7 +62,7 @@ pub const JUMP_CACHE: u32 = 0x1000;
 
 /// Entries of a TLB table: the guest page's address, then what added to a guest address in it
 /// gives the host's.
-pub const PAGES: u32 = 256;
+pub const PAGES: u32 = 1024;
 /// The first view's table for reads; each view has one for reads and then one for writes.
 pub const TLB: u32 = JUMP_CACHE + VIEWS * JUMPS * 16;
 
