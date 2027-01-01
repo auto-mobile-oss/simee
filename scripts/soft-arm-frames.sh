@@ -35,7 +35,10 @@ snap() {
   head -1 /proc/stat >"$out/hostcpu-$1.txt"
 }
 
-timeout 900 "$adb" -s "$serial" wait-for-device || { say "FAIL adb never-answered"; exit 1; }
+timeout 900 "$adb" -s "$serial" wait-for-device || {
+  say "FAIL adb never-answered"
+  exit 1
+}
 timeout 120 "$adb" -s "$serial" root </dev/null >/dev/null 2>&1
 sleep 5
 timeout 600 "$adb" -s "$serial" wait-for-device
@@ -105,9 +108,12 @@ measure() {
   # One shell for all swipes: a process start is seconds here, and a slow swipe keeps frames coming.
   sh_ 900 "i=0; while [ \$i -lt $swipes ]; do i=\$((i+1)); input swipe 500 1500 500 500 2500; input swipe 500 500 500 1500 2500; done" >/dev/null
   if [ -n "$hostperf" ]; then
-    kill -INT "$hostperf"; wait "$hostperf"
-    { perf report -i "$out/perf-frames.data" --no-children --sort comm,dso 2>/dev/null | head -50
-      perf report -i "$out/perf-frames.data" --no-children --sort dso,sym 2>/dev/null | head -80; } >"$out/perf-frames.txt"
+    kill -INT "$hostperf"
+    wait "$hostperf"
+    {
+      perf report -i "$out/perf-frames.data" --no-children --sort comm,dso 2>/dev/null | head -50
+      perf report -i "$out/perf-frames.data" --no-children --sort dso,sym 2>/dev/null | head -80
+    } >"$out/perf-frames.txt"
     rm -f "$out/perf-frames.data"
   fi
   if [ -n "$guestperf" ]; then
