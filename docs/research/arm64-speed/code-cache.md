@@ -21,7 +21,7 @@ entry and return (1.2 to 1.9 million writes a vCPU in a boot), so nearly every l
 tables again and hashed the key with SipHash.
 
 **Change.** `recent` and `fetches` are tagged with the *set of translation registers* (256 sets told apart), so a guest coming
-back to a space finds what it learnt there; only a `TLBI` or a change of code raises the generation. The area's TLB and
+back to a space finds what it learned there; only a `TLBI` or a change of code raises the generation. The area's TLB and
 jump caches aren't tagged and are still emptied at each write. The block table's hash is a multiply and a fold.
 
 **Result** (run 53095049600, boot to `boot completed`, seconds, base then this change): order A: 285, 240; order B: 275 (base second), 235 (this first).

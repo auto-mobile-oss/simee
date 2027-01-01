@@ -424,7 +424,7 @@ impl Translator {
 
     /// Holds the cache at its eviction count while this translator looks at it and runs what it
     /// has: a region is written again only when no one holds it at an older count. What was
-    /// learnt at another count is forgotten.
+    /// learned at another count is forgotten.
     fn pin(&mut self) {
         let epoch = self.cache.pin(&self.cpu);
         if epoch != self.seen {
