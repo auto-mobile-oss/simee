@@ -456,14 +456,15 @@ class Engine implements Player {
       if (this.#disposed) return;
       this.#recording!.update(this.#manifest);
     }
+    // The video before the state says how long the recording is now: a seek to there needs its frames.
+    const failed = await this.#video?.grow().then(() => null, (e: unknown) => ({ e }));
+    if (this.#disposed) return;
     await this.#readRows();
     if (this.#disposed) return;
     this.#offerSound();
     if (!this.#video || this.#info?.video?.state !== was) await this.#openVideo().catch((e: unknown) => this.#videoFailed(e));
-    else {
-      await this.#video.grow();
-      await this.#reach();
-    }
+    else if (failed) throw failed.e;
+    else await this.#reach();
   }
 
   /** A running recording's manifest is behind its video, which says itself how far it goes. */
@@ -1110,7 +1111,7 @@ class Engine implements Player {
     if (this.#disposed) return;
     this.#disposed = true;
     this.#resuming = null;
-    this.#stop.abort();
+    this.#stop.abort("closed"); // Not the default reason: Chrome keeps that DOMException, and with it the closed player.
     clearTimeout(this.#liveTimer);
     cancelAnimationFrame(this.#raf);
     this.#stage.dispose();

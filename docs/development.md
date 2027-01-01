@@ -134,6 +134,7 @@ node --test 'player/test/built/*.test.mjs'     # after a build
 export CHROME_BIN=$(scripts/chrome-fetch.sh)   # the pinned Chrome
 node --test 'player/test/browser/*.test.mjs'   # the player in it, on the committed recordings; after a build
 node player/test/browser/measure.mjs <folder>  # how fast it is on one recording
+(cd player/js && npm run example)               # the dashboard with the shadcn parts; after a build; PARTS_UI=radix for Radix
 (cd player && SIMEE_UPDATE_GOLDEN=1 cargo test -p simee-player-core-web --test corpus)   # writes player/test/corpus.json anew
 node player/test/webgpu.mjs                    # can this Chrome draw with WebGPU?
 # The 3D module on that Chrome's software WebGPU, built with what the test needs
@@ -160,6 +161,22 @@ npm packages come from registry.npmjs.org alone, at exact versions with their ha
 none runs an install script: `player/js/.npmrc` turns them off and `player/test/packages.test.mjs` checks all of it. To
 bump one, edit `player/js/package.json` and run `npm install --package-lock-only --ignore-scripts` there; a new one also
 goes in `ALLOWED` in `player/test/packages.mjs`. The package is `"private": true`, so npm refuses to publish it.
+
+`player/registry` holds the player's visible parts for a dashboard with React and shadcn: source in shadcn's registry
+format, which the dashboard copies and then owns. `node player/registry/build.mjs <folder>` writes
+`recording-player.json`, for shadcn's styles on Base UI (its default), and `recording-player-radix.json`. `npx shadcn add
+<folder>/recording-player.json` puts the files under `recording-player/` in the project's components folder and adds the
+shadcn components they use. They need Tailwind CSS 4.1 or later, React 18 or later and shadcn's components for Tailwind 4,
+whose `button.tsx` exports `buttonVariants`. Only `recording-ui.tsx` differs between the two items; everything else keeps
+to what both kinds of components have (no `asChild` and no `render`: a trigger is styled as a button), and
+`player/test/registry.test.mjs` checks that.
+
+The parts import only the package's public API, lucide's icons and those components, take every color from shadcn's
+variables, and write what changes with each frame to the page directly, not through React. shadcn's menus are used with
+`modal={false}` and its scroll area not at all: both would add a style element. `player/example` is a dashboard page around
+them, built with `player/js`'s packages. To see what shadcn's own CLI makes of both items, unpack that package and its
+dependencies somewhere outside the repository and run `node player/registry/try-install.mjs <path to its dist/index.js>`:
+it installs them into empty projects from a registry on this machine and checks every import. CI doesn't run it.
 
 `player/size.json` holds the most each part may weigh gzipped. `scripts/check.sh` and `cargo xtask check` format, lint and
 test the player's Rust when `player/` changed; CI's `player.yml` also builds the package, checks its size and loads it.
