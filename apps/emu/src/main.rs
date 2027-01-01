@@ -43,6 +43,8 @@ mod grpc;
 mod grpc_machine;
 #[cfg(windows)]
 mod host_windows;
+#[cfg(all(boots, target_os = "linux"))]
+mod hostgpu;
 mod instance;
 #[cfg_attr(not(boots), allow(dead_code))]
 mod locale;
@@ -554,6 +556,13 @@ fn real_main() -> Result<ExitCode> {
         && flag == renderer_check::FLAG
     {
         renderer_check::child(std::path::Path::new(lib64));
+    }
+    // Internal: `emu -probe-host-gpu <lib64>` (see hostgpu.rs).
+    #[cfg(all(boots, target_os = "linux"))]
+    if let [_, flag, lib64] = std::env::args().collect::<Vec<_>>().as_slice()
+        && flag == hostgpu::FLAG
+    {
+        hostgpu::child(std::path::Path::new(lib64));
     }
     // Internal: `emu -probe-vulkan <lib64>`, `emu -probe-kosmickrisp <lib64>` and
     // `emu -warm-renderer <lib64>` (see vkprobe.rs).

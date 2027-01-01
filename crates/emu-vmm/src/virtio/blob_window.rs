@@ -209,16 +209,41 @@ pub struct BlobWindow {
     large: bool,
     /// Says once that blobs come without descriptors.
     told: Once,
+    /// What to tell when a blob's descriptor can't be mapped: which driver made it, and what to run instead.
+    unmappable: Option<Box<dyn Fn() -> String + Send + Sync>>,
+    told_unmappable: Once,
 }
 
 impl BlobWindow {
     pub fn new(window: HvWindow, export: Exporter, pages: HostPages) -> BlobWindow {
-        BlobWindow { window, fds: BlobFds::new(export), pages, large: false, told: Once::new() }
+        BlobWindow {
+            window,
+            fds: BlobFds::new(export),
+            pages,
+            large: false,
+            told: Once::new(),
+            unmappable: None,
+            told_unmappable: Once::new(),
+        }
+    }
+
+    /// Has `hint` say, once, what a blob's descriptor that can't be mapped means (a GPU driver's opaque descriptor may not be memory
+    /// anyone else can map, as the NVIDIA driver's isn't): the guest's graphics memory is then lost, and Android boots to a black screen.
+    pub fn with_unmappable_hint(self, hint: Box<dyn Fn() -> String + Send + Sync>) -> BlobWindow {
+        BlobWindow { unmappable: Some(hint), ..self }
     }
 
     /// With 2 MiB pages behind the blobs, if `large` and the kernel can (Linux only).
     pub fn in_large_pages(self, large: bool) -> BlobWindow {
         BlobWindow { large, ..self }
+    }
+
+    /// `error`, told once with the driver's hint when there is one.
+    fn unmappable(&self, error: String) -> String {
+        let Some(hint) = &self.unmappable else { return error };
+        let hint = hint();
+        self.told_unmappable.call_once(|| eprintln!("emu: gpu: {hint} ({error})"));
+        format!("{error}; {hint}")
     }
 
     fn map_pages(&self, id: u32, offset: u64, len: usize, why: &str) -> Result<(), String> {
@@ -245,7 +270,8 @@ impl ShmWindow for BlobWindow {
         // The guest maps 4 KiB pages where this host's may be 16 KiB. The rest of the last one is the
         // blob's too, and the VM isn't given it.
         let whole = emu_peermem::round_up(len as u64, rustix::param::page_size() as u64).ok_or("past the end of the address space")?;
-        let memory = Arc::new(self.fds.map(id, len, |fd| GuestRam::map_shared(at, whole, fd, 0).map_err(|e| e.to_string()))?);
+        let mapped = self.fds.map(id, len, |fd| GuestRam::map_shared(at, whole, fd, 0).map_err(|e| e.to_string()));
+        let memory = Arc::new(mapped.map_err(|e| self.unmappable(e))?);
         #[cfg(target_os = "linux")]
         if self.large {
             memory.use_large_pages();
@@ -303,6 +329,18 @@ mod tests {
         };
         let pages: HostPages = Box::new(|_| Err("external blob enabled".into()));
         (BlobWindow::new(HvWindow::new(BASE, 4096, slots), export, pages), exports, refuse)
+    }
+
+    /// A descriptor that isn't memory (as a driver's opaque one may not be) can't be mapped, and the error says which driver and what to run.
+    #[test]
+    fn a_descriptor_that_cannot_be_mapped_names_the_driver_and_what_to_run() {
+        let (mut w, _, _) = window();
+        w.fds = BlobFds::new(Box::new(|_| Ok(std::fs::File::open("/dev/null").map_err(|e| e.to_string())?.into())));
+        let plain = w.map(7, None, 0x8000, LEN).expect_err("a device with no memory");
+        assert!(!plain.contains("V3D"), "{plain}");
+        let w = w.with_unmappable_hint(Box::new(|| "V3D 7.1.7's memory can't be mapped: -gpu lavapipe draws without the GPU".into()));
+        let told = w.map(7, None, 0x8000, LEN).expect_err("a device with no memory");
+        assert!(told.contains("V3D 7.1.7's memory can't be mapped") && told.contains("-gpu lavapipe"), "{told}");
     }
 
     /// A VM that has the pages it was told to map, and maps `room` more before it fails.

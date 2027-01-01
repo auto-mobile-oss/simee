@@ -54,7 +54,23 @@ fn read(line: &str, d: &mut Device) {
     }
 }
 
+/// Names of Vulkan devices that draw on the CPU, as their drivers call them: Mesa's lavapipe (`llvmpipe`) and softpipe, Google's
+/// SwiftShader and Microsoft's WARP. A host GPU is never one of these.
+const SOFTWARE: [&str; 5] = ["llvmpipe", "lavapipe", "softpipe", "swiftshader", "basic render driver"];
+
+/// Whether a Vulkan device named `name` draws on the CPU. The renderer's log names the device and not its type, and a driver that
+/// says "CPU" in no other way is still one of these.
+pub fn is_software(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    SOFTWARE.iter().any(|s| name.contains(s))
+}
+
 impl Device {
+    /// Whether this device draws on the CPU ([`is_software`]).
+    pub fn is_software(&self) -> bool {
+        is_software(&self.name)
+    }
+
     /// Why a guest can't draw on this device: its driver can't share memory the way `features` (the renderer's feature list)
     /// asks for, or in no way the renderer knows.
     pub fn refusal(&self, features: &str) -> Option<String> {
@@ -114,6 +130,30 @@ mod tests {
             "Selecting Vulkan device: SwiftShader Device (LLVM 10.0.0), Version: 1.3.0",
         ]);
         assert_eq!(d.to_string(), "rendering on SwiftShader Device (LLVM 10.0.0)");
+    }
+
+    #[test]
+    fn software_devices_are_told_from_gpus_by_name() {
+        for n in [
+            "llvmpipe (LLVM 22.1.8, 256 bits)",
+            "SwiftShader Device (LLVM 10.0.0)",
+            "Lavapipe",
+            "softpipe",
+            "Microsoft Basic Render Driver",
+        ] {
+            assert!(is_software(n), "{n}");
+        }
+        for n in [
+            "Mesa Intel(R) UHD Graphics 620 (KBL GT2)",
+            "AMD Radeon RX 6600 (RADV NAVI23)",
+            "V3D 7.1.7",
+            "Apple M2 Pro (G14S B1)",
+            "NVIDIA Tegra Orin (nvgpu)",
+            "Mali-G610 MC4",
+            "Turnip Adreno (TM) 740",
+        ] {
+            assert!(!is_software(n), "{n}");
+        }
     }
 
     #[test]

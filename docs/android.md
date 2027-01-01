@@ -492,8 +492,9 @@ Host requirements:
 - **A renderer and its host libraries.** Google ships no arm64 Linux gfxstream renderer, so the
   fork's is the one that loads ([#2239](https://github.com/auto-mobile-oss/simee/issues/2239)): `emu -provision`
   and `emu -provision-renderer` install it with simee's lavapipe ("The fork's renderer release"
-  below). Rendering is software Vulkan on lavapipe for every `-gpu` mode; `-gpu swiftshader` runs
-  SwiftShader only where the renderer's `lib64/vulkan` has it, and there is no host GPU backend.
+  below). Rendering is software Vulkan on lavapipe for every `-gpu` mode but `host`; `-gpu swiftshader` runs
+  SwiftShader only where the renderer's `lib64/vulkan` has it. `-gpu host` draws on the host's own Vulkan driver once a probe has
+  drawn on it, and runs lavapipe with the reason otherwise; no real GPU has run it yet ([docs/host-gpu.md](host-gpu.md)).
   The overlay has no Vulkan loader, so the host needs `libvulkan1`; lavapipe needs
   nothing beyond glibc and the C++ runtime. Without a renderer `emu` refuses the boot and names
   `emu -provision-renderer`; `-no-renderer` boots anyway, as far as Android gets without graphics
@@ -707,7 +708,7 @@ drawing runs on its lavapipe:
 | Mode (flag or `hw.gpu.mode`) | Runs on, Linux with simee's renderer | Notice |
 |---|---|---|
 | unset, `auto`, `lavapipe`, `swangle`, `angle_indirect` | simee's lavapipe | none |
-| `host` | simee's lavapipe: there is no host GPU backend on Linux yet | yes |
+| `host` | the host's GPU through the Vulkan loader when its probe passes ([docs/host-gpu.md](host-gpu.md), not yet run on a real GPU); else simee's lavapipe | yes, when it falls back, with the reason |
 | `software`, `guest`, `off`, `none` | simee's lavapipe | stock's in-guest notice (the flag; `off` and `none` in `config.ini` are ignored) |
 | `swiftshader`, `swiftshader_indirect` | SwiftShader (x86_64; the arm64 renderer has none and runs lavapipe) | on arm64 |
 
@@ -724,7 +725,7 @@ each, not a quiet host): emu used 1.3 to 1.5 GB for all four, against about 0.8 
 
 With Google's renderer (`SIMEE_RENDERER_SOURCE=prebuilt`, or simee's not installed) on x86_64, only
 `-gpu lavapipe` or `hw.gpu.mode=lavapipe` runs lavapipe, Google's, which can crash `emu` late in boot
-(#4033). Every other mode runs SwiftShader, with a notice for `host` and for the other software modes.
+(#4033). `host` draws on the host's GPU when its probe passes ([docs/host-gpu.md](host-gpu.md)); every other mode runs SwiftShader, with a notice for the software modes and for a `host` that fell back.
 
 On macOS the memory a guest maps under lavapipe is shared memory the renderer makes (#5219). Google's
 37.2.13 can't make any there, so a guest with a virtio-gpu (API 33 and newer) is refused before the boot,

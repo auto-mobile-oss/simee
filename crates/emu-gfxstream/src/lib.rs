@@ -1342,6 +1342,24 @@ pub fn configure_host_environment(emulator_dir: &Path) {
     }
 }
 
+/// [`configure_host_environment`] for a Linux boot on the host's own Vulkan driver (`-gpu host`): the loader finds it as it finds
+/// it for any program, so the variables that name a driver of the renderer's (`ANDROID_EMU_VK_ICD`, which gfxstream answers with its
+/// own ICD) are removed, and what the user pointed the loader at (`VK_DRIVER_FILES`, `VK_ICD_FILENAMES`) stays. Returns what a user
+/// should hear. Same precondition as [`configure_environment`].
+pub fn configure_host_gpu(emulator_dir: &Path) -> Vec<String> {
+    let mut notices = Vec::new();
+    if let Some(icd) = std::env::var_os("ANDROID_EMU_VK_ICD") {
+        notices.push(format!(
+            "emu: ANDROID_EMU_VK_ICD={} unset: -gpu host draws on the driver the Vulkan loader finds",
+            icd.to_string_lossy()
+        ));
+        // SAFETY: documented precondition of `configure_environment`.
+        unsafe { std::env::remove_var("ANDROID_EMU_VK_ICD") };
+    }
+    configure_host_environment(emulator_dir);
+    notices
+}
+
 /// Everything [`configure_environment`] sets for `icd`.
 fn environment(emulator_dir: &Path, icd: Icd) -> Vec<(&'static str, OsString)> {
     let mut vars = host_environment(emulator_dir);

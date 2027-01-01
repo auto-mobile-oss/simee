@@ -588,22 +588,18 @@ impl Instance {
                 eprintln!("{n}");
             }
         }
-        // KVM: software Vulkan from the renderer's own `lib64`. The fork's overlay brings lavapipe
-        // alone; its loader, X11 and xcb are the host's (docs/android.md "Linux hosts with KVM").
+        // KVM and simee's own arm64 CPU: software Vulkan from the renderer's own `lib64`, or with `-gpu host` the host's driver once
+        // a probe has drawn on it. The fork's overlay brings lavapipe alone; its loader, X11 and xcb are the host's (docs/android.md
+        // "Linux hosts with KVM").
         #[cfg(hv_kvm)]
         if let Some(lib64) = &gpu_lib64
             && let Some(emulator_dir) = lib64.parent()
         {
-            use emu_gfxstream::Icd;
-            let (choice, _) = renderer_driver(opts.gpu.as_deref(), avd.get("hw.gpu.mode"), Some(lib64), missing_libraries);
-            if choice.guest_fallback {
+            let drawing = linux_drawing(opts.gpu.as_deref(), avd.get("hw.gpu.mode"), lib64, crate::hostgpu::probe);
+            if drawing.choice.guest_fallback {
                 eprintln!("{}", emu_avd::gpu::GUEST_FALLBACK_NOTICE);
             }
-            if let Some(n) = choice.notice {
-                eprintln!("{n}");
-            }
-            let icd = if choice.backend == emu_avd::gpu::Backend::SwiftShader { Icd::SwiftShader } else { Icd::Lavapipe };
-            for n in emu_gfxstream::configure_environment(emulator_dir, icd) {
+            for n in drawing.notices.iter().cloned().chain(drawing.configure(emulator_dir)) {
                 eprintln!("{n}");
             }
         }
@@ -912,6 +908,67 @@ fn renderer_driver(
     pick::gpu(HostClass::HOST, flag, config, drivers, || own.map(|l| missing(&l.join(emu_sdk::fork::LVP_LIBRARY))).unwrap_or_default())
 }
 
+/// What a boot on Linux draws on: the driver [`renderer_driver`] picks, or the host's GPU when `-gpu host` asked for it and its probe
+/// drew on one.
+#[cfg(all(boots, target_os = "linux"))]
+struct LinuxDrawing {
+    /// The driver, which is the software one that runs when the GPU was asked for and can't draw.
+    choice: emu_avd::gpu::GpuChoice,
+    /// What to say before the boot: what was passed over, and why the GPU isn't used.
+    notices: Vec<String>,
+    /// What [`renderer_driver`] passed over, which is a lavapipe that this host lacks the libraries of when it is the choice.
+    #[cfg_attr(not(soft), allow(dead_code))]
+    passed_over: Option<String>,
+    /// The host's GPU, when it draws.
+    host: Option<emu_gfxstream::device::Device>,
+}
+
+#[cfg(all(boots, target_os = "linux"))]
+impl LinuxDrawing {
+    /// Why lavapipe can't run, when it is the choice and was named (by `named`: the flag or the AVD's mode).
+    #[cfg(soft)]
+    fn lavapipe_missing(&self, named: bool) -> Option<&str> {
+        self.passed_over.as_deref().filter(|_| named && self.choice.backend == emu_avd::gpu::Backend::Lavapipe)
+    }
+
+    /// Points gfxstream at the driver: the loader's own for the GPU, else the renderer's lavapipe or SwiftShader. Returns what to say.
+    /// Call before threads that read the environment exist.
+    #[cfg(hv_kvm)]
+    fn configure(&self, emulator_dir: &Path) -> Vec<String> {
+        use emu_avd::gpu::Backend;
+        match (&self.host, self.choice.backend) {
+            (Some(_), _) => emu_gfxstream::configure_host_gpu(emulator_dir),
+            (None, Backend::SwiftShader) => emu_gfxstream::configure_environment(emulator_dir, emu_gfxstream::Icd::SwiftShader),
+            (None, _) => emu_gfxstream::configure_environment(emulator_dir, emu_gfxstream::Icd::Lavapipe),
+        }
+    }
+}
+
+/// [`renderer_driver`] for a Linux boot, and for `-gpu host` (by name: `auto` never goes to the GPU) what `probe` says of the host's
+/// driver on the renderer in `lib64`. A GPU that can't draw runs what the default would, and the notice says why.
+#[cfg(all(boots, target_os = "linux"))]
+fn linux_drawing(
+    flag: Option<&str>,
+    config: Option<&str>,
+    lib64: &Path,
+    probe: impl FnOnce(&Path) -> Result<emu_gfxstream::device::Device, String>,
+) -> LinuxDrawing {
+    let (choice, passed_over) = renderer_driver(flag, config, Some(lib64), missing_libraries);
+    if choice.backend != emu_avd::gpu::Backend::Host {
+        let notices = passed_over.iter().cloned().chain(choice.notice.map(str::to_owned)).collect();
+        return LinuxDrawing { choice, notices, passed_over, host: None };
+    }
+    match probe(lib64) {
+        Ok(device) => LinuxDrawing { choice, notices: vec![crate::hostgpu::announce(&device)], passed_over: None, host: Some(device) },
+        Err(why) => {
+            let (choice, passed_over) = renderer_driver(None, None, Some(lib64), missing_libraries);
+            let software = choice.backend.name();
+            let notices = std::iter::once(emu_avd::gpu::host_fallback_notice(&why, software)).chain(passed_over.clone()).collect();
+            LinuxDrawing { choice, notices, passed_over, host: None }
+        }
+    }
+}
+
 /// What `ldd` says this host lacks of `library`'s dependencies; nothing where it can't be asked, and the loader then says so itself.
 #[cfg_attr(not(boots), allow(dead_code))]
 fn missing_libraries(library: &Path) -> Vec<String> {
@@ -923,6 +980,17 @@ fn missing_libraries(library: &Path) -> Vec<String> {
 pub fn vulkan_line(avd: &Avd, opts: &Opts, lib64: &Path) -> String {
     if let Some(manifest) = &opts.gpu_driver {
         return manifest.display().to_string();
+    }
+    // `-gpu host` on Linux asks the host's driver now, as the boot would.
+    #[cfg(all(boots, target_os = "linux"))]
+    if renderer_driver(opts.gpu.as_deref(), avd.get("hw.gpu.mode"), Some(lib64), missing_libraries).0.backend == emu_avd::gpu::Backend::Host
+    {
+        let drawing = linux_drawing(opts.gpu.as_deref(), avd.get("hw.gpu.mode"), lib64, crate::hostgpu::probe);
+        let said = drawing.notices.first().map(|n| n.trim_start_matches("emu: ").to_owned());
+        return match drawing.host {
+            Some(device) => format!("host ({device})"),
+            None => format!("{} ({})", drawing.choice.backend.name(), said.unwrap_or_default()),
+        };
     }
     let (choice, passed_over) = renderer_driver(opts.gpu.as_deref(), avd.get("hw.gpu.mode"), Some(lib64), missing_libraries);
     let name = choice.backend.name();
@@ -946,6 +1014,8 @@ fn soft_icd(backend: emu_avd::gpu::Backend) -> emu_gfxstream::Icd {
 #[cfg(soft)]
 enum SoftDriver {
     Ours(emu_gfxstream::Icd),
+    /// The host's own Vulkan driver (`-gpu host`), which a probe drew on.
+    Host,
     /// A driver manifest, by path.
     Named(PathBuf),
 }
@@ -967,23 +1037,27 @@ impl Instance {
     /// loads ([`renderer_driver`]), else SwiftShader; or the one `-gpu-driver` names. Says what it passed
     /// over, and why.
     fn soft_driver(&self, opts: &Opts) -> Result<SoftDriver> {
-        let (choice, passed_over) =
-            renderer_driver(opts.gpu.as_deref(), self.avd.get("hw.gpu.mode"), self.gpu_lib64.as_deref(), missing_libraries);
+        let lib64 = self.gpu_lib64.as_deref().context("no renderer")?;
+        let config = self.avd.get("hw.gpu.mode");
+        if let Some(manifest) = &opts.gpu_driver {
+            // It replaces the choice, so a lavapipe that can't load, or a GPU, is moot.
+            if renderer_driver(opts.gpu.as_deref(), config, Some(lib64), missing_libraries).0.guest_fallback {
+                eprintln!("{}", emu_avd::gpu::GUEST_FALLBACK_NOTICE);
+            }
+            return Ok(SoftDriver::Named(manifest.clone()));
+        }
+        let drawing = linux_drawing(opts.gpu.as_deref(), config, lib64, crate::hostgpu::probe);
         // Lavapipe by name on a host that can't load it: say so now, not from inside the renderer.
-        if let Some(why) = passed_over.as_ref().filter(|_| opts.gpu_driver.is_none() && choice.backend == emu_avd::gpu::Backend::Lavapipe) {
+        if let Some(why) = drawing.lavapipe_missing(opts.gpu.is_some() || config.is_some()) {
             bail!("{}", why.trim_start_matches("emu: "));
         }
-        if choice.guest_fallback {
+        if drawing.choice.guest_fallback {
             eprintln!("{}", emu_avd::gpu::GUEST_FALLBACK_NOTICE);
         }
-        // A driver named by -gpu-driver replaces the choice, so a lavapipe that can't load is moot.
-        for n in passed_over.filter(|_| opts.gpu_driver.is_none()).into_iter().chain(choice.notice.map(str::to_owned)) {
+        for n in &drawing.notices {
             eprintln!("{n}");
         }
-        Ok(match &opts.gpu_driver {
-            Some(manifest) => SoftDriver::Named(manifest.clone()),
-            None => SoftDriver::Ours(soft_icd(choice.backend)),
-        })
+        Ok(if drawing.host.is_some() { SoftDriver::Host } else { SoftDriver::Ours(soft_icd(drawing.choice.backend)) })
     }
 
     /// Begins the renderer's init for simee's own x86 board, in this process and off the boot path
@@ -994,6 +1068,7 @@ impl Instance {
         let notices = match self.soft_driver(opts)? {
             SoftDriver::Named(manifest) => emu_gfxstream::configure_named_driver(dir, &manifest),
             SoftDriver::Ours(icd) => emu_gfxstream::configure_environment(dir, icd),
+            SoftDriver::Host => emu_gfxstream::configure_host_gpu(dir),
         };
         for n in notices {
             eprintln!("{n}");
@@ -3721,7 +3796,7 @@ mod tests {
     #[test]
     #[cfg(soft)]
     fn the_software_board_defaults_to_simees_lavapipe_where_it_loads() {
-        use emu_avd::gpu::Backend::{Lavapipe, SwiftShader};
+        use emu_avd::gpu::Backend::{Host, Lavapipe, SwiftShader};
         let dir = std::env::temp_dir().join(format!("emu-soft-gpu-{}", std::process::id()));
         let lib64 = dir.join("lib64");
         std::fs::create_dir_all(lib64.join("vulkan")).expect("mkdir");
@@ -3741,15 +3816,32 @@ mod tests {
             lavapipe: Some(emu_sdk::fork::Lavapipe { release: "lavapipe-1".into(), asset: "l.tar.gz".into(), sha256: "cd".into() }),
         };
         std::fs::write(dir.join(emu_sdk::fork::MARKER), marker.to_string()).expect("marker");
-        for m in [None, Some("auto"), Some("host"), Some("software"), Some("swangle"), Some("off"), Some("lavapipe")] {
+        for m in [None, Some("auto"), Some("software"), Some("swangle"), Some("off"), Some("lavapipe")] {
             assert_eq!(backend(m), Lavapipe, "{m:?}");
+        }
+        assert_eq!(backend(Some("host")), Host, "by name, the GPU is probed");
+        // The probe says it can't draw: what the default would run, and why.
+        let fell = |why: &str| linux_drawing(Some("host"), None, &lib64, |_| Err(why.to_owned()));
+        let d = fell("V3D can't share its memory");
+        assert_eq!((d.choice.backend, d.host.is_none()), (Lavapipe, true));
+        assert_eq!(d.notices, ["emu: -gpu host: V3D can't share its memory; running lavapipe (software Vulkan) instead"]);
+        let device = emu_gfxstream::device::Device { name: "V3D 7.1.7".into(), memory: "OpaqueFd".into() };
+        let d = linux_drawing(Some("host"), None, &lib64, |l| {
+            assert_eq!(l, lib64);
+            Ok(device.clone())
+        });
+        assert_eq!((d.choice.backend, d.host.as_ref()), (Host, Some(&device)));
+        assert_eq!(d.notices, ["emu: -gpu host: rendering on V3D 7.1.7, memory shared as OpaqueFd"]);
+        for m in [None, Some("auto"), Some("lavapipe")] {
+            let d = linux_drawing(m, None, &lib64, |_| panic!("{m:?}: only -gpu host looks at the GPU"));
+            assert_eq!((d.choice.backend, d.host), (Lavapipe, None));
         }
         assert_eq!(backend(Some("swiftshader")), SwiftShader);
         assert_eq!(renderer_driver(None, Some("swiftshader"), Some(&lib64), all_here).0.backend, SwiftShader);
         assert_eq!(renderer_driver(None, None, None, all_here).0.backend, SwiftShader, "no renderer");
         // A host without a library lavapipe links runs SwiftShader and names it, with nothing about Google's lavapipe.
         let without = |flag| renderer_driver(flag, None, Some(&lib64), |_| vec!["libxshmfence.so.1".into()]);
-        for m in [None, Some("software"), Some("host")] {
+        for m in [None, Some("software")] {
             let (choice, why) = without(m);
             assert_eq!((choice.backend, choice.notice), (SwiftShader, None), "{m:?}");
             assert!(why.is_some_and(|w| w.contains("libxshmfence.so.1") && w.contains("running SwiftShader")), "{m:?}");
