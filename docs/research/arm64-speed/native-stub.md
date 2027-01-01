@@ -83,6 +83,30 @@ On in both orders is 0 to 10 % faster on the phases that trap, and within noise 
 user code starts apps 13 to 16 % faster than native off, runs `dex2oat` 2.2 times and the shell 21 times as fast, and is
 still 13 to 20 % slower for binder, 18 to 22 % for swipes and 55 % for `screencap`.
 
+**How long each side spins** (`EMU_ARM_NATIVE_SPIN`, loads of a word before sleeping on it; it was 20,000). Each vCPU's
+supervisor and each stub thread spins while it waits for the other, so with as many vCPUs as the host has CPUs the
+spinning takes what the vCPUs need. App runs, `5bc1ebcad`-based code, 4 vCPUs on a 4 CPU runner:
+
+- Run 53109330287, 0 against 20,000, both orders on two runners (fast one: 0 first; slow one: 20,000 first): 0 started
+  apps 19 % sooner and compiled `dex2oat` 19 % sooner on the fast runner (cold start 2.54 against 3.12 s, 22.7 against 28.1 s),
+  11 % and 17 % on the slow one (4.90 against 5.49 s, 40.0 against 48.1 s); `service check` within 7 % either way.
+- Run 53116400202, 200, 2,000 and 0 in three boots of each of two slow runners, in opposite orders. Medians of the two
+  runs of a value:
+
+| | 2,000 | 200 | 0 | 20,000 (the other run, slow runner, one boot) |
+|---|---|---|---|---|
+| cold start of an app, median, s | 5.52 | 4.98 | 5.20 | 5.49 |
+| `service check` 50 times, s | 17.8 | 17.7 | 19.7 | 17.5 |
+| `settings put` and `get` 10 times, s | 13.7 | 13.8 | 15.7 | 13.5 |
+| 20 swipes, s | 31.1 | 29.5 | 31.2 | 31.5 |
+| `dex2oat` of Settings, s | 49.9 | 44.3 | 46.0 | 48.1 |
+
+- With 2 vCPUs on the same 4 CPUs (run 53116400202, 0 against 20,000, both orders, two runners) 20,000 was better than 0
+  everywhere: cold start 5.54 and 4.61 s against 5.95 and 5.50 s, `service check` 16.3 and 16.1 s against 19.0 and 17.6 s.
+
+So the default is 200 when the guest has as many vCPUs as the host has CPUs, and 20,000 otherwise
+(`native_options::default_spin`). One or two runs of each value: the threshold rests on 2 and 4 vCPUs on 4 CPUs.
+
 ## What did not help
 
 **Running a thread that traps at once in the translator for a while** (a hybrid, per address space, moved at a trap by
