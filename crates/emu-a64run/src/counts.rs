@@ -158,6 +158,7 @@ pub struct Counts {
     pub lookup_ticks: u64,
     pub enter_ticks: u64,
     pub link_ticks: u64,
+    pub hash_ticks: u64,
     pub verified: u64,
     pub changed: u64,
 }

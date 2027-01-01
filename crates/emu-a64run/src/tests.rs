@@ -751,7 +751,7 @@ fn add(cache: &Cache, chunk: &mut Chunk, pc: u64, len: usize) -> Found {
     // SAFETY: the chunk is this test's.
     unsafe { cache.code.put(at, &vec![emu_a64gen::asm::b(1); len]) };
     chunk.next += len;
-    match cache.publish(key(pc), Some(at), cache.drops(), &|| Some(0)) {
+    match cache.publish(key(pc), Some(at), cache.drops(), cache.all(), 0) {
         Ok(Published::Added(Some(found))) => found,
         _ => panic!("not added"),
     }
@@ -850,7 +850,7 @@ fn after_ic_iallu_a_block_is_found_again_if_its_page_is_as_it_was_and_gone_if_no
     let at = chunk.next;
     // SAFETY: the words are this test's.
     unsafe { cache.code.put(at, &[emu_a64gen::asm::b(1); 8]) };
-    assert!(matches!(cache.publish(key(0x1000), Some(at), cache.drops(), &|| Some(hash(1))), Ok(Published::Added(Some(_)))));
+    assert!(matches!(cache.publish(key(0x1000), Some(at), cache.drops(), cache.all(), hash(1)), Ok(Published::Added(Some(_)))));
     let kept = cache.drops();
     assert!(matches!(cache.lookup(&key(0x1000)), Lookup::Hit(Some(_))));
     cache.drop_all();
@@ -866,12 +866,85 @@ fn after_ic_iallu_a_block_is_found_again_if_its_page_is_as_it_was_and_gone_if_no
 }
 
 #[test]
+fn a_block_of_another_content_of_the_page_drops_the_blocks_made_from_the_old() {
+    let cache = Cache::of(4, SMALL).unwrap();
+    let mut chunk = cache.chunk().unwrap();
+    let mut add = |pc: u64, hash: u128| {
+        let at = chunk.next;
+        // SAFETY: the words are this test's.
+        unsafe { cache.code.put(at, &[emu_a64gen::asm::b(1); 8]) };
+        chunk.next += 8;
+        cache.publish(key(pc), Some(at), cache.drops(), cache.all(), hash)
+    };
+    assert!(matches!(add(0x10_0000, 1), Ok(Published::Added(Some(_)))));
+    assert!(matches!(add(0x10_0040, 1), Ok(Published::Added(Some(_)))));
+    // The page holds something else now, and one block is made from it: the others were not.
+    assert!(matches!(add(0x10_0080, 2), Ok(Published::Added(Some(_)))));
+    assert!(hit(&cache, 0x10_0000).is_none() && hit(&cache, 0x10_0040).is_none());
+    assert!(hit(&cache, 0x10_0080).is_some());
+    // And a block made again from the first content, the same way.
+    assert!(matches!(add(0x10_0000, 1), Ok(Published::Added(Some(_)))));
+    assert!(hit(&cache, 0x10_0080).is_none());
+}
+
+#[test]
+fn what_a_region_lists_is_bounded_and_a_full_index_is_emptied() {
+    let cache = Cache::with_table(4, SMALL, 10).unwrap();
+    // One key whose page changes back and forth: its entry is added and dropped again and again, and uses no code.
+    for n in 0..100_000u128 {
+        assert!(matches!(cache.publish(key(0x10_0000), None, cache.drops(), cache.all(), n % 2), Ok(Published::Added(None))));
+    }
+    assert!(cache.listed() <= 2 * 4096 + 1, "{}", cache.listed());
+    // More distinct keys than the index has slots: it never refuses for good.
+    let mut added = 0;
+    for n in 0..5_000u64 {
+        if let Ok(Published::Added(_)) = cache.publish(key(0x20_0000 + 4 * n), None, cache.drops(), cache.all(), 7) {
+            added += 1;
+        }
+    }
+    assert!(added > 3_000, "{added}");
+}
+
+#[test]
+fn old_code_does_not_run_when_the_page_goes_from_one_content_to_another_and_back() {
+    // `x: mov x0, #1; hvc` at the page's start and `y: mov x1, #n; hvc` at 0x100, in the same page.
+    let mut ours = machine(&[0xd280_0020, HVC]);
+    let page = CODE & !0xfff;
+    let set = |ram: &GuestRam, n: u32| {
+        for (i, word) in [0xd280_0001 | n << 5, HVC].into_iter().enumerate() {
+            ram.write(page + 0x100 + 4 * i as u64, &u32::to_le_bytes(word)).unwrap();
+        }
+    };
+    set(&ours.ram, 10);
+    let ram = ours.ram.clone();
+    let mut translator = Translator::new().unwrap();
+    translator.map(BASE, Arc::new(RamRange::new(ours.ram.clone(), BASE, SIZE as usize).unwrap()));
+    let mut mmu = Box::new(Mmu::new());
+    let mut run = |translator: &mut Translator, at: u64| {
+        let mut cpu = cpu(&mut Random(12));
+        cpu.pc = at;
+        while translator.run(&mut cpu, &mut mmu, &mut ours, None, 100).step == Step::Next {}
+        (cpu.x[0], cpu.x[1])
+    };
+    assert_eq!(run(&mut translator, page + 0x100).1, 10);
+    assert_eq!(run(&mut translator, CODE).0, 1);
+    // Another content, run: the guest has run `IC` for the page.
+    set(&ram, 20);
+    translator.code_changed(Some(page));
+    assert_eq!(run(&mut translator, page + 0x100).1, 20);
+    // And the first again, as kernel code patched on and off is.
+    set(&ram, 10);
+    translator.code_changed(Some(page));
+    assert_eq!(run(&mut translator, page + 0x100).1, 10);
+}
+
+#[test]
 fn a_block_made_from_bytes_read_before_a_drop_is_not_added() {
     let cache = Cache::of(4, SMALL).unwrap();
     let mut chunk = cache.chunk().unwrap();
     let before = cache.drops();
     assert!(!cache.drop_page(0x1000));
-    assert!(matches!(cache.publish(key(0x1000), Some(chunk.next), before, &|| Some(0)), Err(Refused::Dropped)));
+    assert!(matches!(cache.publish(key(0x1000), Some(chunk.next), before, cache.all(), 0), Err(Refused::Dropped)));
     let found = add(&cache, &mut chunk, 0x1000, 16);
     assert_eq!(hit(&cache, 0x1000), Some(Some(found)));
     assert!(cache.drop_page(0x1000));
