@@ -108,6 +108,7 @@ mod tests {
             last_frame: None,
             session: None,
             policy: RecoveryPolicy { on_loss: false, max_attempts: 0 },
+            runtime: None,
         }
     }
 

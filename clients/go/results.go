@@ -1665,6 +1665,43 @@ type Device struct {
 	UDID         string        `json:"udid"`
 }
 
+// DeviceDiagnoseResult is part of a result.
+type DeviceDiagnoseResult struct {
+	Device   string                             `json:"device"`
+	Findings []DeviceDiagnoseResultFindingsItem `json:"findings"`
+	Name     string                             `json:"name"`
+	State    string                             `json:"state"`
+	Status   DeviceDiagnoseResultStatus         `json:"status"`
+}
+
+// DeviceDiagnoseResultFindingsItem is part of a result.
+type DeviceDiagnoseResultFindingsItem struct {
+	Evidence any                                    `json:"evidence"`
+	Finding  string                                 `json:"finding"`
+	Fix      json.RawMessage                        `json:"fix"`
+	ID       string                                 `json:"id"`
+	Status   DeviceDiagnoseResultFindingsItemStatus `json:"status"`
+}
+
+// DeviceDiagnoseResultFindingsItemFix is part of a result.
+type DeviceDiagnoseResultFindingsItemFix struct {
+	Command string                                  `json:"command"`
+	Kind    DeviceDiagnoseResultFindingsItemFixKind `json:"kind"`
+}
+
+// DeviceDiagnoseResultFindingsItemFix2 is part of a result.
+type DeviceDiagnoseResultFindingsItemFix2 struct {
+	Kind   DeviceDiagnoseResultFindingsItemFix2Kind `json:"kind"`
+	Method string                                   `json:"method"`
+	Params map[string]any                           `json:"params"`
+}
+
+// DeviceDiagnoseResultFindingsItemFix3 is part of a result.
+type DeviceDiagnoseResultFindingsItemFix3 struct {
+	Doc  string                                   `json:"doc"`
+	Kind DeviceDiagnoseResultFindingsItemFix3Kind `json:"kind"`
+}
+
 // DeviceFinishResult is part of a result.
 type DeviceFinishResult struct {
 	Custom   bool                             `json:"custom"`
@@ -1729,6 +1766,7 @@ type DeviceIncidentsResultIncidentsItem struct {
 	ProcessExit       *DeviceIncidentsResultIncidentsItemProcessExit       `json:"process_exit,omitzero"`
 	Recovery          DeviceIncidentsResultIncidentsItemRecovery           `json:"recovery"`
 	ReplacementDevice *string                                              `json:"replacement_device,omitzero"`
+	Runtime           *DeviceIncidentsResultIncidentsItemRuntime           `json:"runtime,omitzero"`
 	Session           *DeviceIncidentsResultIncidentsItemSession           `json:"session,omitzero"`
 	UpdatedAtMs       int64                                                `json:"updated_at_ms"`
 }
@@ -1756,6 +1794,13 @@ type DeviceIncidentsResultIncidentsItemRecoveryAttemptsItem struct {
 type DeviceIncidentsResultIncidentsItemRecoveryPolicy struct {
 	MaxAttempts int64 `json:"max_attempts"`
 	OnLoss      bool  `json:"on_loss"`
+}
+
+// DeviceIncidentsResultIncidentsItemRuntime is part of a result.
+type DeviceIncidentsResultIncidentsItemRuntime struct {
+	Identifier string  `json:"identifier"`
+	Root       *string `json:"root,omitzero"`
+	RootThere  *bool   `json:"root_there,omitzero"`
 }
 
 // DeviceIncidentsResultIncidentsItemSession is part of a result.

@@ -1671,6 +1671,38 @@ class Device(TypedDict):
     udid: str
 
 
+class DeviceDiagnoseResult(TypedDict):
+    device: str
+    findings: List[DeviceDiagnoseResultFindingsItem]
+    name: str
+    state: str
+    status: Literal["ok", "warn", "fail"]
+
+
+class DeviceDiagnoseResultFindingsItem(TypedDict):
+    evidence: Any
+    finding: str
+    fix: Optional[Union[DeviceDiagnoseResultFindingsItemFix, DeviceDiagnoseResultFindingsItemFix2, DeviceDiagnoseResultFindingsItemFix3]]
+    id: str
+    status: Literal["ok", "info", "warn", "fail"]
+
+
+class DeviceDiagnoseResultFindingsItemFix(TypedDict):
+    command: str
+    kind: Literal["command"]
+
+
+class DeviceDiagnoseResultFindingsItemFix2(TypedDict):
+    kind: Literal["method"]
+    method: str
+    params: Dict[str, Any]
+
+
+class DeviceDiagnoseResultFindingsItemFix3(TypedDict):
+    doc: str
+    kind: Literal["doc"]
+
+
 class _DeviceFinishResult(TypedDict):
     custom: bool
     device: str
@@ -1737,6 +1769,7 @@ class DeviceIncidentsResultIncidentsItem(_DeviceIncidentsResultIncidentsItem, to
     output_unavailable: Literal["adopted"]
     process_exit: DeviceIncidentsResultIncidentsItemProcessExit
     replacement_device: str
+    runtime: DeviceIncidentsResultIncidentsItemRuntime
     session: DeviceIncidentsResultIncidentsItemSession
 
 
@@ -1765,6 +1798,15 @@ class DeviceIncidentsResultIncidentsItemRecoveryAttemptsItem(TypedDict):
 class DeviceIncidentsResultIncidentsItemRecoveryPolicy(TypedDict):
     max_attempts: int
     on_loss: bool
+
+
+class _DeviceIncidentsResultIncidentsItemRuntime(TypedDict):
+    identifier: str
+
+
+class DeviceIncidentsResultIncidentsItemRuntime(_DeviceIncidentsResultIncidentsItemRuntime, total=False):
+    root: str
+    root_there: bool
 
 
 class DeviceIncidentsResultIncidentsItemSession(TypedDict):

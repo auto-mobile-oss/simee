@@ -1419,7 +1419,19 @@ says what an agent needs to choose and call it. The rest is here.
   lines (8 KiB) of `emu.log`, secrets masked. `last_frame` is a copy of the AVD's thumbnail (`thumbnail`, which the desktop
   refreshes for the devices in view) when one was kept during that run. The newest 50 are kept in `incidents/` in the state
   directory, private to the user. Not followed: an emulator simee didn't boot, or one that exits before its boot is done
-  (`boot` says why). An iOS simulator has none.
+  (`boot` says why). A simulator is followed the same way (#6422): a finished boot leaves `simulators/<udid>.json` in the state
+  directory, simee removes it before it stops, erases or deletes the device, and the next `devices`, `device_incidents` or
+  `device_diagnose` that finds the device off with its file still there reports the loss, always as `discovery_miss` and with
+  `runtime` {identifier, root, root_there}: whether the runtime's folder was still there then. CoreSimulator doesn't say who
+  stopped a device, so one shut down by `simctl` or the Simulator app is listed too; a restart of the Mac isn't.
+- `device_diagnose` (#6422, iOS simulators) puts together what says why one device is slow, hangs or went away, in `doctor`'s
+  shape: `{status, findings: [{id, status, finding, evidence, fix}]}`. `runtime`: CoreSimulator can use it and its image is
+  still mounted. `daemon_crash_loop`: a daemon whose crashes the device's launchd logged 3 times or more in the last 5
+  minutes, with how many a minute and the signal; `evidence.known` says whether it is a problem reproduced on this runtime
+  build before (`KNOWN` in `crates/sim-core/src/device_diagnose.rs`; empty until one is). An exit that isn't a crash (an error code, a
+  SIGKILL) doesn't count, nor do apps. `boot`: the last stage reached and what CoreSimulator says it waits for; a boot that isn't
+  over after 3 minutes is a `fail`. `host`: the `host` verdict. `shut_itself_down`: a loss in the last day. It changes
+  nothing; a `fix` is a command or a method with its parameters.
 - `hang_watch` (#184) watches an app for hangs on both platforms. Android (owner decision 2026-12-08: no root, no tracing): `start`
   reads logcat's `ActivityManager` tag every 2 s for `ANR in <package>` (with its `PID:` and `Reason:` lines; ANRs already in
   the buffer when the watch starts are not events), so it sees the system's own ANR, about 5 s for an input event (times the guest's `ro.hw_timeout_multiplier`, 10 where emu emulates the CPU). Then it looks for the main thread's stack for up to 20 s: first in the newest `/data/anr` file (the shell
