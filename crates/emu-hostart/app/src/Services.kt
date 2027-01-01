@@ -110,6 +110,9 @@ open class Files(os: libcore.io.Os, private val data: String) : libcore.io.Forwa
 
   override fun gettid(): Int = if (Natives.hasLoader) Natives.threadId() else super.gettid()
 
+  /** A name nobody knows is said in a phone's words, not the Mac's, which an app's exception carries. */
+  override fun gai_strerror(error: Int): String = if (error == android.system.OsConstants.EAI_NODATA) "No address associated with hostname" else super.gai_strerror(error)
+
   /** Each datagram socket asks to get what is sent to its own groups only, which a Mac has no option for. */
   override fun setsockoptInt(fd: java.io.FileDescriptor?, level: Int, option: Int, value: Int) {
     val own = field(android.system.OsConstants::class.java, "IP_MULTICAST_ALL").getInt(null)
