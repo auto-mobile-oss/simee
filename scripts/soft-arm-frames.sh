@@ -47,6 +47,7 @@ sh_ 60 "ps -A -T -o PID,TID,NAME" >"$out/ps.txt" 2>&1
 # What HWUI was set to: a variant starts from it, not from a blank.
 hwui=$(sh_ 60 "getprop debug.hwui.renderer")
 say "GUEST hwui-renderer-at-start '$hwui'"
+say "GUEST animation-scales-at-start $(sh_ 60 "settings get global window_animation_scale; settings get global transition_animation_scale; settings get global animator_duration_scale" | tr '\n' ' ')"
 
 # Back to the starting state, before each variant's own change.
 reset() {
@@ -55,6 +56,7 @@ reset() {
 # name: what it changes in the guest, then optionally "; host: <commands>". Each is measured after a restart of Settings.
 declare -A guest_of=(
   [default]=""
+  [asis]=""
   [noanim]="settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0"
   [noblur]="settings put global disable_window_blurs 1"
   [size540]="wm size 540x960; wm density 240"
@@ -67,7 +69,8 @@ variants=${variants//[,+]/ }
 
 measure() {
   local v=$1 from
-  reset
+  # `asis` leaves what the boot set (emu's animations trim) alone; every other variant starts from the scales at 1.
+  [ "$v" = asis ] || reset
   [ -z "${guest_of[$v]}" ] || sh_ 120 "${guest_of[$v]}" >/dev/null
   [ -z "${host_of[$v]:-}" ] || eval "${host_of[$v]}"
   sh_ 300 "am force-stop $pkg; input keyevent HOME; sleep 2; am start -W -a android.settings.SETTINGS" >/dev/null
@@ -117,6 +120,10 @@ profiled=
 for v in $variants; do measure "$v"; done
 reset
 
+# Where a `screencap` spends its time, by symbol (user and kernel).
+if [ "${FRAMES_SCREENCAP_PROFILE:-0}" = 1 ]; then
+  sh_ 900 "simpleperf record -e cpu-clock -f 500 -a --duration 6 -o /data/local/tmp/sc.data >/dev/null 2>&1 & sleep 1; screencap > /dev/null; wait; simpleperf report -i /data/local/tmp/sc.data --sort comm,dso,symbol 2>&1 | head -50" >"$out/simpleperf-screencap.txt"
+fi
 # What a screenshot costs, in the guest and through adb.
 for round in 1 2 3; do
   from=$(now_ms)
