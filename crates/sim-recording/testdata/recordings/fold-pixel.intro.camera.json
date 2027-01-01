@@ -1,0 +1,9 @@
+{
+  "moments": [
+    { "t_ms": 0, "screen": "Outer", "hinge": 0, "yaw": 0, "pitch": 0, "zoom": 0, "pan_x": 0, "pan_y": 0 },
+    { "t_ms": 1800, "screen": "Inner", "hinge": 72, "yaw": 27.25926, "pitch": 10.22222, "zoom": 0.17037, "pan_x": 0.03407, "pan_y": -0.01704 },
+    { "t_ms": 2300, "screen": "Inner", "hinge": 117, "yaw": 32, "pitch": 12, "zoom": 0.2, "pan_x": 0.04, "pan_y": -0.02 },
+    { "t_ms": 2700, "screen": "Inner", "hinge": 153, "yaw": 25.25, "pitch": 9.46875, "zoom": 0.15781, "pan_x": 0.03156, "pan_y": -0.01578 },
+    { "t_ms": 3500, "screen": "Inner", "hinge": 180, "yaw": 0, "pitch": 0, "zoom": 0, "pan_x": 0, "pan_y": 0 }
+  ]
+}

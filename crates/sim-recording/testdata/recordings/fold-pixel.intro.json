@@ -1,0 +1,9 @@
+{
+  "name": "fold-pixel intro",
+  "steps": [
+    { "at_ms": 0, "duration_ms": 0, "reset": true, "view": "front" },
+    { "at_ms": 1000, "duration_ms": 1200, "ease": "in_out_cubic", "yaw": 32, "pitch": 12, "zoom": 0.2, "pan_x": 0.04, "pan_y": -0.02 },
+    { "at_ms": 2400, "duration_ms": 800, "ease": "in_out_cubic", "view": "front", "zoom": 0, "pan_x": 0, "pan_y": 0 },
+    { "wait_ms": 300 }
+  ]
+}

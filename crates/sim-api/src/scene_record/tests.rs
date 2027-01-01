@@ -785,7 +785,10 @@ impl GpuTake for FakeTake {
             let line = format!("fold {} {:?} {:.0} other={}", self.drawn, g.live.display, g.hinge, shown.other.is_some());
             self.log.lock().expect("log").push(line);
         }
-        let level = 1000 + self.drawn as u16 * 3000;
+        let c = pose.camera;
+        let camera = [c.yaw.to_degrees(), c.pitch.to_degrees(), c.zoom, c.pan[0], c.pan[1]];
+        self.log.lock().expect("log").push(format!("camera {}", json!(camera)));
+        let level = 1000u16.wrapping_add((self.drawn as u16).wrapping_mul(3000));
         self.drawn += 1;
         Ok(Frame16 { width: self.size.0, height: self.size.1, rgba: vec![level; (self.size.0 * self.size.1 * 4) as usize] })
     }
@@ -1105,6 +1108,56 @@ fn a_take_of_a_recorded_fold_folds_as_the_device_did() {
     let mut asked = at(2000);
     asked["hinge"] = json!(180);
     assert_ne!(render(&mut s, asked), still(10));
+    std::fs::remove_dir_all(root).ok();
+}
+
+/// The committed recording with the camera script beside it (#6297): an intro that starts on the shut device from the
+/// front, swings aside while it opens and ends in front of the inner screen. The camera at each moment of
+/// `fold-pixel.intro.camera.json` is what the web player's browser test finds there too.
+#[test]
+fn a_recorded_fold_with_its_camera_script_is_the_scripted_intro() {
+    crate::table::register_table();
+    let _g = fresh();
+    if !decodes() {
+        return;
+    }
+    let (mut s, root, c) = folding("rec-intro");
+    let _served = c.serve();
+    let beside = |name: &str| -> Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-recording/testdata/recordings").join(name);
+        serde_json::from_slice(&std::fs::read(path).expect("fixture")).expect("json")
+    };
+    let (script, moments) = (beside("fold-pixel.intro.json"), beside("fold-pixel.intro.camera.json"));
+    // Wherever the scene was left, the script's first step sets the whole camera.
+    crate::scene::call("scene_set", &json!({"yaw": -70, "zoom": 1, "pan_x": 0.3, "lens_mm": 24}), None).expect("moved");
+    let mut take = |renderer: &str| {
+        let dir = root.join(renderer);
+        let output = json!({"frames_dir": dir.join("frames"), "fps": 10, "width": 320, "height": 200, "renderer": renderer});
+        let source = json!({"recording": c.m.id});
+        let out = call_with(&mut s, json!({"script": script, "output": output, "source": source})).expect("record");
+        assert_eq!((out["frames"].as_u64(), &out["warnings"]), (Some(36), &json!([])), "{out}");
+        take_pngs(&dir)
+    };
+    {
+        let (_r, log) = Registered::new(Ok(()), None);
+        take("gpu");
+        let log = log.lock().expect("log");
+        let cameras: Vec<Vec<f64>> =
+            log.iter().filter_map(|l| l.strip_prefix("camera ")).map(|l| serde_json::from_str(l).expect("camera")).collect();
+        for m in moments["moments"].as_array().expect("moments") {
+            let i = m["t_ms"].as_u64().expect("t_ms") as usize / 100;
+            let want = ["yaw", "pitch", "zoom", "pan_x", "pan_y"].map(|k| m[k].as_f64().expect(k));
+            let near = cameras[i].iter().zip(want).all(|(is, want)| (is - want).abs() < 1e-3);
+            assert!(near, "at {}: {:?}, not {want:?}", m["t_ms"], cameras[i]);
+            let fold = format!("fold {i} {} {} ", m["screen"].as_str().expect("screen"), m["hinge"]);
+            assert!(log.iter().any(|l| l.starts_with(&fold)), "no `{fold}` in {log:?}");
+        }
+    }
+    let frames = take("software");
+    if let Ok(d) = std::env::var("INTRO_DUMP") { for (i, f) in frames.iter().enumerate() { std::fs::write(format!("{d}/{i:02}.png"), f).unwrap(); } }
+    // 1.8 s: two thirds into the swing, the hinge at 72 degrees and the inner screen just on.
+    let still = sim_core::frame::decode_png(&frames[18]).expect("png");
+    assert_pinned(&still, "fold-intro-1800ms.png");
     std::fs::remove_dir_all(root).ok();
 }
 
