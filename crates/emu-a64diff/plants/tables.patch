@@ -1,0 +1,13 @@
+diff --git a/crates/emu-a64run/src/lib.rs b/crates/emu-a64run/src/lib.rs
+index 31202580e..94417d36b 100644
+--- a/crates/emu-a64run/src/lib.rs
++++ b/crates/emu-a64run/src/lib.rs
+@@ -320,7 +320,7 @@ impl Translator {
+     /// Empties what the registers no longer allow, however they were written.
+     fn sync(&mut self, cpu: &CpuState) {
+         let s = &cpu.sys;
+-        let registers = [s.tcr, s.ttbr0, s.ttbr1, s.sctlr, s.mair];
++        let registers = [s.tcr, 0, s.ttbr1, s.sctlr, s.mair];
+         if registers != self.registers {
+             self.registers = registers;
+             self.counts.flushed_registers += 1;
