@@ -105,6 +105,58 @@ test("a request for which nothing comes is made again until something does, and 
   assert.equal(trickle.log.length, 1);
 });
 
+for (const [seconds, asks] of [[30, 5], [100, 7]]) {
+  test(`an answer that takes ${seconds} s to begin is waited for, and the next one is asked for once`, async (t) => {
+    let now = 0;
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const clock = t.mock.method(performance, "now", () => now);
+    const v = bytes(3 * BLOCK);
+    // As a page's own source that gives its answer when it has all of it, and stops when it is told to.
+    const { files, log } = open({ a: v, b: v }, {
+      answer: (_, range, signal) => new Promise((done, fail) => {
+        const timer = setTimeout(done, seconds * 1000);
+        signal.addEventListener("abort", () => (clearTimeout(timer), fail(signal.reason)));
+      }),
+    });
+    const read = async (...range) => {
+      let got;
+      const from = now;
+      void files.read(...range).then((r) => (got = r));
+      for (; !got && now < from + 1e6; now += 500) {
+        t.mock.timers.tick(500);
+        for (let i = 0; i < 20; i++) await new Promise((done) => setImmediate(done));
+      }
+      return got.bytes;
+    };
+    equal(await read("a", 0, 5), v.slice(0, 5));
+    assert.equal(log.length, asks);
+    equal(await read("b", 0, null), v);
+    assert.equal(log.length, asks + 1, "it is known to be slow now");
+    clock.mock.restore();
+  });
+}
+
+test("a reader that meets a request which is silent for long makes its own", async () => {
+  const v = bytes(3 * BLOCK);
+  let asked = 0;
+  // The first two never answer.
+  const { files } = open({ a: v, b: v }, { answer: (_, range, signal) => asked++ % 2 === 0 && new Promise((_, fail) => signal.addEventListener("abort", () => fail(signal.reason))) }, { silent: 5000 });
+  for (const range of [["a", 0, 5], ["b", 0, null]]) {
+    const first = new AbortController();
+    const given = assert.rejects(files.read(...range, first.signal));
+    await new Promise((done) => setTimeout(done, 10));
+    const before = asked;
+    // It is given up six seconds later, and asked for at once again.
+    const real = performance.now;
+    performance.now = () => real.call(performance) + 6000;
+    first.abort();
+    await given;
+    const { bytes: got } = await files.read(...range).finally(() => (performance.now = real));
+    equal(got, v.slice(range[1], range[2] ?? undefined));
+    assert.equal(asked, before + 1);
+  }
+});
+
 test("a read that is given up stops its request unless another waits for it", async () => {
   let aborted = 0;
   const hang = (path, range, signal) => new Promise((_, fail) => signal.addEventListener("abort", () => (aborted++, fail(signal.reason))));

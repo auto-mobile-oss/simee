@@ -270,6 +270,12 @@ impl Video {
         video::Video::new(&recording.0, form.as_deref()).map(Video).map_err(thrown)
     }
 
+    /// Where the frames of its sound are, by the same questions; each is a keyframe. Undefined when it has none. A frame of
+    /// PCM is a whole file: 16 bits a sample, interleaved.
+    pub fn sound(recording: &Recording) -> Result<Option<Video>> {
+        Ok(video::Video::sound(&recording.0).map_err(thrown)?.map(Video))
+    }
+
     #[wasm_bindgen(getter)]
     pub fn form(&self) -> String {
         self.0.form().to_owned()
@@ -319,12 +325,13 @@ impl Video {
         self.0.file(chunk)
     }
 
-    /// `{codec, width, height}` for a decoder.
+    /// `{codec, width, height}` for a decoder; for sound `{codec, sampleRate, channels, delayNs}`, which is played `delayNs`
+    /// earlier than its frames' times.
     pub fn config(&self, config: usize) -> Option<String> {
         self.0.config(config)
     }
 
-    /// The decoder's `description`: H.264's `avcC`, and undefined for VP9.
+    /// The decoder's `description`: H.264's `avcC`, Opus's `OpusHead`, and undefined for VP9 and PCM.
     pub fn description(&self, config: usize) -> Option<Vec<u8>> {
         self.0.description(config).filter(|d| !d.is_empty()).map(<[u8]>::to_vec)
     }
