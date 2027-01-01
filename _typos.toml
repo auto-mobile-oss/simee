@@ -138,6 +138,9 @@ dd10dbe2 = "dd10dbe2"
 [default.extend-words]
 # The regular expression error REG_ESPACE ("out of memory") of bionic and BSD regex.h (crates/emu-elfload).
 espace = "espace"
+# The CPU vulnerability Spectre (docs/research/arm64-speed/boot-work.md, emu-avd's soft_trim).
+spectre = "spectre"
+Spectre = "Spectre"
 # ELF's relocation tables with addends, `.rela.dyn`; and names of hypotheses in the Lean proofs, `h` and what it is about.
 rela = "rela"
 haa = "haa"
