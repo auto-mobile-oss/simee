@@ -522,7 +522,7 @@ Next, by size:
 2. **Keep the TLB and jump caches across a change of address space**, tagged by ASID. 1.3 million of the 2 million
    flushes are register writes, and each makes the next accesses miss.
 3. **Native user code on several vCPUs**: invalidate by ASID instead of looking through every stub
-   (the boot profile's item 3, #6388).
+   (the boot profile's item 3, #6388). Done: [below](#invalidations-with-native-user-code-on-several-vcpus-6429).
 
 A boot in seconds is out of the translator's reach: a 4 vCPU first boot is some 70 G guest instructions, and each vCPU is
 idle for a quarter to a half of it. What an app's code pays after boot wasn't measured here.
@@ -553,6 +553,55 @@ vCPU 0 alone, 4 vCPUs with native user code off: 1016 and 1199 M before, 246 and
 the largest class left (147 M of vCPU 0's in the first boot after), and a load that misses the TLB is the
 interpreter's. That the FP and SIMD instructions left are mostly vector loads and stores that missed is a guess: they
 aren't counted apart.
+
+### Invalidations with native user code on several vCPUs (#6429)
+
+Why native user code made a translated boot of 4 vCPUs slower, counted (run
+[53070711098](https://github.com/auto-mobile-oss/simee/actions/runs/53070711098), the counters alone, 2026-12-31). Every
+`TLBI` looked the mappings of every stub of a vCPU up again at once, and a guest's page by page range flush overflowed
+the 32 operation shootdown batch into "everything". Per vCPU, over a boot of about 275 s:
+
+| | native on | native off |
+|---|---|---|
+| Pages looked up again | 700 to 745 million, to change about 0.65 million | none |
+| Looking them up | 67 to 72 s | none |
+| Waiting at `DSB` | 57 to 59 s | 6 to 9 s |
+| Making other vCPUs' invalidations | 51 to 54 s | 0.4 s |
+
+Now an invalidation records an (ASID, address range) on the stubs it concerns (`emu-a64walk`'s `stale`), and a stub
+looks those pages up before it next runs. `soft-arm-boot.yml`'s `android` job with `base`, so that each runner boots
+before, after and native off in turn: before is `e8c77977d`, after is `1b15a1cd2` (which also has `main` up to
+`bcd7c996f`), run [53085143332](https://github.com/auto-mobile-oss/simee/actions/runs/53085143332), API 36 `default`, a
+first boot with empty data, translated, shared `ubuntu-24.04-arm` runners (not publishable numbers). Seconds to `boot
+completed`, two boots each:
+
+| vCPUs | native before, s | native after, s | native off, s |
+|---|---|---|---|
+| 4 | 451, 451 | 326, 320 | 275, 276 |
+| 1, one runner | 515, 480 | 470, 495 | |
+| 1, another | 210, 225 | 210, 205 | |
+
+Run [53074245464](https://github.com/auto-mobile-oss/simee/actions/runs/53074245464) (after is `ef5087bdd`, without the
+sweep below) had 415 and 446 s before, 301 and 316 after and 260 and 276 off on one runner, and 290 and 286, 165 and
+165, 155 and 150 on a faster one.
+
+The counts of the 4 vCPU boots of the first table, each vCPU:
+
+| | before | after |
+|---|---|---|
+| Pages looked up again | 696 to 752 million | 12 to 14 million |
+| Looking them up | 86 to 91 s | 8 to 10 s |
+| Waiting at `DSB` | 69 to 76 s | 22 to 25 s (native off: 7 to 8 s) |
+| Making other vCPUs' invalidations | 64 to 65 s | 0.5 to 0.6 s |
+
+- **Native user code is still slower than native off on 4 vCPUs**, by about 17% here and 7% to 10% on the faster
+  runner. Part of it is the `DSB` wait: a vCPU that runs native code has its stub's thread stopped before it can answer.
+  A vCPU also makes 0.6 to 1 million entries into its stubs, with about 250,000 pages mapped on a fault in 27 to 30 s.
+  How the rest divides is not measured.
+- **On 1 vCPU** the change is within the spread of the boots.
+- An exited process's stub is never entered again, so lazily it was never emptied: a 1 vCPU boot had 256 stubs alive
+  instead of about 90. Stubs whose whole ASID was invalidated are now looked up when a stub is made (`ef5087bdd` to
+  `1b15a1cd2`), and 96 to 101 stay alive.
 
 ## Not measured
 

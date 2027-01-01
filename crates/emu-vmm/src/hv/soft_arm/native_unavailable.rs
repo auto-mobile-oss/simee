@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use emu_a64cpu::CpuState;
 use emu_a64interp::Tlbi;
+use emu_a64walk::stale::Stale;
 use emu_hvf::GuestRam;
 
 use super::native_options::Options;
@@ -60,7 +61,11 @@ impl Native {
         match *self {}
     }
 
-    pub(super) fn invalidate(&mut self, _: &CpuState, _: Tlbi, _: bool) {
+    pub(super) fn invalidate(&mut self, _what: Tlbi, _broadcast: bool) {
+        match *self {}
+    }
+
+    pub(super) fn note(&mut self, _new: &Stale) {
         match *self {}
     }
 
@@ -70,6 +75,10 @@ impl Native {
 
     pub(super) fn forget(&mut self) {
         match *self {}
+    }
+
+    pub(super) fn invalidation_line(&self, _idx: usize) -> String {
+        String::new()
     }
 
     pub(super) fn line(&self, _idx: usize) -> String {
