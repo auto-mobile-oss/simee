@@ -299,6 +299,7 @@ impl<E: Env> Cx<'_, E> {
         let slot = ((va >> 12) as usize) % SLOTS;
         if let Some(entry) = self.mmu.slots[slot]
             && emu_a64walk::in_range(translation, va)
+            && !emu_a64walk::el0_blocked(translation, va, access)
             && tlb::answers(entry, va, translation.asid)
             && emu_a64walk::allows(translation, entry.page, access)
         {
@@ -306,6 +307,7 @@ impl<E: Env> Cx<'_, E> {
         }
         if let Some(entry) = tlb::lookup(&self.mmu.blocks, va, translation.asid)
             && emu_a64walk::in_range(translation, va)
+            && !emu_a64walk::el0_blocked(translation, va, access)
             && emu_a64walk::allows(translation, entry.page, access)
         {
             return Ok(self.mapped(entry.page, va));

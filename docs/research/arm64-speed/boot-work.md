@@ -73,8 +73,9 @@ registers don't say it is free of Meltdown. The instruction count doesn't fall w
 vCPUs) but the interpreter runs 116 against 135 million instructions a second, so it is the emulator's cost of each
 page-table switch (a TLB flush on a `TTBR` write). Two ways to take it, neither needing the guest to weaken anything the
 owner hasn't chosen: **a TLB tagged by ASID that survives a `TTBR` write** (the translator's own list, item 2; it helps
-every guest, and with it KPTI costs little), or the CPU saying `CSV3` (truthful: the interpreter never speculates and a
-native stub doesn't map guest kernel memory). `kpti-off` stays opt-in until the owner picks.
+every guest, and with it KPTI costs little), or the CPU saying `CSV3` (truthful on this CPU, not because nothing speculates: EL0's
+views of the TLB hold only pages the tables give EL0, filled after the permission check, and a native stub doesn't map
+guest kernel memory, so KPTI protects nothing here). `kpti-off` stays opt-in until the owner picks.
 
 ## Owner choices (measured here or in a comparable run, none turned on)
 

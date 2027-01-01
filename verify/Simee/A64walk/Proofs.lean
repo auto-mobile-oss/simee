@@ -42,6 +42,8 @@ theorem run_ok {α : Type} {x : Result α} {P : α → Prop} (h : x ⦃ P ⦄) :
 @[simp] theorem TCR_A1_eq : TCR_A1 = ok 4194304#u64 := by unfold TCR_A1; rfl
 @[simp] theorem TCR_EPD1_eq : TCR_EPD1 = ok 8388608#u64 := by unfold TCR_EPD1; rfl
 @[simp] theorem TCR_AS_eq : TCR_AS = ok 68719476736#u64 := by unfold TCR_AS; rfl
+@[simp] theorem TCR_E0PD0_eq : TCR_E0PD0 = ok 36028797018963968#u64 := by unfold TCR_E0PD0; rfl
+@[simp] theorem TCR_E0PD1_eq : TCR_E0PD1 = ok 72057594037927936#u64 := by unfold TCR_E0PD1; rfl
 @[simp] theorem TCR_TBI0_eq : TCR_TBI0 = ok 137438953472#u64 := by unfold TCR_TBI0; rfl
 @[simp] theorem TCR_TBI1_eq : TCR_TBI1 = ok 274877906944#u64 := by unfold TCR_TBI1; rfl
 @[simp] theorem SCTLR_WXN_eq : SCTLR_WXN = ok 524288#u64 := by unfold SCTLR_WXN; rfl
@@ -295,12 +297,33 @@ theorem new_ok (pa : U8) (tcr t0 t1 sctlr : U64) (pan : Bool) :
   obtain ⟨r1, h1, -⟩ := region_size_spec d
   unfold Translation.new
   simp only [ha, hb, hc, hd, hips, h0, h1, TCR_A1_eq, TCR_EPD0_eq, TCR_TBI0_eq, TCR_EPD1_eq,
-    TCR_TBI1_eq, SCTLR_WXN_eq, TCR_AS_eq, lift, Aeneas.Std.bind_ok]
+    TCR_TBI1_eq, TCR_E0PD0_eq, TCR_E0PD1_eq, SCTLR_WXN_eq, TCR_AS_eq, lift, Aeneas.Std.bind_ok]
   repeat' refine bind_total ?_ (fun _ => ?_)
   all_goals first
     | exact ⟨_, rfl⟩
     | exact asid_of_ok _ _
     | (split <;> exact ⟨_, rfl⟩)
+
+/-- `FEAT_E0PD`: the lower half's `unprivileged_faults` is TCR_EL1 bit 55 (E0PD0) and the upper
+half's is bit 56 (E0PD1), and no other bit of TCR_EL1 sets either. -/
+theorem new_e0pd (pa : U8) (tcr t0 t1 sctlr : U64) (pan : Bool) :
+    ∃ t, Translation.new pa tcr t0 t1 sctlr pan = ok t ∧
+      t.lower.unprivileged_faults = bit tcr 55 ∧ t.upper.unprivileged_faults = bit tcr 56 := by
+  have e0 := test_ne tcr 36028797018963968#u64 55 (by decide) (by decide)
+  have e1 := test_ne tcr 72057594037927936#u64 56 (by decide) (by decide)
+  obtain ⟨a, ha, -⟩ := shr_spec tcr 14#i32 14 rfl (by decide)
+  obtain ⟨b, hb, -⟩ := shr_spec tcr 30#i32 30 rfl (by decide)
+  obtain ⟨c, hc, -⟩ := shr_spec tcr 32#i32 32 rfl (by decide)
+  obtain ⟨d, hd, -⟩ := shr_spec tcr 16#i32 16 rfl (by decide)
+  obtain ⟨ips, hips⟩ := output_size_ok c
+  obtain ⟨r0, h0, -⟩ := region_size_spec tcr
+  obtain ⟨r1, h1, -⟩ := region_size_spec d
+  unfold Translation.new
+  simp only [ha, hb, hc, hd, hips, h0, h1, TCR_A1_eq, TCR_EPD0_eq, TCR_TBI0_eq, TCR_EPD1_eq,
+    TCR_TBI1_eq, TCR_E0PD0_eq, TCR_E0PD1_eq, SCTLR_WXN_eq, TCR_AS_eq, lift, Aeneas.Std.bind_ok, e0, e1]
+  obtain ⟨x0, hx0⟩ := asid_of_ok t0 ((tcr &&& 68719476736#u64) != 0#u64)
+  obtain ⟨x1, hx1⟩ := asid_of_ok t1 ((tcr &&& 68719476736#u64) != 0#u64)
+  split <;> split <;> split <;> split <;> simp [hx0, hx1]
 
 /-! ## Faults -/
 
@@ -375,6 +398,16 @@ theorem half_ok (t : Translation) (va : U64) : ∃ h, half t va = ok h := by
   unfold half
   simp only [hm, lift, Aeneas.Std.bind_ok]
   split <;> exact ⟨_, rfl⟩
+
+/-- `FEAT_E0PD`: an access faults before any walk exactly when it is unprivileged and the half its
+address is in has its E0PD bit set. It never panics. -/
+theorem el0_blocked_eq (t : Translation) (va : U64) (a : Access) :
+    ∃ b side, half t va = ok side ∧ el0_blocked t va a = ok b ∧
+      (b = true ↔ a.unprivileged = true ∧ side.unprivileged_faults = true) := by
+  obtain ⟨side, hs⟩ := half_ok t va
+  cases hu : a.unprivileged
+  · exact ⟨false, side, hs, by simp [el0_blocked, hu], by simp [hu]⟩
+  · exact ⟨side.unprivileged_faults, side, hs, by simp [el0_blocked, hu, hs], by simp⟩
 
 /-- `in_range` never panics. -/
 theorem in_range_ok (t : Translation) (va : U64) : ∃ b, in_range t va = ok b := by
@@ -775,17 +808,26 @@ for `va` in the TTBR's table, then in the table each valid descriptor read names
 theorem walk_watched (o : Others) (t : Translation) (va : U64) (a : Access) :
     walk (watched o) [] t va a ⦃ r =>
       r.2.length ≤ 4 ∧
-      ((∃ c, start t va = ok (.Err c) ∧ r.2 = []) ∨
+      ((el0_blocked t va a = ok true ∧ r.2 = []) ∨
+       (∃ c, start t va = ok (.Err c) ∧ r.2 = []) ∨
        (∃ c, start t va = ok (.Ok c) ∧ Rooted t va c ∧ r.2.length + c.level.val ≤ 4 ∧
           Chain va.val c.granule c.level.val c.width.val c.table.val r.2)) ⦄ := by
+  obtain ⟨blocked, -, -, hb, -⟩ := el0_blocked_eq t va a
   obtain ⟨s, hs, hspec⟩ := run_ok (start_spec t va)
   unfold walk
-  simp only [hs, Aeneas.Std.bind_ok]
+  simp only [hb, Aeneas.Std.bind_ok]
+  cases blocked with
+  | true =>
+    obtain ⟨ab, hab⟩ := missing_ok Cause.Translation 0#u8 a
+    simp only [hab, Aeneas.Std.bind_ok, ite_true, spec_ok]
+    exact ⟨by simp, .inl ⟨by first | exact hb | trivial, by first | rfl | trivial⟩⟩
+  | false =>
+  simp only [Bool.false_eq_true, ite_false, hs, Aeneas.Std.bind_ok]
   cases s with
   | Err c =>
     obtain ⟨ab, hab⟩ := missing_ok c 0#u8 a
     simp only [hab, Aeneas.Std.bind_ok, spec_ok]
-    exact ⟨by simp, .inl ⟨c, by first | rfl | trivial | simp [hs], by first | rfl | trivial⟩⟩
+    exact ⟨by simp, .inr (.inl ⟨c, by first | rfl | trivial | simp [hs], by first | rfl | trivial⟩)⟩
   | Ok c =>
     have hf : Fits c := hspec.1
     have h3 := hf.1
@@ -793,7 +835,7 @@ theorem walk_watched (o : Others) (t : Translation) (va : U64) (a : Access) :
     rintro r ⟨more, m1, m2, m3⟩
     simp only [List.nil_append] at m1
     subst m1
-    exact ⟨by omega, .inr ⟨c, by first | rfl | trivial | simp [hs], hspec.2, by omega, m3⟩⟩
+    exact ⟨by omega, .inr (.inr ⟨c, by first | rfl | trivial | simp [hs], hspec.2, by omega, m3⟩)⟩
 
 /-- `walk` never panics for any memory that answers: whatever `read` returns, if it returns, so does
 the walk. -/
@@ -853,9 +895,17 @@ theorem walk_total {M : Type} (inst : Memory M) (hm : ∀ m x, ∃ r, inst.read 
             exact ends _ body
           · simp only [ite_true] at body
             exact ends _ body
+  obtain ⟨blocked, -, -, hb, -⟩ := el0_blocked_eq t va a
   obtain ⟨s, hs, hspec⟩ := run_ok (start_spec t va)
   unfold walk
-  simp only [hs, Aeneas.Std.bind_ok]
+  simp only [hb, Aeneas.Std.bind_ok]
+  cases blocked with
+  | true =>
+    obtain ⟨ab, hab⟩ := missing_ok Cause.Translation 0#u8 a
+    simp only [hab, Aeneas.Std.bind_ok, ite_true]
+    exact ⟨_, rfl⟩
+  | false =>
+  simp only [Bool.false_eq_true, ite_false, hs, Aeneas.Std.bind_ok]
   cases s with
   | Err c =>
     obtain ⟨ab, hab⟩ := missing_ok c 0#u8 a
@@ -865,6 +915,28 @@ theorem walk_total {M : Type} (inst : Memory M) (hm : ∀ m x, ∃ r, inst.read 
     have hf : Fits c := hspec.1
     have h3 := hf.1
     exact loop_total (4 - c.level.val) m c (by omega) hf
+
+/-- `FEAT_E0PD`: when `el0_blocked` holds, `walk` returns a translation fault at level 0 for the
+access, in any memory, and leaves that memory as it was: it reads nothing. -/
+theorem walk_blocked {M : Type} (inst : Memory M) (m : M) (t : Translation) (va : U64) (a : Access)
+    (h : el0_blocked t va a = ok true) :
+    ∃ ab, missing Cause.Translation 0#u8 a = ok ab ∧ ab.cause = Cause.Translation ∧ ab.level = 0#u8 ∧
+      walk inst m t va a = ok (Walked.Fault ab, m) := by
+  obtain ⟨ab, hab⟩ := missing_ok Cause.Translation 0#u8 a
+  have hc : ab.cause = Cause.Translation ∧ ab.level = 0#u8 := by
+    unfold missing at hab
+    cases hr : a.reach <;> simp [hr] at hab <;> (subst hab; exact ⟨rfl, rfl⟩)
+  refine ⟨ab, hab, hc.1, hc.2, ?_⟩
+  unfold walk
+  simp only [h, Aeneas.Std.bind_ok, hab, ite_true]
+
+/-- The same in memory others write: the log of reads stays empty. -/
+theorem walk_blocked_watched (o : Others) (t : Translation) (va : U64) (a : Access)
+    (h : el0_blocked t va a = ok true) :
+    ∃ ab, ab.cause = Cause.Translation ∧ ab.level = 0#u8 ∧
+      walk (watched o) [] t va a = ok (Walked.Fault ab, []) := by
+  obtain ⟨ab, -, h1, h2, h3⟩ := walk_blocked (watched o) [] t va a h
+  exact ⟨ab, h1, h2, h3⟩
 
 /-- `physical` never panics, for any page and address. -/
 theorem physical_ok (g : Page) (va : U64) : ∃ r, physical g va = ok r := by

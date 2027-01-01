@@ -12,6 +12,10 @@
 //! - [`walk`] ends after at most one read per level, whatever another vCPU does meanwhile, and reads
 //!   only descriptors for the address in tables a TTBR or a table descriptor it read names;
 //! - [`allows`] is the manual's permission table;
+//! - [`Translation::new`] sets a half's `unprivileged_faults` from TCR_EL1 bit 55 (E0PD0) and 56
+//!   (E0PD1) and no other bit (`new_e0pd`); [`el0_blocked`] holds exactly for an unprivileged access
+//!   to a half with it set (`el0_blocked_eq`); and when it holds, [`walk`] answers a level 0
+//!   translation fault and reads nothing, in any memory (`walk_blocked`);
 //! - after [`tlb::flush`], [`tlb::lookup`] finds no entry the operation drops, and every other entry
 //!   is as it was.
 //!
@@ -27,8 +31,8 @@
 //! which a CPU that uses this crate must not report in its ID registers: the 64 KiB granule, 52-bit
 //! addresses (LPA, LVA, LPA2), small translation tables (TTST), hardware access and dirty flags
 //! (HAFDBS, so the walk never writes memory), hierarchical permission disables (HPDS), permission
-//! indirection and overlays, PAN3, E0PD, pointer authentication's TBID, BTI's guarded pages, and
-//! range and outer shareable TLBI.
+//! indirection and overlays, PAN3, pointer authentication's TBID, BTI's guarded pages, and
+//! range and outer shareable TLBI. (`FEAT_E0PD` is here: see [`el0_blocked`].)
 //!
 //! Where the manual leaves a choice to the implementation: a TG0 or TG1 naming a granule that isn't
 //! here reads as 4 KiB, and a T0SZ or T1SZ outside 16 to 39 reads as the nearest of the two.
@@ -72,6 +76,9 @@ pub const TCR_EPD1: u64 = 1 << 23;
 pub const TCR_AS: u64 = 1 << 36;
 pub const TCR_TBI0: u64 = 1 << 37;
 pub const TCR_TBI1: u64 = 1 << 38;
+/// E0PD0 and E0PD1 (`FEAT_E0PD`): unprivileged accesses to the half fault.
+pub const TCR_E0PD0: u64 = 1 << 55;
+pub const TCR_E0PD1: u64 = 1 << 56;
 /// SCTLR_EL1.WXN: what is writable is never executable.
 pub const SCTLR_WXN: u64 = 1 << 19;
 
@@ -130,6 +137,8 @@ pub struct Half {
     pub disabled: bool,
     /// TBIx: the top byte of an address is not translated.
     pub top_byte_ignored: bool,
+    /// E0PDx: an unprivileged access faults without a walk ([`el0_blocked`]).
+    pub unprivileged_faults: bool,
 }
 
 /// The registers' part in a translation, with stage 1 enabled.
@@ -202,6 +211,7 @@ impl Translation {
                 size: region_size(tcr),
                 disabled: tcr & TCR_EPD0 != 0,
                 top_byte_ignored: tcr & TCR_TBI0 != 0,
+                unprivileged_faults: tcr & TCR_E0PD0 != 0,
             },
             upper: Half {
                 ttbr: ttbr1,
@@ -209,6 +219,7 @@ impl Translation {
                 size: region_size(tcr >> 16),
                 disabled: tcr & TCR_EPD1 != 0,
                 top_byte_ignored: tcr & TCR_TBI1 != 0,
+                unprivileged_faults: tcr & TCR_E0PD1 != 0,
             },
             physical_bits: if ips < physical_bits { ips } else { physical_bits },
             write_never_execute: sctlr & SCTLR_WXN != 0,
@@ -346,6 +357,14 @@ pub fn in_range(translation: &Translation, va: u64) -> bool {
     let mask: u64 = if side.top_byte_ignored { offset_mask(56 - width) } else { u64::MAX >> width };
     let want: u64 = if va & (1 << 55) != 0 { mask } else { 0 };
     (va >> width) & mask == want
+}
+
+/// Whether `access` faults before any walk or TLB entry is looked at, by `TCR_EL1.E0PD0` or `E0PD1`
+/// (`FEAT_E0PD`, D8.1): an unprivileged access (EL0's, or `LDTR` and `STTR`'s) to an address of the
+/// half whose bit is set is a level 0 translation fault, whatever the tables hold. It is how a
+/// kernel keeps its own half out of EL0's reach without unmapping it at every entry.
+pub fn el0_blocked(translation: &Translation, va: u64, access: Access) -> bool {
+    access.unprivileged && half(translation, va).unprivileged_faults
 }
 
 /// Where a walk stands: the table to read next and the limits of the table descriptors so far.
@@ -540,6 +559,9 @@ pub enum Walked {
 
 /// Translates `va` for `access`. An access that crosses a page needs a walk for each page.
 pub fn walk<M: Memory>(memory: &mut M, translation: &Translation, va: u64, access: Access) -> Walked {
+    if el0_blocked(translation, va, access) {
+        return Walked::Fault(missing(Cause::Translation, 0, access));
+    }
     let mut at = match start(translation, va) {
         Ok(at) => at,
         Err(cause) => return Walked::Fault(missing(cause, 0, access)),

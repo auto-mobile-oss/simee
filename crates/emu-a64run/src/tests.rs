@@ -515,6 +515,45 @@ fn el0_that_the_caller_runs_is_not_translated() {
     assert_eq!((ran.instructions, translator.stats().translated), (1, 0), "{:?}", translator.stats());
 }
 
+#[test]
+fn e0pd_faults_an_unprivileged_access_that_the_tlb_held() {
+    // ldtr x1, [x2]; hvc: EL1 reading with EL0's rights, from a page EL0 may read.
+    let mut ours = machine(&[0xf840_0841, HVC]);
+    // Read-only for EL1 and EL0 (AP 11): EL1 may not run a page EL0 can write, and this holds the code too.
+    let block: u64 = BASE | (1 << 10) | (3 << 8) | (3 << 6) | 1;
+    ours.ram.write(BASE + 8, &block.to_le_bytes()).unwrap();
+    ours.ram.write(MIDDLE, &0x1122_3344_5566_7788u64.to_le_bytes()).unwrap();
+    let mut translator = Translator::new().unwrap();
+    translator.map(BASE, Arc::new(RamRange::new(ours.ram.clone(), BASE, SIZE as usize).unwrap()));
+    let mut run = |tcr: u64| {
+        let mut cpu = cpu(&mut Random(9));
+        cpu.sys.tcr |= tcr;
+        cpu.x[1] = 0;
+        cpu.x[2] = MIDDLE;
+        let mut mmu = Box::new(Mmu::new());
+        let step = loop {
+            let came = translator.run(&mut cpu, &mut mmu, &mut ours, None, 100).step;
+            if came != Step::Next {
+                break came;
+            }
+        };
+        (step, cpu.x[1])
+    };
+    // The load goes through, and the TLB holds the page for EL0's view.
+    let (step, x1) = run(0);
+    assert!(matches!(step, Step::Hypercall(_)) && x1 == 0x1122_3344_5566_7788, "{step:?} {x1:x}");
+    // E0PD1 is the upper half's: no change for an address in the lower. E0PD0 faults the load, a level 0
+    // translation fault, from the same block of code with the TLB's entry in place.
+    let (step, x1) = run(emu_a64walk::TCR_E0PD1);
+    assert!(matches!(step, Step::Hypercall(_)) && x1 == 0x1122_3344_5566_7788, "{step:?} {x1:x}");
+    let (step, x1) = run(emu_a64walk::TCR_E0PD0);
+    let Step::Exception(e) = step else { panic!("{step:?}") };
+    assert_eq!((e.syndrome >> 26, e.syndrome & 0x3f, x1), (0x25, 0x04, 0));
+    // Without it the load goes through again.
+    let (step, x1) = run(0);
+    assert!(matches!(step, Step::Hypercall(_)) && x1 == 0x1122_3344_5566_7788, "{step:?} {x1:x}");
+}
+
 /// Addresses that an empty TLB slot or jump cache entry could be taken for.
 #[test]
 fn an_address_nothing_has_matches_nothing() {
