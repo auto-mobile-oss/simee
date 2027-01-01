@@ -116,6 +116,7 @@ fn plan_in(dir: &Path, rootfs: PathBuf) -> (Plan, IdMap, bool) {
         // The launch itself fails when the host doesn't set them.
         limits: simee_emu_container::cgroup::Limits { memory: Some(1 << 30), cpus: Some(2) },
         setprops: vec![],
+        bluetooth: true,
     };
     match launch::plan(&spec, &FsView, idmap.clone(), helper()) {
         Ok(p) => (p, idmap, true),

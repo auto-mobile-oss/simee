@@ -321,6 +321,7 @@ pub fn boot(
         gpu: GpuMode::Guest,
         props: props(&avd.name, &opts.props),
         setprops: setprops(&opts.props),
+        bluetooth: std::env::var_os("SIMEE_CONTAINER_BLUETOOTH").is_some(),
         adb_port,
         adb_auth: AdbAuth::host_keys(&keys)?,
         // To compare with: whatever tool the host has.

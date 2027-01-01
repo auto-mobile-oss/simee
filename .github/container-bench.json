@@ -1,11 +1,11 @@
 {
   "runners": [
-    {"name": "arm-a", "os": "ubuntu-24.04-arm", "order": "new"},
-    {"name": "arm-b", "os": "ubuntu-24.04-arm", "order": "new"}
+    {"name": "arm-a", "os": "ubuntu-24.04-arm", "order": "new new@SIMEE_CONTAINER_BLUETOOTH=1 new"},
+    {"name": "arm-b", "os": "ubuntu-24.04-arm", "order": "new@SIMEE_CONTAINER_BLUETOOTH=1 new new@SIMEE_CONTAINER_BLUETOOTH=1"}
   ],
   "base": "",
   "new_args": "",
   "base_args": "",
-  "boots": "2",
+  "boots": "3",
   "apps": "0"
 }
