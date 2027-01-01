@@ -24,6 +24,7 @@ result=$out/bench.txt
 say() { echo "$*" | tee -a "$result"; }
 now_ms() { date +%s%3N; }
 
+export SIMEE_IMAGE_TIMING=1 # the first boot says what preparing the image took
 home=$(mktemp -d) # closed to other users, as a home directory
 export ANDROID_HOME=$home/sdk ANDROID_AVD_HOME=$home/avd
 unset ANDROID_SDK_ROOT

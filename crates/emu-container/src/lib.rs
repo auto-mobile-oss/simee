@@ -88,13 +88,24 @@ pub fn ensure_image(req: &ImageRequest) -> Result<image::Paths> {
 fn ensure_pinned(img: &image::Pinned, pin: &image::ArchPin, req: &ImageRequest, helper: Option<&launch::Helper>) -> Result<image::Paths> {
     let paths = image::paths(req.cache, img, pin);
     let mut step = image::next_step(&paths, pin, req.fetch)?;
+    // `SIMEE_IMAGE_TIMING=1`: what each part of preparing the image took, on stderr (docs/research/arm64-speed/container.md).
+    let timing = std::env::var_os("SIMEE_IMAGE_TIMING").is_some();
+    let mut lap = std::time::Instant::now();
+    let mut took = |what: &str| {
+        if timing {
+            eprintln!("emu: image: {what} {:.2}s", lap.elapsed().as_secs_f64());
+        }
+        lap = std::time::Instant::now();
+    };
     if step == image::Step::Pull {
         std::fs::create_dir_all(paths.layout.parent().unwrap_or(req.cache)).map_err(|e| image::Error::Io(paths.layout.clone(), e))?;
         run(&image::pull_command(img, pin, &paths.layout))?;
+        took("pulled");
         step = image::Step::Unpack;
     }
     if step == image::Step::Unpack {
         let layer = image::verify_layout(&paths.layout, pin)?;
+        took("verified");
         // Container root must be able to read the layer and run the helper (root-run: it is
         // another user).
         launch::check_searchable(req.idmap, &layer)?;
@@ -111,6 +122,7 @@ fn ensure_pinned(img: &image::Pinned, pin: &image::ArchPin, req: &ImageRequest, 
         let apexes = words(req.helper.argv(&["unpack-apexes".into(), paths.rootfs.display().to_string()]));
         let script = format!("set -eu\nread -r _go\n{tar}\nexec {apexes}\n");
         let reach = [layer.as_path(), &paths.rootfs, &req.helper.program];
+        took("prepared");
         let child = launch::spawn_isolated(req.idmap, &script, helper, &reach, Stdio::null(), Stdio::piped())?;
         let out = child.wait_with_output().map_err(|err| Error::Spawn { command: "unshare tar".into(), err })?;
         if !out.status.success() {
@@ -121,6 +133,7 @@ fn ensure_pinned(img: &image::Pinned, pin: &image::ArchPin, req: &ImageRequest, 
                 detail: format!(": {}", String::from_utf8_lossy(&out.stderr).trim()),
             });
         }
+        took("unpacked (tar, then the APEX packages)");
         std::fs::write(&paths.unpacked, format!("{}\n", image::unpacked_marker(pin)))
             .map_err(|e| image::Error::Io(paths.unpacked.clone(), e))?;
     }
