@@ -21,7 +21,7 @@ def main():
     groups, order, times = {}, [], []
     with open(args.file, errors="replace") as f:
         for line in f:
-            m = re.match(r"START (\S+)-(\d+) total (\S+) wait (\d+)", line)
+            m = re.search(r"START (\S+)-(\d+) total (\S+) wait (\d+)", line)
             if m:
                 g = m.group(1)
                 if g not in groups:
@@ -29,7 +29,7 @@ def main():
                     order.append(g)
                 groups[g].append(int(m.group(4)))
                 continue
-            m = re.match(r"MS (\S+) (\d+)", line)
+            m = re.search(r"MS (\S+) (\d+)", line)
             if m:
                 times.append((m.group(1), int(m.group(2))))
     for g in order:
