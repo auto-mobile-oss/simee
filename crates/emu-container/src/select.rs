@@ -163,12 +163,12 @@ pub fn advice(view: &dyn HostView, abi: &str) -> Option<String> {
     let Some(first) = blockers.first() else {
         return Some(
             "this host has what a container needs: Android 15 runs on its own CPU with no virtual machine, and boots in seconds. \
-             `emu -create-avd NAME -backend container`, then `emu -avd NAME -backend container -container-pull`"
+             'emu -create-avd NAME -backend container', then 'emu -avd NAME -backend container -container-pull'"
                 .into(),
         );
     };
     let more = if blockers.len() > 1 {
-        format!(" ({} more: `emu -backend container -accel-check` lists them)", blockers.len() - 1)
+        format!(" ({} more: 'emu -backend container -accel-check' lists them)", blockers.len() - 1)
     } else {
         String::new()
     };
