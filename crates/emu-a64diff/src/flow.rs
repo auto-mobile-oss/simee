@@ -20,16 +20,16 @@ use crate::exec::{Allowed, Flow, Image, Outcome, State, differences};
 use crate::guest::{BASE, DATA};
 use crate::rng::Random;
 
-const NOP: u32 = 0xd503_201f;
+pub(crate) const NOP: u32 = 0xd503_201f;
 /// The words a program ends in, each a branch to its first word.
-const TAIL: usize = 4;
+pub(crate) const TAIL: usize = 4;
 
 fn imm19(words: i64) -> u32 {
     ((words as u32) & 0x7_ffff) << 5
 }
 
 /// One word of a program of `len` words, for slot `at`.
-fn word(random: &mut Random, at: usize, len: usize) -> Vec<u32> {
+pub(crate) fn word(random: &mut Random, at: usize, len: usize) -> Vec<u32> {
     let target = |random: &mut Random| random.below((len - TAIL) as u64) as i64;
     let to = target(random);
     let rel = to - at as i64;
