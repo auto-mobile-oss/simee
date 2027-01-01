@@ -3,20 +3,29 @@
 One lane of the arm64 speed campaign: Android's kind of drawing on simee's lavapipe, on an arm64 Linux host with no GPU,
 apart from the guest.
 
-Measured 2027-01-01, [run 53094722306](https://github.com/auto-mobile-oss/simee/actions/runs/53094722306): `lavapipe-26.2.8-14` (the
+The first run (`-14`) is below and is kept as it was measured; the runs on `lavapipe-26.2.8-15` (the release with NEON color packing,
+auto-mobile-oss/mesa#22) are in "Vector width on -15" and "Which layers miss the texture-only path". Measured 2027-01-01,
+[run 53094722306](https://github.com/auto-mobile-oss/simee/actions/runs/53094722306): `lavapipe-26.2.8-14` (the
 release `main` pins), two `ubuntu-24.04-arm` runners, each Neoverse N2 with 4 CPUs, 4 rounds on each. **Hosted runners are shared, so
 no number here is publishable, and a ratio compares two settings inside one job.** The tables are runner 1's. Runner 2's default
-frame times are within 4 % of them. Every table is from that run.
+frame times are within 4 % of them. Every table is from that run unless it names another.
 
 ## Short answer
 
-- **Shading is the cost.** With the fragment shaders off, a full-screen composition takes 0.9 ms instead of 63.6.
+- **Shading is the cost.** With the fragment shaders off, a full-screen composition takes 0.9 ms instead of 63.6 (on `-14`).
 - **All four rasterizer threads is the right number**, also when four other threads are busy. Fewer threads make every frame
   longer and save no CPU time.
 - **Next to four busy threads a frame takes 2.3 to 2.7 times as long**, and up to 3.6 times for frames under 3 ms (1080 wide).
-- **256-bit vectors draw the same pictures in 13 % to 43 % less time** for six of nine workloads, and no slower for the other three.
-  Much of that may be the cost auto-mobile-oss/mesa#22 already takes; it has to be measured again on top of it.
-- **Where the time goes inside the driver was not measured**: the `perf` step failed on both runners.
+- **On `-14`, 256-bit vectors drew the same pictures 13 to 43 % faster in six of nine workloads. On `-15` the gain is mostly gone**: 13 to 14 %
+  for the compositor, 8 to 9 % for the stretch effect, 3 to 4 % for images and masks, and three workloads are slower by 2 to 9 %
+  (solid fills, glyphs, solid color layers). Three runners agree within 0.02. As the reading of `lp_bld_conv.c` suggested, #22's
+  packing is the cost wide vectors were avoiding. See "Vector width on -15".
+- **Three kinds of layer draw on the fast texture path; the rest cost 10 to 17 times as much.** A layer with a plane alpha
+  below 1, a solid color layer and a YUV layer go through `compositor.frag`, at 42 ms for the bench's four layers against 3 ms.
+  Blending by a constant alpha with the texture shader (3.6 ms) and a solid color from push constants (0.5 ms) stay on the fast
+  path, so those two can be fixed in gfxstream. A shader that multiplies the texture by an alpha does not, whether the alpha is in the
+  uniform block or in push constants (37 ms): that one is in lavapipe. See "Which layers miss the texture-only path".
+- **Where the time goes inside the driver was not measured**: the `perf` step failed on both runners and is removed (below).
 
 ## How
 
@@ -33,6 +42,9 @@ shell loops beside the drawing, in the place of a guest's four vCPU threads.
 | `image`, `mask` | 150 scaled images, 150 scaled 8-bit masks, as Skia draws them |
 | `glyph` | 4,000 glyphs |
 | `stretch`, `blur` | Android's overscroll stretch, and one pass of its background blur |
+| `layer-alpha`, `layer-alpha-push` | the composition with a shader that multiplies the texture by the layer's alpha, from the uniform block and from push constants (`scripts/bench/lavapipe-shaders/`) |
+| `layer-fade` | the texture-only shader with `CONSTANT_ALPHA` blend factors, for a plane alpha |
+| `layer-solid`, `layer-solid-push` | a solid color layer: `alpha * color` from the uniform block, and a color from push constants |
 
 ## What each workload costs
 
@@ -74,9 +86,9 @@ Default settings (4 threads, 128-bit vectors), ms a frame:
   They take 2.3 to 2.7 times as long, because a frame is done only when its last thread is.
 - **Not measured:** what the busy threads lost, and whether real vCPU threads, which sleep and wake, behave as the loops do.
 
-## Vector width
+## Vector width on -14
 
-`LP_NATIVE_VECTOR_WIDTH=256`, against the default of 128 on this CPU, whose registers are 128 bits wide. Every picture was the
+`LP_NATIVE_VECTOR_WIDTH=256`, against the default of 128 on this CPU, whose registers are 128 bits wide, on `lavapipe-26.2.8-14`. Every picture was the
 default's, byte for byte.
 
 | | compositor | texture | solid | round | image | glyph | mask | stretch | blur |
@@ -85,15 +97,95 @@ default's, byte for byte.
 | against the default | 0.57 | 1.00 | 0.59 | 1.00 | 0.79 | 0.87 | 0.79 | 0.74 | 1.00 |
 | 540x960, against the default | 0.57 | 1.00 | 0.61 | 0.99 | 0.79 | 0.95 | 0.79 | 0.74 | 1.00 |
 
-The CPU time falls with the frame (`compositor` 11.3 to 6.5 s), and both runners agree within 0.02. The rounds of one setting differ by
-1 % or so, so this is no noise.
+## Vector width on -15
 
-**What mesa#22 already takes.** In `-14`, arm64 code packs shaded colors to 8 bits one element at a time through the stack.
-auto-mobile-oss/mesa#22 (merged, in `lavapipe-26.2.8-15`, pinned by #6546, which is still open) packs them with NEON: 44 % less raster CPU for
-the launcher and for Settings in simee's containers, by its own run
-[53111241583](https://github.com/auto-mobile-oss/simee/actions/runs/53111241583). This run is from before it. Its fast path is for 4-lane vectors
-only, so 256-bit vectors would not use it: **the two gains probably do not add**, and wide vectors on `-15` could even lose. That
-it is the same cost is an inference from the similar size and from the code; nothing here proves it.
+Measured 2027-01-01, [run 53128821818](https://github.com/auto-mobile-oss/simee/actions/runs/53128821818): `lavapipe-26.2.8-15`, three
+`ubuntu-24.04-arm` runners (Neoverse N2, 4 CPUs), 4 rounds each, `LP_NATIVE_VECTOR_WIDTH=256` against the default 128 (`-f configs=vec256`).
+Rounds 1 and 3 ran the default first, 2 and 4 the wide config first. The two orders differ by at most 0.02 in every cell but one
+(0.11, `texture` at 540 on one runner, whose frames are 0.7 ms), and the three runners differ by at most 0.01, so each cell is the range over
+runners of the median of all four rounds. Every picture was the default's, byte for byte.
+
+| ratio, 256 over 128 (below 1 is faster) | compositor | texture | solid | round | image | glyph | mask | stretch | blur | layer-alpha | layer-solid |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1080x2400 | 0.86 to 0.87 | 0.99 to 1.00 | 1.03 | 1.00 to 1.01 | 0.96 | 1.02 to 1.03 | 0.97 | 0.91 to 0.92 | 1.00 | 0.86 | 1.08 to 1.09 |
+| 540x960 | 0.86 to 0.87 | 0.99 to 1.00 | 1.03 to 1.04 | 1.01 to 1.02 | 0.97 | 1.04 | 0.98 | 0.92 to 0.93 | 1.00 | 0.86 | 1.08 to 1.09 |
+| default, ms (1080, runner 1) | 42.1 | 3.0 | 5.7 | 2.7 | 23.7 | 5.8 | 22.0 | 21.1 | 67.0 | 37.2 | 8.3 |
+| CPU s a run, 128 to 256 (1080, runner 1) | 7.5 to 6.5 | 1.4 to 1.4 | 1.5 to 1.5 | 0.7 to 0.7 | 4.3 to 4.2 | 1.2 to 1.2 | 4.0 to 3.9 | 3.9 to 3.6 | 12.6 to 12.5 | 6.6 to 5.7 | 1.5 to 1.7 |
+
+- **Wide vectors no longer pay.** The best cell is 0.86 (`compositor`), against 0.57 on `-14`. `solid` went from 0.59 to 1.03.
+- **The three that don't gain, and what they lose:** `texture`, `round` and `blur` are within 2 % of the default (`blur` exactly 1.00), in both orders,
+  so they lose nothing. The ones that lose are other: `solid` 3 to 4 %, `glyph` 2 to 4 % and `layer-solid` 8 to 9 % slower, with a little more CPU
+  (`layer-solid` 1.5 to 1.7 s).
+- **`-15` alone is the bigger win.** Different runs on different days, and runners differ, so this is a hint and not a result: the default
+  frames went from 63.6 to 42.1 ms (`compositor`), 10.0 to 5.7 (`solid`), 28.7 to 23.7 (`image`), 27.0 to 22.0 (`mask`) and 25.9 to 21.1 ms
+  (`stretch`) against the `-14` tables below. `blur` (66 ms) and `texture` did not move.
+- **What follows:** there is nothing to switch. The one case left, a 13 % gain on the compositor with a 3 to 9 % loss on fills and
+  glyphs, is not worth an environment variable by itself. A NEON path for 8 lanes is not worth trying on this evidence.
+
+## Which layers miss the texture-only path
+
+Host composition is gfxstream's `CompositorVk` (fork branch `simee`, `host/vulkan/compositor_vk.cpp`). It draws each layer of a
+composition request as one quad into one color attachment. **No layer has a stencil buffer**: the render pass has a color attachment
+only (stencil load and store `DONT_CARE`, no depth or stencil image), so the stencil cause of auto-mobile-oss/mesa#23 does not apply to
+composition. Every layer is sampled with `LINEAR` min and mag filters and `CLAMP_TO_EDGE`, so none takes llvmpipe's `blit_rgba` path
+(that wants `NEAREST`); all go through the general scanline sampler, which is what `texture` measures. The fork's matchers are in
+`lp_state_fs_analysis.c` and `lp_state_fs_linear.c` of `auto-mobile-oss/mesa` (MIT).
+
+What gfxstream decides (`buildCompositionVk`, from gfxstream#6): a layer gets the texture-only shader when its composition type is
+`HWC2_COMPOSITION_DEVICE`, its plane alpha is exactly 1.0 and its image is not YUV; it also gets the blend-free pipeline when its blend
+mode is `NONE`. The scale, crop and rotation (`transform`) change only the vertex and texcoord matrices, so they never change the
+shader.
+
+| Layer | Composition type | Format | Scaling | Blend | Stencil | Shader | 1080x2400, 4 layers |
+|---|---|---|---|---|---|---|---|
+| opaque app window, wallpaper, launcher | device, alpha 1 | RGBA8 | 1:1 or any crop, bilinear | none | none | texture-only, no blend | 3 ms (`texture`, with blending on) |
+| translucent layer (status bar, IME, popup), premultiplied | device, alpha 1 | RGBA8 | as above | `ONE`, `1 - src.a` | none | texture-only | 3 ms |
+| **fading layer: plane alpha below 1** (window animation, dim) | device, alpha < 1 | RGBA8 | as above | premultiplied | none | **`compositor.frag`** | **42 ms** (`compositor`) |
+| **solid color layer** (background color, dim) | solid color | none (1x1 stand-in, color from the uniform block) | to the display frame | premultiplied | none | **`compositor.frag`** | **8.3 ms**, a fill of the whole screen |
+| **YUV layer** (video, camera) | device | a YUV format with its own sampler conversion | as above | as above | none | **`compositor.frag`**, with the conversion | not measured: quadbench has no YUV |
+| screen mask (round or cut-out display), drawn by `drawScreenMask` | device, drawn as an image | RGBA8 | 1:1 | alpha blending | none | `compositor.frag` | not measured; a single layer |
+
+- **Which of these SurfaceFlinger sends in a real session was not measured.** The table is from the code. Expect the first two rows in every frame,
+  the guest's client-composition target among them (a device layer); fading layers for an animation's length; solid color and YUV layers rarely. What the guest's hardware composer sends per frame would take a counter in
+  gfxstream's `buildCompositionVk` (a log line per layer kind), which this lane does not change.
+- **Cost of the misses.** A frame in quadbench is three opaque layers and one translucent one, all drawn with the same shader: 42 ms with
+  `compositor.frag` against 3 ms with the texture-only one. So a fading layer costs about 10 ms at 1080x2400, most of a 16.7 ms frame on
+  four idle threads, and a solid color layer 8 ms, while the same layer on the fast path costs under 1 ms.
+
+What each kind could cost instead, same runs ([run 53131874175](https://github.com/auto-mobile-oss/simee/actions/runs/53131874175),
+`lavapipe-26.2.8-15`, three runners agreeing within 8 % in every cell; `no-linear` is `LP_PERF=no_rast_linear,no_solid`, which turns the
+scanline paths off: a ratio near 1 means the draw never used them):
+
+| 1080x2400, ms a frame | default | with the fast paths off | on the fast path? |
+|---|---|---|---|
+| `texture`: texture-only shader (fading layers today do not use it) | 2.9 | 12.2 times | yes |
+| `compositor`: gfxstream's general shader | 42.1 | 0.99 times | **no** |
+| `layer-alpha`: texture times the layer's alpha, from the uniform block, no branch, no color transform | 37.3 | 1.00 times | **no** |
+| `layer-alpha-push`: the same alpha from push constants | 37.0 | 1.01 times | **no** |
+| `layer-fade`: the texture-only shader and the blend factors `CONSTANT_ALPHA`, `1 - CONSTANT_ALPHA` | 3.6 | 10.4 times | **yes** |
+| `layer-solid`: `alpha * color` from the uniform block | 8.3 | 1.03 times | **no** |
+| `layer-solid-push`: the color from push constants | 0.5 | 16.5 times | **yes** |
+
+At 540x960 the same draws take 0.7, 8.6, 7.6, 7.5, 0.8, 1.7 and 0.2 ms, with the same paths. The pictures of `compositor` and `layer-alpha`
+equal `texture`'s byte for byte at both sizes (alpha is 1 in the bench).
+
+- **What is in gfxstream's reach** (nothing here is changed by this lane; it is one issue for the gfxstream lane):
+  - *A plane-alpha layer* can use the texture-only shader and `CONSTANT_ALPHA` blending, 12 times cheaper. It is exact where the layer's pixels
+    are opaque (an opaque window fading, the common case): premultiplied source color `c` with alpha `a` wants `c * alpha + dst * (1 - a * alpha)`, and
+    the blend gives `c * alpha + dst * (1 - alpha)`. Where a pixel of a translucent layer has `a < 1`, the result is a little too dark. Whether that
+    may ship is the owner's call, and it needs a picture test with translucent pixels, which this bench does not have.
+  - *A solid color layer* can be a shader that takes its color from push constants (`push3.frag`'s shape), 17 times cheaper, or a clear of the
+    scissored area.
+  - *A YUV layer* has to convert; nothing to gain in this lane.
+- **What is in lavapipe's** (put here and not fixed, by the scope of this lane): the fork's matchers accept a texture copy, the stretch effect,
+  the blur and Android's color filter, by shape, and a general "texture times a value" shader takes none of them, with the alpha in the uniform
+  block or in push constants alike. Two causes are visible in the code and only one is checked. *Checked:* `lp_linear.c` converts the whole
+  constant buffer ("All of the constant buffer is converted, whatever the shader reads") and refuses one of more than `LP_MAX_LINEAR_CONSTANTS * 4`
+  = 64 floats or with any value outside [0, 1]; gfxstream's uniform block is 68 floats (three 4x4 matrices, `mode`, `alpha`, `color`) and its
+  matrices hold negative numbers, so a shader that reads it never qualifies. *Not found:* why the push-constant version, whose block is 8 floats
+  in [0, 1] under the bench, misses too. `LP_DEBUG=linear,linear2` prints nothing about it in the release build (the run's step for this is in the
+  job summary and is empty), so finding it needs a build of the fork with the analysis logging why it refuses a shader. Whoever owns the
+  matchers should start with `layer-alpha-push` (`scripts/bench/lavapipe-shaders/alpha_push.frag`).
 
 ## Where the time goes
 
@@ -115,9 +207,9 @@ it is the same cost is an inference from the similar size and from the code; not
 - **The images here are a best case.** They match the linear path; the description of auto-mobile-oss/mesa#23 (open) reports that in simee's containers no
   app's images did, for a stencil buffer and `noperspective` inputs.
 
-**No `perf` data.** `lavapipe-arm-profile.sh` stopped at its first report on both runners (`exit code 1`), and `profile.md` has one
-heading and no samples. The script discards `perf`'s error output, so the cause is not recorded. `soft-arm-boot.yml`, where `perf` works on
-the same runners, installs `linux-tools-$(uname -r)` and lowers `kernel.perf_event_paranoid`; this workflow does neither.
+**No `perf` data, and the step is removed.** `lavapipe-arm-profile.sh` stopped at its first report on both runners (`exit code 1`); the
+script discarded `perf`'s error output, so the cause was not recorded. The Mesa fork's owner has per-function profiles on Neoverse N2, so the
+script and the workflow's profile step are gone and the workflow downloads no symbols archive. It is in the git history if needed.
 
 ## Shader cache
 
@@ -135,19 +227,15 @@ frame with a new shader and not for steady drawing. How many pipelines an app's 
 
 ## What to do next
 
-Ranked by expected gain. The gains are of drawing time on lavapipe; drawing was about 1 % of the host's samples in the app runs of
-[the app start lane](https://github.com/auto-mobile-oss/simee/pull/6510), so they show in scrolling and animation, not in app starts.
+Ranked by expected gain on drawing time (on lavapipe; drawing was about 1 % of the host's samples in the app runs of
+[the app start lane](https://github.com/auto-mobile-oss/simee/pull/6510), so it shows in scrolling and animation and not in app starts).
 
-1. **Ship `lavapipe-26.2.8-15` (#6546) and run this workflow against it** (`-f lavapipe_tag=lavapipe-26.2.8-15`). Expected: 44 % less raster CPU, as
-   in containers; here probably mostly `compositor`, `solid`, `image`, `mask` and `stretch`. Every item below should be judged against `-15`.
-2. **256-bit vectors on `-15`.** At most 43 % (`compositor`), 41 % (`solid`), 26 % (`stretch`), 21 % (`image`, `mask`), and possibly nothing after #22. It is one
-   environment variable, and the same run answers it. If wide vectors still win, a NEON path for 8 lanes is the next thing to try.
-3. **Get Android's own images onto the linear path** (auto-mobile-oss/mesa#23). At most the 3.1 times `image` shows; its gain in Android has not been measured.
-4. **A fast path for composing translucent and solid color layers.** `texture` shows up to 22 times for a layer that qualifies. First count how many
-   layers in a real session still use the general shader.
-5. **`blur`**, as slow as `compositor`, already on a fast path and not helped by wide vectors. It needs the profile first.
-6. **Repair the `perf` step** as above and keep its error output. Items 4 and 5 depend on it.
-7. **Priority rather than thread count** against busy vCPUs: up to the 2.3 to 2.7 times of a busy host, taken from the guest.
-   Needs a guest, not loops.
-
-Do not lower `LP_NUM_THREADS`: it lost in every long-frame workload, free and busy.
+1. **Plane-alpha layers on the texture-only shader with constant-alpha blending** (gfxstream): 42 to 3.6 ms for a full-screen composition that contains
+   one, 12 times, for the length of each animation. Needs a count of how often SurfaceFlinger sends one, and a picture test for translucent pixels.
+2. **Solid color layers from push constants** (gfxstream): 8.3 to 0.5 ms a layer. Rare, so lower.
+3. **A "texture times a value" path in llvmpipe's matchers** (lavapipe): the same 10 times for any shader of that shape, with no gfxstream change;
+   first find why `layer-alpha-push` misses. Then the same might hold for Skia's `texture * coverage` with a uniform.
+4. **Get Android's own images onto the linear path** (auto-mobile-oss/mesa#23): at most the 2.4 times (`image`) `no-linear` shows on `-15`.
+5. **`blur`** (66 ms, the same as `-14`, unchanged by vector width): already on a fast path; it needs a per-function profile from the fork's owner.
+6. **Priority rather than thread count** against busy vCPUs: up to the 2.3 to 2.7 times of a busy host, taken from the guest.
+7. **Not worth doing:** 256-bit vectors on `-15` (see above), fewer rasterizer threads, a shader cache for steady drawing.
