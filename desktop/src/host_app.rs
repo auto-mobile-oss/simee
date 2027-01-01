@@ -85,7 +85,18 @@ impl Support {
 }
 
 fn reason(v: &Value) -> String {
-    v["reason"].as_str().unwrap_or("The API gave no reason").to_owned()
+    brief(v["reason"].as_str().unwrap_or("The API gave no reason"))
+}
+
+/// The most of a reason a tooltip shows: the launcher's goes on to name up to 30 apps.
+const REASON_MAX: usize = 200;
+
+/// `why`, cut after a whole word when it is too long for a tooltip.
+fn brief(why: &str) -> String {
+    let Some((end, _)) = why.char_indices().nth(REASON_MAX) else { return why.to_owned() };
+    let cut = &why[..end];
+    let cut = cut.rfind(' ').map_or(cut, |at| &cut[..at]);
+    format!("{}…", cut.trim_end_matches([',', ':', ';', ' ']))
 }
 
 /// The license a component comes under.
@@ -1287,9 +1298,10 @@ fn devices_card(s: &State, p: &Picker, t: Theme) -> El {
         Some(Ok(all)) if all.is_empty() => c.child(body("There are no devices.", t)),
         Some(Ok(all)) => {
             let mut list = col().w_full().gap(2.0);
-            // Those that can take it first, each group in the API's order.
-            let (can, cannot): (Vec<&Target>, Vec<&Target>) = all.iter().partition(|d| d.why.is_none());
-            for d in can.into_iter().chain(cannot) {
+            // Those that can take it first, running ones before the rest; else in the API's order.
+            let mut all: Vec<&Target> = all.iter().collect();
+            all.sort_by_key(|d| (d.why.is_some(), d.state != "Booted"));
+            for d in all {
                 list = list.child(target_row(d, t));
             }
             c.child(col().key("host-app-devices").w_full().max_h(LIST_MAX_H).child(list).scroll(ScrollSpec { stick_bottom: false }))
@@ -1357,7 +1369,13 @@ fn unsupported_scene(s: &mut State) {
 }
 
 fn launcher_scene(s: &mut State) {
-    front(s, json!({"supported": false, "reason": "the launcher is in front: open the app on the device first"}));
+    // As long as `host_app` makes it: it names up to 30 of the user's apps.
+    let apps: Vec<String> = (1..=30).map(|i| format!("com.example.android.app{i}")).collect();
+    let why = format!(
+        "com.google.android.apps.nexuslauncher is the device's launcher, which host_app doesn't run: open an app on the device, or name it with `bundle_id`; the user's apps: {}",
+        apps.join(", ")
+    );
+    front(s, json!({"supported": false, "reason": why}));
 }
 
 /// A made-up `host_app_setup` answer with these statuses for the runtime, the image and the compiler.

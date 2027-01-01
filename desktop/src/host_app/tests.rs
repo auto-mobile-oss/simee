@@ -198,7 +198,7 @@ fn the_app_in_front_is_asked_about_once_per_app() {
 /// in the header, the device menu and the menu bar; a press does nothing.
 #[test]
 fn what_cannot_open_is_dimmed_with_the_reason_and_never_hidden() {
-    for (scene, reason) in [(unsupported_scene as fn(&mut State), "Intel Mac"), (launcher_scene, "the launcher is in front")] {
+    for (scene, reason) in [(unsupported_scene as fn(&mut State), "Intel Mac"), (launcher_scene, "the device's launcher")] {
         let (mut rt, _g) = window(scene);
         assert!(info(&rt, "host-app-open").is_some(), "shown");
         assert!(open_why(&rt).is_some_and(|w| w.contains(reason)));
@@ -454,6 +454,31 @@ fn send_to_device_lists_the_devices_and_sends_the_copy() {
     assert_eq!(calls("host_app_push"), [json!({"app": path, "dry_run": true}), json!({"app": path, "device": "pixel_fold"})]);
     assert!(rt.state.status.as_deref().is_some_and(|m| m.starts_with("Playground is open on")), "{:?}", rt.state.status);
     assert!(rt.state.host_app.sheet.is_none());
+}
+
+/// The launcher's reason names up to 30 apps: a tooltip keeps what to do and drops the list's end.
+#[test]
+fn a_long_reason_is_cut_after_a_word() {
+    assert_eq!(brief("short"), "short");
+    let (rt, _g) = window(launcher_scene);
+    let why = open_why(&rt).expect("a reason");
+    assert!(why.contains("open an app on the device") && why.ends_with('…'), "{why}");
+    assert!(why.chars().count() <= REASON_MAX + 1, "{why}");
+    assert!(brief(&"é".repeat(300)).starts_with('é'), "cut between characters");
+}
+
+/// Running devices come before shut-down ones, and those that can't take the app last, whatever
+/// the API's order.
+#[test]
+fn the_picker_lists_running_devices_first() {
+    let (mut rt, _g) = window(result_scene);
+    let d = |id: &str, state: &str, can: bool| json!({"device": id, "name": id, "state": state, "supported": can, "reason": "no"});
+    let all = [d("off", "Shutdown", true), d("no", "Booted", false), d("on", "Booted", true), d("off2", "Shutdown", true)];
+    says("host_app_push?", vec![Ok(json!({"devices": all}))]);
+    press(&mut rt, "host-app-send");
+    until(&mut rt, "the devices show", shown("host-app-devices"));
+    let y = |id: &str| info(&rt, &format!("host-app-device-{id}")).expect("a row").rect[1];
+    assert!(y("on") < y("off") && y("off") < y("off2") && y("off2") < y("no"));
 }
 
 #[test]
