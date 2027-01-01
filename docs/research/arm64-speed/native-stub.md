@@ -79,6 +79,19 @@ arm on each. Waiting at `DSB` on vCPU 0, seconds over the whole boot and app run
 | `dex2oat` of Settings, s | 29.1 | 27.8 | 27.5 | 29.0 | 60.3, 62.4 |
 | toybox `sh`, 100,000 rounds, s | 0.61 | 0.59 | 0.57 | 0.62 | 12.6, 12.5 |
 
+The same pair again at this PR's code (run 53131972626, `79e492cd3`: the review's fixes in, the default spin of the
+following PR not), a fast runner (off then on) and a slow one (on then off), one run of each arm on each: waiting at `DSB`
+on vCPU 0 49.3 s off and 38.0 s on, and 54.6 s on and 64.7 s off. App phases:
+
+| | fast: off | fast: on | slow: on | slow: off |
+|---|---|---|---|---|
+| `service check` 50 times, s | 9.76 | 9.28 | 16.5 | 18.4 |
+| `settings put` and `get` 10 times, s | 7.46 | 7.26 | 13.5 | 14.4 |
+| 20 swipes in Settings, s | 20.8 | 20.0 | 30.5 | 31.2 |
+| `screencap`, s | 4.62 | 4.55 | 8.18 | 9.26 |
+| cold start of an app, median, s | 3.28 | 3.18 | 5.17 | 5.62 |
+| `dex2oat` of Settings, s | 30.1 | 27.7 | 46.8 | 50.1 |
+
 On in both orders is 0 to 10 % faster on the phases that trap, and within noise elsewhere. With the seed and this, native
 user code starts apps 13 to 16 % faster than native off, runs `dex2oat` 2.2 times and the shell 21 times as fast, and is
 still 13 to 20 % slower for binder, 18 to 22 % for swipes and 55 % for `screencap`.
