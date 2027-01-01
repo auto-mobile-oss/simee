@@ -453,9 +453,7 @@ impl Translator {
         self.load(cpu, pending, budget + slack);
         let mut view = view(cpu).unwrap_or(0);
         let mut entry = entry;
-        // The instruction and budget of the last miss that was filled and tried again: the same
-        // miss with nothing run in between is one a filled entry doesn't cure (an access across
-        // two pages), and the interpreter runs it.
+        // The last miss that was filled and tried again.
         let mut retried = None;
         let reason = loop {
             // Taken anew each time: what ran in between may have borrowed `cpu`.
@@ -464,7 +462,8 @@ impl Translator {
                 profile.entering();
             }
             // SAFETY: the cache starts with the gate, `entry` is a block `find` made since the
-            // cache was last emptied, and the TLB's entries are pages of `ram`, which lives as
+            // cache was last emptied or, after a miss, the start of an instruction's code in
+            // such a block (an address its own code stored), and the TLB's entries are pages of `ram`, which lives as
             // long as this value (`fill`). `V` is the address of `cpu`'s 32 vector registers,
             // which nothing else touches while the code runs.
             unsafe { self.code.run(entry, &mut self.area) };
@@ -478,11 +477,25 @@ impl Translator {
             }
             if let Reason::Miss { view: missed, write } = reason {
                 // Fill the entry and run the instruction again, from the area's registers: no trip
-                // through the interpreter.
-                let (pc, left) = (self.area.get(area::PC), self.area.get(area::BUDGET));
-                if retried != Some((pc, left)) && self.fill(cpu, self.area.get(area::DETAIL), missed, write) {
-                    retried = Some((pc, left));
+                // through the interpreter. The same miss again, with nothing between, is one that
+                // an entry doesn't cure (an access across two pages).
+                let (pc, address) = (self.area.get(area::PC), self.area.get(area::DETAIL));
+                let again = (pc, address >> 12, missed, write);
+                let resume = self.area.get(area::RESUME);
+                let filled = retried != Some(again) && self.fill(cpu, address, missed, write);
+                // The instructions after the missing one are charged already, and given back for
+                // the interpreter or a block of its own.
+                if !filled || resume == 0 {
+                    let left = self.area.get(area::BUDGET) + self.area.get(area::REFUND);
+                    self.area.set(area::BUDGET, left);
+                }
+                if filled {
+                    retried = Some(again);
                     self.stats.misses += 1;
+                    if resume != 0 {
+                        entry = self.code.index_of(resume);
+                        continue;
+                    }
                     cpu.pc = pc;
                     if let Some(found) = self.find(cpu, view) {
                         entry = found;

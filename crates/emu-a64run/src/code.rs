@@ -188,12 +188,17 @@ impl Code {
         self.run.addr() as u64 + 4 * entry as u64
     }
 
+    /// The word of the cache that the host address `address`, in the range the code runs in, is.
+    pub(crate) fn index_of(&self, address: u64) -> usize {
+        (address.wrapping_sub(self.run.addr() as u64) / 4) as usize
+    }
+
     /// Runs the code at word `entry` on `area`, through the gate at the cache's start.
     ///
     /// # Safety
     /// The words at 0 must be `emu_a64gen::gate`'s and `entry` the first word of a block it made
-    /// for this cache, and `area`'s TLB must name only memory that may be read and, in the write
-    /// tables, written for as long as this runs. Its `V` must be the address of 512 bytes that
+    /// for this cache or of one instruction's code in such a block, and `area`'s TLB must name
+    /// only memory that may be read and, in the write tables, written for as long as this runs. Its `V` must be the address of 512 bytes that
     /// nothing else reads or writes meanwhile.
     pub(crate) unsafe fn run(&self, entry: usize, area: &mut Area) {
         assert!(entry < self.words);

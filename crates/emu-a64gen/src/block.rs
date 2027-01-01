@@ -47,6 +47,9 @@ struct Stub {
     /// The guest instruction it leaves at, and how.
     index: usize,
     way: Way,
+    /// For a miss: the word where that instruction's code begins, when the runtime may go on
+    /// there after filling the TLB.
+    resume: Option<usize>,
 }
 
 /// How a stub goes on.
@@ -91,6 +94,9 @@ struct Generator {
     load: u32,
     /// An instruction before this one in the block has seen to it that they are loaded.
     loaded: bool,
+    /// Where the instruction being made begins, and whether V0 to V31 were loaded before it.
+    begins: usize,
+    loaded_before: bool,
 }
 
 /// What an instruction did to the block.
@@ -127,7 +133,8 @@ const RM: u32 = 16;
 /// instruction isn't translated.
 pub fn block(pc: u64, words: &[u32], mode: Mode, start: u32, gate: &Gate) -> Option<Block> {
     let (exit, load) = (gate.exit, gate.load);
-    let mut g = Generator { code: Vec::new(), stubs: Vec::new(), pc, mode, start, exit, load, loaded: false };
+    let mut g =
+        Generator { code: Vec::new(), stubs: Vec::new(), pc, mode, start, exit, load, loaded: false, begins: 0, loaded_before: false };
     g.code.resize(HEAD, 0);
     let mut count = 0;
     let mut ended = false;
@@ -203,6 +210,12 @@ impl Generator {
                 // instructions ran and goes there.
                 Way::Leave(reason) => {
                     self.push(asm::movz(T1, ran as u16, 0));
+                    if matches!(reason, Reason::Miss { .. }) {
+                        self.push(match stub.resume {
+                            Some(begins) => asm::adr(T2, begins as i32 - self.code.len() as i32),
+                            None => asm::movz(T2, 0, 0),
+                        });
+                    }
                     tails.push((reason, self.code.len()));
                     self.push(0);
                 }
@@ -223,11 +236,19 @@ impl Generator {
                 None => {
                     let here = self.code.len();
                     // `x16` holds the instructions that ran: give back the budget of the rest, and
-                    // the PC is after them.
-                    self.push(asm::ldr(T2, SP, area::BUDGET));
-                    self.push(asm::add_imm(T2, T2, count as u32, false));
-                    self.push(asm::sub(T2, T2, T1));
-                    self.push(asm::str(T2, SP, area::BUDGET));
+                    // the PC is after them. A miss leaves the budget, which the runtime gives back
+                    // only when it doesn't go on in the block, and says where to go on.
+                    if matches!(reason, Reason::Miss { .. }) {
+                        self.push(asm::str(T2, SP, area::RESUME));
+                        self.push(asm::movz(T2, count as u16, 0));
+                        self.push(asm::sub(T2, T2, T1));
+                        self.push(asm::str(T2, SP, area::REFUND));
+                    } else {
+                        self.push(asm::ldr(T2, SP, area::BUDGET));
+                        self.push(asm::add_imm(T2, T2, count as u32, false));
+                        self.push(asm::sub(T2, T2, T1));
+                        self.push(asm::str(T2, SP, area::BUDGET));
+                    }
                     self.immediate(T2, self.pc);
                     self.push(asm::add_shifted(T2, T2, T1, 2));
                     self.push(asm::str(T2, SP, area::PC));
@@ -242,14 +263,17 @@ impl Generator {
 
     /// A branch to a stub that leaves at instruction `index`.
     fn check(&mut self, branch: Branch, index: usize, reason: Reason) {
-        self.stubs.push(Stub { at: self.code.len(), branch, index, way: Way::Leave(reason) });
+        // The code from the instruction's start can be run again by a fresh way in, unless it
+        // counts on V0 to V31 that an earlier instruction of the block loaded.
+        let resume = (matches!(reason, Reason::Miss { .. }) && !self.loaded_before).then_some(self.begins);
+        self.stubs.push(Stub { at: self.code.len(), branch, index, way: Way::Leave(reason), resume });
         self.push(0);
     }
 
     /// A branch, taken when the guest's is, to a stub that goes on at `target`. The block goes on
     /// with what follows the guest's branch.
     fn branches(&mut self, branch: Branch, index: usize, target: u64) {
-        self.stubs.push(Stub { at: self.code.len(), branch, index, way: Way::Go(target) });
+        self.stubs.push(Stub { at: self.code.len(), branch, index, way: Way::Go(target), resume: None });
         self.push(0);
     }
 
@@ -390,6 +414,7 @@ impl Generator {
             _ => return None,
         }
         let pc = self.pc.wrapping_add(4 * index as u64);
+        (self.begins, self.loaded_before) = (self.code.len(), self.loaded);
         match insn.args {
             Args::Adr { rd, offset } => {
                 let base = if insn.op == Op::Adrp { pc & !0xfff } else { pc };
