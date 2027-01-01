@@ -99,6 +99,13 @@ fn tree(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     out
 }
 
+/// One box of `bytes` bytes: as much of an fMP4 file as tells a whole one from a cut one.
+fn a_box(kind: &[u8; 4], bytes: u32) -> Vec<u8> {
+    let mut out = [&bytes.to_be_bytes()[..], kind].concat();
+    out.resize(bytes as usize, 7);
+    out
+}
+
 fn video(state: VideoState) -> Video {
     Video { state, codec: "h264".into(), ..Video::default() }
 }
@@ -123,7 +130,7 @@ impl Take {
         let made = store.create(device, origin, Clock::start("CLOCK_MONOTONIC", 0, 1_795_000_000_000_000_000)).unwrap();
         let (id, dir) = (made.manifest.id, made.dir);
         fs::create_dir(dir.join("video")).unwrap();
-        fs::write(dir.join("video/init.mp4"), b"init").unwrap();
+        fs::write(dir.join("video/init.mp4"), a_box(b"moov", 12)).unwrap();
         fs::write(dir.join("live.lock"), b"").unwrap();
         let open = |file: &str| Some(TrackWriter::open(&dir.join(file)).unwrap());
         let (events, log, perf) = (open("events.jsonl"), open("logs/logcat.jsonl"), open(PERF));
@@ -154,7 +161,7 @@ impl Take {
         let closed = audio.take_closed();
         self.store.seal(DEV, &self.id, closed).unwrap();
         if self.steps % 4 == 3 {
-            fs::write(self.dir.join(format!("video/seg-{:06}.m4s", self.steps / 4)), vec![7; 5000]).unwrap();
+            fs::write(self.dir.join(format!("video/seg-{:06}.m4s", self.steps / 4)), a_box(b"mdat", 5000)).unwrap();
             self.store.update(DEV, &self.id, |m| m.span.t1_ns = t).unwrap();
         }
         self.steps += 1;
@@ -758,7 +765,105 @@ fn a_running_recording_says_what_it_can_and_no_more() {
     }
 }
 
+/// Segments that nothing will replace are offered as they are sealed, and only then.
+#[test]
+fn a_running_recording_without_a_transcode_offers_its_sealed_segments() {
+    let root = Scratch::new("files-live-video");
+    let mut take = Take::new(root.path());
+    for _ in 0..8 {
+        take.step();
+    }
+    fs::write(take.dir.join("video/index.jsonl"), b"{\"seq\":0}\n{\"se").unwrap();
+    let first = "video/seg-000000.m4s";
+    take.store.seal(DEV, &take.id, vec![Sealed::of_bytes(first, &a_box(b"mdat", 5000))]).unwrap();
+    let video = |take: &Take| paths(&take.files()).into_iter().filter(|p| p.starts_with("video/")).map(str::to_owned).collect::<Vec<_>>();
+    assert_eq!(video(&take), [""; 0], "a transcode may replace them");
+    take.store.update(DEV, &take.id, |m| m.transcode_off = true).unwrap();
+    assert_eq!(video(&take), ["video/index.jsonl", first], "the others aren't sealed");
+    let live = take.files();
+    assert_eq!((promise(&live, "video/index.jsonl"), live.complete), (&Promise::Growing, false));
+    assert!(take.store.open_listed(DEV, &take.id, first).unwrap().is_some());
+    assert!(take.store.open_listed(DEV, &take.id, "video/seg-000001.m4s").unwrap().is_none());
+}
+
+/// A manifest made again doesn't know what the take was asked for; the journal knows what was promised.
+#[test]
+fn a_rebuilt_manifest_keeps_sealed_segments_from_a_transcode() {
+    for (sealed, damaged) in [(false, false), (true, false), (true, true)] {
+        let root = Scratch::new("files-rebuilt");
+        let mut take = Take::new(root.path());
+        for _ in 0..4 {
+            take.step();
+        }
+        if sealed {
+            take.store.seal(DEV, &take.id, vec![Sealed::of_bytes("video/seg-000000.m4s", &a_box(b"mdat", 5000))]).unwrap();
+        }
+        if damaged {
+            let text = fs::read(take.dir.join(JOURNAL)).unwrap();
+            fs::write(take.dir.join(JOURNAL), [b"garbage\n".to_vec(), text].concat()).unwrap();
+        }
+        fs::remove_file(take.dir.join(MANIFEST)).unwrap();
+        assert_eq!(take.store.recover(DEV).unwrap().rebuilt, [take.id.clone()]);
+        let m = take.store.open(DEV, &take.id).unwrap().manifest;
+        assert_eq!((m.transcode_off, crate::recording::queue::is_pending(&m)), (sealed, !sealed), "{sealed} {damaged}");
+    }
+}
+
 /// A cursor from a journal that was lost still finds everything newer than it.
+#[test]
+fn a_segment_cut_short_is_never_sealed_and_a_lost_index_costs_no_whole_one() {
+    let line = |seq: u32, init: &str| format!("{{\"seq\":{seq}{init}}}\n");
+    let good = line(0, "") + &line(1, ",\"init\":\"init-000001.mp4\"");
+    let (whole, cut) = (
+        ["init-000001.mp4", "init.mp4", "seg-000000.m4s", "seg-000001.m4s", "seg-000003.m4s"],
+        ["init-000002.mp4", "seg-000002.m4s", "seg-000004.m4s"],
+    );
+    // Once the recording has ended the segments' own boxes say which are whole, whatever is left of the index.
+    let cases = [
+        ("good", Some(good.clone())),
+        ("torn at the end", Some(good.clone() + "{\"seq\":2,\"t")),
+        ("naming a cut one", Some(good.clone() + &line(2, ",\"init\":\"init-000002.mp4\""))),
+        ("damaged", Some(line(0, "") + "{\"seq\":1,{\"seq\":2}\n")),
+        ("only the first line", Some(line(0, ""))),
+        ("empty", Some(String::new())),
+        ("NULs", Some("\0".repeat(good.len()))),
+        ("missing", None),
+    ];
+    for (what, index) in cases {
+        let root = Scratch::new("files-cut");
+        let mut take = Take::new(root.path());
+        take.step();
+        let put = |name: &str, bytes: &[u8]| fs::write(take.dir.join("video").join(name), bytes).unwrap();
+        put("init-000001.mp4", &a_box(b"moov", 12));
+        put("seg-000000.m4s", &a_box(b"mdat", 50));
+        put("seg-000001.m4s", &[a_box(b"moof", 20), a_box(b"mdat", 50)].concat());
+        // Written whole, but for its line.
+        put("seg-000003.m4s", &a_box(b"mdat", 50));
+        put(cut[0], &a_box(b"moov", 12)[..7]);
+        put(cut[1], &[a_box(b"moof", 20), a_box(b"mdat", 50)[..30].to_vec()].concat());
+        put(cut[2], &[0; 50]);
+        if let Some(index) = index {
+            put("index.jsonl", index.as_bytes());
+        }
+        take.store.update(DEV, &take.id, |m| m.transcode_off = true).unwrap();
+        let live = take.store.files(DEV, &take.id).unwrap();
+        let sealed = live.files.iter().any(|f| f.path.starts_with("video/") && matches!(f.promise, Promise::Sealed { .. }));
+        assert!(!sealed && live.skipped.is_empty(), "{what}: while it records only a seal lists one: {live:?}");
+        take.store.update(DEV, &take.id, |m| m.state = State::Partial).unwrap();
+        for settled in [false, true] {
+            if settled {
+                assert_eq!(take.store.settle(DEV, &take.id).unwrap(), Settled::Done);
+            }
+            let listing = take.store.files(DEV, &take.id).unwrap();
+            let skipped = cut.map(|n| format!("video/{n}")).to_vec();
+            assert_eq!((listing.complete, &listing.skipped), (settled, &skipped), "{what}");
+            let want = whole.map(|n| format!("video/{n}")).to_vec();
+            let listed: Vec<_> = paths(&listing).into_iter().filter(|p| p.starts_with("video/") && !p.ends_with(".jsonl")).collect();
+            assert_eq!(listed, if settled { want } else { Vec::new() }, "{what}");
+        }
+    }
+}
+
 #[test]
 fn a_damaged_journal_is_started_over_past_every_old_cursor() {
     let root = Scratch::new("files-damaged");
@@ -1142,7 +1247,7 @@ fn what_an_open_costs() {
     // An hour of segments, 4 s each.
     for (dir, ext) in [("video", "m4s"), ("audio", "pcm")] {
         fs::create_dir_all(take.dir.join(dir)).unwrap();
-        (0..900).for_each(|n| fs::write(take.dir.join(format!("{dir}/seg-{n:06}.{ext}")), b"x").unwrap());
+        (0..900).for_each(|n| fs::write(take.dir.join(format!("{dir}/seg-{n:06}.{ext}")), a_box(b"mdat", 8)).unwrap());
     }
     take.store.update(DEV, &take.id, |m| m.video = Some(video(VideoState::Failed))).unwrap();
     take.settle();

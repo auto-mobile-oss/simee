@@ -104,7 +104,7 @@ fn table_1_has_measures_as_rows_and_a_source_icon_per_platform() {
         })
         .collect();
     assert!(!table_links.is_empty(), "Table 1 has no links");
-    let rt = page(Route::Home, 1400.0);
+    let rt = page(Route::Benchmarks, 1400.0);
     let in_table = |e: &rune::ElementInfo| {
         !e.exiting && e.path.contains("t1-md") && e.role == "link" && e.key.as_ref().is_some_and(|k| table_links.iter().any(|l| l == k))
     };
@@ -257,7 +257,8 @@ fn every_image_a_page_shows_is_served() {
     let mut names: Vec<_> = content::image_sources().map(|p| p.rsplit('/').next().unwrap().to_owned()).collect();
     names.sort();
     names.dedup();
-    assert_eq!(names.len(), content::IMAGES.len() + content::FIGURES.len(), "two images share a name under /img/");
+    let count = content::IMAGES.len() + content::FIGURES.len() + content::motion_images().count();
+    assert_eq!(names.len(), count, "two images share a name under /img/");
     let mut seen = 0;
     for (page, md) in page_markdown() {
         for event in Parser::new_ext(&md, Options::ENABLE_TABLES) {
@@ -273,7 +274,6 @@ fn every_image_a_page_shows_is_served() {
         }
     }
     assert!(seen > 0, "no page shows an image: the check found nothing to check");
-    // The home page memoizes its quoted sections without the pictures' state: they have none.
     for heading in crate::home::README_SECTIONS {
         assert!(!content::readme_section(heading).contains("!["), "README ## {heading} has an image");
     }
@@ -448,32 +448,6 @@ fn every_page_fits_a_phone() {
 }
 
 #[test]
-fn further_reading_citations_use_the_full_width() {
-    // The list and its rows shrank to their content, so each link (basis 0, grow 1) laid out at
-    // its min-content width: one word per line. At desktop width each citation is one line; on a
-    // phone it may wrap, but beside its `[n]` marker and within the column.
-    let rect = |rt: &Runtime<State>, suffix: &str| {
-        rt.elements().into_iter().find(|e| !e.exiting && e.path.ends_with(suffix)).unwrap_or_else(|| panic!("no {suffix}")).rect
-    };
-    for (width, one_line) in [(1084.0, true), (1400.0, true), (360.0, false)] {
-        let rt = page(Route::Home, width);
-        let list = rect(&rt, "/refs-list");
-        let single = rect(&rt, "/ref-5-a")[3];
-        for i in 0..6 {
-            let row = rect(&rt, &format!("/ref-{i}-row"));
-            let link = rect(&rt, &format!("/ref-{i}-a"));
-            assert!((row[2] - list[2]).abs() < 0.5, "ref {i} row at {width}: {row:?} in {list:?}");
-            assert!(link[0] + link[2] <= list[0] + list[2] + 0.5, "ref {i} at {width} overflows: {link:?}");
-            if one_line {
-                assert!(link[3] <= single + 0.5, "ref {i} wraps at {width}: {link:?}, one line is {single}");
-            } else {
-                assert!(link[3] <= single * 3.0 + 0.5, "ref {i} wraps word by word at {width}: {link:?}");
-            }
-        }
-    }
-}
-
-#[test]
 fn demos_show_every_figure_once() {
     let mut shown: Vec<&str> = vec!["window.webp", "window-3d.webp"];
     shown.extend(crate::demos::BODIES.iter().flat_map(|(_, panels, _)| panels.iter().map(|(name, _, _)| *name)));
@@ -561,8 +535,25 @@ fn every_headline_number_is_a_cell_of_the_readme_performance_table() {
 }
 
 #[test]
-fn the_home_page_feature_links_are_site_pages() {
-    for (key, _, _, href) in crate::home::FEATURES {
-        assert_ne!(Route::parse(href), Route::NotFound, "{key}: {href}");
+fn the_home_page_links_to_pages_that_exist() {
+    for e in page(Route::Home, 1400.0).elements().into_iter().filter(|e| !e.exiting && e.role == "link") {
+        let Some(href) = e.key.as_deref().filter(|k| k.starts_with('/')) else { continue };
+        assert_ne!(Route::parse(href), Route::NotFound, "{href}");
     }
+}
+
+#[test]
+fn every_moving_figure_has_its_files_and_its_loop() {
+    let script = include_str!("../public/motion.js");
+    let rt = page(Route::Home, 1400.0);
+    for name in ["fold", "inspect"] {
+        assert!(script.contains(&format!("\"loop-{name}\"")), "motion.js plays no {name}");
+        assert!(rt.elements().iter().any(|e| !e.exiting && e.path.ends_with(&format!("/loop-{name}"))), "no box for {name}");
+        for ext in ["mp4", "webm"] {
+            let path = format!("{}/assets/loops/{name}.{ext}", env!("CARGO_MANIFEST_DIR"));
+            assert!(std::path::Path::new(&path).is_file(), "{path} is missing");
+        }
+    }
+    assert!(include_str!("../index.html").contains("src=\"/motion.js\""));
+    assert!(include_str!("../scripts/build.sh").contains("$out/loops/"));
 }

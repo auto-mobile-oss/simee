@@ -268,6 +268,19 @@ connections are your computer's; the answer has `network: true`. `--no-network` 
 - A `WebView` still loads nothing.
 - A `PendingIntent` that asks or listens for a network is sent once, when the Wi-Fi is what was asked for, and never otherwise.
 
+An online phone here still lacks what these would show an app, and `stood_in` names none of them:
+
+- **A captive portal check.** The network is called validated without one, also when your computer has no internet or is behind a
+  portal.
+- **A VPN.** There is no VPN network, and the Wi-Fi says it isn't one. A VPN of your computer carries the app's traffic unseen.
+- **A proxy from the settings.** `getDefaultProxy` is null and there is none to set; your computer's proxy settings aren't read.
+- **DNS-over-TLS (Private DNS).** Names are asked in the clear, by your computer's resolver or `dns`'s servers.
+
+On a Mac these checks are run by hand: CI's `host-app` job is on Linux. `cargo nextest run -p simee --test e2e_host_app
+--run-ignored all` runs them. With `SIMEE_E2E_HOST_APP_EMULATOR` set to the serial of a running emulator two of its tests compare
+host ART with it, and with `SIMEE_E2E_HOST_APP_PUBLIC` set to an `https` URL one asks that public server; by default nothing
+leaves your computer.
+
 ### Shaping it, and changing it between steps
 
 `network_shape` (`--network-shape` as JSON) says what network the run starts with, and a `network` step changes it for the steps after
@@ -393,9 +406,10 @@ on the network and a native library that doesn't load here always make a run ine
 - All of an app runs in one process. A service that its manifest puts in another (`android:process`) runs in it too. If it can't be made
   there, as a browser's page processes can't, the app goes on as if that process had died, and the service is listed as `outside`.
   A browser can then show its home page, and no web page.
-- A `WebView` is empty: the screen around it works, and each page the app loads fails as it does on a phone without a network, the
-  app's own pages too ([#6084](https://github.com/auto-mobile-oss/simee/issues/6084)). Its settings, history and cookies work as on
-  a phone, and no script runs. One that is made is listed as `outside`, so `--strict` ends the run there.
+- A `WebView` is empty: the screen around it works, and each page the app loads fails, [on Wi-Fi](#the-network) too: one from
+  elsewhere as a name that doesn't resolve (`ERR_NAME_NOT_RESOLVED`), the app's own too
+  ([#6084](https://github.com/auto-mobile-oss/simee/issues/6084)). Its settings, history and cookies work as on a phone, and no
+  script runs. One that is made is listed as `outside`, so `--strict` ends the run there.
 - An app that asks to be the phone's app for messages, calls, the home screen and so on (a role) becomes it, with no dialog shown
   (listed as `outside`), and simee doesn't check that the app meets the role's conditions.
 - An app's files are in the run's folder. One that has `/data/data/PACKAGE` written into it, rather than asking Android, finds

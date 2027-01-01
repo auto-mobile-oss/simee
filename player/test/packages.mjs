@@ -5,6 +5,7 @@ const REGISTRY = "https://registry.npmjs.org/";
 
 /** The direct dependencies the owner allowed (#6293). A new one needs their yes, then a line here. */
 export const ALLOWED = [
+  "@base-ui/react",
   "@tailwindcss/vite",
   "@types/react",
   "@types/react-dom",

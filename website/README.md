@@ -9,17 +9,18 @@ JavaScript get. It is its own Cargo workspace, like `desktop/`, pinned to the sa
 ## What it shows
 
 Set in CMU Serif with captioned tables and booktabs rules (design rules from impeccable.style).
-The home page sells; the other pages read as a paper, with numbered sections, and carry no copy
+The home page sells, in the same paper look; the other pages read as a paper, with numbered sections, and carry no copy
 that repeats the README or a doc. Paragraphs stop at the text
 column (680 pt); tables and figures use half again that width where the browser has it.
 
-- `/`: the landing page. A hero (the headline, the README's first paragraph, the install line,
-  a link to the quick start and the source, and the desktop window's screenshot), three headline
-  measurements read from the README's Performance table at build time (`STATS` in `src/home.rs`;
-  a test fails when a row they name changes), six cards on what simee does with a link each, then
-  the README's Performance table and Quick start (without its support table) and further
-  reading.
-- `/benchmarks/`: the README's comparison with the stock tools, a table per platform.
+- `/`: the landing page. A claim, the install line and the desktop window, then a section per
+  thing simee does, a line of text and a moving figure each: charts of four rows of the README's
+  Performance table (`STATS` in `src/home.rs`, read at build time; a test fails when a row
+  changes), a loop of two foldables folding and a strip of turning devices, a loop of the inspector's panes, the commands typing,
+  and where the stock tools are still ahead. `public/motion.js` plays the loops in
+  `assets/loops/` (`scripts/media/loops.sh fold|inspect`, then `encode.sh`) over their posters; `scripts/motion-assets.sh` makes the stills and posters in
+  `assets/motion/`. Reduced motion keeps everything still.
+- `/benchmarks/`: the README's Performance table and its comparison with the stock tools.
 - `/debugging/`: `docs/debugging.md`'s iOS debug surface.
 - `/limitations/`: the README's "Not yet".
 - `/docs/` and `/docs/{slug}/`: the Markdown in `docs/`, the list in `src/content.rs` (`DOCS`).
@@ -38,8 +39,7 @@ column (680 pt); tables and figures use half again that width where the browser 
   `public/live.js` plays it over WHEP from `media/` (its README), fed by `scripts/live-demo.sh`.
   Build with `SIMEE_WEB_MEDIA_ORIGIN` to play from another relay.
 
-Every number on the site is one the README or a doc quotes from `docs/benchmarks.md`; the site
-adds captions only.
+Every measured number on the site is one the README or a doc quotes from `docs/benchmarks.md`.
 
 ## Light and dark
 
