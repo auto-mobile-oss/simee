@@ -181,6 +181,7 @@ impl Generator {
             asm::str(T0, SP, area::BUDGET),
         ];
         self.code[..HEAD].copy_from_slice(&head);
+        let mut tails: Vec<(Reason, usize)> = Vec::new();
         for stub in core::mem::take(&mut self.stubs) {
             let words = (self.code.len() - stub.at) as i32;
             self.code[stub.at] = match stub.branch {
@@ -197,18 +198,45 @@ impl Generator {
             // The head charged the whole block; a way that is `Reason::Next` or a taken branch has
             // run its instruction.
             let ran = stub.index + usize::from(matches!(stub.way, Way::Leave(Reason::Next) | Way::Go(_)));
-            if count > ran {
-                self.push(asm::ldr(T1, SP, area::BUDGET));
-                self.push(asm::add_imm(T1, T1, (count - ran) as u32, false));
-                self.push(asm::str(T1, SP, area::BUDGET));
-            }
             match stub.way {
+                // What the stubs of a reason share is after them, once: each says how many
+                // instructions ran and goes there.
                 Way::Leave(reason) => {
-                    self.set_pc(self.pc.wrapping_add(4 * ran as u64));
-                    self.leave(reason);
+                    self.push(asm::movz(T1, ran as u16, 0));
+                    tails.push((reason, self.code.len()));
+                    self.push(0);
                 }
-                Way::Go(target) => self.go(target),
+                Way::Go(target) => {
+                    if count > ran {
+                        self.push(asm::ldr(T1, SP, area::BUDGET));
+                        self.push(asm::add_imm(T1, T1, (count - ran) as u32, false));
+                        self.push(asm::str(T1, SP, area::BUDGET));
+                    }
+                    self.go(target);
+                }
             }
+        }
+        let mut done: Vec<(Reason, usize)> = Vec::new();
+        for (reason, at) in tails {
+            let here = match done.iter().find(|&&(r, _)| r == reason) {
+                Some(&(_, here)) => here,
+                None => {
+                    let here = self.code.len();
+                    // `x16` holds the instructions that ran: give back the budget of the rest, and
+                    // the PC is after them.
+                    self.push(asm::ldr(T2, SP, area::BUDGET));
+                    self.push(asm::add_imm(T2, T2, count as u32, false));
+                    self.push(asm::sub(T2, T2, T1));
+                    self.push(asm::str(T2, SP, area::BUDGET));
+                    self.immediate(T2, self.pc);
+                    self.push(asm::add_shifted(T2, T2, T1, 2));
+                    self.push(asm::str(T2, SP, area::PC));
+                    self.leave(reason);
+                    done.push((reason, here));
+                    here
+                }
+            };
+            self.code[at] = asm::b(here as i32 - at as i32);
         }
     }
 

@@ -49,6 +49,8 @@ fn the_instructions_written_here_are_what_they_say() {
         (asm::add_imm(1, 31, 5, true), Op::Add),
         (asm::sub_imm(1, 2, 5, false), Op::Sub),
         (asm::add(1, 2, 3), Op::Add),
+        (asm::sub(1, 2, 3), Op::Sub),
+        (asm::add_shifted(1, 2, 3, 2), Op::Add),
         (asm::add_extended(1, 31, 3, 3, 4), Op::Add),
         (asm::mov(1, 2), Op::Orr),
         (asm::eor(1, 2, 3), Op::Eor),
