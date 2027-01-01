@@ -124,11 +124,19 @@ already prefers it, so anything that asks for a screenshot should use it, and no
 
 ## The `animations` trim
 
-Scrolling Settings with the three animation scales at 0, one job (run 53121004334, job `aba`, a 44 ms runner): a frame
-finishes every 28 ms against 44 and 42 ms in the two boots without (fps 33.6 against 22.4 and 23.5), and the frame's latency is
-68 ms against 113 and 109. The second job of that run (`bab`) did not have the scales set in two of three boots (`0 0 null`,
-and `1.0 1.0 null`): the host's adb command did not finish, and its frames are those of the boots without. So the trim is
-opt-in (`EMU_ARM_TRIMS=default,animations`), and it prints the scales it set when it has.
+Scrolling Settings with the three animation scales at 0, same-job pairs, run 53134790697 (each boot says the scales it had at
+the start of the measuring: `0 0 0` or `1.0 1.0 null`):
+
+| Job | Boots in order | Frames finish every (ms) | Latency, median (ms) |
+|---|---|---|---|
+| `abb` | without, with, with | 39, 28, 27 | 105, 67, 62 |
+| `bba` | with, with, without | 26, 29, 34 | 57, 65, 88 |
+
+An earlier run (53121004334, job `aba`, a slower runner) read 44 and 42 ms without and 28 ms with. Its other job and run
+53127645543 had the trim's adb line cut off by the host's 120 s limit in 4 of 7 boots (`0 0 null`, `0 1.0 null`, `1.0 1.0 null`:
+on a busy guest each `settings` call takes up to a minute), and those boots read as without (37 to 44 ms): so the trim runs
+one call each, and every one of the four boots of the last run had the three scales at 0 (#6570). It is opt-in
+(`EMU_ARM_TRIMS=default,animations`).
 
 ## Left, ranked
 
