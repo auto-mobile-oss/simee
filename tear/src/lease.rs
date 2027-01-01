@@ -1,4 +1,4 @@
-//! `lease`: the session broker's `device_lease` (`crates/sim-api/src/lease.rs`) on the shared table
+//! `lease`: the session broker's `device_lease` (`crates/sim-api-engine/src/lease.rs`) on the shared table
 //! (`sim_core::device_lease_store::Store`: the file the desktop, `simee serve`, the CLI and MCP
 //! servers all take under one lock), driven through `sim_api`'s `tear_seams::lease_action`, which is
 //! the method's own `table_action`.

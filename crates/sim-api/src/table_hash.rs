@@ -18,6 +18,7 @@ use crate::{METHODS, input_schema, output_schema};
 
 /// Each method and its hash, in `METHODS`' order.
 pub fn method_hashes() -> &'static [(&'static str, u64)] {
+    crate::table::register_table();
     static HASHES: OnceLock<Vec<(&str, u64)>> = OnceLock::new();
     HASHES.get_or_init(|| {
         let hash = |name| of_method(name, &input_schema(name).unwrap_or_default(), &output_schema(name).unwrap_or_default());
@@ -119,6 +120,7 @@ mod tests {
 
     #[test]
     fn the_tables_hash_is_the_sum_of_its_methods_in_any_order() {
+        crate::table::register_table();
         let hashes: Vec<u64> = method_hashes().iter().map(|(_, h)| *h).collect();
         assert_eq!(hashes.len(), METHODS.len());
         assert_eq!(hashes.iter().collect::<std::collections::BTreeSet<_>>().len(), METHODS.len(), "two methods have one hash");
