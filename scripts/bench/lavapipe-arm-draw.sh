@@ -23,7 +23,7 @@ sv compositor compositor.frag
 sv texture texture.frag
 # Shaders of our own, for the layer kinds the compositor's general shader draws: see docs/research/arm64-speed/lavapipe.md.
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-for s in alpha_texture solid_layer; do
+for s in alpha_texture alpha_push solid_layer; do
   glslangValidator -V -o "$out/$s.spv" "$here/lavapipe-shaders/$s.frag" >/dev/null
 done
 for s in solid round image glyph; do
@@ -42,6 +42,7 @@ workloads=(
   "compositor|compositor-vert|compositor|--frames 40 --warmup 4"
   "texture|compositor-vert|texture|--frames 100 --warmup 5"
   "layer-alpha|compositor-vert|alpha_texture|--frames 40 --warmup 4"
+  "layer-alpha-push|compositor-vert|alpha_push|--push --frames 40 --warmup 4"
   "layer-solid|compositor-vert|solid_layer|--frames 40 --warmup 4"
   "solid|solid-vert|solid|--scaled --instances 150 --frames 60 --warmup 5"
   "round|round-vert|round|--scaled --instances 150 --frames 60 --warmup 5"
@@ -141,6 +142,22 @@ for width in 1080 540; do
   done
 done
 
+# Which of these draws take llvmpipe's scanline path, and why the others do not (its own debug output).
+: >"$out/why.txt"
+for w in texture compositor layer-alpha layer-alpha-push layer-solid; do
+  for e in "${workloads[@]}"; do
+    [[ $e == "$w|"* ]] || continue
+    IFS='|' read -r wname vert frag args <<<"$e"
+    echo "== $wname" >>"$out/why.txt"
+    once=$(sed -E 's/--frames [0-9]+ --warmup [0-9]+//' <<<"$args")
+    # shellcheck disable=SC2086
+    env VK_DRIVER_FILES="$lvp/lib64/vulkan/lvp_icd.json" VK_ICD_FILENAMES="$lvp/lib64/vulkan/lvp_icd.json" \
+      LP_DEBUG=linear,linear2 "$out/quadbench" "$out/$vert.spv" "$out/$frag.spv" --width 540 --height 960 \
+      $once --frames 1 --warmup 0 --no-check 2>&1 >/dev/null | sort | uniq -c | sort -rn | head -12 >>"$out/why.txt" || true
+  done
+done
+cat "$out/why.txt"
+
 # The first frame, which pays for the shaders' compilation, with no cache, then with one the first run filled.
 : >"$out/cold.jsonl"
 for sz in "${sizes[@]}"; do
@@ -205,6 +222,7 @@ for a in [c for c in cold if c["pass"] == "cold"]:
     b = next(c for c in cold if c["pass"] == "warm" and c["workload"] == a["workload"] and c["width"] == a["width"])
     lines.append(f"| {a['workload']} | {a['width']} | {a['process_s']:.2f} | {b['process_s']:.2f} | {b['cache_files']} |")
 lines += ["", "### Pictures, against the texture-only shader's (default config)", "", "```", open(out + "/pictures.txt").read().rstrip(), "```"]
+lines += ["", "### Why a draw takes the scanline path or not (`LP_DEBUG=linear,linear2`, 540x960, one frame; count, line)", "", "```", open(out + "/why.txt").read().rstrip(), "```"]
 open(out + "/summary.md", "w").write("\n".join(lines) + "\n")
 print("\n".join(lines))
 PY
