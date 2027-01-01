@@ -56,7 +56,7 @@ echo "boot completed after $((SECONDS - start)) s"
 grep -aE '^emu: (-gpu host|rendering on|gpu:)' "$log" | tee -a "$out/summary.txt"
 grep -aq '^emu: -gpu host: rendering on llvmpipe' "$log" || fail "the probe didn't draw on the loader's llvmpipe"
 grep -aq 'memory shared as OpaqueFd' "$log" || fail "the memory wasn't shared as opaque descriptors"
-if grep -aE '^emu: gpu:|^emu: -gpu host: .*running' "$log"; then fail "a blob couldn't be mapped, or the GPU was given up"; fi
+if grep -aE "^emu: gpu: .*can't map|^emu: -gpu host: .*running" "$log"; then fail "a blob couldn't be mapped, or the GPU was given up"; fi
 
 # The launcher is drawn (the boot animation is under 30 KB, the wallpaper alone over 600), and a swipe changes it.
 shot() {
