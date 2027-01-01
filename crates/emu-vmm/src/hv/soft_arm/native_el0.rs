@@ -256,6 +256,8 @@ pub(super) struct Native {
     config: Config,
     /// See [`Options::hybrid`].
     short: Duration,
+    /// See [`Options::around`].
+    around: u64,
     windows: Windows,
     spaces: Vec<Space>,
     /// The most of them.
@@ -281,6 +283,7 @@ impl Native {
             mem,
             config,
             short: Duration::from_micros(options.hybrid),
+            around: options.around,
             windows,
             spaces: Vec::new(),
             keep,
@@ -315,7 +318,7 @@ impl Native {
                     ttbr,
                     asid,
                     stub,
-                    pages: Pages::default(),
+                    pages: Pages::around(self.around),
                     stale: Stale::new(),
                     code: false,
                     used: 0,

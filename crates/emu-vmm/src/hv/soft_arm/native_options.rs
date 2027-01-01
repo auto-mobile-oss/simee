@@ -15,6 +15,12 @@ pub const HYBRID_VAR: &str = "EMU_ARM_NATIVE_HYBRID";
 /// The default of [`HYBRID_VAR`]: about four trapped system calls' cost.
 const HYBRID: u64 = 150;
 
+/// Pages of a stub looked up around each fault and mapped with it (`mirror.rs`): a power of two.
+/// For measuring.
+/// Unless told otherwise, pages looked up around a fault.
+pub(super) const AROUND: u64 = 16;
+pub const AROUND_VAR: &str = "EMU_ARM_NATIVE_AROUND";
+
 /// Loads of a word before sleeping.
 const SPIN: u64 = 20_000;
 
@@ -23,10 +29,17 @@ pub struct Options {
     pub spin: u64,
     /// Microseconds, see [`HYBRID_VAR`].
     pub hybrid: u64,
+    /// Pages, see [`AROUND_VAR`].
+    pub around: u64,
 }
 
 /// What the two variables say: `None` for interpreting all of the guest.
-pub(super) fn options(native: Option<&OsStr>, spin: Option<&OsStr>, hybrid: Option<&OsStr>) -> Result<Option<Options>, String> {
+pub(super) fn options(
+    native: Option<&OsStr>,
+    spin: Option<&OsStr>,
+    hybrid: Option<&OsStr>,
+    around: Option<&OsStr>,
+) -> Result<Option<Options>, String> {
     let text = |v: Option<&OsStr>| v.map(|v| v.to_string_lossy().trim().to_owned()).filter(|v| !v.is_empty());
     match text(native).as_deref() {
         None | Some("0") => return Ok(None),
@@ -42,7 +55,13 @@ pub(super) fn options(native: Option<&OsStr>, spin: Option<&OsStr>, hybrid: Opti
         None => HYBRID,
         Some(said) => said.parse().map_err(|_| format!("{HYBRID_VAR}={said}: use a number of microseconds"))?,
     };
-    Ok(Some(Options { spin, hybrid }))
+    let around = match text(around).as_deref() {
+        None => AROUND,
+        Some(said) => {
+            said.parse().ok().filter(|n: &u64| (1..=512).contains(n)).ok_or(format!("{AROUND_VAR}={said}: use 1 to 512 pages"))?
+        }
+    };
+    Ok(Some(Options { spin, hybrid, around }))
 }
 
 #[cfg(test)]
@@ -51,17 +70,20 @@ mod tests {
 
     #[test]
     fn user_code_runs_natively_only_when_asked() {
-        let ask = |native: Option<&str>, spin: Option<&str>| options(native.map(OsStr::new), spin.map(OsStr::new), None);
+        let ask = |native: Option<&str>, spin: Option<&str>| options(native.map(OsStr::new), spin.map(OsStr::new), None, None);
         assert_eq!(ask(None, Some("max")), Ok(None));
         assert_eq!(ask(Some("0"), None), Ok(None));
-        assert_eq!(ask(Some("1"), None), Ok(Some(Options { spin: SPIN, hybrid: HYBRID })));
-        assert_eq!(ask(Some("1"), Some("max")), Ok(Some(Options { spin: u64::MAX, hybrid: HYBRID })));
-        assert_eq!(ask(Some("1"), Some("0")), Ok(Some(Options { spin: 0, hybrid: HYBRID })));
+        assert_eq!(ask(Some("1"), None), Ok(Some(Options { spin: SPIN, hybrid: HYBRID, around: AROUND })));
+        assert_eq!(ask(Some("1"), Some("max")), Ok(Some(Options { spin: u64::MAX, hybrid: HYBRID, around: AROUND })));
+        assert_eq!(ask(Some("1"), Some("0")), Ok(Some(Options { spin: 0, hybrid: HYBRID, around: AROUND })));
         assert!(ask(Some("yes"), None).is_err());
         assert!(ask(Some("1"), Some("-1")).is_err());
-        let hybrid = |v: &str| options(Some(OsStr::new("1")), None, Some(OsStr::new(v)));
-        assert_eq!(hybrid("0"), Ok(Some(Options { spin: SPIN, hybrid: 0 })));
-        assert_eq!(hybrid("80"), Ok(Some(Options { spin: SPIN, hybrid: 80 })));
+        let hybrid = |v: &str| options(Some(OsStr::new("1")), None, Some(OsStr::new(v)), None);
+        assert_eq!(hybrid("0"), Ok(Some(Options { spin: SPIN, hybrid: 0, around: AROUND })));
+        assert_eq!(hybrid("80"), Ok(Some(Options { spin: SPIN, hybrid: 80, around: AROUND })));
         assert!(hybrid("soon").is_err());
+        let around = |v: &str| options(Some(OsStr::new("1")), None, None, Some(OsStr::new(v)));
+        assert_eq!(around("64").map(|o| o.map(|o| o.around)), Ok(Some(64)));
+        assert!(around("0").is_err() && around("513").is_err() && around("many").is_err());
     }
 }

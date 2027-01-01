@@ -16,7 +16,7 @@ on:
         description: >-
           The boots, as JSON: native ("0": guest user code interpreted, "1": native), trims (EMU_ARM_TRIMS: default, none, or
           names), cores (the vCPU count), order (EMU_ARM_TRANSLATE values to boot with one after another on one runner,
-          space-separated; "+native-0" or "+native-1" after one overrides native for that boot, "+hybrid-0" or "+hybrid-N" sets EMU_ARM_NATIVE_HYBRID, the microseconds under which a native stint counts as trapping at once), name (the artifact's). Several run
+          space-separated; "+native-0" or "+native-1" after one overrides native for that boot, "+hybrid-0" or "+hybrid-N" sets EMU_ARM_NATIVE_HYBRID, the microseconds under which a native stint counts as trapping at once, "+around-N" EMU_ARM_NATIVE_AROUND, the pages a fault maps), name (the artifact's). Several run
           side by side, on a runner each
         default: '[{"name":"native-1-cores-4","native":"1","cores":"4","trims":"default","order":"0 1"},{"name":"native-0-cores-4","native":"0","cores":"4","trims":"default","order":"0 1"}]'
       base:
@@ -186,12 +186,13 @@ jobs:
           n=0 status=0
           for entry in $ORDER; do
             n=$((n + 1))
-            emu=target/dist/emu native=$EMU_ARM_NATIVE translate=${entry%%+*} hybrid=
+            emu=target/dist/emu native=$EMU_ARM_NATIVE translate=${entry%%+*} hybrid='' around=''
             IFS=+ read -ra parts <<<"${entry#"$translate"}"
             for part in "${parts[@]}"; do
               case $part in
                 native-*) native=${part#native-} ;;
                 hybrid-*) hybrid=${part#hybrid-} ;;
+                around-*) around=${part#around-} ;;
               esac
             done
             if [[ $translate == base-* ]]; then emu=target/base/dist/emu translate=${translate#base-}; fi
@@ -203,10 +204,10 @@ jobs:
               unset EMU_ARM_SAMPLE
             fi
             ok=booted
-            EMU_ARM_NATIVE=$native EMU_ARM_TRANSLATE=$translate EMU_ARM_NATIVE_HYBRID=$hybrid SOFT_ARM_DIR=$boot SOFT_ARM_PERF=1 \
+            EMU_ARM_NATIVE=$native EMU_ARM_TRANSLATE=$translate EMU_ARM_NATIVE_HYBRID=$hybrid EMU_ARM_NATIVE_AROUND=$around SOFT_ARM_DIR=$boot SOFT_ARM_PERF=1 \
               scripts/soft-arm-android.sh "$emu" "soft$n" "$SECONDS_A_BOOT" -cores "$CORES" | tee out.txt || { ok=FAILED status=1; }
             ran=$(sed -n 's/^soft-arm-android: ran \([0-9]*\) s$/\1/p' out.txt)
-            echo "boot $n: $entry translate=$translate native=$native hybrid=${hybrid:-default} cores=$CORES: $ok after $ran s" | tee -a results.txt
+            echo "boot $n: $entry translate=$translate native=$native hybrid=${hybrid:-default} around=${around:-default} cores=$CORES: $ok after $ran s" | tee -a results.txt
             # Each vCPU's last counts: instructions translated and interpreted.
             grep -aE 'software CPU: vcpu[0-9]+: ([0-9]|Stats)|(translator|native user code|native invalidations): vcpu[0-9]+:' out.txt >>results.txt || true
           done

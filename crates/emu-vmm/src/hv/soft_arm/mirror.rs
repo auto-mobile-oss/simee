@@ -15,8 +15,7 @@ pub(super) const EXEC: u8 = 4;
 
 /// The guest page a stub maps. A stub maps 4 KiB pages.
 pub(super) const PAGE: u64 = 0x1000;
-/// Pages looked up around a fault, and mapped with it.
-const AROUND: u64 = 16;
+use super::native_options::AROUND;
 /// The most one request to a stub covers.
 const MOST: u64 = 0x20_0000;
 
@@ -95,8 +94,9 @@ fn gather(runs: &mut Vec<Run>, address: u64, mapping: Mapping) {
 }
 
 /// What a stub has, by page address.
-#[derive(Default)]
 pub(super) struct Pages {
+    /// A power of two: the pages looked up around a fault, and aligned to that.
+    around: u64,
     held: BTreeMap<u64, Mapping>,
     /// The largest block any of them has been part of.
     largest: u8,
@@ -104,7 +104,20 @@ pub(super) struct Pages {
     global: bool,
 }
 
+impl Default for Pages {
+    fn default() -> Pages {
+        Pages::around(AROUND)
+    }
+}
+
 impl Pages {
+    /// No pages, looking `around` of them up at each fault (rounded down to a power of two, at
+    /// least one).
+    pub(super) fn around(around: u64) -> Pages {
+        let around = if around == 0 { 1 } else { 1 << around.ilog2() };
+        Pages { around, held: BTreeMap::new(), largest: 0, global: false }
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.held.is_empty()
     }
@@ -138,9 +151,9 @@ impl Pages {
         if self.held.get(&page) == Some(&wanted) {
             return Fault::Guest;
         }
-        let first = page & !(AROUND * PAGE - 1);
+        let first = page & !(self.around * PAGE - 1);
         let mut runs = Vec::new();
-        for at in (0..AROUND).map(|i| first + i * PAGE) {
+        for at in (0..self.around).map(|i| first + i * PAGE) {
             let found = if at == page { Translated::Page(wanted) } else { translate(at) };
             if let Translated::Page(mapping) = found
                 && self.held.get(&at) != Some(&mapping)
