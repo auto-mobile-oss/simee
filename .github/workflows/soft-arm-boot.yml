@@ -219,14 +219,12 @@ jobs:
           tag=$(sed -n 's/^release=//p' crates/emu-sdk/lavapipe-pin.txt)
           gh api "repos/auto-mobile-oss/mesa/actions/runs/$NEW_RUN" --jq '"new: mesa run \(.id) \(.workflowName) \(.event) \(.conclusion) head \(.head_sha)"' | tee -a results.txt
           echo "base: $tag" | tee -a results.txt
-          mkdir -p "$RUNNER_TEMP/lvp-dl" "$RUNNER_TEMP/lvp-base-sym" "$RUNNER_TEMP/lvp-new-sym" "$RUNNER_TEMP/lvp-new-dl"
+          mkdir -p "$RUNNER_TEMP/lvp-dl" "$RUNNER_TEMP/lvp-base-sym" "$RUNNER_TEMP/lvp-new-sym/lib64/vulkan"
           gh release download "$tag" --repo auto-mobile-oss/mesa --dir "$RUNNER_TEMP/lvp-dl" --pattern "$tag-linux-arm64-symbols.tar.gz" --pattern SHA256SUMS
           (cd "$RUNNER_TEMP/lvp-dl" && grep -F -e " $tag-linux-arm64-symbols.tar.gz" SHA256SUMS | sha256sum --check)
           tar -xzf "$RUNNER_TEMP/lvp-dl/$tag-linux-arm64-symbols.tar.gz" -C "$RUNNER_TEMP/lvp-base-sym" --strip-components=1
-          gh run download "$NEW_RUN" --repo auto-mobile-oss/mesa --name lavapipe-symbols-linux-arm64 --dir "$RUNNER_TEMP/lvp-new-dl"
-          (cd "$RUNNER_TEMP/lvp-new-dl" && sha256sum --check ./*-symbols.tar.gz.sha256)
-          tar -xzf "$RUNNER_TEMP"/lvp-new-dl/*-symbols.tar.gz -C "$RUNNER_TEMP/lvp-new-sym" --strip-components=1
-          echo "new: $(jq -c '{version, commit}' "$RUNNER_TEMP/lvp-new-sym/BUILD-INFO.json")" | tee -a results.txt
+          # This artifact is the unstripped library itself, with no archive around it.
+          gh run download "$NEW_RUN" --repo auto-mobile-oss/mesa --name lavapipe-symbols-linux-arm64 --dir "$RUNNER_TEMP/lvp-new-sym/lib64/vulkan"
           find "$RUNNER_TEMP/lvp-base-sym" "$RUNNER_TEMP/lvp-new-sym" -name libvulkan_lvp.so -exec ls -l {} +
       # Each boot is the first one of its own AVD, so that the boots of a job compare.
       - name: Boot Android
