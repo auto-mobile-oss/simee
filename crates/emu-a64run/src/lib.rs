@@ -13,8 +13,9 @@
 //! The guest controls every input. Translated code reaches memory only through its TLB, whose
 //! entries are pages of the guest RAM given to [`Translator::map`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 use emu_a64cpu::{CpuState, Vector, sctlr};
 use emu_a64gen::{Gate, Mode, Reason, area};
@@ -27,14 +28,20 @@ mod code;
 #[cfg(not(all(target_arch = "aarch64", any(target_os = "linux", target_os = "macos"))))]
 #[path = "elsewhere.rs"]
 mod code;
+mod counts;
 #[cfg(all(test, target_arch = "aarch64", any(target_os = "linux", target_os = "macos")))]
 mod tests;
 
 use code::{Area, Code};
+use counts::{Class, Counts};
 
 /// The code cache's size. A branch reaches 128 MiB either way, and the cache is emptied when it is
 /// full.
 const CACHE: usize = 64 << 20;
+
+/// How many lookups of a block, and of a fetch's page, are remembered.
+const RECENT: usize = 4096;
+const FETCHES: usize = 64;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -78,6 +85,25 @@ struct Key {
     mode: Mode,
 }
 
+/// What a lookup of the block at an address came to, good for as long as `generation` is the
+/// translator's.
+#[derive(Clone, Copy)]
+struct Recent {
+    pc: u64,
+    mode: Mode,
+    generation: u64,
+    at: Option<usize>,
+}
+
+/// The physical page a fetch from a virtual page goes to, good for the same time.
+#[derive(Clone, Copy, Default)]
+struct Fetch {
+    page: u64,
+    user: bool,
+    generation: u64,
+    physical: u64,
+}
+
 struct Ram {
     base: u64,
     view: HostView,
@@ -94,8 +120,14 @@ pub struct Translator {
     exit: u32,
     /// Where each block is; `None` where the first instruction isn't translated.
     blocks: HashMap<Key, Option<usize>>,
-    /// The physical pages `blocks` has something of.
-    pages: HashSet<u64>,
+    /// The physical pages `blocks` has something of, and the keys of each.
+    pages: HashMap<u64, Vec<Key>>,
+    /// In front of `blocks` and the page walk, which cost more than the code they lead to.
+    recent: Box<[Recent]>,
+    fetches: Box<[Fetch]>,
+    /// Counts the times the jump caches were emptied: what `recent` and `fetches` hold lasts as
+    /// long as a jump cache entry would.
+    generation: u64,
     ram: Vec<Ram>,
     /// The registers the TLB's entries came from.
     registers: [u64; 5],
@@ -104,6 +136,7 @@ pub struct Translator {
     /// EL0 is the caller's to run.
     leaves_at_el0: bool,
     stats: Stats,
+    counts: Box<Counts>,
 }
 
 impl Translator {
@@ -119,15 +152,28 @@ impl Translator {
             first,
             exit,
             blocks: HashMap::new(),
-            pages: HashSet::new(),
+            pages: HashMap::new(),
+            recent: vec![
+                Recent {
+                    pc: 0,
+                    mode: Mode { view: 0, memory: false, check_sp: false, lse: false, crc32: false },
+                    generation: 0,
+                    at: None
+                };
+                RECENT
+            ]
+            .into(),
+            fetches: vec![Fetch::default(); FETCHES].into(),
+            generation: 1,
             ram: Vec::new(),
             registers: [0; 5],
             lse: has_lse(),
             crc32: has_crc32(),
             leaves_at_el0: false,
             stats: Stats::default(),
+            counts: Box::default(),
         };
-        translator.flush_tlb();
+        translator.empty_tlb();
         Ok(translator)
     }
 
@@ -148,13 +194,30 @@ impl Translator {
         self.stats
     }
 
+    /// What it has left to the interpreter and why it has dropped what it made, in one line.
+    pub fn report(&self) -> String {
+        self.counts.report()
+    }
+
     /// Forgets every translation of an address: the TLB and the jump caches. For an invalidation
     /// of another vCPU's.
     pub fn flush_tlb(&mut self) {
+        self.counts.flushed_asked += 1;
+        self.empty_tlb();
+    }
+
+    fn empty_jumps(&mut self) {
+        self.generation += 1;
         for view in 0..area::VIEWS {
             for entry in 0..area::JUMPS {
                 self.area.set(area::jump_cache(view) + 16 * entry, area::empty_jump(entry));
             }
+        }
+    }
+
+    fn empty_tlb(&mut self) {
+        self.empty_jumps();
+        for view in 0..area::VIEWS {
             for write in [false, true] {
                 for slot in 0..area::PAGES {
                     self.area.set(area::tlb(view, write) + 16 * slot, area::empty_page(slot));
@@ -165,10 +228,18 @@ impl Translator {
 
     /// The guest says code at this physical address, or anywhere, may have changed.
     pub fn code_changed(&mut self, address: Option<u64>) {
-        // Blocks are linked to each other, so one can't go by itself.
-        if address.is_none_or(|a| self.pages.contains(&(a & !0xfff))) {
-            self.flush_code();
+        let Some(address) = address else {
+            self.counts.code_all += 1;
+            return self.flush_code();
+        };
+        // A block is linked only to blocks of its own page, so a page's go together and leave
+        // no way into them but the jump caches. Their code stays until the cache is full.
+        let Some(keys) = self.pages.remove(&(address & !0xfff)) else { return };
+        for key in keys {
+            self.blocks.remove(&key);
         }
+        self.counts.code_page += 1;
+        self.empty_jumps();
     }
 
     fn flush_code(&mut self) {
@@ -176,7 +247,7 @@ impl Translator {
         self.pages.clear();
         self.next = self.first;
         self.stats.flushes += 1;
-        self.flush_tlb();
+        self.empty_tlb();
     }
 
     /// Runs up to `budget` instructions on `cpu`, taking `pending` as soon as PSTATE allows. Comes
@@ -206,6 +277,7 @@ impl Translator {
             if outcome == Outcome::Look || ran.instructions >= budget {
                 continue;
             }
+            self.note(cpu);
             let (came, outside) = self.interpret(cpu, mmu, env);
             ran.instructions += 1;
             if came != Step::Next {
@@ -219,13 +291,30 @@ impl Translator {
         ran
     }
 
+    /// Counts the instruction at the PC, which the interpreter is about to run.
+    fn note(&mut self, cpu: &CpuState) {
+        if view(cpu).is_none() || cpu.sys.sctlr & sctlr::M == 0 {
+            self.counts.untranslated_state += 1;
+            return;
+        }
+        let Some(physical) = self.fetch(cpu, cpu.pc) else { return };
+        let mut word = [0; 4];
+        if let Some((ram, offset)) = self.ram(physical, 4)
+            && ram.view.read(offset, &mut word)
+        {
+            let class = Class::of(u32::from_le_bytes(word));
+            self.counts.note(class);
+        }
+    }
+
     /// One instruction on the interpreter, and whether it reached outside the CPU and the RAM.
     fn interpret<E: Env>(&mut self, cpu: &mut CpuState, mmu: &mut Mmu, env: &mut E) -> (Step, bool) {
         let mut watch = Watch { env, ram: &self.ram, outside: false, tlb: false, code: Vec::new() };
         let came = step(cpu, mmu, &mut watch);
         let Watch { outside, tlb, code, .. } = watch;
         if tlb {
-            self.flush_tlb();
+            self.counts.flushed_tlbi += 1;
+            self.empty_tlb();
         }
         for address in code {
             self.code_changed(address);
@@ -240,7 +329,8 @@ impl Translator {
         let registers = [s.tcr, s.ttbr0, s.ttbr1, s.sctlr, s.mair];
         if registers != self.registers {
             self.registers = registers;
-            self.flush_tlb();
+            self.counts.flushed_registers += 1;
+            self.empty_tlb();
         }
     }
 
@@ -260,6 +350,19 @@ impl Translator {
         normal(cpu, page).then(|| emu_a64walk::physical(page, va))
     }
 
+    /// The physical address a fetch from `va` goes to.
+    fn fetch(&mut self, cpu: &CpuState, va: u64) -> Option<u64> {
+        let (page, user) = (va >> 12, cpu.pstate.el == 0);
+        let slot = page as usize % FETCHES;
+        let known = self.fetches[slot];
+        if known.generation == self.generation && known.page == page && known.user == user {
+            return Some(known.physical | (va & 0xfff));
+        }
+        let physical = self.walk(cpu, va, Access { reach: Reach::Fetch, unprivileged: user })?;
+        self.fetches[slot] = Fetch { page, user, generation: self.generation, physical: physical & !0xfff };
+        Some(physical)
+    }
+
     /// The block at the PC, made if it has to be.
     fn find(&mut self, cpu: &CpuState, view: u32) -> Option<usize> {
         let pc = cpu.pc;
@@ -267,10 +370,16 @@ impl Translator {
         if cpu.sys.sctlr & sctlr::M == 0 || pc & 3 != 0 {
             return None;
         }
-        let access = Access { reach: Reach::Fetch, unprivileged: cpu.pstate.el == 0 };
-        let physical = self.walk(cpu, pc, access)?;
-        let key = Key { pc, page: physical & !0xfff, mode: self.mode(cpu, view) };
+        let mode = self.mode(cpu, view);
+        let slot = (pc >> 2) as usize % RECENT;
+        let known = self.recent[slot];
+        if known.generation == self.generation && known.pc == pc && known.mode == mode {
+            return known.at;
+        }
+        let physical = self.fetch(cpu, pc)?;
+        let key = Key { pc, page: physical & !0xfff, mode };
         if let Some(&at) = self.blocks.get(&key) {
+            self.recent[slot] = Recent { pc, mode, generation: self.generation, at };
             return at;
         }
         let mut bytes = [0; 4 * emu_a64gen::LIMIT];
@@ -280,8 +389,10 @@ impl Translator {
             return None;
         }
         let words: Vec<u32> = bytes[..room].as_chunks::<4>().0.iter().map(|&w| u32::from_le_bytes(w)).collect();
+        let began = Instant::now();
         let mut made = emu_a64gen::block(pc, &words, key.mode, self.next as u32, self.exit);
         if made.as_ref().is_some_and(|b| self.next + b.code.len() > self.code.words()) {
+            self.counts.code_full += 1;
             self.flush_code();
             made = emu_a64gen::block(pc, &words, key.mode, self.next as u32, self.exit);
         }
@@ -292,8 +403,11 @@ impl Translator {
             self.stats.blocks += 1;
             at
         });
-        self.pages.insert(key.page);
+        self.counts.making_ns += began.elapsed().as_nanos() as u64;
+        self.pages.entry(key.page).or_default().push(key);
         self.blocks.insert(key, at);
+        // The generation is read here: making the block may have emptied the cache.
+        self.recent[slot] = Recent { pc, mode, generation: self.generation, at };
         at
     }
 
@@ -366,10 +480,16 @@ impl Translator {
             0 => return,
             _ => match emu_a64walk::walk(&mut Tables(&self.ram), &translation, va, access) {
                 Walked::Mapped(page) if normal(cpu, page) => emu_a64walk::physical(page, va),
-                _ => return,
+                _ => {
+                    self.counts.unfilled += 1;
+                    return;
+                }
             },
         };
-        let Some((ram, offset)) = self.ram(physical & !0xfff, 0x1000) else { return };
+        let Some((ram, offset)) = ram_at(&self.ram, physical & !0xfff, 0x1000) else {
+            self.counts.unfilled += 1;
+            return;
+        };
         let host = ram.host.wrapping_add(offset);
         let page = va & !0xfff;
         let slot = area::tlb(view, write) + 16 * area::page_index(va);
