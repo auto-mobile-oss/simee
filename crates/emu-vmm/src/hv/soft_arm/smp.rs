@@ -149,7 +149,7 @@ impl Shared {
             if asked.tlb.len != 0
                 && let Some(translator) = own.translator
             {
-                translator.flush_tlb();
+                translator.flush_tlbi(&asked.tlb.items[..asked.tlb.len]);
             }
             if asked.code
                 && let Some(native) = own.native

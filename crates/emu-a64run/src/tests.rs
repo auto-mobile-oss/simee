@@ -8,7 +8,7 @@ use std::sync::Arc;
 use emu_a64cpu::{CpuState, sctlr};
 use emu_a64dec::{Args, decode};
 use emu_a64gen::{Features, Mode};
-use emu_a64interp::{Env, Mmu, Step, step};
+use emu_a64interp::{Env, Mmu, Step, Tlbi, step};
 use emu_hvf::{GuestRam, RamRange};
 
 use super::*;
@@ -453,6 +453,40 @@ fn what_is_learned_in_an_address_space_is_still_known_when_the_guest_comes_back(
     // One block for each space, made once, and two sets of registers told apart.
     assert_eq!((translator.stats().blocks, translator.counts.regimes), (2, 2), "{}", translator.report());
     assert!(translator.counts.recent_hits >= 3, "{}", translator.report());
+}
+
+#[test]
+fn a_tlbi_of_one_address_drops_the_lookups_of_its_page_and_keeps_the_rest() {
+    // Here: `b there`. A page on, `there: mov x0, #1; hvc`. Mapped by 4 KiB pages, so a page is the block.
+    let ours = machine(&[0x1400_0400]);
+    for (i, word) in [0xd280_0020, HVC].into_iter().enumerate() {
+        ours.ram.write(CODE + 0x1000 + 4 * i as u64, &u32::to_le_bytes(word)).unwrap();
+    }
+    let write = |at: u64, value: u64| ours.ram.write(at, &value.to_le_bytes()).unwrap();
+    write(BASE + 0x2000 + 8, (BASE + 0x3000) | 3);
+    write(BASE + 0x3000, (BASE + 0x4000) | 3);
+    for page in [CODE, CODE + 0x1000] {
+        let index = ((page - 0x4000_0000) >> 12) * 8;
+        write(BASE + 0x4000 + index, page | (1 << 10) | (3 << 8) | 3);
+    }
+    let mut ours = ours;
+    let mut translator = Translator::new().unwrap();
+    translator.map(BASE, Arc::new(RamRange::new(ours.ram.clone(), BASE, SIZE as usize).unwrap()));
+    let mut mmu = Box::new(Mmu::new());
+    let mut run = |translator: &mut Translator| {
+        let mut cpu = cpu(&mut Random(11));
+        cpu.sys.ttbr0 = BASE + 0x2000;
+        while translator.run(&mut cpu, &mut mmu, &mut ours, None, 100).step == Step::Next {}
+        cpu.x[0]
+    };
+    assert_eq!(run(&mut translator), 1);
+    assert_eq!(run(&mut translator), 1);
+    let (recent, table) = (translator.counts.recent_hits, translator.counts.found);
+    translator.flush_tlbi(&[Tlbi::Address { va: CODE + 0x1000, asid: 0 }]);
+    assert_eq!(run(&mut translator), 1);
+    // The first page's block was known; the second's was looked up again.
+    assert_eq!((translator.counts.recent_hits - recent, translator.counts.found - table), (1, 1), "{}", translator.report());
+    assert_eq!(translator.stats().blocks, 2);
 }
 
 #[test]

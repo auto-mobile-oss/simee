@@ -50,8 +50,15 @@ const FETCHES: usize = 1024;
 /// forgotten: what a tag has bits for.
 const REGIMES: usize = 511;
 
-/// A tag is the generation's low 19 bits, the regime's 9 and the mode's 4. Tag 0 is no lookup.
-const GENERATION_BITS: u32 = 19;
+/// A tag is the generation's low 8 bits, its page's generation's 8, the regime's 9 and the mode's 4.
+/// Tag 0 is no lookup.
+const GENERATION_BITS: u32 = 8;
+
+/// How many pages have a generation of their own (a page's number modulo this), for a `TLBI` of one address.
+const PAGE_GENERATIONS: usize = 4096;
+
+/// A page's number in a `TLBI`'s address or a guest address: bits 55:12.
+const PAGE_BITS: u64 = 0x000f_ffff_ffff_ffff;
 
 /// How often a block is made again when code changes as it is made, before giving up.
 const TRIES: usize = 4;
@@ -139,6 +146,12 @@ pub struct Translator {
     /// comes back. What the area holds is not tagged, and is emptied at each switch.
     regime: u32,
     regimes: HashMap<[u64; 5], u32, Quickly>,
+    /// Counts the `TLBI`s of one address for each page (by number modulo `PAGE_GENERATIONS`): what `recent` holds of
+    /// the page is good while its tag says the count it was made at.
+    page_generation: Box<[u8]>,
+    /// The largest page or block the guest's tables have led a fetch to, in bits: a `TLBI` of an address drops the
+    /// lookups of every address in its block.
+    max_shift: u32,
     /// The regime each view's jump cache in the area was filled under.
     jump_regime: [u32; area::VIEWS as usize],
     ram: Vec<Ram>,
@@ -178,6 +191,8 @@ impl Translator {
             generation: 1,
             regime: 0,
             regimes: HashMap::default(),
+            page_generation: vec![0; PAGE_GENERATIONS].into(),
+            max_shift: 12,
             jump_regime: [0; area::VIEWS as usize],
             ram: Vec::new(),
             registers: [0; 5],
@@ -224,8 +239,62 @@ impl Translator {
     /// Forgets every translation of an address: the TLB and the jump caches. For an invalidation
     /// of another vCPU's.
     pub fn flush_tlb(&mut self) {
+        self.flush_tlbi(&[Tlbi::All]);
+    }
+
+    /// As [`Translator::flush_tlb`], for these operations: one address forgets that page's lookups
+    /// and keeps the rest.
+    pub fn flush_tlbi(&mut self, items: &[Tlbi]) {
         self.counts.flushed_asked += 1;
-        self.empty_tlb();
+        self.forget_translations(items);
+    }
+
+    /// What `TLBI`s of the guest's drop. The area's TLB empties whatever they name (it is not
+    /// tagged); lookups of blocks and the jump caches lose only the pages of an address's operation.
+    fn forget_translations(&mut self, items: &[Tlbi]) {
+        let mut pages = Vec::new();
+        for item in items {
+            match *item {
+                Tlbi::Address { va, .. } | Tlbi::EveryAsid { va } => pages.push((va >> 12) & PAGE_BITS),
+                Tlbi::All | Tlbi::Asid(_) => return self.empty_tlb(),
+            }
+        }
+        self.empty_area_tables();
+        for page in pages {
+            self.forget_page(page);
+        }
+    }
+
+    fn forget_page(&mut self, page: u64) {
+        self.counts.flushed_pages += 1;
+        let block = page >> (self.max_shift - 12);
+        let slot = block as usize % PAGE_GENERATIONS;
+        self.page_generation[slot] = self.page_generation[slot].wrapping_add(1);
+        if self.page_generation[slot] == 0 {
+            // Tags from 256 counts ago could say this one's.
+            self.forget_lookups();
+        }
+        let shift = self.max_shift - 12;
+        if shift == 0 {
+            let known = &mut self.fetches[page as usize % FETCHES];
+            if known.page & PAGE_BITS == page {
+                *known = Fetch::default();
+            }
+        } else {
+            for known in self.fetches.iter_mut() {
+                if (known.page & PAGE_BITS) >> shift == block {
+                    *known = Fetch::default();
+                }
+            }
+        }
+        for view in 0..area::VIEWS {
+            for entry in 0..area::JUMPS {
+                let at = area::jump_cache(view) + 16 * entry;
+                if ((self.area.get(at) >> 12) & PAGE_BITS) >> shift == block {
+                    self.area.set(at, area::empty_jump(entry));
+                }
+            }
+        }
     }
 
     /// Forgets what was learned of where addresses lead.
@@ -377,12 +446,12 @@ impl Translator {
 
     /// One instruction on the interpreter, and whether it reached outside the CPU and the RAM.
     fn interpret<E: Env>(&mut self, cpu: &mut CpuState, mmu: &mut Mmu, env: &mut E) -> (Step, bool) {
-        let mut watch = Watch { env, ram: &self.ram, outside: false, tlb: false, code: Vec::new() };
+        let mut watch = Watch { env, ram: &self.ram, outside: false, tlbi: Vec::new(), code: Vec::new() };
         let came = step(cpu, mmu, &mut watch);
-        let Watch { outside, tlb, code, .. } = watch;
-        if tlb {
+        let Watch { outside, tlbi, code, .. } = watch;
+        if !tlbi.is_empty() {
             self.counts.flushed_tlbi += 1;
-            self.empty_tlb();
+            self.forget_translations(&tlbi);
         }
         for address in code {
             self.code_changed(address);
@@ -433,10 +502,10 @@ impl Translator {
     }
 
     /// The page an access goes to, when it may and it is ordinary memory in RAM.
-    fn walk(&self, cpu: &CpuState, va: u64, access: Access) -> Option<u64> {
+    fn walk(&self, cpu: &CpuState, va: u64, access: Access) -> Option<(u64, u32)> {
         let translation = cpu.translation();
         let Walked::Mapped(page) = emu_a64walk::walk(&mut Tables(&self.ram), &translation, va, access) else { return None };
-        normal(cpu, page).then(|| emu_a64walk::physical(page, va))
+        normal(cpu, page).then(|| (emu_a64walk::physical(page, va), page.shift))
     }
 
     /// The physical address a fetch from `va` goes to.
@@ -447,7 +516,12 @@ impl Translator {
         if known.generation == self.generation && known.regime == self.regime && known.page == page && known.user == user {
             return Some(known.physical | (va & 0xfff));
         }
-        let physical = self.walk(cpu, va, Access { reach: Reach::Fetch, unprivileged: user })?;
+        let (physical, shift) = self.walk(cpu, va, Access { reach: Reach::Fetch, unprivileged: user })?;
+        if shift > self.max_shift {
+            // What was learned under smaller pages names none of this one's.
+            self.max_shift = shift;
+            self.empty_jumps();
+        }
         self.fetches[slot] = Fetch { page, user, generation: self.generation, regime: self.regime, physical: physical & !0xfff };
         Some(physical)
     }
@@ -481,6 +555,15 @@ impl Translator {
         self.chunk.filter(|c| c.end - c.next >= words).map(|c| c.next)
     }
 
+    /// What a lookup of the block at `pc` is good for.
+    fn tag(&self, pc: u64, mode: &Mode) -> u32 {
+        let page = self.page_generation[(((pc >> 12) & PAGE_BITS) >> (self.max_shift - 12)) as usize % PAGE_GENERATIONS];
+        ((self.generation as u32 & ((1 << GENERATION_BITS) - 1)) << 24)
+            | u32::from(page) << 16
+            | (self.regime << 4)
+            | cache::mode_bits(mode) as u32
+    }
+
     /// The block at the PC, made if it has to be.
     fn find(&mut self, cpu: &CpuState, view: u32) -> Option<usize> {
         let pc = cpu.pc;
@@ -489,7 +572,7 @@ impl Translator {
             return None;
         }
         let mode = self.mode(cpu, view);
-        let tag = ((self.generation as u32 & ((1 << GENERATION_BITS) - 1)) << 13) | (self.regime << 4) | cache::mode_bits(&mode) as u32;
+        let tag = self.tag(pc, &mode);
         // The regime spreads one address of several address spaces over several entries.
         let slot = ((pc >> 2) as usize ^ (self.regime as usize).wrapping_mul(0x9e5)) & (self.recent.len() - 1);
         let known = self.recent[slot];
@@ -526,7 +609,7 @@ impl Translator {
             Lookup::Miss => self.make(key, physical)?,
         };
         // The tag is made again: making the block may have emptied what it counts.
-        let tag = ((self.generation as u32 & ((1 << GENERATION_BITS) - 1)) << 13) | (self.regime << 4) | cache::mode_bits(&mode) as u32;
+        let tag = self.tag(pc, &mode);
         let at = found.map_or(0, |f| f.at as u32);
         self.recent[slot] = Recent { pc, tag, at };
         found.map(|f| f.at)
@@ -815,7 +898,7 @@ struct Watch<'a, E> {
     env: &'a mut E,
     ram: &'a [Ram],
     outside: bool,
-    tlb: bool,
+    tlbi: Vec<Tlbi>,
     code: Vec<Option<u64>>,
 }
 
@@ -851,7 +934,7 @@ impl<E: Env> Env for Watch<'_, E> {
     }
 
     fn tlbi(&mut self, what: Tlbi, broadcast: bool) {
-        self.tlb = true;
+        self.tlbi.push(what);
         self.env.tlbi(what, broadcast);
     }
 
