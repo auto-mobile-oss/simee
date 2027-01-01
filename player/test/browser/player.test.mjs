@@ -526,6 +526,75 @@ test("a recording that is still being made grows, rows and video, and the playhe
   assert.ok(got.frameTNs > 2.5e9, `${got.frameTNs}`);
 });
 
+test("a running recording's clients have lanes in time with the picture, and choosing a row hands it to the page", { timeout: 60_000 }, async () => {
+  const whole = manifest("segments");
+  const track = (name, label, color) => ({ name, label, file: `client/${name}.jsonl`, count: 0, color });
+  const lines = (...rows) => Buffer.from(rows.map((r) => `${JSON.stringify(r)}\n`).join(""));
+  const first = [
+    { t: 2e8, kind: "text", role: "user", body: "Save it" },
+    { t: 1e9, kind: "call", d: 5e8, title: "tap", ok: true, args: { x: 5, api_key: "hunter2" } },
+  ];
+  let more = false;
+  const client = () => [track("agent", "Agent", "#3366ff"), ...(more ? [track("steps", "Steps", "#22aa66")] : [])];
+  const got = await inPage(async (page) => {
+    const one = await page.mount({ src: "/r/segments" });
+    const lane = (name) => one.p.getState().lanes.find((l) => l.name === name);
+    // How many pixels of a lane have a color.
+    const painted = (name, color) => {
+      const c = one.p.timeline.querySelector("canvas");
+      const scale = c.width / c.getBoundingClientRect().width;
+      const { y, height } = lane(name).place;
+      const { data } = c.getContext("2d").getImageData(0, Math.round(y * scale), c.width, Math.round(height * scale));
+      let n = 0;
+      for (let i = 0; i < data.length; i += 4) n += data[i + 3] > 200 && color.every((v, k) => Math.abs(v - data[i + k]) < 4) ? 1 : 0;
+      return n;
+    };
+    await page.sleep(100);
+    const start = await one.p.seek(0);
+    const shift = one.glasses()[0].number - Math.round(start.frameTNs / (1e9 / 30));
+    const out = { shift, before: one.p.getState().lanes.filter((l) => l.name.startsWith("client:")), names: page.host.textContent, blue: painted("client:agent", [0x33, 0x66, 0xff]) };
+    // The clients' lanes are the last, under the fold of a small page.
+    one.p.timeline.scrollIntoView({ block: "end" });
+    const { x, y, width } = one.p.timeline.getBoundingClientRect();
+    const { place } = lane("client:agent");
+    window.where = { x: x + (1.2e9 / one.p.getState().durationNs) * width, y: y + place.y + (3 * place.height) / 4 };
+    await one.until((s) => s.selected);
+    const chosen = one.p.getState().selected;
+    const { frameTNs } = await one.p.seek(chosen.tNs);
+    Object.assign(out, { chosen, event: one.events.find(([type]) => type === "select")[1], tNs: one.p.getState().tNs, frameTNs, number: one.glasses()[0].number });
+    await page.sleep(100);
+    out.status = page.host.querySelector("[role=status]").textContent;
+    await fetch("/r/switch");
+    await one.until(() => lane("client:steps")?.count > 0, 20_000);
+    await page.sleep(100);
+    return { ...out, after: one.p.getState(), green: painted("client:steps", [0x22, 0xaa, 0x66]), names2: page.host.textContent };
+  }, [], {
+    answers: {
+      switch: () => ((more = true), { status: 204 }),
+      "segments/manifest.json": () => ({ body: Buffer.from(JSON.stringify({ ...whole, state: "recording", tracks: { ...whole.tracks, client: client() } })) }),
+      "segments/client/agent.jsonl": () => ({ body: lines(...first, ...(more ? [{ t: 2e9, kind: "log", level: "warn", body: "slow" }] : [])) }),
+      "segments/client/steps.jsonl": () => ({ body: lines({ t: 5e8, kind: "span", d: 1e9, title: "1: open" }) }),
+    },
+    drive: async (tab) => {
+      const { x, y } = await tab.read("window.where");
+      await tab.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+      for (const type of ["mousePressed", "mouseReleased"]) await tab.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+      await tab.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+    },
+  });
+  assert.deepEqual(got.before.map(({ name, label, color, count }) => [name, label, color, count]), [["client:agent", "Agent", "#3366ff", 2]]);
+  assert.ok(got.names.includes("Agent") && !got.names.includes("Steps") && got.names2.includes("Steps"));
+  assert.ok(got.blue > 20 && got.green > 20, `${got.blue} ${got.green}`);
+  const { track: on, row, tNs, endNs, kind } = got.chosen;
+  assert.deepEqual([on, row, tNs, endNs, kind, got.chosen.client.title, got.chosen.client.args], ["client:agent", 1, 1e9, 1.5e9, "call", "tap", { x: 5, api_key: "[redacted]" }]);
+  assert.deepEqual([got.event, got.tNs, got.status], [got.chosen, 1e9, "Agent: tap"]);
+  const at = frameTimes("segments").findLast((t) => t <= 1e9);
+  assert.equal(got.frameTNs, at);
+  assert.equal(got.number, Math.round(at / (1e9 / 30)) + got.shift, "the picture of the row's time");
+  const agent = got.after.lanes.find((l) => l.name === "client:agent");
+  assert.deepEqual([agent.count, got.after.selected.row, got.after.selected.count, got.after.tNs], [3, 1, 3, 1e9]);
+});
+
 test("opening and closing 60 players leaves no decoder, frame, listener or memory", { timeout: 120_000 }, async () => {
   const got = await inPage(async (page) => {
     const sizes = [];

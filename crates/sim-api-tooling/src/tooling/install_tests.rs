@@ -298,3 +298,27 @@ fn googles_renderer_alone_is_not_enough_where_simees_own_is_the_default() {
     install(&pin.release);
     assert!(missing(Preference::Fork).is_none());
 }
+
+#[test]
+fn a_pinned_download_follows_the_policy_and_the_space_check() {
+    let (tmp, sdk_dir) = (Tmp::new(), Tmp::new());
+    let sdk = Sdk::at(sdk_dir.path());
+    let (none, never) = (|_: &str, _: &InstallOptions| None, |_: &str, _: &InstallOptions| Ok(None));
+    let item = Pinned { id: "host-art", revision: "r1", bytes: 1000, url: "https://x" };
+    let got = Cell::new(0);
+    let run = |free: u64, dry: bool, confirm: bool| {
+        let free = |_: &Path| Some(free);
+        pinned(&view(&sdk, tmp.path(), &free, &none, &never), &item, dry, confirm, &|| {
+            got.set(got.get() + 1);
+            Ok("/there".into())
+        })
+    };
+    let asked = run(u64::MAX, false, false);
+    assert_eq!((&asked["status"], &asked["archive_bytes"]), (&json!("needs_confirmation"), &json!(1000)));
+    let dry = run(u64::MAX, true, false);
+    assert_eq!((&dry["status"], &dry["needs_confirmation"]), (&json!("would_install"), &json!(true)));
+    assert_eq!(run(10, false, true)["status"], "refused");
+    assert_eq!(got.get(), 0);
+    assert_eq!(run(u64::MAX, false, true)["status"], "installed");
+    assert_eq!(got.get(), 1);
+}

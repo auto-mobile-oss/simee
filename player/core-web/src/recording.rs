@@ -525,7 +525,7 @@ impl Recording {
         Ok(self.rows.nearest(self.lane(lane)?, t_ns))
     }
 
-    /// `{tNs, endNs, summary, row}` of one row; `row` is what its file says.
+    /// `{tNs, endNs, summary, row}` of one row; `row` is what its file says, a client's with its secrets masked.
     pub fn row(&self, lane: &str, row: usize) -> Result<Option<String>> {
         let detail = self.rows.detail(self.lane(lane)?, row);
         // The row is JSON as it is: it was read as such.

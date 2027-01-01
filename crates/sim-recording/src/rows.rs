@@ -26,7 +26,7 @@ use crate::recording::events::{Event, Flow, Sample};
 use crate::recording::perfetto_export::{Signpost, signposts_of};
 use crate::recording::{Attachment, Manifest, touch};
 use crate::timeline::Track;
-use crate::timeline::client::Said;
+use crate::timeline::client::{Said, shown};
 use crate::timeline::lanes::{Data, FLOW_ROWS, PERF_METRICS};
 use crate::untrusted::{self, Error, MAX_FILES, MAX_LINE_BYTES, MAX_ROWS, MAX_TRACE_BYTES, MAX_TRACE_NAME_BYTES, MAX_TRACE_TEXT_BYTES};
 use crate::untrusted::{MAX_TRACES_BYTES, MAX_TRACK_BYTES, MAX_TRACKS_BYTES};
@@ -172,7 +172,7 @@ pub struct Detail<'a> {
     /// What it is in a line, as the timeline says it; `None` for a lane whose rows have no such line.
     pub summary: Option<&'a str>,
     /// The row as its file has it, one JSON object. A client's span or call has in it what its `end` row
-    /// said. Any text in it is the recording's: show it as text alone.
+    /// said, and its secrets are masked as in the lane. Any text in it is the recording's: show it as text alone.
     pub json: Cow<'a, str>,
 }
 
@@ -761,7 +761,7 @@ impl Rows {
         let read = |at: Place| serde_json::from_slice::<ClientRow>(self.bytes(at)?).ok();
         let rows = [Some(span.at), span.end].into_iter().flatten().filter_map(read);
         let joined = client::join(rows, self.end_ns).into_iter().next()?;
-        let json = serde_json::to_string(&joined.row).ok()?;
+        let json = shown(&joined.row)?;
         // At most the recording's end, as in the lane: one that was closed after it has its length in the row.
         let end = joined.end.map(|end| ns(end.min(self.end_ns.max(joined.t))));
         Some(Detail { t_ns: ns(joined.t), end_ns: end, summary, json: json.into() })
@@ -866,6 +866,21 @@ mod tests {
         assert_eq!(rows.data.lane_name(Track::Client(1)), rows.name(second));
         let ends: Vec<_> = rows.data.clients[0].items.items.iter().map(|i| i.end).collect();
         assert_eq!((ends, &rows.data.clients[0].note), (vec![30, 20, 1_000], &None), "an end of nothing isn't damage");
+    }
+
+    #[test]
+    fn a_clients_row_is_redacted_like_its_lane() {
+        let track = r#"{"t":1,"kind":"call","title":"get","args":{"api_key":"hunter2","url":"https://h.test"},"error":"token=hunter2"}
+{"t":2,"kind":"text","role":"password","body":"hunter2"}
+{"t":3,"kind":"text","role":"user","body":"pass\u0000word=hunter2"}
+{"t":4,"kind":"text","role":"user","body":"two\nlines"}"#;
+        let (rows, _) = load(&[(Kind::Client(0), track)]);
+        let row = |i| rows.detail(Lane::Client(0), i).unwrap().json.into_owned();
+        for i in 0..3 {
+            assert!(!row(i).contains("hunter2") && row(i).contains("[redacted]"), "{}", row(i));
+        }
+        assert!(row(0).contains(r#""url":"https://h.test""#));
+        assert_eq!(row(3), r#"{"body":"two\nlines","kind":"text","role":"user","t":4}"#);
     }
 
     #[test]
