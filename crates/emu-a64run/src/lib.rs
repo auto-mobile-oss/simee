@@ -637,18 +637,24 @@ impl Translator {
         let pc = key.pc;
         for _ in 0..TRIES {
             let (drops, all) = (self.cache.drops(), self.cache.all());
-            // The page is read once, and the block and the hash are of that copy.
+            // A page that has blocks known to be of what it holds needs only the block's bytes. Otherwise the
+            // page is read once, and the block and the hash are of that copy.
+            let needs = self.cache.page_needs_hash(key.page);
+            let start = (pc & 0xfff) as usize;
+            let room = (0x1000 - start).min(4 * emu_a64gen::LIMIT);
             let mut page = [0; 0x1000];
-            let (ram, offset) = self.ram(key.page, 0x1000)?;
-            if !ram.view.read(offset, &mut page) {
+            let (from, len) = if needs { (0, 0x1000) } else { (start, room) };
+            let (ram, offset) = self.ram(key.page + from as u64, len as u64)?;
+            if !ram.view.read(offset, &mut page[from..from + len]) {
                 return None;
             }
             let began = Instant::now();
-            let from = code::Code::ticks();
-            let hash = cache::hash_page(&page);
-            self.counts.hash_ticks += code::Code::ticks() - from;
-            let start = (pc & 0xfff) as usize;
-            let room = (0x1000 - start).min(4 * emu_a64gen::LIMIT);
+            let hash = needs.then(|| {
+                let from = code::Code::ticks();
+                let hash = cache::hash_page(&page);
+                self.counts.hash_ticks += code::Code::ticks() - from;
+                hash
+            });
             let words: Vec<u32> = page[start..start + room].as_chunks::<4>().0.iter().map(|&w| u32::from_le_bytes(w)).collect();
             let mut at = self.room(self.cache.geometry.least)?;
             let mut made = emu_a64gen::block(pc, &words, key.mode, at as u32, &self.cache.gate);
@@ -681,7 +687,7 @@ impl Translator {
                     self.counts.made_twice += 1;
                     return Some(found);
                 }
-                Err(Refused::Dropped) => self.counts.refused_dropped += 1,
+                Err(Refused::Dropped | Refused::NeedsHash) => self.counts.refused_dropped += 1,
                 Err(Refused::Evicted) => {
                     self.counts.refused_evicted += 1;
                     self.chunk = None;

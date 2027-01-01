@@ -237,6 +237,8 @@ pub(crate) enum Refused {
     Evicted,
     /// The index has no room.
     Full,
+    /// The page has no blocks known to be of what it holds: the bytes must be read with the page, and hashed.
+    NeedsHash,
 }
 
 /// What [`Cache::publish`] did.
@@ -621,26 +623,48 @@ impl Cache {
         self.held_evicting.fetch_add(began.elapsed().as_nanos() as u64, SeqCst);
     }
 
+    /// Whether a block for a page should be made from a read of the whole page, for its hash: the
+    /// page has no blocks, or `IC` has been run for it since they were known to be from what it holds.
+    /// Otherwise the bytes of the block are enough: nothing has told of a change.
+    pub(crate) fn page_needs_hash(&self, page: u64) -> bool {
+        let all = self.all.load(SeqCst);
+        let b = self.read();
+        let Some(&id) = b.pages.get(&page) else { return true };
+        let known = u64::from(b.infos[id as usize].generation) << ALL_BITS | all;
+        self.checked[id as usize].load(SeqCst) != known
+    }
+
     /// Adds the block made at `at` (a chunk's), or the first instruction's not being translated
-    /// (`None`), for `key`. It was made from the page's bytes that `hash` is the hash of; `drops`
-    /// and `all` are what [`Cache::drops`] and [`Cache::all`] said before those bytes were read.
+    /// (`None`), for `key`. `drops` and `all` are what [`Cache::drops`] and [`Cache::all`] said
+    /// before its bytes were read, and `hash` the hash of the page that they were read with, when it
+    /// was asked for ([`Cache::page_needs_hash`]).
     ///
     /// A page whose blocks were made from bytes with another hash loses them: the blocks of a page
     /// are all from one content.
-    pub(crate) fn publish(&self, key: Key, at: Option<usize>, drops: u64, all: u64, hash: u128) -> Result<Published, Refused> {
+    pub(crate) fn publish(&self, key: Key, at: Option<usize>, drops: u64, all: u64, hash: Option<u128>) -> Result<Published, Refused> {
         let mut b = self.write();
         let packed = key.packed();
         if self.drops.load(SeqCst) != drops {
             return Err(Refused::Dropped);
         }
+        // What the page has now: its number, and whether a hash is wanted of it.
+        let now = self.all.load(SeqCst);
+        let page = b.pages.get(&key.page).copied();
+        let stale =
+            page.is_none_or(|id| self.checked[id as usize].load(SeqCst) != u64::from(b.infos[id as usize].generation) << ALL_BITS | now);
+        if stale && hash.is_none() {
+            return Err(Refused::NeedsHash);
+        }
         if let Some(e) = self.table.peek(packed).map(Entry::of) {
-            if b.infos[e.id()].hash != hash {
+            if hash.is_some_and(|h| b.infos[e.id()].hash != h) {
                 // The page is not what that block was made from.
                 self.remove_page(&mut b, e.id() as u32);
             } else {
                 // Its page holds what these bytes are: known so at `all`, which is as late as the
                 // bytes were read.
-                self.checked[e.id()].fetch_max(e.known(all), SeqCst);
+                if hash.is_some() {
+                    self.checked[e.id()].fetch_max(e.known(all), SeqCst);
+                }
                 return Ok(Published::Had(e.found()));
             }
         }
@@ -657,8 +681,9 @@ impl Cache {
             return Err(Refused::Evicted);
         }
         let (id, known) = match b.pages.get(&key.page).copied() {
-            Some(id) if b.infos[id as usize].hash == hash => (id, None),
+            Some(id) if hash.is_none_or(|h| b.infos[id as usize].hash == h) => (id, None),
             found => {
+                let Some(hash) = hash else { return Err(Refused::NeedsHash) };
                 if let Some(id) = found {
                     self.remove_page(&mut b, id);
                 }
@@ -676,6 +701,13 @@ impl Cache {
                 (id, Some(generation))
             }
         };
+        // A page that was stale and whose hash is the one its blocks have is known again.
+        if let (Some(hash), None, true) = (hash, known, stale)
+            && b.infos[id as usize].hash == hash
+        {
+            let generation = b.infos[id as usize].generation;
+            self.checked[id as usize].fetch_max(u64::from(generation) << ALL_BITS | all, SeqCst);
+        }
         let generation = known.unwrap_or(b.infos[id as usize].generation);
         let seq = self.published.load(SeqCst) + 1;
         // Before the block is in the index, so that no vCPU finds it with a count that leaves it

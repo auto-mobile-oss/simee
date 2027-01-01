@@ -88,7 +88,7 @@ The resident memory of `emu` at `boot completed`, 4 vCPUs, guest RAM included (s
 120 MiB is 550 MiB more for the device and boots no faster than 64 (its ring fills: a vCPU writes about 2 GB of blocks in a boot, so a cache of any
 size in reach is cycled through 20 to 60 times), and 32 MiB makes blocks two to three times as often: so 64 is the default, the size the base had,
 with the memory of the base (+10 MiB at the peak). The index is given memory as it is touched (40 bytes a slot, sized for the cache at 256 bytes a block)
-and a page's hash costs 0.2 µs a block made with the keyed hash (NH, 256 multiplications a page): 1.5 s of a 125 s boot in a vCPU.
+and a page's hash (NH, 256 multiplications a page, 0.2 µs) is taken when a block is made for a page with no blocks or one that `IC` has been run for since: 1.5 s of a 125 s boot in a vCPU before blocks of a page known to be as it was were made from their own bytes again (as in the apps run that found cold starts 10% slower with a hash for each block).
 
 ### Why a shared cache does not pay here (measured)
 

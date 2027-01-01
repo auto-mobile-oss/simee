@@ -441,8 +441,9 @@ A guest that writes code must run `IC` before the new code runs, so only `IC` ma
 blocks, and `IC IALLU` of any, make them unknown until their page is looked at again: the first block a lookup finds in a
 page after that reads the page and compares its hash (a keyed 128-bit NH hash, a key for each run) with the one of the
 bytes its blocks were made from. The same: the blocks stay and are linked as they were, since blocks are linked only
-within a page; a different one: the page's blocks are dropped and made again. A block is made, and its page's hash
-taken, from one read of the page, and a block made from bytes of another hash drops the page's other blocks. The jump
+within a page; a different one: the page's blocks are dropped and made again. A block for a page with no blocks, or with blocks not known
+to be of what it holds since an `IC`, is made, and the page's hash taken, from one read of the whole page, and a block made
+from bytes of another hash drops the page's other blocks; for other pages the block's bytes are read as before. The jump
 caches are emptied. Their code stays in the cache until its region is evicted. No write is watched. `CTR_EL0` must keep
 `DIC` clear.
 
