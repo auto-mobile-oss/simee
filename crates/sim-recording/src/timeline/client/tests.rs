@@ -194,7 +194,7 @@ fn spans_too_deep_for_the_lane_are_counted() {
     assert!(hit.text.starts_with("s6 · ") && hit.text.ends_with(" (+2 near)"), "{}", hit.text);
     // Each is counted once, however many columns it covers, and only those on screen.
     let mut v = view();
-    v.show_range(4 * S, 5 * S);
+    v.show_range(4 * S, 5 * S + S / 2);
     assert_eq!(words(&drawn(&d, &v)), ["+2"]);
     // Where there is no room for a number there is a bar.
     let narrow = View::new(10 * S, 20.0);
