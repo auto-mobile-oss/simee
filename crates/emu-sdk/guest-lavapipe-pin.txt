@@ -7,8 +7,8 @@
 # asset: `<host> <file> <size> <sha256>`, one per host a container runs on.
 #   Each archive holds `lib64/hw/vulkan.lvp.so`, `licenses/` and BUILD-INFO.json. The values are GitHub's own
 #   digest and size of each asset, equal to the release's SHA256SUMS.
-release=android-lavapipe-26.2.8-3
+release=android-lavapipe-26.2.8-4
 mesa=26.2.8
 llvm=22.1.8
-asset=linux-x86_64 android-lavapipe-26.2.8-3-android-x86_64.tar.gz 21487212 95dc40301fe6f74ff8cde75ffd34a340330af877cb5d0a6f9dc8ae664b720eb6
-asset=linux-arm64 android-lavapipe-26.2.8-3-android-arm64.tar.gz 20504478 3020de615594b7e401bc6f79daa3f2e3c69ddd0f53f69409a8ef194dbc18e9c8
+asset=linux-x86_64 android-lavapipe-26.2.8-4-android-x86_64.tar.gz 21487328 231afe9fceaf4ebfac6f88c31874f86b22ee3abbc0ed80057fc44b4911f2bbc5
+asset=linux-arm64 android-lavapipe-26.2.8-4-android-arm64.tar.gz 20504647 c4a71b57f7f14d7fe149f11a89f0408c741b5048843c27fac2bc987e59c52824
