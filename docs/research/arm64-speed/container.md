@@ -85,28 +85,71 @@ the container's `init`:
 Stacks of System UI taken at 3 s, 4 s and 5 s into that wait (`debuggerd -b`) all show `SystemUIApplication.onCreate` in
 `SurfaceControl.getGPUContextPriority` in a binder transaction. The call is answered by the render engine's thread, which
 is priming SurfaceFlinger's shader cache at its start: 120 shaders compiled by SwiftShader's JIT on the CPU, 7.0 to 7.2 s
-on V3 and 9.3 to 9.9 s on N2, whatever else is done. So **a software-rendered Android spends most of its boot compiling
+on V3 and 9.3 to 9.9 s on N2, unless `service.sf.prime_shader_cache=0` is set. So **a software-rendered Android spends most of its boot compiling
 shaders for a GPU that is a CPU**. The next section says what was tried against it.
 
 
 ## 2b. What was tried against the boot, and what came of it
 
-One variant against another, each on two runners, in both orders, 2 to 4 boots (empty data and kept data) per variant.
+One variant against another, each on two runners, in both orders, 2 to 3 boots (empty data and kept data) per variant.
 "Same" is within 0.5 s, the spread between boots of one variant.
+
+**A correction.** The first version of this section said that no property changed the boot. Those rows were wrong for
+every property that is not `ro.*`: `-prop` wrote them into init's script in single quotes, which init keeps (`'0'`), so
+the image read the default instead of the value (`getprop` showed the quote marks). The property is now written as init
+reads a word (`launch::init_quote`), and a boot check asks a booted container for the exact value back, with spaces,
+quotes, a backslash, `#`, `$` and a line break (`scripts/ci/container-boot.sh`). The rows below were run again with it:
+the first three never depended on a non-`ro` property or on init's script, so they stand.
 
 | Tried | Result |
 | --- | --- |
 | SwiftShader (default) against `-gpu lavapipe`, N2 and V3, both orders, with the apps run | SwiftShader: boot 3 s faster on N2 (11.5 against 14.5 s) and 1 s on V3 (7.8 against 8.8 s), 0.2 GB less memory, a cold start 0.08 to 0.16 s faster; the same frame medians and 0.2 % against 1.0 to 1.3 % janky frames. **Lavapipe is slower; the default stays** |
 | Taking the Bluetooth feature away (`unavailable-feature`), so that the system server starts no Bluetooth service; verified in the log (`No Bluetooth Service`) | Same boot (0.2 s). System UI's stall was not waiting on it. **Dropped** |
-| `config.disable_bluetooth`, `ro.zygote.disable_gl_preload=true`, both together | Same |
-| `service.sf.prime_shader_cache=0`, at `early-init` | Same: the log still says `Shader cache generated 120 shaders` |
-| `debug.sf.prime_shader_cache.*=0` for each of the eleven groups, and for two of them (`getprop` shows them set) | Same: 120 shaders in 7.0 s (V3) and 9.7 s (N2) |
-| `ro.surface_flinger.prime_shader_cache.ultrahdr=0` | Same |
-| `debug.renderengine.backend=skiagl` or `skiavk`, set at `late-init` after the image's own `gles` | Property set, render engine unchanged (`Threaded RenderEngine with SkiaGL Backend`), same boot |
+| `ro.zygote.disable_gl_preload=true` (a `ro.*` name: init's argument, so it was measured right the first time) | Same |
+| `config.disable_bluetooth=true`, run again (N2, both orders with the default; V3's run of it did not boot, see below) | Same: boot 10.7 and 11.1 s against 10.4 and 11.0 s |
+| **`service.sf.prime_shader_cache=0`** | **Boot 3.7 s (V3) to 6 s (N2) shorter; the log says `Shader cache generated 0 shaders`.** Below |
+| `debug.sf.prime_shader_cache.<group>=0` for each of the eleven groups, run again (V3, one order pair; `getprop` shows them set) | The same as the one property above: 0 shaders in 6 ms, boot 4.4 to 4.7 s against 8.1 to 8.3 s. (N2's run of it did not boot, see below) |
+| `debug.renderengine.backend=skiavk`, set at `late-init`, after the image's own `gles` (both runners, run again) | **The boot never finishes** (no `boot_completed` in 400 s; `zygote` and `netd` restart again and again). `skiagl` was not run again: it was the image's own `gles`'s neighbour and changed nothing the first time, when it was not set either |
 
-Which properties exist was read from `strings` of the image's `surfaceflinger` (names only); none of them, as set from
-outside, changes what the render engine primes. The cost is in SurfaceFlinger's start, so only a different SurfaceFlinger
-configuration or a render engine that does not JIT (a GPU) would shorten it. That is the top of the list at the end.
+The variants after a `skiavk` boot on a runner did not start (the bench's next boot found no launcher): the Bluetooth row
+has no V3 run and the eleven groups no N2 run. Neither matters for the result below, and neither is claimed.
+
+### `service.sf.prime_shader_cache=0`
+
+SurfaceFlinger reads it when it starts and, at 0, skips priming its render engine's 120 shaders, which SwiftShader's JIT
+compiles on one thread (6.9 to 7.0 s on V3, 9.2 to 10.0 s on N2) while System UI waits on SurfaceFlinger. Two dispatches,
+Six runners in both orders (runs [53127144969](https://github.com/auto-mobile-oss/simee/actions/runs/53127144969) and
+[53130498088](https://github.com/auto-mobile-oss/simee/actions/runs/53130498088), the code of this branch), 3 empty-data
+and 3 kept-data boots per variant, medians; the launcher is in front at `home`:
+
+| Runner | | Boot to `boot_completed`, empty / kept data | Home screen in front | First boot ever (image unpacked) | Settled memory | Memory peak after the apps |
+| --- | --- | --- | --- | --- | --- | --- |
+| V3 (4 runners) | default | 8.4 to 8.6 / 8.1 to 8.3 s | 8.5 to 8.9 s | 17.5 to 18.8 s | 951 to 957 MB | 1.66 GB |
+| V3 | `prime_shader_cache=0` | 4.4 to 4.9 / 4.3 to 4.8 s | 4.5 to 5.2 s | 13.7 to 15.3 s | 900 to 916 MB | 1.61 GB |
+| N2 (2 runners) | default | 11.7 to 11.9 / 11.3 to 11.6 s | 11.4 to 12.4 s | 21.4 to 23.4 s | 955 to 958 MB | 1.66 GB |
+| N2 | `prime_shader_cache=0` | 5.6 to 6.0 / 5.4 to 5.6 s | 5.5 to 6.6 s | 17.1 to 17.3 s | 898 to 922 MB | 1.60 to 1.61 GB |
+
+What a user waits for is the boot, and then whatever the first apps cost, because shaders that are not primed compile when
+first drawn. The same runs' app script (`scripts/soft-arm-apps.sh`: each app's cold start four times, then scrolls and
+swipes, with the checked work) shows no cost of that:
+
+| | Cold start, first round (ms) | Median of 4 rounds | Frames in Settings |
+| --- | --- | --- | --- |
+| Settings, default / `=0` (V3) | 323 to 338 / 324 to 383 (one 383) | 318 to 336 / 322 to 355 | 0.23 to 0.24 % janky, p50 5 ms, p90 7 to 8 ms, both |
+| Settings, default / `=0` (N2) | 465 to 480 / 462 to 515 | 465 to 497 / 467 to 499 | 0.24 and 0.47 % against 0.23 and 0.24 % janky, p50 5 ms, p90 8 to 17 ms and 8 to 9 ms |
+| the other five apps, (either runner) | within 10 % of each other, in both directions, run to run | | |
+
+All checked work was correct with it. The settled CPU did not change (0.004 cores on V3, 0.008 to 0.011 on N2). The
+camera app still exits at start with or without it. So the total a user waits falls by 3.7 to 4.2 s on V3 and 5.7 to 6.1 s on
+N2 per boot, and by the same on the first boot ever, and none of the measured starts, frames or memory got worse (memory is
+35 to 40 MB lower). Limits: these are the image's own apps at 720x1280 on two kinds of shared runner; an app that uses
+blur, shadows or rounded clipping may pay for a shader at its first draw, and none of the apps here does; the first frame
+of such an app was not timed separately from its cold start.
+
+**Proposed, not shipped here** (it changes what every container boot does, so it is the owner's call): `Spec::setprops`
+with `service.sf.prime_shader_cache=0` by default, with `-prop service.sf.prime_shader_cache=1` to get the old
+behavior back. It is one entry in `apps/emu/src/container.rs`'s `setprops`, and a boot check that the log says 0 shaders.
+[#6542](https://github.com/auto-mobile-oss/simee/issues/6542) carries it.
 
 ### What shipped from the boot work
 
@@ -127,7 +170,7 @@ hosts, including an aarch64 host with binder and no KVM (container) and one with
 reason in the answer). `emu` calls it only for an explicit `-backend container`: **nothing picks the container for a
 user who didn't ask** (an AVD's own system image is not what the container runs, so a silent swap is not made; the owner
 decision of 2026-11-27 stays open on that). What changed in this work is what a user is told: a boot of a virtual
-machine on a host without usable KVM prints one line on stderr (`select::advice`). On a host with binder it names the
+machine on a host without usable KVM prints one line on stderr (`select::advice`), worded from what would run the guest: on x86-64 simee's own CPU where it is usable; on arm64 Linux the guest runs on KVM alone unless `EMU_ARM_CPU=interpreter` picks simee's own CPU, so without it the line says the virtual machine can't boot. When `/dev/kvm` exists and this user can't open it, its fix (the group to join) comes first, as KVM is then one step away. On a host with binder it names the
 two commands that create and boot the container; on one without it names the first failing requirement with its fix
 (for Ubuntu kernels, the `linux-modules-extra-<release>` package and the `modprobe` line) and how many more
 `-backend container -accel-check` would list. Nothing is printed on KVM hosts or when the guest is not the host's
@@ -165,13 +208,13 @@ under their account with a user namespace; use a virtual machine where a stronge
 
 | # | Item | Expected gain | Why it is not done |
 | --- | --- | --- | --- |
-| 1 ([#6542](https://github.com/auto-mobile-oss/simee/issues/6542)) | Make SurfaceFlinger's start-up shader priming cheaper or skip it: a SurfaceFlinger configuration that primes fewer shaders (no property of this image does), or a persistent pipeline cache for SwiftShader's JIT | 5 to 7 s of the 8 to 12 s boot (it is 7.0 s on V3 and 9.7 s on N2 of it), so roughly a boot of 3 to 5 s | Needs a change below the properties: in the image's render engine or SwiftShader, and simee ships neither. Whether the first frames of an app then cost more (shaders compiled when first drawn) is to be measured with it |
+| 1 ([#6542](https://github.com/auto-mobile-oss/simee/issues/6542)) | Make `service.sf.prime_shader_cache=0` the container's default (section 2b: boot 3.7 to 6 s shorter, starts and frames unchanged in the apps measured) | About half the boot, 8 to 12 s down to 4 to 6 s | Proposed, not done: it changes every boot, so the owner decides; an app that first draws a heavy shader may pay for it, and none of those measured does |
 | 2 ([#6544](https://github.com/auto-mobile-oss/simee/issues/6544)) | Overlap the download with the unpack (stream the layer into the helper as `skopeo` writes it) | About 4 s of the 20 s first boot on a fresh host | A once-per-host cost; `skopeo` writes the blob before it can be read |
 | 3 | A host GPU for the container (`-gpu host`) on hosts that have a render node (the image has Mesa's Vulkan drivers for it) | Frames and the 10 s of shader JIT, where a GPU exists; not on hosted runners | No runner of this campaign has a GPU |
 | 4 | More of the emulator's hardware in the container (camera: the image's camera app exits at start; fingerprint, battery) | Correct results, not speed | Out of this lane |
 | 5 ([#6543](https://github.com/auto-mobile-oss/simee/issues/6543)) | A second host kind: a real Graviton, Ampere or Raspberry Pi 5 (4 KiB kernel) measured the same way | Says whether the N2 and V3 numbers hold where users run it | No such host in CI here |
 
-What would not help, measured: lavapipe, Bluetooth removal and every property tried in section 2b.
+What would not help, measured: lavapipe, Bluetooth removal (either way), `ro.zygote.disable_gl_preload` and `debug.renderengine.backend=skiavk` (which stops the boot). The shader property in section 2b is the one that did.
 
 ## Reproducing
 
