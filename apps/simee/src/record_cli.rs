@@ -162,8 +162,13 @@ pub struct StatusArgs {
 /// `simee recording`'s commands.
 #[derive(Subcommand, Debug)]
 pub enum RecordingCmd {
-    /// One recording's manifest, as JSON.
-    Show { id: String },
+    /// One recording's manifest, as JSON (redacted unless `--reveal`).
+    Show {
+        id: String,
+        /// As recorded, with its attachments, not redacted (a person's call).
+        #[arg(long)]
+        reveal: bool,
+    },
     /// Delete a recording and its files (a running one is refused, and one that a program holds for a copy).
     Rm {
         id: String,
@@ -568,7 +573,10 @@ pub fn list(api: &mut dyn Api, args: ListArgs, out: &mut dyn Write) -> Result<()
 /// `simee recording ...`.
 pub fn recording(command: RecordingCmd, api: &mut dyn Api, out: &mut dyn Write) -> Result<()> {
     match command {
-        RecordingCmd::Show { id } => writeln!(out, "{}", serde_json::to_string_pretty(&api.call("recording", json!({"id": id}))?)?)?,
+        RecordingCmd::Show { id, reveal } => {
+            let params = if reveal { json!({"id": id, "reveal": true}) } else { json!({"id": id}) };
+            writeln!(out, "{}", serde_json::to_string_pretty(&api.call("recording", params)?)?)?;
+        }
         RecordingCmd::Rm { id, force } => {
             let mut params = json!({"id": id});
             if force {
@@ -977,7 +985,7 @@ mod tests {
                 "recording" => json!({"id": "rec-1"}),
                 "recording_events" => json!({"rows": [{"t": 1, "type": "tap"}, {"t": 2, "type": "swipe"}], "next_cursor": "2:0"}),
                 "recording_attach" => {
-                    json!({"id": "rec-1", "attached": {"name": "t.perfetto", "path": "attachments/t.perfetto", "kind": "perfetto", "t0_ns": 1_000_000_000u64, "t1_ns": 4_500_000_000u64}, "attachments": []})
+                    json!({"id": "rec-1", "attached": {"name": "t.perfetto", "path": "attachments/t.perfetto", "kind": "perfetto", "t0_ns": 1_000_000_000u64, "t1_ns": 4_500_000_000u64}, "attachment_count": 1})
                 }
                 "record_track_append" => {
                     json!({"id": "rec-1", "track": "agent", "written": 2, "moved": 1, "redacted_fields": 0, "count": 5, "bytes": 90, "repeated": false})
@@ -1090,6 +1098,15 @@ mod tests {
         let mut out = Vec::new();
         recording(command, api, &mut out).expect("runs");
         String::from_utf8(out).expect("text")
+    }
+
+    #[test]
+    fn show_asks_for_the_manifest_as_recorded_only_with_reveal() {
+        let mut api = Fake::default();
+        assert!(recording_line(&["show", "rec-1"], &mut api).contains("rec-1"));
+        recording_line(&["show", "rec-1", "--reveal"], &mut api);
+        let sent: Vec<&Value> = api.calls.iter().map(|(_, _, p)| p).collect();
+        assert_eq!(sent, [&json!({"id": "rec-1"}), &json!({"id": "rec-1", "reveal": true})]);
     }
 
     /// #6298: the commands of a program that copies a recording.
