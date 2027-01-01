@@ -1,7 +1,7 @@
 //! Random programs that branch: the translator's blocks end, link and start again where a
 //! straight line of words never tests them.
 //!
-//! A program is a few hundred words at [`CODE`]. Its filler is arithmetic that leaves a trace of
+//! A program is a few hundred words at `CODE`. Its filler is arithmetic that leaves a trace of
 //! where it ran (each word adds its own number), flag setting, and loads and stores from X1; among
 //! it are branches of every kind (`B`, `BL`, `B.cond`, `CBZ`, `CBNZ`, `TBZ`, `TBNZ`, and `BR`,
 //! `BLR` and `RET` to an address made by `ADR`), each to a word of the program, forward or back.
