@@ -21,8 +21,19 @@ pub struct HostAppArgs {
     pub command: Option<HostAppCmd>,
     /// The app. Android: its APK, or its bundle (an `.apkm`, `.xapk` or `.apks` file, or a directory of its base and splits). iOS: the
     /// `.app` that Xcode built for the simulator, only one of your own.
-    #[arg(required = true)]
+    #[arg(required_unless_present = "from", conflicts_with = "from")]
     pub app: Option<String>,
+    /// Take the app from this running emulator or simulator, by name or id, instead of from a file. With no DEVICE: the one that runs.
+    /// Nothing on the device changes, and the app's data stays there.
+    #[arg(long, value_name = "DEVICE", num_args = 0..=1)]
+    #[expect(clippy::option_option, reason = "clap's form of a flag whose value may be left out")]
+    pub from: Option<Option<String>>,
+    /// With `--from`: the app's package or bundle id (default: the app in front).
+    #[arg(long = "app", value_name = "ID", requires = "from")]
+    pub from_app: Option<String>,
+    /// With `--from`: only say whether the app can run here.
+    #[arg(long, requires = "from", conflicts_with_all = ["steps", "steps_file"])]
+    pub dry_run: bool,
     /// iOS: the version to run on, such as 26.5 (default: the newest installed one that host_app was walked on).
     #[arg(long)]
     pub runtime: Option<String>,
@@ -101,9 +112,14 @@ pub fn params(a: &HostAppArgs) -> Result<Value> {
             *step = format!("screenshot {}", abs(path));
         }
     }
-    let app = a.app.as_deref().context("name the app to run")?;
-    let kind = if is_ios(app) { "app" } else { "apk" };
-    let mut p = json!({kind: abs(app)});
+    let mut p = match (&a.app, &a.from) {
+        (Some(app), _) => json!({if is_ios(app) { "app" } else { "apk" }: abs(app)}),
+        (None, Some(Some(device))) => json!({"from_device": device}),
+        (None, _) => anyhow::bail!("name the app to run"),
+    };
+    if let Some(id) = &a.from_app {
+        p["bundle_id"] = json!(id);
+    }
     if !steps.is_empty() {
         p["steps"] = json!(steps);
     }
@@ -127,7 +143,7 @@ pub fn params(a: &HostAppArgs) -> Result<Value> {
     if let Some(s) = a.timeout_s {
         p["timeout_s"] = json!(s);
     }
-    for (k, v) in [("strict", a.strict), ("install", a.install), ("force", a.force), ("network", a.network)] {
+    for (k, v) in [("dry_run", a.dry_run), ("strict", a.strict), ("install", a.install), ("force", a.force), ("network", a.network)] {
         if v {
             p[k] = json!(true);
         }
@@ -144,14 +160,64 @@ pub fn params(a: &HostAppArgs) -> Result<Value> {
     Ok(p)
 }
 
-pub fn run(a: HostAppArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write) -> Result<()> {
-    let r = call("host_app", params(&a)?)?;
+/// The id and name of the one device that runs, or what there is to choose from.
+fn the_device(call: &mut dyn FnMut(&str, Value) -> Result<Value>) -> Result<(String, String)> {
+    let r = call("devices", json!({"booted": true, "brief": true}))?;
+    let name = |d: &Value| d["name"].as_str().or_else(|| d["udid"].as_str()).unwrap_or("?").to_owned();
+    // A phone is only ever taken by name.
+    let running: Vec<&Value> = r.as_array().into_iter().flatten().filter(|d| d["physical"] != true).collect();
+    match running.as_slice() {
+        [] => anyhow::bail!("no emulator or simulator is running: `simee boot` starts one"),
+        [one] => Ok((one["udid"].as_str().map_or_else(|| name(one), str::to_owned), name(one))),
+        several => {
+            let names: Vec<String> = several.iter().map(|d| format!("\n  {}", name(d))).collect();
+            anyhow::bail!("several devices are running: name one with --from DEVICE{}", names.concat())
+        }
+    }
+}
+
+pub fn run(mut a: HostAppArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write) -> Result<()> {
+    let mut device = a.from.clone().flatten();
+    if let Some(None) = a.from {
+        let (id, name) = the_device(call)?;
+        (a.from, device) = (Some(Some(id)), Some(name));
+    }
+    let mut r = match call("host_app", params(&a)?) {
+        Err(e) if e.to_string().contains(BUNDLE_ID) => anyhow::bail!("{}", with_flag(&e.to_string())),
+        r => r?,
+    };
     if a.json {
         writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
-    } else {
+    }
+    // The answer names a simulator by its id.
+    if let (Some(device), true) = (device, r["from"].is_object()) {
+        r["from"]["device"] = json!(device);
+    }
+    if a.dry_run {
+        if !a.json && r["supported"] == true {
+            writeln!(out, "{} can run here", from_line(&r["from"]))?;
+        }
+        anyhow::ensure!(r["supported"] == true, "{}", with_flag(r["reason"].as_str().unwrap_or("the app can't run here")));
+        return Ok(());
+    }
+    if !a.json {
         write_report(&r, out)?;
     }
     if r["ok"] == json!(true) { Ok(()) } else { anyhow::bail!("{}", r["error"].as_str().unwrap_or("the run didn't finish")) }
+}
+
+/// How the method's refusals name the parameter that `--app` is.
+const BUNDLE_ID: &str = "`bundle_id`";
+
+/// A refusal with this command's flag in place of the method's parameter.
+fn with_flag(why: &str) -> String {
+    why.replace(BUNDLE_ID, "`--app ID`")
+}
+
+/// `com.example.shop 1.2 from Pixel 9`.
+fn from_line(from: &Value) -> String {
+    let version = from["version"].as_str().map(|v| format!(" {v}")).unwrap_or_default();
+    format!("{}{version} from {}", from["bundle_id"].as_str().unwrap_or("?"), from["device"].as_str().unwrap_or("?"))
 }
 
 /// The stand-ins of a step that may have changed what the app did.
@@ -165,6 +231,9 @@ fn write_stood_in(v: &Value, out: &mut dyn Write) -> std::io::Result<()> {
 
 /// The app, a line per step with what the screen says, and whether anything unreviewed stood in.
 pub fn write_report(r: &Value, out: &mut dyn Write) -> std::io::Result<()> {
+    if let Some(path) = r["from"]["path"].as_str() {
+        writeln!(out, "{}, kept at {path}", from_line(&r["from"]))?;
+    }
     if let (Some(package), Some(activity)) = (r["package"].as_str(), r["activity"].as_str()) {
         writeln!(out, "{package} {activity} started in {} ms", r["start_ms"])?;
     } else if let (Some(id), Some(ms)) = (r["bundle_id"].as_str(), r["start_ms"].as_u64()) {
@@ -200,6 +269,9 @@ mod tests {
         HostAppArgs {
             command: None,
             app: Some("app.apk".into()),
+            from: None,
+            from_app: None,
+            dry_run: false,
             runtime: None,
             force: false,
             network: false,
@@ -291,5 +363,75 @@ mod tests {
         let mut out = Vec::new();
         run(HostAppArgs { json: true, ..args() }, &mut |_, _| Ok(json!({"ok": true, "status": "done"})), &mut out).expect("done");
         assert_eq!(serde_json::from_slice::<Value>(&out).expect("json")["status"], "done");
+    }
+
+    /// Runs `--from` against `devices` that run and a `host_app` that answers `answer`; the parameters it got, how it ended, what it printed.
+    fn from(a: HostAppArgs, devices: &Value, answer: &Value) -> (Value, Result<()>, String) {
+        let (mut sent, mut out) = (Value::Null, Vec::new());
+        let r = run(
+            HostAppArgs { app: None, ..a },
+            &mut |method, p| {
+                if method == "devices" {
+                    assert_eq!(p, json!({"booted": true, "brief": true}));
+                    return Ok(devices.clone());
+                }
+                sent = p;
+                Ok(answer.clone())
+            },
+            &mut out,
+        );
+        (sent, r, String::from_utf8(out).expect("utf8"))
+    }
+
+    #[test]
+    fn an_app_is_taken_from_the_device_named_or_the_one_that_runs() {
+        let done = json!({"ok": true, "status": "done", "package": "a.b", "activity": "a.b.Main", "start_ms": 5, "duration_ms": 9, "exact": true,
+            "from": {"device": "emulator-5554", "bundle_id": "a.b", "version": "1.2", "copied": true, "path": "/c/app"}});
+        let named = HostAppArgs { from: Some(Some("Pixel 9".into())), from_app: Some("a.b".into()), ..args() };
+        let (sent, r, out) = from(named, &Value::Null, &done);
+        r.expect("runs");
+        assert_eq!(sent, json!({"from_device": "Pixel 9", "bundle_id": "a.b"}));
+        assert!(out.starts_with("a.b 1.2 from Pixel 9, kept at /c/app\na.b a.b.Main started in 5 ms\n"), "{out}");
+
+        let one = json!({"name": "Pixel 9", "udid": "emulator-5554"});
+        let unnamed = || HostAppArgs { from: Some(None), ..args() };
+        let (sent, r, out) = from(unnamed(), &json!([one, {"name": "My phone", "udid": "S", "physical": true}]), &done);
+        r.expect("runs");
+        assert!(out.starts_with("a.b 1.2 from Pixel 9, "), "{out}");
+        assert_eq!(sent, json!({"from_device": "emulator-5554"}));
+        let (sent, r, _) = from(unnamed(), &json!([one, {"name": "iPhone 17", "udid": "U"}]), &done);
+        assert_eq!(r.expect_err("two").to_string(), "several devices are running: name one with --from DEVICE\n  Pixel 9\n  iPhone 17");
+        assert!(sent.is_null(), "nothing was run");
+        let (_, r, _) = from(unnamed(), &json!([]), &done);
+        assert!(r.expect_err("none").to_string().contains("simee boot"));
+    }
+
+    #[test]
+    fn a_dry_run_says_whether_the_app_can_run_here_and_why_not() {
+        let dry = |json| HostAppArgs { from: Some(Some("p".into())), dry_run: true, json, ..args() };
+        let app = json!({"device": "p", "bundle_id": "a.b"});
+        let (sent, r, out) = from(dry(false), &Value::Null, &json!({"supported": true, "from": app}));
+        r.expect("it can");
+        assert_eq!((sent, out.as_str()), (json!({"from_device": "p", "dry_run": true}), "a.b from p can run here\n"));
+        let no = json!({"supported": false, "reason": "a.b is a system app", "from": app});
+        for json in [false, true] {
+            let (_, r, out) = from(dry(json), &Value::Null, &no);
+            assert_eq!(r.expect_err("it can't").to_string(), "a.b is a system app");
+            assert_eq!(out.is_empty(), !json, "{out}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_names_the_flag_and_not_the_methods_parameter() {
+        let why = "l is the device's launcher: open an app, or name it with `bundle_id`";
+        let (_, r, _) = from(
+            HostAppArgs { from: Some(Some("p".into())), dry_run: true, ..args() },
+            &Value::Null,
+            &json!({"supported": false, "reason": why, "from": {"device": "p"}}),
+        );
+        assert!(r.expect_err("dry run").to_string().ends_with("or name it with `--app ID`"));
+        let a = HostAppArgs { app: None, from: Some(Some("p".into())), ..args() };
+        let r = run(a, &mut |_, _| anyhow::bail!("{why}"), &mut Vec::new());
+        assert!(r.expect_err("run").to_string().ends_with("or name it with `--app ID`"));
     }
 }

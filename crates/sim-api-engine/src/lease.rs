@@ -275,6 +275,9 @@ pub fn keep_session(device: &str, owner: &str, ttl_ms: u64) -> Result<(), String
 /// `acquire` puts back what a lease ended by its ttl or its connection changed first, so the new
 /// holder's changes are never undone by the maintainer's later restore.
 pub fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
+    if str_param(p, "action") == Some("wait") {
+        return crate::others::wait(s, p);
+    }
     let mut out = call_table(s, p)?;
     match str_param(p, "action") {
         Some("release" | "force") => out["restored"] = Value::Array(crate::awake::settle(s)),
@@ -363,7 +366,7 @@ pub fn table_action<'o>(
                 "observers": st.observers, "observing": observing}),
             )
         }
-        other => Err(format!("unknown action `{other}`: acquire, renew, release, force, observe, unobserve or status")),
+        other => Err(format!("unknown action `{other}`: acquire, renew, release, force, observe, unobserve, wait or status")),
     }
 }
 
@@ -413,6 +416,7 @@ pub const ORDERED: &[&str] = &[
     "notification",
     "navigate_to",
     "explore",
+    "fold_stress",
     "share_sheet",
     "global_action",
     "clipboard_set",
@@ -445,6 +449,11 @@ impl Drop for Inside {
 pub fn trusted<T>(f: impl FnOnce() -> T) -> T {
     let _inside = Inside::enter();
     f()
+}
+
+/// Whether this thread is inside an admitted call, or works for one ([`trusted`]).
+pub(crate) fn inside() -> bool {
+    INSIDE.with(Cell::get) > 0
 }
 
 /// Who the call on this thread acts as: the connection it came on and the `owner` it names.
