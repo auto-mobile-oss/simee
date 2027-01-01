@@ -552,6 +552,7 @@ mod boot_image {
     }
 }
 
+pub(crate) mod setup;
 #[cfg(unix)]
 mod template_code;
 

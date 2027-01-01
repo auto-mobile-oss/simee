@@ -357,7 +357,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // prototype_run (#4061): one object with one key per step.
         "steps" if method == "prototype_run" => Objects,
         "strict" | "install" | "sandbox" | "animations" if method == "host_app" => Bool,
-        "runtime" if method == "host_app" => Str,
+        "runtime" if matches!(method, "host_app" | "host_app_setup") => Str,
         "network" if method == "host_app" => Bool,
         "dns" | "network_shape" if method == "host_app" => Obj,
         "timeout_s" if method == "host_app" => Int,
@@ -759,6 +759,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "recommend" => Bool,
         // boot, boot_many and doctor (#6174): the file with the project's pinned settings
         "project_file" => Str,
+        // host_app_setup (#6466)
+        "renderer" if method == "host_app_setup" => Bool,
         // tooling_install and create (#3029): the caller accepts the license of what is downloaded
         "accept_android_sdk_license" => Bool,
         // create (#2374): install a missing system image first; boot the new device
@@ -1634,6 +1636,11 @@ mod tests {
                 p["scheme"] = json!("App");
                 text(crate::build_app::options(&p))
             }
+            (platform, "host_app_setup") => text(crate::host_app::setup::options(&{
+                let mut p = p.clone();
+                p["platform"] = json!(platform.as_str());
+                p
+            })),
             (Platform::Android, "host_app") => text(crate::host_app::options(&{
                 let mut p = p.clone();
                 p["apk"] = json!("/app.apk");

@@ -40,6 +40,13 @@ test("each shape of a drawing is painted, and a path's points aren't taken for s
   assert.deepEqual(out("fillText").map((t) => t[1]), ["a lo…"], "cut to its room, and left out where there is none");
 });
 
+test("a client's marks have its color, or the theme's, and a failure is always the theme's", () => {
+  const roles = [0, 1, 2].flatMap((client) => ["plain", "failed"].map((tone) => ({ role: client ? "bar" : "dot", track: "client", client, tone })));
+  const colors = (clients) => inks(roles, [], theme, clients).map((i) => i.color);
+  assert.deepEqual(colors(["#3366ff", null]), ["#3366ff", "bad", "c3", "bad", "c3", "bad"]);
+  assert.deepEqual(colors(undefined), ["c3", "bad", "c3", "bad", "c3", "bad"]);
+});
+
 test("the video's band tells a foldable's screens apart, and only a foldable's", () => {
   const part = (t0, t1, display) => ({ t0, t1, display, width: 1, height: 1 });
   const band = { name: "video", label: "Video", y: 16, height: 28 };

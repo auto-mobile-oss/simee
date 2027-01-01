@@ -78,6 +78,7 @@ fn which_tools_name_which_devices() {
             && !t.starts_with("perf_")
             && !t.starts_with("mem_artifact")
             && !t.starts_with("tooling_")
+            && **t != "host_app_setup"
     }) {
         assert_eq!(device_param(tool), Some(true), "{tool}");
     }

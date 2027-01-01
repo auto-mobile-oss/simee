@@ -3167,6 +3167,19 @@ type HostAppResultStoodInItem struct {
 	Name     string                       `json:"name"`
 }
 
+// HostAppSetupResult is part of a result.
+type HostAppSetupResult struct {
+	DryRun            bool             `json:"dry_run"`
+	Items             []map[string]any `json:"items"`
+	NeedsConfirmation *bool            `json:"needs_confirmation,omitzero"`
+	NeedsLicense      *bool            `json:"needs_license,omitzero"`
+	Next              *string          `json:"next,omitzero"`
+	Platform          Platform         `json:"platform"`
+	Ready             bool             `json:"ready"`
+	Reason            *string          `json:"reason,omitzero"`
+	Supported         bool             `json:"supported"`
+}
+
 // HostResult is part of a result.
 type HostResult struct {
 	Averages        []HostResultAveragesItem `json:"averages"`

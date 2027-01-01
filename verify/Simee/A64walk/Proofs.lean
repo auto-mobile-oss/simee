@@ -1193,4 +1193,335 @@ theorem push_spec (b : tlb.Batch) (what : tlb.Tlbi) :
         exact gone e
       · exact append (by assumption)
 
+/-! ## The ranges a slow copy of the translations has still to look up -/
+
+theorem SPANS_eq : stale.SPANS = 16#usize := by unfold stale.SPANS; rfl
+theorem EVERY_eq : stale.EVERY = 65536#u32 := by unfold stale.EVERY; rfl
+
+/-- The range `q` is inside the range `t`, which is for `q`'s ASID or for every ASID. -/
+def Within (q t : stale.Span) : Prop :=
+  (t.asid = q.asid ∨ t.asid = 65536#u32) ∧ t.first.val ≤ q.first.val ∧ q.last.val ≤ t.last.val
+
+theorem Within.refl (q : stale.Span) : Within q q := ⟨Or.inl rfl, le_refl _, le_refl _⟩
+
+theorem Within.trans {q t u : stale.Span} (h : Within q t) (h' : Within t u) : Within q u := by
+  obtain ⟨ha, hf, hl⟩ := h
+  obtain ⟨ha', hf', hl'⟩ := h'
+  refine ⟨?_, by omega, by omega⟩
+  rcases ha' with e | e
+  · rcases ha with e' | e'
+    · exact Or.inl (e.trans e')
+    · exact Or.inr (e.trans e')
+  · exact Or.inr e
+
+/-- One of the first `n` ranges of `a` has `q` inside it. -/
+def Covered (a : Array stale.Span 16#usize) (n : Nat) (q : stale.Span) : Prop :=
+  ∃ j, j < n ∧ ∃ t, a.val[j]? = some t ∧ Within q t
+
+/-- The set has recorded `q`. -/
+def Holds (s : stale.Stale) (q : stale.Span) : Prop :=
+  s.all = true ∨ Covered s.spans s.len.val q
+
+/-- `hull` never panics, and its range has both in it. -/
+theorem hull_spec (a b : stale.Span) (asid : U32) :
+    stale.hull a b asid ⦃ h => h.asid = asid ∧ h.first.val ≤ a.first.val ∧ h.first.val ≤ b.first.val ∧
+      a.last.val ≤ h.last.val ∧ b.last.val ≤ h.last.val ⦄ := by
+  unfold stale.hull
+  by_cases h1 : a.first < b.first <;> by_cases h2 : a.last > b.last <;>
+    simp only [h1, h2, ite_true, ite_false, Aeneas.Std.bind_ok, spec_ok] <;>
+    refine ⟨trivial, ?_, ?_, ?_, ?_⟩ <;> scalar_tac
+
+/-- `near` never panics: it subtracts only the smaller from the larger. -/
+theorem near_ok (a b : stale.Span) : ∃ r, stale.near a b = ok r := by
+  have sub : ∀ x y : U64, ¬ x ≤ y → ∃ d, x - y = ok d := by
+    intro x y h
+    obtain ⟨d, hd, _⟩ := run_ok (U64.sub_spec (x := x) (y := y) (by scalar_tac))
+    exact ⟨d, hd⟩
+  have second : ∃ r, (if b.first ≤ a.last then ok true
+      else do
+        let i ← b.first - a.last
+        ok (decide (i ≤ stale.GAP))) = ok r := by
+    by_cases h : b.first ≤ a.last
+    · exact ⟨true, by rw [if_pos h]⟩
+    · obtain ⟨d, hd⟩ := sub _ _ h
+      exact ⟨_, by rw [if_neg h, hd, Aeneas.Std.bind_ok]⟩
+  obtain ⟨r, hr⟩ := second
+  unfold stale.near
+  by_cases h : a.first ≤ b.last
+  · exact ⟨r, by rw [if_pos h]; exact hr⟩
+  · obtain ⟨d, hd⟩ := sub _ _ h
+    rw [if_neg h, hd, Aeneas.Std.bind_ok]
+    by_cases g : d ≤ stale.GAP
+    · exact ⟨r, by rw [if_pos g]; exact hr⟩
+    · exact ⟨false, by rw [if_neg g]⟩
+
+/-- Widening one range to have `sp` in it too loses nothing. -/
+theorem covered_widen (a a' : Array stale.Span 16#usize) (j n : Nat) (sp t h : stale.Span)
+    (hset : a'.val = a.val.set j h) (hj : j < n) (hn : n ≤ 16) (ht : a.val[j]? = some t)
+    (hth : Within t h) (hsh : Within sp h) :
+    ∀ q, Covered a n q ∨ Within q sp → Covered a' n q := by
+  have hlen : a.val.length = 16 := by simp
+  have at_j : a'.val[j]? = some h := by rw [hset, List.getElem?_set_self (by omega)]
+  rintro q (⟨k, hk, u, hu, hq⟩ | hq)
+  · by_cases hkj : j = k
+    · subst hkj
+      rw [ht] at hu
+      cases hu
+      exact ⟨j, hj, h, at_j, hq.trans hth⟩
+    · exact ⟨k, hk, u, by rw [hset, List.getElem?_set_ne hkj]; exact hu, hq⟩
+  · exact ⟨j, hj, h, at_j, hq.trans hsh⟩
+
+/-- `add` never panics or runs on, whatever the set holds. A set of at most 16 ranges, as all that
+`new`, `add`, `push` and `merge` make are, stays one, and holds afterwards what it held before and
+the new range. -/
+theorem add_spec (s : stale.Stale) (sp : stale.Span) (hs : s.len.val ≤ 16) :
+    stale.Stale.add s sp ⦃ s' => s'.len.val ≤ 16 ∧ ∀ q, Holds s q ∨ Within q sp → Holds s' q ⦄ := by
+  unfold stale.Stale.add
+  cases hall : s.all
+  case true =>
+    simp only [ite_true, spec_ok]
+    exact ⟨hs, fun q _ => Or.inl hall⟩
+  simp only [Bool.false_eq_true, ite_false]
+  have hclamp : (if s.len < stale.SPANS then ok s.len else ok stale.SPANS) = ok s.len := by
+    rw [SPANS_eq]
+    split
+    · rfl
+    · congr 1; scalar_tac
+  rw [hclamp, Aeneas.Std.bind_ok]
+  have loop_spec : stale.Stale.add_loop s.spans s.len sp s.len stale.SPANS 0#usize
+      ⦃ r => r.2.val ≤ 16 ∧ ∀ q, Covered s.spans s.len.val q ∨ Within q sp → Covered r.1 r.2.val q ⦄ := by
+    unfold stale.Stale.add_loop
+    refine loop.spec_decr_nat (fun p : Usize × Usize => s.len.val - p.2.val)
+      (fun p => p.2.val ≤ s.len.val ∧
+        (p.1.val = 16 ∨ (p.1.val < p.2.val ∧ ∃ t, s.spans.val[p.1.val]? = some t ∧ t.asid = sp.asid)))
+      _ _ _ ?_ ?_
+    · rintro ⟨same, i⟩ ⟨hi, hsame⟩
+      simp only at hi hsame
+      simp only [stale.Stale.add_loop.body]
+      have len16 : s.spans.val.length = 16 := by simp
+      by_cases hc : i < s.len
+      · have hc' : i.val < s.len.val := by scalar_tac
+        simp only [hc, ite_true]
+        obtain ⟨held, hheld, hheldv⟩ := run_ok (Array.index_usize_spec s.spans i (by scalar_tac))
+        have hat : s.spans.val[i.val]? = some held := by
+          rw [List.getElem?_eq_getElem (by omega), hheldv]
+        obtain ⟨i', hi', hiv⟩ := run_ok (Usize.add_spec (x := i) (y := 1#usize) (by scalar_tac))
+        have hiv' : i'.val = i.val + 1 := by simpa using hiv
+        simp only [hheld, Aeneas.Std.bind_ok]
+        by_cases ha : held.asid = sp.asid
+        · simp only [ha, ite_true]
+          obtain ⟨b, hb⟩ := near_ok held sp
+          rw [hb, Aeneas.Std.bind_ok]
+          cases b
+          · simp only [Bool.false_eq_true, ite_false, hi', Aeneas.Std.bind_ok, spec_ok]
+            exact ⟨⟨by omega, Or.inr ⟨by omega, held, hat, ha⟩⟩, by omega⟩
+          · obtain ⟨h, hh, hha, hf1, hf2, hl1, hl2⟩ := run_ok (hull_spec held sp sp.asid)
+            obtain ⟨a1, ha1, ha1v⟩ := run_ok (Array.update_spec s.spans i h (by scalar_tac))
+            simp only [ite_true, hh, ha1, Aeneas.Std.bind_ok, spec_ok]
+            refine ⟨hs, covered_widen s.spans a1 i.val s.len.val sp held h (by rw [ha1v]; simp) hc' hs hat
+              ⟨Or.inl (hha.trans ha.symm), hf1, hl1⟩ ⟨Or.inl hha, hf2, hl2⟩⟩
+        · simp only [ha, ite_false, hi', Aeneas.Std.bind_ok, spec_ok]
+          refine ⟨⟨by omega, ?_⟩, by omega⟩
+          rcases hsame with h | ⟨h, t⟩
+          · exact Or.inl h
+          · exact Or.inr ⟨by omega, t⟩
+      · simp only [hc, ite_false]
+        have hie : i.val = s.len.val := by scalar_tac
+        by_cases hroom : s.len < stale.SPANS
+        · have hlt : s.len.val < 16 := by rw [SPANS_eq] at hroom; scalar_tac
+          obtain ⟨a1, ha1, ha1v⟩ := run_ok (Array.update_spec s.spans s.len sp (by scalar_tac))
+          obtain ⟨n, hn, hnv⟩ := run_ok (Usize.add_spec (x := s.len) (y := 1#usize) (by scalar_tac))
+          have hnv' : n.val = s.len.val + 1 := by simpa using hnv
+          have ha1' : a1.val = s.spans.val.set s.len.val sp := by rw [ha1v]; simp
+          simp only [hroom, ite_true, ha1, hn, Aeneas.Std.bind_ok, spec_ok]
+          refine ⟨by omega, ?_⟩
+          rintro q (⟨k, hk, u, hu, hq⟩ | hq)
+          · exact ⟨k, by omega, u, by rw [ha1', List.getElem?_set_ne (by omega)]; exact hu, hq⟩
+          · exact ⟨s.len.val, by omega, sp, by rw [ha1', List.getElem?_set_self (by omega)], hq⟩
+        · have hfull : s.len.val = 16 := by rw [SPANS_eq] at hroom; scalar_tac
+          simp only [hroom, ite_false]
+          by_cases hm : same < stale.SPANS
+          · have hm' : same.val < 16 := by rw [SPANS_eq] at hm; scalar_tac
+            obtain ⟨hlt, t, ht, hta⟩ := hsame.resolve_left (by omega)
+            obtain ⟨t', ht', htv⟩ := run_ok (Array.index_usize_spec s.spans same (by scalar_tac))
+            have : t' = t := by
+              rw [List.getElem?_eq_getElem (by omega), ← htv] at ht
+              exact Option.some.inj ht
+            subst this
+            obtain ⟨h, hh, hha, hf1, hf2, hl1, hl2⟩ := run_ok (hull_spec t' sp sp.asid)
+            obtain ⟨a1, ha1, ha1v⟩ := run_ok (Array.update_spec s.spans same h (by scalar_tac))
+            simp only [hm, ite_true, ht', hh, ha1, Aeneas.Std.bind_ok, spec_ok]
+            exact ⟨hs, covered_widen s.spans a1 same.val s.len.val sp t' h (by rw [ha1v]; simp) (by omega) hs ht
+              ⟨Or.inl (hha.trans hta.symm), hf1, hl1⟩ ⟨Or.inl hha, hf2, hl2⟩⟩
+          · obtain ⟨t, ht, htv⟩ := run_ok (Array.index_usize_spec s.spans 0#usize (by simp))
+            have hat : s.spans.val[0]? = some t := by
+              rw [List.getElem?_eq_getElem (by omega), htv]
+              simp
+            obtain ⟨h, hh, hha, hf1, hf2, hl1, hl2⟩ := run_ok (hull_spec t sp stale.EVERY)
+            obtain ⟨a1, ha1, ha1v⟩ := run_ok (Array.update_spec s.spans 0#usize h (by simp))
+            simp only [hm, ite_false, ht, hh, ha1, Aeneas.Std.bind_ok, spec_ok]
+            rw [EVERY_eq] at hha
+            exact ⟨hs, covered_widen s.spans a1 0 s.len.val sp t h (by rw [ha1v]; simp) (by omega) hs hat
+              ⟨Or.inr hha, hf1, hl1⟩ ⟨Or.inr hha, hf2, hl2⟩⟩
+    · exact ⟨by simp, Or.inl (by rw [SPANS_eq]; rfl)⟩
+  obtain ⟨⟨a, n⟩, hr, hn, hc⟩ := run_ok loop_spec
+  rw [hr, Aeneas.Std.bind_ok]
+  refine (spec_ok _).mpr ⟨hn, fun q hq => Or.inr (hc q ?_)⟩
+  rcases hq with (h | h) | h
+  · rw [hall] at h; cases h
+  · exact Or.inl h
+  · exact Or.inr h
+
+/-- `is_empty` is true only of a set with no range and not everything. -/
+theorem is_empty_spec (s : stale.Stale) :
+    stale.Stale.is_empty s ⦃ r => r = true ↔ s.all = false ∧ s.len.val = 0 ⦄ := by
+  unfold stale.Stale.is_empty
+  cases h : s.all
+  · simp only [Bool.false_eq_true, ite_false, spec_ok, decide_eq_true_eq, true_and]
+    constructor
+    · intro e; rw [e]; rfl
+    · intro e; scalar_tac
+  · simp
+
+/-- What an operation names that a copy of EL0's pages has to look up: nothing of the upper half. -/
+def Named (w : tlb.Tlbi) (q : stale.Span) : Prop :=
+  match w with
+  | .All => True
+  | .Asid a => Within q { asid := UScalar.cast .U32 a, first := 0#u64, last := tlb.COMPARED }
+  | .Address va a =>
+    bit va 55 = false ∧ Within q { asid := UScalar.cast .U32 a, first := va &&& tlb.COMPARED, last := va &&& tlb.COMPARED }
+  | .EveryAsid va =>
+    bit va 55 = false ∧ Within q { asid := 65536#u32, first := va &&& tlb.COMPARED, last := va &&& tlb.COMPARED }
+
+theorem add_address_spec (s : stale.Stale) (asid : U32) (va : U64) (hs : s.len.val ≤ 16) :
+    stale.Stale.add_address s asid va ⦃ s' => s'.len.val ≤ 16 ∧ ∀ q,
+      Holds s q ∨ (bit va 55 = false ∧ Within q { asid := asid, first := va &&& tlb.COMPARED, last := va &&& tlb.COMPARED }) →
+        Holds s' q ⦄ := by
+  unfold stale.Stale.add_address
+  obtain ⟨m, hm, hmv⟩ : ∃ m : U64, 1#u64 <<< 55#i32 = ok m ∧ m.val = 2 ^ 55 := by
+    refine ⟨_, rfl, ?_⟩
+    rfl
+  have test : (va &&& m) = 0#u64 ↔ bit va 55 = false := by
+    have one : ∀ i, bit m i = true ↔ i = 55 := by
+      intro i
+      rw [bit_val, hmv, Nat.testBit_two_pow]
+      simp [eq_comm]
+    rw [and_zero]
+    constructor
+    · intro h; exact h 55 (by omega) ((one 55).mpr rfl)
+    · intro h i _ hi; rw [(one i).mp hi]; exact h
+  simp only [hm, Aeneas.Std.bind_ok, lift]
+  by_cases h : (va &&& m) = 0#u64
+  · rw [if_pos h]
+    refine spec_mono (add_spec s _ hs) ?_
+    rintro s' ⟨hn, hc⟩
+    refine ⟨hn, fun q hq => hc q ?_⟩
+    rcases hq with hq | ⟨_, hq⟩
+    · exact Or.inl hq
+    · exact Or.inr hq
+  · rw [if_neg h, spec_ok]
+    refine ⟨hs, fun q hq => ?_⟩
+    rcases hq with hq | ⟨hb, _⟩
+    · exact hq
+    · exact absurd (test.mpr hb) h
+
+/-- `push` never panics. The set holds afterwards all it held before and all the operation names,
+however many are pushed: a full set makes ranges wider and loses none. -/
+theorem stale_push_spec (s : stale.Stale) (what : tlb.Tlbi) (hs : s.len.val ≤ 16) :
+    stale.Stale.push s what ⦃ s' => s'.len.val ≤ 16 ∧ ∀ q, Holds s q ∨ Named what q → Holds s' q ⦄ := by
+  unfold stale.Stale.push
+  cases what with
+  | All =>
+    simp only [spec_ok]
+    exact ⟨by simp, fun q _ => Or.inl rfl⟩
+  | Asid a =>
+    simp only [lift, Aeneas.Std.bind_ok]
+    exact add_spec s _ hs
+  | Address va a =>
+    simp only [lift, Aeneas.Std.bind_ok]
+    exact add_address_spec s _ va hs
+  | EveryAsid va =>
+    refine spec_mono (add_address_spec s _ va hs) ?_
+    rintro s' ⟨hn, hc⟩
+    rw [EVERY_eq] at hc
+    exact ⟨hn, hc⟩
+
+/-- `merge` never panics, and the set holds afterwards all that either held. -/
+theorem merge_spec (s o : stale.Stale) (hs : s.len.val ≤ 16) (ho : o.len.val ≤ 16) :
+    stale.Stale.merge s o ⦃ s' => s'.len.val ≤ 16 ∧ ∀ q, Holds s q ∨ Holds o q → Holds s' q ⦄ := by
+  unfold stale.Stale.merge
+  cases hall : o.all
+  case true =>
+    simp only [ite_true]
+    refine spec_mono (stale_push_spec s .All hs) ?_
+    rintro s' ⟨hn, hc⟩
+    exact ⟨hn, fun q _ => hc q (Or.inr trivial)⟩
+  simp only [Bool.false_eq_true, ite_false]
+  unfold stale.Stale.merge_loop
+  have len16 : o.spans.val.length = 16 := by simp
+  have done_ : ∀ (x : stale.Stale) (i : Nat), i = o.len.val → x.len.val ≤ 16 →
+      (∀ q, Holds s q ∨ Covered o.spans i q → Holds x q) →
+      x.len.val ≤ 16 ∧ ∀ q, Holds s q ∨ Holds o q → Holds x q := by
+    intro x i hi hx hc
+    refine ⟨hx, fun q hq => hc q ?_⟩
+    rcases hq with hq | hq | hq
+    · exact Or.inl hq
+    · rw [hall] at hq; cases hq
+    · exact Or.inr (hi ▸ hq)
+  refine loop.spec_decr_nat (fun p : stale.Stale × Usize => o.len.val - p.2.val)
+    (fun p => p.2.val ≤ o.len.val ∧ p.1.len.val ≤ 16 ∧ ∀ q, Holds s q ∨ Covered o.spans p.2.val q → Holds p.1 q)
+    _ _ _ ?_ ?_
+  · rintro ⟨x, i⟩ ⟨hi, hx, hc⟩
+    simp only at hi hx hc
+    simp only [stale.Stale.merge_loop.body]
+    by_cases h1 : i < o.len
+    · have h1' : i.val < o.len.val := by scalar_tac
+      have h2 : i < stale.SPANS := by rw [SPANS_eq]; scalar_tac
+      simp only [h1, h2, ite_true]
+      obtain ⟨t, ht, htv⟩ := run_ok (Array.index_usize_spec o.spans i (by scalar_tac))
+      have hat : o.spans.val[i.val]? = some t := by
+        rw [List.getElem?_eq_getElem (by omega), htv]
+      obtain ⟨x', hx', hn, hc'⟩ := run_ok (add_spec x t hx)
+      obtain ⟨i', hi', hiv⟩ := run_ok (Usize.add_spec (x := i) (y := 1#usize) (by scalar_tac))
+      have hiv' : i'.val = i.val + 1 := by simpa using hiv
+      simp only [ht, hx', hi', Aeneas.Std.bind_ok, spec_ok]
+      refine ⟨⟨by omega, hn, fun q hq => hc' q ?_⟩, by omega⟩
+      rcases hq with hq | ⟨j, hj, u, hu, hw⟩
+      · exact Or.inl (hc q (Or.inl hq))
+      · by_cases hji : j < i.val
+        · exact Or.inl (hc q (Or.inr ⟨j, hji, u, hu, hw⟩))
+        · have : j = i.val := by omega
+          subst this
+          rw [hat] at hu
+          cases hu
+          exact Or.inr hw
+    · simp only [h1, ite_false, spec_ok]
+      exact done_ x i.val (by scalar_tac) hx hc
+  · refine ⟨by simp, hs, fun q hq => ?_⟩
+    rcases hq with hq | ⟨j, hj, _⟩
+    · exact hq
+    · simp at hj
+
+/-- `concerns` never panics: a range is of interest to its own ASID, to every ASID when it is for
+every ASID, and to any space with global pages. -/
+theorem concerns_spec (sp : stale.Span) (asid : U16) (global : Bool) :
+    stale.concerns sp asid global ⦃ r => r = true ↔ global = true ∨ sp.asid = 65536#u32 ∨ sp.asid.val = asid.val ⦄ := by
+  unfold stale.concerns
+  cases global
+  · by_cases h : sp.asid = stale.EVERY
+    · simp only [Bool.false_eq_true, ite_false, h, ite_true, spec_ok]
+      simp [EVERY_eq]
+    · simp only [Bool.false_eq_true, ite_false, h, lift, Aeneas.Std.bind_ok, spec_ok, decide_eq_true_eq, false_or]
+      rw [EVERY_eq] at h
+      simp only [h, false_or]
+      have c : (UScalar.cast .U32 asid).val = asid.val := by
+        simp only [UScalar.cast_val_eq]
+        exact Nat.mod_eq_of_lt (by have := asid.hBounds; scalar_tac)
+      constructor
+      · intro e; rw [e, c]
+      · intro e
+        apply UScalar.eq_of_val_eq
+        rw [e, c]
+  · simp
+
 end simee.a64walk

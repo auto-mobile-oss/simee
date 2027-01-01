@@ -110,8 +110,8 @@ pub(super) fn reach(method: &str) -> Option<Reach> {
         "help" | "identity" | "host" | "form_factors" | "runtimes" | "runtimes_partial" | "device_types" | "admission_check"
         | "tooling_check" | "tooling_sdk" | "tooling_install" | "tooling_stage" | "tooling_apply" | "tooling_rollback"
         | "tooling_setup_plan" | "tooling_xcode" | "tooling_setup" | "tooling_policy" | "tooling_pin" | "plan_list" | "prototype_stamp"
-        | "prototype_run" | "demo_list" | "demo_render" | "build_app" | "host_test" | "audio_transcribe"
-        | "audio_synthesize" | "camera_sources" => Reach::Nothing,
+        | "prototype_run" | "demo_list" | "demo_render" | "build_app" | "host_app_setup" | "host_test"
+        | "audio_transcribe" | "audio_synthesize" | "camera_sources" => Reach::Nothing,
         VIEW_TOOL => Reach::Named,
         m if device_param(m) == Some(true) => Reach::Named,
         _ => return None,

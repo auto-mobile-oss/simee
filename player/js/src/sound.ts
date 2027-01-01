@@ -139,13 +139,13 @@ export class Sound {
     if (!anew && index && index.form === this.#index?.form && this.#state.status !== "failed") {
       index.free();
       if (this.#opened) {
-        this.#growing.abort();
+        this.#growing.abort("read anew");
         this.#growing = new AbortController();
         void this.#fetch(JSON.parse(this.#index.needMore()) as Need[], this.#growing.signal).then(() => this.#notify(), () => {});
       }
       return;
     }
-    this.#growing.abort();
+    this.#growing.abort("read anew");
     this.#end();
     this.#index?.free();
     [this.#index, this.#opened] = [index ?? null, false];
@@ -222,8 +222,9 @@ export class Sound {
     if (this.#disposed) return;
     this.#end();
     this.#disposed = true;
-    this.#stop.abort();
-    this.#growing.abort();
+    // Not the default reason, here and above: Chrome keeps that DOMException, and with it the closed player.
+    this.#stop.abort("closed");
+    this.#growing.abort("closed");
     clearTimeout(this.#idle);
     this.#notify();
     this.#volume?.disconnect();
@@ -330,7 +331,7 @@ export class Sound {
     const run = this.#run;
     this.#run = null;
     if (!run) return;
-    run.over.abort();
+    run.over.abort("ended");
     const now = this.#context!.currentTime;
     run.gain.gain.cancelScheduledValues(now);
     run.gain.gain.setTargetAtTime(0, now, FADE_S / 3);

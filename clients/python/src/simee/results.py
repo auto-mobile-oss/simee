@@ -3205,6 +3205,21 @@ class HostAppResultStoodInItem(_HostAppResultStoodInItem, _HostAppResultStoodInI
     harmless: str
 
 
+class _HostAppSetupResult(TypedDict):
+    dry_run: bool
+    items: List[Dict[str, Any]]
+    platform: Literal["android", "ios"]
+    ready: bool
+    supported: bool
+
+
+class HostAppSetupResult(_HostAppSetupResult, total=False):
+    needs_confirmation: bool
+    needs_license: bool
+    next: str
+    reason: str
+
+
 class _HostResult(TypedDict):
     averages: List[HostResultAveragesItem]
     cpu_idle_pct: Optional[HostResultCpuIdlePct]

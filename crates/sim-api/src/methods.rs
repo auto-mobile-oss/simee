@@ -1657,6 +1657,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          One build of a project runs at a time. Runs the project's own build code on this host: not a read. Names no device. Long-running",
     ),
     (
+        "host_app_setup",
+        "platform(android|ios), dry_run?, confirm?, accept_android_sdk_license?; Android: renderer?(true); iOS: runtime?",
+        "Whether this computer can run an app in `host_app`, what is missing for it, and, without `dry_run`, getting that (#6466, docs/host-app.md). \
+         `supported: false` with a `reason` is a computer that can't (Android: Linux x86_64 with Linux 6.2's sandbox, or an Apple silicon Mac; iOS: an Apple silicon Mac) and costs nothing. \
+         Else `items` in order, each `{id, name, status, reason?, action?, optional?, without?: what is lost without it, archive_bytes?, source?: the host it comes from, license?: {title, url}}`: Android's `c-compiler`, `host-art` and `layoutlib` (pinned by simee), `system-image` \
+         (API 36, `default`), `simee-renderer` (optional: OpenGL; `renderer: false` leaves it out) and `boot-image` (optional, made here); iOS's `xcode`, `ios-runtime` (`runtime` picks one of `host_app`'s list, \
+         default the newest installed, else the newest) and `native-library` (made here). `status` is `have`, `installed`, `made`, `would_install` or `would_make` (`dry_run`), `needs_confirmation`, `needs_license`, \
+         `needs_action` (a compiler or Xcode, which simee doesn't install: `action` says how), `waits`, `skipped`, `refused`, `failed` or `canceled`. `ready` is that nothing required is missing. \
+         Downloads go through `tooling_install`'s path, or `tooling_stage`'s and `tooling_apply`'s for an iOS runtime (several GB): the policy's `download` class (`ask` needs `confirm: true`), the free-space check \
+         and the Android SDK license, which is never accepted unless the call says `accept_android_sdk_license: true` after a person read it. A canceled download resumes. Names no device. Long-running",
+    ),
+    (
         "host_app",
         "apk | app | from_device, bundle_id?, dry_run?, steps?, timeout_s?(120), backend?(auto|native|stock); Android: activity?, grant?, animations?(true), strict?, sandbox?(true), network?(true without the sandbox), dns?({hosts?, servers?}, on a network), network_shape?({preset?, offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?, fail?, rules?}, on a network), install?, system_image?; iOS: runtime?, force?, set?, sandbox?(true), network?(true without the sandbox), dns?({hosts?, servers?}, on a network)",
         "Experimental: starts an APK's activity on host ART, Android's runtime as a process on this host (Linux x86_64 or an Apple silicon Mac), with no emulator and no KVM, does `steps` in that one process, answers and ends it (#4487, docs/host-app.md). `apk` may also be a bundle of an app's base and splits (.apkm, .xapk, .apks, or a directory), of which the parts that fit this screen are used. \
@@ -4566,6 +4578,8 @@ impl sim_api_core::Methods for Session {
 
 /// Methods that work on every platform's devices (or need no device).
 const ALL_PLATFORMS: &[&str] = &[
+    // What an app of either platform needs to run with no device (#6466).
+    "host_app_setup",
     // An app's screen with no device: an APK on host ART (`host_app.rs`, #4487), a simulator-built .app on the iOS runtime's libraries (`host_app_ios.rs`).
     "host_app",
     // The host's tools: Android's SDK, AVD homes and goldens (#859), Apple's Xcodes, runtimes and
@@ -7856,6 +7870,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         // With `from_device` it finds that device itself (#6467).
         m if crate::host_app::is_method(m) && !p["from_device"].is_null() => crate::host_app_from::call(s, p),
         m if crate::host_app::is_method(m) => crate::host_app::call(p),
+        // What `host_app` needs on this host, through the tooling methods; no device (#6466).
+        m if crate::host_app::setup::is_method(m) => crate::host_app::setup::call(s, p),
         // Runs a module's tests on host ART or through Gradle; no device (#4486).
         "build_app" => crate::build_app::call(p),
         m if crate::host_test::is_method(m) => crate::host_test::call(s, m, p),
@@ -12676,6 +12692,10 @@ pub(crate) mod tests {
         (
             "build_app",
             "names no device and builds the project it is given; build_app_tests.rs drives its parameters on a fake xcrun, gradlew and bazel",
+        ),
+        (
+            "host_app_setup",
+            "names no device and looks at this host's SDK and Xcode: host_app/setup_tests.rs drives its parameters on a fake host",
         ),
         (
             "host_app",

@@ -69,6 +69,7 @@ pub const CONFIRM: &[&str] = &[
     "pool_delete",
     "perf_retention",
     "tooling_install",
+    "host_app_setup",
     "tooling_stage",
     "tooling_apply",
     "tooling_rollback",
@@ -82,6 +83,7 @@ pub const CONFIRM: &[&str] = &[
 /// with it set, and the client's own `confirm` never reaches the method.
 const CONFIRMED_BY_SERVER: &[&str] = &[
     "tooling_install",
+    "host_app_setup",
     "tooling_images",
     "tooling_stage",
     "tooling_apply",
@@ -585,7 +587,7 @@ impl Safety {
         // A `tooling_install` dry run installs nothing: it reports what would run, so it asks nobody.
         let reads_only = (tool == "perf_retention"
             && ["raw_h", "mid_d", "long_d", "records_gb"].iter().all(|k| args.get(*k).is_none_or(Value::is_null)))
-            || (tool == "tooling_install" && args.get("dry_run") == Some(&Value::Bool(true)));
+            || (matches!(tool, "tooling_install" | "host_app_setup") && args.get("dry_run") == Some(&Value::Bool(true)));
         let asks = (CONFIRM.contains(&tool) && !reads_only) || policy.confirm_also.contains(tool) || sometimes.is_some();
         if (asks || may_confirm(tool)) && args.get("confirm").is_some() {
             let mut stripped = changed.take().unwrap_or_else(|| args.clone());
@@ -1453,6 +1455,12 @@ fn what_it_does(
                 "download and install {what} into the Android SDK (gigabytes for a system image); installed packages are never replaced"
             )
         }
+        "host_app_setup" if args.get("platform").and_then(Value::as_str) == Some("ios") => {
+            "get what an iOS app needs to run with no simulator: an iOS simulator runtime from Apple if none that fits is installed (several gigabytes)".to_owned()
+        }
+        "host_app_setup" => "get what an Android app needs to run with no emulator, whichever the SDK lacks: simee's Android runtime and layoutlib (about 110 MB), \
+             an Android 36 system image (gigabytes) and the renderer; installed packages are never replaced"
+            .to_owned(),
         "tooling_stage" if args.get("source").and_then(Value::as_str) == Some("installed") => {
             let cache = args.get("cache").and_then(Value::as_str).map(sim_core::dirs::address_shown);
             format!(
