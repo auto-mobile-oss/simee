@@ -73,6 +73,11 @@ perf_stop() {
   {
     perf report -i "$dir/$1.data" --no-children --sort comm,dso 2>/dev/null | head -60
     perf report -i "$dir/$1.data" --no-children --sort dso,sym 2>/dev/null | head -150
+    # The hot instructions of the translator's loop, by share of the function's samples.
+    for symbol in execute find; do
+      echo "== annotate $symbol"
+      perf annotate -i "$dir/$1.data" --stdio -s "<simee_emu_a64run::Translator>::$symbol" 2>/dev/null | awk '$1 + 0 >= 0.8' | head -60
+    done
   } >"$dir/$1.txt" || true
   rm -f "$dir/$1.data"
 }
