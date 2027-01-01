@@ -55,9 +55,10 @@ echo "== host renderer"
 look host
 
 echo "== guest lavapipe"
-pin=$here/../../crates/emu-sdk/guest-lavapipe-pin.txt
-release=$(sed -n 's/^release=//p' "$pin")
-read -r _ file _ sha <<<"$(grep '^asset=linux-x86_64 ' "$pin")"
+# simee-lavapipe's newest build; main still pins -3 (simee#6565).
+release=android-lavapipe-26.2.8-4
+file=$release-android-x86_64.tar.gz
+sha=231afe9fceaf4ebfac6f88c31874f86b22ee3abbc0ed80057fc44b4911f2bbc5
 work=$(mktemp -d)
 curl -fsSL -o "$work/lvp.tar.gz" "https://github.com/auto-mobile-oss/mesa/releases/download/$release/$file"
 echo "$sha  $work/lvp.tar.gz" | sha256sum -c - || exit 1
