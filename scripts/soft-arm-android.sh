@@ -81,6 +81,12 @@ if [ -n "${SOFT_ARM_APPS:-}" ] && grep -aq "$done_line" "$log"; then
   kill -0 "$pid" 2>/dev/null || echo "soft-arm-android: emu exited during the apps run"
   perf_stop perf-apps
 fi
+# SOFT_ARM_STARTS=1: once booted, what an app start and an install make the guest do (scripts/soft-arm-starts.sh, #6235).
+if [ "${SOFT_ARM_STARTS:-0}" = 1 ] && grep -aq "$done_line" "$log"; then
+  EMU_LOG=$log timeout "${SOFT_ARM_STARTS_SECONDS:-7200}" scripts/soft-arm-starts.sh emulator-5580 "$dir" ||
+    echo "soft-arm-android: the starts run failed or timed out: status $?"
+  kill -0 "$pid" 2>/dev/null || echo "soft-arm-android: emu exited during the starts run"
+fi
 kill -INT "$pid" 2>/dev/null || echo "soft-arm-android: emu had already exited"
 wait "$pid" 2>/dev/null || true
 echo "soft-arm-android: ran $ran s"

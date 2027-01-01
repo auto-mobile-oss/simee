@@ -107,6 +107,7 @@
 - `kvm-android.sh` (boots an arm64 AVD under the KVM backend with KVM nested in QEMU TCG, on an arm64 host with no `/dev/kvm`; `kvm-android.yml`) (#6224)
 - `soft-arm-android.sh` (boots an arm64 AVD to `boot completed` on simee's own arm64 CPU; `soft-arm-boot.yml`) (#6233)
 - `soft-arm-apps.sh` (what apps do on a booted guest of simee's own arm64 CPU: cold starts, checked CPU, binder and file work, UI scrolls, dex2oat, crashes and ANRs; `soft-arm-boot.yml` with `apps`) (#6235)
+- `soft-arm-starts.sh` (what an app start and an install make a guest of simee's own arm64 CPU do: what runs after the boot, Perfetto traces of cold starts, compile filters, zygote settings, installs; `soft-arm-boot.yml` with `starts`) (#6235)
 - `soft-arm-phases.py` (when each phase of an Android boot on simee's own arm64 CPU came, from the guest's logcat: system_server, package scan, first-boot dexopt, System UI, launcher; `soft-arm-android.sh`) (#6233)
 - `soft-arm-bench.py` (the guest runs of `soft-arm-bench.sh`: pinned to CPUs, several at once, and each phase's host CPU time from `/proc`) (#6234)
 - `soft-arm-bench.sh` (what guest user code costs on simee's own arm64 CPU, interpreted and native, with a static guest program as the image kernel's `/init`; `soft-arm-boot.yml`) (#6234)
