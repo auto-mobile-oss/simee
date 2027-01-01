@@ -84,6 +84,23 @@
       </intent-filter>
     </activity>
 
+    <!-- Fits a foldable's screen, or breaks as it folds, as its link says. -->
+    <activity
+      android:name=".FoldActivity"
+      android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density"
+      android:exported="true"
+      android:label="@string/fold_name"
+      android:theme="@style/Theme.AutoMobile.AppCompatProbe">
+      <intent-filter android:autoVerify="false">
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data
+          android:scheme="automobile"
+          android:host="fold" />
+      </intent-filter>
+    </activity>
+
     <activity
       android:name=".NotificationBubbleActivity"
       android:allowEmbedded="true"

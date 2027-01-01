@@ -51,6 +51,8 @@ fn a_scrape_reads_the_farm_from_its_state_files() {
     farm.set_ceiling(Some(6)).expect("ceiling");
     farm.set_caps(&sim_host::farm::Caps { android: Some(4), ..Default::default() }).expect("caps");
 
+    // A lease table of this test's own: other tests in the process lease devices in the shared one.
+    crate::lease::use_table_in_test(Some(Box::leak(Box::new(sim_core::device_lease_store::Store::new(dir.join("leases"))))));
     let mut r = Registry::default();
     start_cpu();
     gauges(&mut r, &Sources { state: Some(state), ios_set: None, android: Some(android) });

@@ -500,7 +500,7 @@ things in the runtime:
 - CarPlayApp crashes on every connect with `-[CARSession appearancePreference]: unrecognized
   selector` (DashBoard's `-[DBEnvironmentConfiguration effectiveVehicleAppearancePreference]`
   calls it; the runtime's CarKit lacks it). That is an Apple bug. `carplay on` builds a small
-  shim (`crates/sim-api/native/carplay_shim.c`, with the simulator SDK, cached like the network
+  shim (`crates/sim-api-engine/native/carplay_shim.c`, with the simulator SDK, cached like the network
   shaper), puts it in the device launchd's `DYLD_INSERT_LIBRARIES` (another inserted library
   stays) and stops a `com.apple.CarPlayApp` running without it; the shim adds the method, returning 0, only in
   CarPlayApp and only where the class lacks it, so a fixed runtime is untouched. `carplay off`
@@ -697,7 +697,7 @@ hinge slider streams angles that way on that runtime ([api.md](api.md), `fold`).
 - **Fold and unfold.** SpringBoard's display tool service (`SBSDisplayToolService`, which its
   internal `suiatool display swap` drives) sweeps a synthetic hinge to a position and moves the
   device to the other screen when the sweep crosses its swap boundary (85°, opening from closed).
-  `fold` runs a small in-device program (`crates/sim-api/native/displaytool.m`, built on first use
+  `fold` runs a small in-device program (`crates/sim-api-engine/native/displaytool.m`, built on first use
   with the simulator SDK and cached like the network shaper) that asks it to; SpringBoard serves
   clients with the `com.apple.springboard.sbdisplay.service` entitlement, which the program carries
   in `__TEXT,__entitlements`, where the simulator reads a program's entitlements. `simee fold <duo>
