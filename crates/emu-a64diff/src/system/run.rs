@@ -172,6 +172,24 @@ impl Reached {
     }
 }
 
+/// Whether `two` has cleared the exclusive monitor `one` holds: a translator that clears it when it
+/// takes an exception (which the interpreter does when the exception returns, so that nothing a guest
+/// does can tell) ends with none where the interpreter has one. The architecture lets a CPU clear its
+/// monitor, and a store-exclusive then fails; a difference that does show in a register or in memory
+/// is reported as that.
+fn monitor_cleared(one: &CpuState, two: &CpuState) -> bool {
+    one.monitor.is_some() && two.monitor.is_none()
+}
+
+/// Whether the registers of two vCPUs are the same but for what [`monitor_cleared`] allows.
+fn same_registers(one: &CpuState, two: &CpuState) -> bool {
+    let mut other = two.clone();
+    if monitor_cleared(one, two) {
+        other.monitor = one.monitor;
+    }
+    *one == other
+}
+
 /// Where two vCPUs' registers differ, a line each, by name.
 fn register_differences(one: &str, x: &CpuState, two: &str, y: &CpuState) -> Vec<String> {
     let mut out = Vec::new();
@@ -187,7 +205,9 @@ fn register_differences(one: &str, x: &CpuState, two: &str, y: &CpuState) -> Vec
     note("sp_el0".into(), format!("{:#x}", x.sp_el0), format!("{:#x}", y.sp_el0));
     note("sp_el1".into(), format!("{:#x}", x.sp_el1), format!("{:#x}", y.sp_el1));
     note("pstate".into(), format!("{:?}", x.pstate), format!("{:?}", y.pstate));
-    note("exclusive monitor".into(), format!("{:?}", x.monitor), format!("{:?}", y.monitor));
+    if !monitor_cleared(x, y) {
+        note("exclusive monitor".into(), format!("{:?}", x.monitor), format!("{:?}", y.monitor));
+    }
     for n in 0..32 {
         note(format!("v{n}"), format!("{:#x}", x.fp.v[n]), format!("{:#x}", y.fp.v[n]));
     }
@@ -206,14 +226,14 @@ fn register_differences(one: &str, x: &CpuState, two: &str, y: &CpuState) -> Vec
 pub fn differences(one: (&str, &Ended), two: (&str, &Ended)) -> Option<String> {
     let mut out = String::new();
     let (a, b) = (one.1, two.1);
-    if let Some(((at, x), (_, y))) = a.checkpoints.iter().zip(&b.checkpoints).find(|((_, x), (_, y))| x != y) {
+    if let Some(((at, x), (_, y))) = a.checkpoints.iter().zip(&b.checkpoints).find(|((_, x), (_, y))| !same_registers(x, y)) {
         let _ = writeln!(out, "  the first checkpoint that differs is after {at} instructions:");
         for line in register_differences(one.0, x, two.0, y) {
             let _ = writeln!(out, "    {line}");
         }
     }
     for (n, (x, y)) in a.cpus.iter().zip(&b.cpus).enumerate() {
-        if x != y {
+        if !same_registers(x, y) {
             let _ = writeln!(out, "  vCPU {n}:");
             for line in register_differences(one.0, x, two.0, y) {
                 let _ = writeln!(out, "    {line}");
