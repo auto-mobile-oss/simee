@@ -123,6 +123,37 @@ not decided by the ways out this lane changed alone: its jump cache misses, TLB 
 ([#6531](https://github.com/auto-mobile-oss/simee/issues/6531)) are the other lanes'. Two runners are not enough to put
 a figure on it.
 
+## Where the time goes now
+
+vCPU 0 of a boot and an app run with the profile on, after the changes (run 53113027129, 120 s to `boot completed`
+on a faster runner than the earlier profiles, so compare the shares, not the seconds): in translated code 177.7 s, out
+of it 207.6 s (350 s before), of which:
+
+| Way out | Count | Host time | Before |
+|---|---|---|---|
+| `Next`, all branches (return 506 M, direct 370 M, call 71 M, indirect 92 M) | 1,040 M | 104 s | 125 s |
+| TLB misses | 817 M | 56 s | 131 s |
+| `Link` (with the block it leads to) | 26 M | 31 s | 49 s |
+| System registers, exclusives, maintenance, `ERET`, hints | 60 M | 13 s | about 40 s |
+
+The interpreter ran 189 M instructions (1.1 M of them `TLBI`), the code cache was emptied 462 times, 26 M blocks were
+made (44 M before).
+
+## What is left, by expected gain
+
+Gains are shares of a vCPU's host time in this profile (translated code plus exits: 385 s), the first three being other
+lanes':
+
+1. **Jump cache misses: up to 27%.** They follow the 8.6 million flushes; keeping entries across `TTBR` writes removes most.
+2. **The TLB miss's fill, 15%** (the walk, then the entry): a second level or more entries. What remains of the miss here
+   is the gate and the fill.
+3. **Making blocks and `IC IALLU`, 8%**: 462 whole-cache flushes in the run.
+4. **`Translator::find`**: in the host profile 12.6% of all samples; the lookup's own cost, not a count.
+5. `LDXR`/`STXR` inline, 1%; system registers in the area, 1%; the gate's register pairs, under 1%; a shared check for
+   accesses off one base register, under 1%; `IC IVAU` at EL0 (1.2 M of the 89 M `DC`/`IC` exits remain `IC`), under 1%.
+
+Nothing in the generated code is left that is worth as much as 2% of a boot by itself.
+
 ## Measured and left alone
 
 - Inline `LDXR`/`STXR` with a monitor in the area: 1 s of 125 in the profiled boot, and the monitor would have to travel
