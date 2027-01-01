@@ -289,7 +289,10 @@ impl Hypervisor {
             });
         }
         if let Some(options) = self.native {
-            eprintln!("emu: guest user code runs natively (spin {})", options.spin);
+            eprintln!(
+                "emu: guest user code runs natively (spin {})",
+                options.spin.map_or_else(|| "by the host's CPUs".to_owned(), |n| n.to_string())
+            );
         }
         let translate = match self.translate.get() {
             Some(&translate) => translate,

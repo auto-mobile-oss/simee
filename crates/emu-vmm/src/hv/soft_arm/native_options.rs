@@ -4,7 +4,7 @@ use std::ffi::OsString;
 /// `1`: run the guest's user code natively.
 pub const NATIVE_VAR: &str = "EMU_ARM_NATIVE";
 /// How often a side looks at a word for the other before it sleeps: a number, or `max` never to
-/// sleep. For measuring.
+/// sleep. By default it depends on the host's CPUs ([`default_spin`]).
 pub const SPIN_VAR: &str = "EMU_ARM_NATIVE_SPIN";
 /// `0`: a vCPU stops a stub's thread to serve the invalidations others broadcast; by default it serves them
 /// while the thread runs, and stops it only for what can't be made under it (`Native::settle`). For measuring.
@@ -14,12 +14,22 @@ pub const LIVE_VAR: &str = "EMU_ARM_NATIVE_LIVE";
 /// emulator's.
 pub const SEED_VAR: &str = "EMU_ARM_NATIVE_SEED";
 
-/// Loads of a word before sleeping.
+/// Loads of a word before sleeping, when the host has CPUs to spare for them, and when it has not. Each stub thread and
+/// each vCPU's supervisor spins while it waits for the other, so with as many vCPUs as CPUs the spinning takes what the
+/// vCPUs need: 200 was faster than 0, 2,000 and 20,000 over an app run with 4 vCPUs on 4 CPUs, and 20,000 faster than 0
+/// with 2 (docs/research/arm64-speed/native-stub.md).
 const SPIN: u64 = 20_000;
+const SPIN_CROWDED: u64 = 200;
+
+/// The loads to spin before sleeping when nothing says, for `vcpus` guest vCPUs on a host of `cpus`.
+pub(super) fn default_spin(vcpus: usize, cpus: usize) -> u64 {
+    if vcpus >= cpus { SPIN_CROWDED } else { SPIN }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
-    pub spin: u64,
+    /// `None`: [`default_spin`].
+    pub spin: Option<u64>,
     /// See [`LIVE_VAR`].
     pub live: bool,
     /// See [`SEED_VAR`].
@@ -28,7 +38,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Options {
-        Options { spin: SPIN, live: true, seed: true }
+        Options { spin: None, live: true, seed: true }
     }
 }
 
@@ -46,9 +56,9 @@ pub(super) fn options(get: impl Fn(&str) -> Option<OsString>) -> Result<Option<O
         Some(other) => return Err(format!("{NATIVE_VAR}={other}: use 1 or 0")),
     }
     let spin = match text(SPIN_VAR).as_deref() {
-        None => SPIN,
-        Some("max") => u64::MAX,
-        Some(said) => said.parse().map_err(|_| format!("{SPIN_VAR}={said}: use a number or max"))?,
+        None => None,
+        Some("max") => Some(u64::MAX),
+        Some(said) => Some(said.parse().map_err(|_| format!("{SPIN_VAR}={said}: use a number or max"))?),
     };
     Ok(Some(Options { spin, live: switch(LIVE_VAR)?, seed: switch(SEED_VAR)? }))
 }
@@ -70,11 +80,20 @@ mod tests {
     }
 
     #[test]
+    fn a_host_with_no_cpu_to_spare_spins_briefly() {
+        assert_eq!(default_spin(4, 4), SPIN_CROWDED);
+        assert_eq!(default_spin(8, 4), SPIN_CROWDED);
+        assert_eq!(default_spin(2, 4), SPIN);
+        assert_eq!(default_spin(1, 1), SPIN_CROWDED);
+        assert_eq!(default_spin(1, 2), SPIN);
+    }
+
+    #[test]
     fn each_variable_sets_its_own_option() {
         let with = |name, value| ask(&[(NATIVE_VAR, "1"), (name, value)]);
         let of = |name, value| with(name, value).map(|o| o.expect("native"));
-        assert_eq!(of(SPIN_VAR, "max").map(|o| o.spin), Ok(u64::MAX));
-        assert_eq!(of(SPIN_VAR, "0").map(|o| o.spin), Ok(0));
+        assert_eq!(of(SPIN_VAR, "max").map(|o| o.spin), Ok(Some(u64::MAX)));
+        assert_eq!(of(SPIN_VAR, "0").map(|o| o.spin), Ok(Some(0)));
         assert!(with(SPIN_VAR, "-1").is_err());
         assert_eq!(of(LIVE_VAR, "0").map(|o| o.live), Ok(false));
         assert_eq!(of(LIVE_VAR, "1").map(|o| o.live), Ok(true));

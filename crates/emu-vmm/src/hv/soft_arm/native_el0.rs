@@ -23,7 +23,7 @@ use emu_hvf::GuestRam;
 use emu_rammap::Windows;
 
 use super::mirror::{self, Fault, Host, Mapping, Pages, Translated};
-use super::native_options::Options;
+use super::native_options::{Options, default_spin};
 use super::native_stints::{BOUNDS, bucket};
 
 /// Address spaces that keep a stub, over all vCPUs, and the fewest one vCPU keeps. The least
@@ -301,7 +301,9 @@ pub(super) struct Native {
 impl Native {
     pub(super) fn new(ram: Arc<NativeRam>, mem: Arc<GuestRam>, options: Options, vcpus: usize) -> anyhow::Result<Native> {
         anyhow::ensure!(stub::page_size() == mirror::PAGE, "native user code needs a host with 4 KiB pages");
-        let config = Config { vcpus: 1, base: layout::BASE_HIGH, spin: options.spin, no_pac: true };
+        let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+        let spin = options.spin.unwrap_or_else(|| default_spin(vcpus, cpus));
+        let config = Config { vcpus: 1, base: layout::BASE_HIGH, spin, no_pac: true };
         let task_top = stub::task_top();
         anyhow::ensure!(layout::high_bottom(config.base) < task_top, "native user code needs a host with 48-bit addresses");
         let windows = Windows {
