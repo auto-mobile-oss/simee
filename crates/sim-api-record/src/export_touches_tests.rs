@@ -207,7 +207,8 @@ fn a_mark_keeps_its_color_in_the_videos() {
     for video in [Color::SCREEN, full, old] {
         // The left half under a mark, the right half the video's own.
         let filter = format!("{};[v]{}[o]", super::export_touches::filter(1, video), video.ffmpeg_to_rgba());
-        let under = format!("color=0xc83c28:s=64x64:r=10:d=0.5,format=rgba,{},format=yuv420p", video.ffmpeg_from_rgba());
+        // Straight to the video's format: a step between two is a conversion to limited range in older ffmpegs.
+        let under = format!("color=0xc83c28:s=64x64:r=10:d=0.5,format=rgba,{}", video.ffmpeg_from_rgba().replace("yuva420p", "yuv420p"));
         let marks = "color=0x00c864:s=64x64:r=10:d=0.5,format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='255*lt(X,32)'";
         let mut c = std::process::Command::new(&ffmpeg);
         c.args(["-v", "error", "-f", "lavfi", "-i", &under, "-f", "lavfi", "-i", marks, "-filter_complex", &filter]);
