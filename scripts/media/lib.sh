@@ -44,6 +44,9 @@ need() {
   return "$missing"
 }
 
+# Real screens for the scenes' devices, <width>x<height>.png each; a size with none stays a gradient.
+export SIMEE_MEDIA_SCREENS=${SIMEE_MEDIA_SCREENS:-$root/scripts/media/screens}
+
 # build_desktop: builds the optimized desktop with Rune's headless tooling when the binary is missing.
 build_desktop() {
   if [[ ! -x $desktop_bin ]]; then
