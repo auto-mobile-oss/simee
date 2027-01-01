@@ -44,7 +44,7 @@ fn at_the_port(dir: &Path, rounds: &str) -> (String, Option<End>) {
 fn plain(dir: &Path, with: &Plain<'_>) -> (launch::Supervised, Option<End>) {
     let (mut command, control) = plain_command(dir, with);
     let limits = Limits { timeout: with.timeout, output_limit: 64 << 10, on_start: &|_| {}, canceled: &|| false };
-    let seen = supervise(&mut command, &control, &limits).expect("a run");
+    let seen = supervise(&mut command, None, &control, &limits).expect("a run");
     (seen, pure::end(&std::fs::read_to_string(control.join("ended")).unwrap_or_default()))
 }
 
@@ -282,6 +282,7 @@ fn through_the_cache(dir: &Path, version: &str, changes: &[(&str, &str)]) -> (Ve
         std::fs::create_dir_all(d).expect("a folder");
     }
     let out = run(&Request {
+        frames: None,
         native: &made,
         runtime: &runtime,
         files: &files,

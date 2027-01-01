@@ -255,7 +255,23 @@ pub fn supervise(
     on_start: &(dyn Fn(u32) + Sync),
     canceled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Supervised> {
-    command.stdin(Stdio::null());
+    supervise_with(command, None, leftovers, timeout, output_limit, on_start, canceled)
+}
+
+/// [`supervise`], with `input` as the process's standard input.
+pub fn supervise_with(
+    command: &mut Command,
+    input: Option<&std::fs::File>,
+    leftovers: Leftovers,
+    timeout: Duration,
+    output_limit: usize,
+    on_start: &(dyn Fn(u32) + Sync),
+    canceled: &(dyn Fn() -> bool + Sync),
+) -> Result<Supervised> {
+    command.stdin(match input {
+        Some(file) => Stdio::from(file.try_clone().map_err(Error::io(command.get_program()))?),
+        None => Stdio::null(),
+    });
     supervise_reading(command, leftovers, timeout, output_limit, on_start, canceled)
 }
 

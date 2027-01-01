@@ -9,6 +9,12 @@
 void notHere(const char *what, const char *needs);
 /// Whether this runtime has every name in names.h. If not, the run ends with the first that is missing.
 bool namesPresent(void);
+#ifdef __OBJC__
+#import <Foundation/Foundation.h>
+@class UIWindow;
+/// Every visible window of the app, back to front.
+NSArray<UIWindow *> *windows(void);
+#endif
 /// Plain "not available here" answers for what needs another process (unavailable.m).
 void answerUnavailable(void);
 /// Does the run's steps, once its window shows, and ends the process.

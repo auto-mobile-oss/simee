@@ -98,6 +98,7 @@ object HostApp {
     Spans.of("framework") { prepareFramework(File(resources), File(work), File(args[6])) }
     val token = args.getOrNull(8)
     if (token != null) live = Live()
+    val frames = if (File(work, "frames").exists()) Frames() else null
     args.getOrNull(7)?.ifEmpty { null }?.let { reviewed ->
       StoodIn.strict(File(reviewed).readLines().toSet()) {
         // From whichever thread asked, before it gets its answer.
@@ -158,7 +159,7 @@ object HostApp {
     val component = ComponentName(app.name, activity.ifEmpty { app.launcher() })
     val info = checkNotNull(app.activity(component)) { "${component.className} is not an activity in the APK's manifest" }
     Spans.of("launch_activity") { stack.launch(info, Intent(Intent.ACTION_MAIN).setComponent(component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-    val screen = Screen()
+    val screen = Screen(frames)
     Spans.of("settle") { screen.settle() }
     crash?.let { error("the app crashed $it") }
     // As ActivityThread does once the first screen is up: ART drops what only a start needs, and records what one used.

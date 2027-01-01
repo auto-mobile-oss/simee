@@ -3094,9 +3094,11 @@ version = "0.7.1"
 name = "simee-encode"
 version = "0.7.1"
 dependencies = [
+ "rustix",
  "simee-android",
  "simee-core",
  "simee-coresim",
+ "simee-emu-hvf",
 ]
 
 [[package]]

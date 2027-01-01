@@ -266,6 +266,8 @@ pub struct Request<'a> {
     pub strict: Option<&'a str>,
     /// Has the app stay after its steps, to take changes until the other end of the socket is gone (`app/src/Live.kt`).
     pub live: Option<Live<'a>>,
+    /// The app's end of the memory its frames go to (`app/src/Frames.kt`), which becomes its standard input: not with `live`.
+    pub frames: Option<&'a std::fs::File>,
     /// The app's own compiled code ([`crate::app_code`]), a directory with `<isa>/base.odex` in it.
     pub code: Option<&'a Path>,
     pub limits: Limits<'a>,
@@ -432,6 +434,14 @@ pub(crate) fn run_with(req: &Request<'_>, more: &More<'_>) -> Result<launch::Out
         }
         args.push(live.token.to_owned());
     }
+    if req.frames.is_some() {
+        if req.live.is_some() {
+            return Err(Error::Setup(
+                "an app that stays has its standard input for its changes, and can't show its frames yet (#5838)".into(),
+            ));
+        }
+        put("frames", b"")?;
+    }
     if spans::on() {
         put(SPANS_ASKED, std::env::var(SPANS_TEXT).unwrap_or_default().as_bytes())?;
     }
@@ -439,7 +449,7 @@ pub(crate) fn run_with(req: &Request<'_>, more: &More<'_>) -> Result<launch::Out
     let copies = mapped::only_true_notes(req.apk, runtime)?;
     let shaped = req.online.is_some() && (req.shape.is_some() || req.steps.iter().any(|s| matches!(s, Step::Network { .. })));
     let env = if shaped { shaper_env(&req.host.native.shaper, &req.work.join(PROFILE)) } else { Vec::new() };
-    let with = Extra { app: Some(req.apk), code: req.code, stdin: req.live.map(|l| l.socket), env: &env, more: *more };
+    let with = Extra { app: Some(req.apk), code: req.code, stdin: req.live.map(|l| l.socket).or(req.frames), env: &env, more: *more };
     let go = || start(&req.host, req.work, &args, &with, &req.limits);
     #[cfg(unix)]
     let out = crate::codecs::beside(req.host.codecs.as_ref(), req.host.sandbox, req.work, go)?;

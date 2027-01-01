@@ -1001,6 +1001,11 @@ impl Recorders {
 
     /// `record_start` on the shared encoder: the native path (and iOS's only one).
     fn start_native(&self, options: &Options, target: &Target, screen_note: Option<String>) -> Result<Value, String> {
+        // An app on the host itself has frames, and none of what a device's system keeps beside them.
+        let is_run = stream::is_run(&target.udid);
+        if is_run && options.audio {
+            return Err("a `host_app` run has no sound to record".into());
+        }
         // Started before anything is written, so a host without the tap refuses the take whole (the
         // same `Unavailable` the audio tools give); dropped on a later refusal, which ends it.
         let audio = if options.audio {
@@ -1099,7 +1104,9 @@ impl Recorders {
             }
         }
         // Beside the encoder's start, so the first row is near the take's first frame.
-        take.start_device_state(self.device_state_track(target, &id, &take.dir, origin_mono));
+        if !is_run {
+            take.start_device_state(self.device_state_track(target, &id, &take.dir, origin_mono));
+        }
         let deadline = Instant::now() + self.start_timeout;
         let outcome = loop {
             if crate::progress::call_canceled() {
@@ -1123,7 +1130,7 @@ impl Recorders {
         if let Some(source) = audio {
             take.start_audio(source);
         }
-        if options.logs {
+        if options.logs && !is_run {
             // The pair comes first, so the first lines drained map through it.
             take.start_guest(self.guest_pair_for(&target.udid, target.platform));
             match self.log_sources_for(target) {

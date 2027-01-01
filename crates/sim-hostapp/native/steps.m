@@ -112,8 +112,7 @@ bool namesPresent(void) {
 
 // ---- The screen ------------------------------------------------------------------------------
 
-// Every visible window of the app, back to front.
-static NSArray<UIWindow *> *windows(void) {
+NSArray<UIWindow *> *windows(void) {
   NSMutableArray *a = [NSMutableArray new];
   for (UIWindowScene *s in UIApplication.sharedApplication.connectedScenes) {
     if (![s isKindOfClass:UIWindowScene.class]) continue;
@@ -383,9 +382,10 @@ static void press(CGPoint p, double seconds, void (^then)(void)) {
   });
 }
 static void drag(CGPoint a, CGPoint b, double began, double seconds, void (^then)(void)) {
-  double k = MIN(1, (CACurrentMediaTime() - began) / seconds);
+  double at = CACurrentMediaTime() - began, k = MIN(1, at / seconds);
   finger(CGPointMake(a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k), YES, 4);
-  after(1.0 / 60, ^{
+  // 60 a second from the start on: a move that came late doesn't put off those after it.
+  after((floor(at * 60 + 0.5) + 1) / 60 - at, ^{
     if (k < 1) return drag(a, b, began, seconds, then);
     finger(b, NO, 3);
     then();

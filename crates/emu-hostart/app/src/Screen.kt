@@ -37,8 +37,13 @@ private inline fun loopUntil(over: () -> Boolean) {
   } while (!over())
 }
 
+/** A class with a name: R8 doesn't know the framework, and would give a lambda's method another. */
+private class Taken(private val then: () -> Unit) : android.graphics.HardwareRenderer.FrameDrawingCallback {
+  override fun onFrameDraw(frame: Long) = then()
+}
+
 /** Android's renderer over a buffer. Kept for the process: destroying it with a ripple on screen crashed layoutlib 16.0.1. */
-class OffScreen(private val w: Int, private val h: Int) {
+class OffScreen(private val w: Int, private val h: Int, private val scale: Float = 1f) {
   private val reader = android.media.ImageReader.newInstance(w, h, android.graphics.PixelFormat.RGBA_8888, 1)
   private val node = android.graphics.RenderNode("host").apply { setPosition(0, 0, w, h) }
   private val renderer = android.graphics.HardwareRenderer().apply {
@@ -46,17 +51,37 @@ class OffScreen(private val w: Int, private val h: Int) {
     isOpaque = false
     // The light ThreadedRenderer sets from the theme's defaults: without it nothing casts a shadow.
     val dp = DPI / 160f
-    setLightSourceGeometry(screen().width() / 2f, 0f, 500 * dp * (WIDTH / (450 * dp) + 2) / 3, 800 * dp)
+    setLightSourceGeometry(scale * screen().width() / 2f, 0f, scale * 500 * dp * (WIDTH / (450 * dp) + 2) / 3, scale * 800 * dp)
     setLightSourceAlpha(0.039f, 0.19f)
     setContentRoot(node)
   }
 
-  fun draw(v: View, to: Bitmap) {
-    v.draw(node.beginRecording(w, h))
+  /** Takes what [paint] draws, in the size before the scale. */
+  fun record(paint: (android.graphics.RecordingCanvas) -> Unit) {
+    val c = node.beginRecording(w, h)
+    c.scale(scale, scale)
+    paint(c)
     node.endRecording()
+  }
+
+  /**
+   * Draws what was recorded and gives [use] the picture, whose bytes are gone after. [taken] is called once the renderer has
+   * what it draws from, on a thread of its own: from then on the app may change its views.
+   */
+  fun render(taken: (() -> Unit)? = null, use: (android.media.Image.Plane) -> Unit) {
+    if (taken != null) renderer.setFrameCallback(Taken(taken))
     val did = renderer.createRenderRequest().syncAndDraw()
     val image = checkNotNull(reader.acquireNextImage()) { "no image, syncAndDraw said $did" }
-    val plane = image.planes[0]
+    use(image.planes[0])
+    image.close()
+  }
+
+  fun draw(v: View, to: Bitmap) {
+    record(v::draw)
+    render { copy(it, to) }
+  }
+
+  private fun copy(plane: android.media.Image.Plane, to: Bitmap) {
     val row = IntArray(w)
     // The host's renderer writes BGRA whatever format was asked for, which is a little-endian ARGB int.
     val pixels = plane.buffer.order(java.nio.ByteOrder.LITTLE_ENDIAN)
@@ -73,15 +98,19 @@ class OffScreen(private val w: Int, private val h: Int) {
       }
       to.setPixels(row, 0, w, 0, y, w, 1)
     }
-    image.close()
   }
 }
 
-class Screen {
+/** The app's windows; [frames] is where they go as they change, when simee has a use for that. */
+class Screen(private val frames: Frames? = null) {
   private class Window(val root: Any, val view: View, val attrs: WindowManager.LayoutParams)
 
   private val renderers = HashMap<Pair<Point, Boolean>, OffScreen>()
   private var focused: Any? = null
+
+  init {
+    frames?.again = { show(false) }
+  }
 
   /** The app's windows on the screen, lowest first. */
   private fun windows(): List<Window> {
@@ -115,19 +144,72 @@ class Screen {
     focused = now
   }
 
-  private val recording = android.graphics.RenderNode("frame")
+  /** What each window drew last, by its ViewRootImpl. */
+  private val recordings = java.util.WeakHashMap<Any, android.graphics.RenderNode>()
+
+  /** When the last frame was to come, on System.nanoTime()'s clock. */
+  private var came = 0L
+
+  /**
+   * How many of [ms] are left to the next frame, while somebody watches: what the app and its drawing took is part of them,
+   * and a screen's 17 ms are 60 a second in the long run.
+   */
+  private fun untilFrame(ms: Long): Long {
+    val now = System.nanoTime()
+    val each = if (ms == 17L) 1_000_000_000L / 60 else ms * 1_000_000
+    came = maxOf(came + each, now)
+    return maxOf(1, (came - now + 500_000) / 1_000_000)
+  }
+
+  /** When the frame that is drawn now began: the Choreographer's, if that is a new one. */
+  private var began = 0L
 
   /**
    * Runs the app for [ms], and draws what it marked dirty, as a frame does. With no surface ViewRootImpl
    * skips that, and Compose only finishes a scroll's layout when it draws. Recorded, not rendered.
    */
   private fun frame(ms: Long) {
-    Spans.of("pump") { pump(ms) }
+    Spans.of("pump") { pump(if (frames?.isWatched == true) untilFrame(ms) else ms) }
     if (draw()) Spans.drawn(this)
   }
 
   /** Draws the windows that are dirty; whether any was. */
   private fun draw(): Boolean {
+    val now = System.nanoTime()
+    began = (android.view.Choreographer.getInstance().get("mLastFrameTimeNanos") as Long).takeIf { it in began + 1..now } ?: now
+    val drew = drawWindows()
+    show(drew)
+    return drew
+  }
+
+  private fun show(changed: Boolean) {
+    if (frames != null && frames.wants(changed)) screen().let { frames.show(it.width(), it.height(), began, changed, Surfaces.any(), ::compose) }
+  }
+
+  /** What [picture] shows, of what the windows drew last. */
+  private fun compose(c: android.graphics.RecordingCanvas) {
+    c.drawColor(android.graphics.Color.BLACK)
+    for (w in windows()) {
+      if (w.attrs.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND != 0) c.drawColor(((w.attrs.dimAmount * 255).toInt() shl 24))
+      val at = IntArray(2).also { w.view.getLocationOnScreen(it) }
+      val (under, over) = Surfaces.views(w.view).partition { it.layer < 0 }
+      for (s in under) s.draw(c)
+      val own = Surfaces.ofWindow(w.root)
+      if (own != null) c.drawBitmap(own, null, Rect(at[0], at[1], at[0] + w.view.width, at[1] + w.view.height), null)
+      else recordings[w.root]?.let {
+        c.save()
+        c.translate(at[0].toFloat(), at[1].toFloat())
+        // The window's hole over a surface is cut out of the window alone.
+        if (under.isNotEmpty()) c.saveLayer(0f, 0f, w.view.width.toFloat(), w.view.height.toFloat(), null)
+        c.drawRenderNode(it)
+        if (under.isNotEmpty()) c.restore()
+        c.restore()
+      }
+      for (s in over) s.draw(c)
+    }
+  }
+
+  private fun drawWindows(): Boolean {
     focus()
     var drew = false
     for (w in windows()) {
@@ -139,8 +221,10 @@ class Screen {
       drew = true
       Spans.of("draw") {
         Surfaces.layers(w.view)
+        val recording = recordings.getOrPut(w.root) { android.graphics.RenderNode("frame") }
         recording.setPosition(0, 0, w.view.width, w.view.height)
-        w.view.draw(recording.beginRecording(w.view.width, w.view.height))
+        val record = { w.view.draw(recording.beginRecording(w.view.width, w.view.height)) }
+        if (frames != null) Surfaces.withTextures(w.view, record) else record()
         recording.endRecording()
       }
     }

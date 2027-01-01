@@ -14,7 +14,7 @@ use openh264::formats::YUVSource;
 
 use crate::annexb::ParameterSets;
 use crate::config::{EncoderConfig, Hardware, Profile, output_size};
-use crate::i420::{Converter, I420, Picture};
+use crate::i420::{Converter, I420, Pixels};
 use crate::stream::{AccessUnit, Encoder};
 use crate::{Error, Result};
 
@@ -205,14 +205,15 @@ fn retarget(encoder: &mut RawEncoder, bps: u32, ceiling: u32) -> Result<()> {
     set(ENCODER_OPTION_BITRATE, SPATIAL_LAYER_ALL, bps)
 }
 
-impl Encoder<Picture> for OpenH264Encoder {
-    fn encode(&mut self, picture: &Picture, pts: Duration, keyframe: bool) -> Result<Vec<AccessUnit>> {
+impl<P: Pixels> Encoder<P> for OpenH264Encoder {
+    fn encode(&mut self, picture: &P, pts: Duration, keyframe: bool) -> Result<Vec<AccessUnit>> {
         let start = Instant::now();
         let bitrate = self.bitrate;
         let ceiling = self.ceiling(bitrate);
-        self.ensure_session(picture.size())?;
+        let frame = picture.raster();
+        self.ensure_session((frame.width, frame.height))?;
         let session = self.session.as_mut().ok_or_else(|| Error::Encoder("no session".into()))?;
-        let planes = self.converter.convert(&picture.raster(), session.output)?;
+        let planes = self.converter.convert(&frame, session.output)?;
         if keyframe {
             session.encoder.force_intra_frame();
         }

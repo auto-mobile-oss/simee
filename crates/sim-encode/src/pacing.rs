@@ -1,7 +1,7 @@
 //! When to encode. The source says when the device presented a frame (the iOS framebuffer's
-//! frame callback, emu's frame announcements); the [`Pacer`] encodes the newest one no sooner
-//! than one frame interval after the previous encode (an fps cap that never loses the last frame:
-//! one held back is encoded when its turn comes), and on a static screen re-encodes the last
+//! frame callback, emu's frame announcements); the [`Pacer`] encodes the newest one at most once a
+//! frame interval (an fps cap that never loses the last frame: one held back is encoded when its turn
+//! comes). The turns follow a schedule, so a source at the cap's own rate loses no frame to one that came late, and on a static screen re-encodes the last
 //! frame every heartbeat so a viewer that joins, or a server that times out idle tracks, still
 //! gets pictures. [`PtsClock`] turns capture instants into strictly increasing presentation times.
 //!
@@ -36,6 +36,8 @@ pub enum Action {
 pub struct Pacer {
     pacing: Pacing,
     last_encode: Option<Instant>,
+    /// The next turn.
+    due: Option<Instant>,
     pending: Option<Instant>,
     /// Frames replaced by a newer one before their turn came.
     pub superseded: u64,
@@ -43,7 +45,7 @@ pub struct Pacer {
 
 impl Pacer {
     pub fn new(pacing: Pacing) -> Pacer {
-        Pacer { pacing, last_encode: None, pending: None, superseded: 0 }
+        Pacer { pacing, last_encode: None, due: None, pending: None, superseded: 0 }
     }
 
     /// The source captured a frame at `at`. A newer frame replaces one still waiting.
@@ -60,9 +62,8 @@ impl Pacer {
     }
 
     pub fn poll(&self, now: Instant) -> Action {
-        let next_slot = self.last_encode.map(|l| l + self.pacing.min_interval);
         if let Some(captured) = self.pending {
-            return match next_slot {
+            return match self.due {
                 Some(due) if now < due => Action::Wait(Some(due)),
                 _ => Action::Encode { captured, heartbeat: false },
             };
@@ -76,9 +77,15 @@ impl Pacer {
         }
     }
 
-    /// An encode decided at `at` happened (or was dropped by the encoder): the next slot counts
-    /// from it, and the frame it took is no longer pending.
+    /// An encode decided at `at` happened (or was dropped by the encoder): the frame it took is no longer
+    /// pending. The next turn is one interval after this one was due, and at least half of one from now: after a pause
+    /// there is nothing to catch up on.
     pub fn encoded(&mut self, at: Instant) {
+        let each = self.pacing.min_interval;
+        self.due = Some(match self.due {
+            Some(due) if at < due + each => (due + each).max(at + each / 2),
+            _ => at + each,
+        });
         self.last_encode = Some(at);
         self.pending = None;
     }
@@ -139,6 +146,42 @@ mod tests {
         // A frame long after the last encode goes at once.
         p.frame(t0 + ms(100));
         assert_eq!(p.poll(t0 + ms(100)), Action::Encode { captured: t0 + ms(100), heartbeat: false });
+    }
+
+    #[test]
+    fn a_source_at_the_caps_rate_loses_nothing_to_a_late_frame() {
+        let t0 = Instant::now();
+        let mut p = Pacer::new(Pacing::new(50, None));
+        let mut encoded = Vec::new();
+        // One every 20 ms, each up to 7 ms late, by turns.
+        for i in 0..100u64 {
+            let at = t0 + ms(20 * i + [0, 7, 2, 5][i as usize % 4]);
+            if let Action::Wait(Some(due)) = p.poll(at)
+                && p.pending.is_some()
+            {
+                assert!(due <= at, "the one before had its turn by now");
+            }
+            p.frame(at);
+            let now = match p.poll(at) {
+                Action::Wait(Some(due)) => due,
+                _ => at,
+            };
+            assert!(matches!(p.poll(now), Action::Encode { .. }));
+            p.encoded(now);
+            encoded.push(now);
+        }
+        assert_eq!((p.superseded, encoded.len()), (0, 100));
+        assert!(encoded.windows(2).all(|w| w[1] - w[0] >= ms(10)), "never two at once");
+        // A faster source still gets the cap's rate, and no burst after a pause.
+        let (mut p, mut n) = (Pacer::new(Pacing::new(50, None)), 0);
+        for i in (0..1000).chain(3000..4000) {
+            p.frame(t0 + ms(i));
+            if let Action::Encode { .. } = p.poll(t0 + ms(i)) {
+                p.encoded(t0 + ms(i));
+                n += 1;
+            }
+        }
+        assert!((100..=102).contains(&n), "{n}");
     }
 
     #[test]

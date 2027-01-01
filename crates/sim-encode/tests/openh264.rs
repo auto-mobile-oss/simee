@@ -183,18 +183,18 @@ fn the_bitrate_follows_set_bitrate_in_both_directions() {
     // Noise, so the encoder always has more to say than the target lets it.
     let mut encoder = OpenH264Encoder::new(config).expect("config");
     let low = per_picture(&mut encoder, 0, 60, 20);
-    encoder.set_bitrate(3_000_000).expect("set");
+    Encoder::<Picture>::set_bitrate(&mut encoder, 3_000_000).expect("set");
     assert_eq!(encoder.bitrate(), 3_000_000);
     let high = per_picture(&mut encoder, 60, 90, 30);
-    encoder.set_bitrate(200_000).expect("set");
+    Encoder::<Picture>::set_bitrate(&mut encoder, 200_000).expect("set");
     let low_again = per_picture(&mut encoder, 150, 90, 30);
     eprintln!("bytes per picture: {low:.0} at 200 kbit/s, {high:.0} at 3 Mbit/s, {low_again:.0} at 200 kbit/s again");
     assert!(high > low * 3.0, "raising the target raises the output: {low:.0} then {high:.0}");
     assert!(low_again < high / 3.0, "and lowering it lowers it: {high:.0} then {low_again:.0}");
     // A request over the ceiling is held to it; one under 100 kbit/s is raised to that.
-    encoder.set_bitrate(50_000_000).expect("set");
+    Encoder::<Picture>::set_bitrate(&mut encoder, 50_000_000).expect("set");
     assert_eq!(encoder.bitrate(), 6_000_000);
-    encoder.set_bitrate(1).expect("set");
+    Encoder::<Picture>::set_bitrate(&mut encoder, 1).expect("set");
     assert_eq!(encoder.bitrate(), 100_000);
 }
 
@@ -215,12 +215,12 @@ fn without_a_ceiling_a_retarget_is_not_held_to_the_starting_target() {
     };
     bytes(&mut encoder, 0, 30);
     let low = bytes(&mut encoder, 30, 60);
-    encoder.set_bitrate(3_000_000).expect("set");
+    Encoder::<Picture>::set_bitrate(&mut encoder, 3_000_000).expect("set");
     bytes(&mut encoder, 90, 30);
     let high = bytes(&mut encoder, 120, 60);
     assert!(high > low * 3, "{low} bytes at 200 kbit/s, then {high} at 3 Mbit/s");
     for absurd in [u64::from(u32::MAX) + 1, u64::MAX] {
-        encoder.set_bitrate(absurd).expect("set");
+        Encoder::<Picture>::set_bitrate(&mut encoder, absurd).expect("set");
         assert_eq!(encoder.bitrate(), 240_000_000, "held to what OpenH264 accepts");
         bytes(&mut encoder, 180, 3);
     }

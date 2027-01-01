@@ -29,9 +29,32 @@ impl SharedMap {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty shared mapping"));
         }
         file.set_len(len as u64)?;
+        Self::map(file, len)
+    }
+
+    /// The first `len` bytes of memory another process made, whose length stays as it is.
+    pub fn of(file: &File, len: usize) -> io::Result<SharedMap> {
+        if len == 0 || file.metadata()?.len() < len as u64 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("there aren't {len} bytes to map")));
+        }
+        Self::map(file, len)
+    }
+
+    fn map(file: &File, len: usize) -> io::Result<SharedMap> {
         let p = map(file, len)?;
         let ptr = NonNull::new(p).ok_or_else(|| io::Error::other("mmap returned null"))?;
         Ok(SharedMap { ptr, len })
+    }
+
+    /// `len` bytes of memory of their own, with no name and no file on disk, and the handle that maps them in a process
+    /// it is given to. That process can't change their length, which would end this one with `SIGBUS` when it reads
+    /// them: on Linux the handle is sealed, and macOS sets a memory object's length only once.
+    #[cfg(unix)]
+    pub fn unnamed(len: usize) -> io::Result<(SharedMap, File)> {
+        let file = crate::shm::unnamed()?;
+        let map = SharedMap::new(&file, len)?;
+        crate::shm::fix_length(&file, len as u64)?;
+        Ok((map, file))
     }
 
     pub fn len(&self) -> usize {
@@ -70,6 +93,12 @@ impl SharedMap {
         // SAFETY: in bounds and aligned, as in `store_u64`; with `&self` nothing in this process
         // writes the location, so this read races no write here.
         unsafe { AtomicU64::from_ptr(self.ptr.as_ptr().add(offset).cast::<u64>()) }.load(Ordering::Acquire)
+    }
+}
+
+impl AsRef<[u8]> for SharedMap {
+    fn as_ref(&self) -> &[u8] {
+        self.as_slice()
     }
 }
 

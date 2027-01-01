@@ -59,6 +59,7 @@ struct Request {
     timeout: Duration,
     install: bool,
     system_image: Option<PathBuf>,
+    frames: crate::host_app_frames::Asked,
 }
 
 impl Request {
@@ -133,6 +134,7 @@ impl Request {
             timeout: timeout_of(p)?,
             install: opt_bool(p, "install")?.unwrap_or(false),
             system_image: optional_path(p, "system_image")?,
+            frames: crate::host_app_frames::Asked::parse(p)?,
         })
     }
 }
@@ -447,6 +449,7 @@ impl Staying {
             dns: None,
             strict: None,
             live: Some(live),
+            frames: None,
             code: self.ready.code.as_deref(),
             limits: app::Limits { timeout: longest, output: OUTPUT_KEPT, on_start },
         })
@@ -598,6 +601,20 @@ impl Ready {
 }
 
 fn launch(host: &Host, req: &Request, build: &'static Build, libraries: Vec<StoodIn>, with: &Ready) -> Result<Value, String> {
+    let screen = (host_app::WIDTH, host_app::HEIGHT);
+    crate::host_app_frames::with_frames(&req.frames, Platform::Android, screen, req.timeout, &mut |frames| {
+        launch_with(host, req, build, libraries.clone(), with, frames)
+    })
+}
+
+fn launch_with(
+    host: &Host,
+    req: &Request,
+    build: &'static Build,
+    libraries: Vec<StoodIn>,
+    with: &Ready,
+    frames: Option<&std::fs::File>,
+) -> Result<Value, String> {
     let work = WorkDir::new(&host.work_root)?;
     // The runtime wants one path for the files it is given, with no links in it.
     let dir = std::fs::canonicalize(&work.0).map_err(|e| format!("{}: {e}", work.0.display()))?;
@@ -616,6 +633,7 @@ fn launch(host: &Host, req: &Request, build: &'static Build, libraries: Vec<Stoo
         dns: req.dns.as_deref(),
         strict: req.strict.then(host_app::reviewed).as_deref(),
         live: None,
+        frames,
         code: with.code.as_deref(),
         limits: app::Limits { timeout: req.timeout, output: OUTPUT_KEPT, on_start: &|_| {} },
     })

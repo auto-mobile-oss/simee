@@ -85,6 +85,7 @@ pub mod frames;
 pub mod highlight;
 pub mod host;
 pub mod host_app;
+mod host_app_frames;
 pub mod host_app_ios;
 pub mod host_test;
 pub mod icon_drag_shim;

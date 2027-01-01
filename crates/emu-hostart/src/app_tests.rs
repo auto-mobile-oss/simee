@@ -12,6 +12,7 @@ const SOURCES: &[&str] = &[
     include_str!("../app/src/Codecs.kt"),
     include_str!("../app/src/Dump.kt"),
     include_str!("../app/src/Fake.kt"),
+    include_str!("../app/src/Frames.kt"),
     include_str!("../app/src/HostApp.kt"),
     include_str!("../app/src/Keys.kt"),
     include_str!("../app/src/Live.kt"),
@@ -256,6 +257,7 @@ echo '{"event":"done"}' >> "$R"
             dns: None,
             strict: Some("service a.B.c\n"),
             live: None,
+            frames: None,
             code: None,
             limits: Limits { timeout: Duration::from_secs(20), output: 1024, on_start: &|_| {} },
         })
@@ -346,6 +348,7 @@ exit $code
             dns: None,
             strict: None,
             live: None,
+            frames: None,
             code: None,
             limits: Limits { timeout: Duration::from_secs(20), output: 1024, on_start: &|_| {} },
         });
@@ -419,6 +422,7 @@ cat > /dev/null
             line
         });
         let out = run(&Request {
+            frames: None,
             host: Host {
                 runtime: &runtime,
                 framework: &framework(),

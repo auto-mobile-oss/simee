@@ -83,6 +83,12 @@ pub struct HostAppArgs {
     /// Android: the system image the framework comes from, else the SDK's: API 36 x86_64 on Linux, API 36 arm64-v8a on a Mac.
     #[arg(long)]
     pub system_image: Option<String>,
+    /// Record the run as a video, up to 60 frames a second: the answer names the recording, for `simee recording`.
+    #[arg(long)]
+    pub record: bool,
+    /// Show the run as the device `host-app-NAME` while it lasts, for `record_start` and `stream_start` on the server it runs in.
+    #[arg(long, value_name = "NAME")]
+    pub show_as: Option<String>,
     /// auto or native; there is no stock path yet.
     #[arg(long)]
     pub backend: Option<String>,
@@ -126,7 +132,12 @@ pub fn params(a: &HostAppArgs) -> Result<Value> {
     if !a.grant.is_empty() {
         p["grant"] = json!(a.grant);
     }
-    for (k, v) in [("activity", a.activity.clone()), ("backend", a.backend.clone()), ("system_image", a.system_image.as_deref().map(abs))] {
+    for (k, v) in [
+        ("activity", a.activity.clone()),
+        ("show_as", a.show_as.clone()),
+        ("backend", a.backend.clone()),
+        ("system_image", a.system_image.as_deref().map(abs)),
+    ] {
         if let Some(v) = v {
             p[k] = json!(v);
         }
@@ -143,7 +154,14 @@ pub fn params(a: &HostAppArgs) -> Result<Value> {
     if let Some(s) = a.timeout_s {
         p["timeout_s"] = json!(s);
     }
-    for (k, v) in [("dry_run", a.dry_run), ("strict", a.strict), ("install", a.install), ("force", a.force), ("network", a.network)] {
+    for (k, v) in [
+        ("dry_run", a.dry_run),
+        ("strict", a.strict),
+        ("install", a.install),
+        ("force", a.force),
+        ("network", a.network),
+        ("record", a.record),
+    ] {
         if v {
             p[k] = json!(true);
         }
@@ -253,6 +271,15 @@ pub fn write_report(r: &Value, out: &mut dyn Write) -> std::io::Result<()> {
         }
         write_stood_in(s, out)?;
     }
+    if let (Some(drawn), Some(dropped)) = (r["frames"]["drawn"].as_u64(), r["frames"]["dropped"].as_u64()) {
+        let skipped = r["frames"]["skipped"].as_u64().unwrap_or(0);
+        writeln!(out, "{drawn} frames, {dropped} dropped, {skipped} skipped by the encoder")?;
+    }
+    if let Some(id) = r["recording"]["id"].as_str() {
+        writeln!(out, "recording {id}")?;
+    } else if let Some(why) = r["recording"]["error"].as_str() {
+        writeln!(out, "no recording: {why}")?;
+    }
     let exact = if r["exact"] == json!(true) { "exact" } else { "not exact: see what stood in" };
     writeln!(out, "{} in {} ms, {exact}", r["status"].as_str().unwrap_or("?"), r["duration_ms"])?;
     match r["no_boot_image"].as_str() {
@@ -280,6 +307,8 @@ mod tests {
             steps_file: None,
             grant: vec![],
             no_animations: false,
+            record: false,
+            show_as: None,
             strict: false,
             no_sandbox: false,
             no_network: false,

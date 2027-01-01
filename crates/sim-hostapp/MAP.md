@@ -4,6 +4,7 @@
 on the installed iOS runtime's own libraries, with no simulator booted. Safe Rust; the native half in `native/` is source that the user's Xcode builds.
 
 - `compiler.c` (put into the runtime's shader compiler: it listens without launchd)
+- `frames.m` (put into the app: its frames in memory shared with simee, drawn when something changed and somebody watches, copied by the GPU alone, #6477)
 - `launch.c` (the Mac's side: serves Metal and surfaces over registered Mach ports with no launchd, starts the shader compiler and the app through itself, which confines and checks before it becomes them, confines itself before the app runs, ends the run when the process that started it is gone, and says how it ended)
 - `lib.rs` (the errors, and `support`, the one platform gate: Apple silicon Macs)
 - `names.h` (every private name used, looked up before anything is changed)

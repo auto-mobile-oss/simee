@@ -39,9 +39,17 @@ const STEPS: [(&str, &str); 18] = [
 /// (the CI job that runs it sets it), which makes that a failure. Running unconfined is fine here only because the APK
 /// is simee's own Playground; an app of someone else's is never run with `--no-sandbox` by a test.
 fn host_app(args: &[&str]) -> (bool, Value) {
+    host_app_in(args, None)
+}
+
+/// [`host_app`] with its recordings kept in `recordings`.
+fn host_app_in(args: &[&str], recordings: Option<&Path>) -> (bool, Value) {
     let run = |unconfined: bool| {
         let mut simee = Command::new(env!("CARGO_BIN_EXE_simee"));
         simee.arg("host-app").args(args).arg("--json");
+        if let Some(dir) = recordings {
+            simee.env("SIMEE_PERF_DIR", dir);
+        }
         if unconfined {
             simee.args(["--no-sandbox", "--no-network"]);
         }
@@ -1005,6 +1013,56 @@ fn an_app_draws_in_its_own_surfaces() {
         assert!(lines.any(|l| l == told), "{told}, in its order, in {output}");
     }
     assert!(shows(&shot, (540, 1200), [0, 0, 255]), "the window is blue");
+}
+
+/// Whether the pixel at `x`, `y` of the PNG is within a few levels of `color`: what a video may change.
+fn nearly(png: &Path, (x, y): (usize, usize), color: [u8; 3]) -> bool {
+    let picture = sim_core::frame::decode_png(&std::fs::read(png).expect("a picture")).expect("a PNG");
+    let at = (y * picture.width as usize + x) * 4;
+    picture.rgba[at..at + 3].iter().zip(color).all(|(a, b)| a.abs_diff(b) <= 6)
+}
+
+/// A recorded run (#6477): each picture is copied once by a CPU on its way to the encoder, and comes out of the video in the
+/// colors it went in.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn a_recorded_run_keeps_its_colors_and_copies_once() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-record");
+    let apk = dir.join("drawing.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    let args = [
+        apk.to_str().expect("a path"),
+        "--activity",
+        "simee.fixture.broadcasts.Drawing",
+        "--record",
+        "--step",
+        "swipe 500,1500 500,1490 3000",
+        "--step",
+        "observe",
+    ];
+    let (passed, v) = host_app_in(&args, Some(&dir));
+    assert!(passed, "{v:#}");
+    let drawn = v["frames"]["drawn"].as_u64().expect("a count");
+    assert!(drawn > 0, "{v:#}");
+    assert_eq!(v["frames"]["cpu_copies"], drawn, "one copy a frame: {v:#}");
+    let id = v["recording"]["id"].as_str().unwrap_or_else(|| panic!("{v:#}"));
+    let png = dir.join("frame.png");
+    let out = Command::new(env!("CARGO_BIN_EXE_simee"))
+        .args(["recording", "frame", id, "9000000000000000", "--out"])
+        .arg(&png)
+        .env("SIMEE_PERF_DIR", &*dir)
+        .output()
+        .expect("simee runs");
+    let why = String::from_utf8_lossy(&out.stderr);
+    if why.contains("unsupported") {
+        return eprintln!("colors not looked at: {}", why.trim());
+    }
+    assert!(out.status.success(), "{why}");
+    // The video is 576x1280 of a screen of 1080x2400.
+    assert!(nearly(&png, (288, 133), [255, 0, 0]), "the surface is red");
+    assert!(nearly(&png, (288, 240), [0, 0, 255]), "the TextureView under it is blue");
 }
 
 /// An app's own library, loaded by `System.loadLibrary` from the APK's `lib/x86_64`, does what JNI lets it: a string each way, an

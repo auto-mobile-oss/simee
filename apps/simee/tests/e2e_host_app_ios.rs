@@ -740,6 +740,80 @@ fn a_simulator_is_told_the_same_of_the_network() {
     assert!(compared > 0, "no simulator of a walked runtime in SIMEE_E2E_HOST_APP_IOS_SIMS");
 }
 
+/// Three bands of known colors, and a dot over the last that keeps moving.
+const BANDS: &str = r#"
+#import <UIKit/UIKit.h>
+@interface Scene : UIResponder <UIWindowSceneDelegate>
+@property(nonatomic) UIWindow *window;
+@end
+@implementation Scene
+- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
+  self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
+  UIViewController *c = [UIViewController new];
+  CGSize size = self.window.bounds.size;
+  CGFloat of[3][3] = {{200, 30, 40}, {30, 160, 60}, {40, 70, 210}};
+  for (int i = 0; i < 3; i++) {
+    UIView *band = [[UIView alloc] initWithFrame:CGRectMake(0, size.height * i / 3, size.width, size.height / 3 + 1)];
+    band.backgroundColor = [UIColor colorWithRed:of[i][0] / 255 green:of[i][1] / 255 blue:of[i][2] / 255 alpha:1];
+    [c.view addSubview:band];
+  }
+  UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(20, size.height - 80, 40, 40)];
+  dot.backgroundColor = UIColor.whiteColor;
+  [c.view addSubview:dot];
+  self.window.rootViewController = c;
+  [self.window makeKeyAndVisible];
+  [UIView animateWithDuration:1 delay:0 options:UIViewAnimationOptionRepeat | UIViewAnimationOptionAutoreverse
+                   animations:^{ dot.transform = CGAffineTransformMakeTranslation(size.width - 80, 0); } completion:nil];
+}
+@end
+@interface App : UIResponder <UIApplicationDelegate>
+@end
+@implementation App
+- (UISceneConfiguration *)application:(UIApplication *)a configurationForConnectingSceneSession:(UISceneSession *)s options:(UISceneConnectionOptions *)o {
+  UISceneConfiguration *c = [[UISceneConfiguration alloc] initWithName:nil sessionRole:s.role];
+  c.delegateClass = Scene.class;
+  return c;
+}
+@end
+int main(int argc, char **argv) { @autoreleasepool { return UIApplicationMain(argc, argv, nil, @"App"); } }
+"#;
+
+/// A recorded run (#6477): no CPU copies a picture on its way to the encoder, and the colors come out of the video as they went in.
+#[test]
+#[ignore = "needs an Apple silicon Mac with Xcode and an iOS runtime that host_app takes"]
+fn a_recorded_run_keeps_its_colors_and_copies_nothing() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-ios-record");
+    let root = std::fs::canonicalize(&dir).expect("a real path");
+    let app = build(&root, "Bands", BANDS, "", &["UIKit", "Foundation", "CoreGraphics"]);
+    let kept = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_simee")).args(args).env("SIMEE_PERF_DIR", &root).output().expect("simee runs");
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let version = WALKED[0].0;
+    {
+        let (ok, text, why) =
+            kept(&["host-app", &app, "--runtime", version, "--json", "--record", "--step", "swipe 600,1000 600,990 3000"]);
+        assert!(ok, "{text}{why}");
+        let v: Value = serde_json::from_str(&text).expect("an answer");
+        assert!(v["frames"]["drawn"].as_u64() > Some(30), "the dot moves: {v:#}");
+        assert_eq!(v["frames"]["cpu_copies"], 0, "{v:#}");
+        let id = v["recording"]["id"].as_str().unwrap_or_else(|| panic!("{v:#}"));
+        let png = root.join("frame.png");
+        let (ok, _, why) = kept(&["recording", "frame", id, "9000000000000000", "--out", png.to_str().expect("a path")]);
+        if why.contains("unsupported") {
+            return eprintln!("colors not looked at: {}", why.trim());
+        }
+        assert!(ok, "{why}");
+        let picture = decode_png(&std::fs::read(&png).expect("a picture")).expect("a PNG");
+        let (w, h) = (picture.width as usize, picture.height as usize);
+        for (band, color) in [[200u8, 30, 40], [30, 160, 60], [40, 70, 210]].iter().enumerate() {
+            let at = (h * (2 * band + 1) / 6 * w + w / 2) * 4;
+            let got = &picture.rgba[at..at + 3];
+            assert!(got.iter().zip(color).all(|(a, b)| a.abs_diff(*b) <= 6), "iOS {version}, band {band}: {got:?} for {color:?}");
+        }
+    }
+}
+
 /// A simee that is killed in the middle of a run: its processes end by themselves, and the next run removes its folder.
 #[test]
 #[ignore = "needs an Apple silicon Mac with Xcode and an iOS runtime that host_app takes"]

@@ -4284,10 +4284,12 @@ version = "0.7.1"
 dependencies = [
  "openh264",
  "openh264-sys2",
+ "rustix",
  "simee-android",
  "simee-core",
  "simee-coresim",
  "simee-emu-avd",
+ "simee-emu-hvf",
  "simee-rtc",
 ]
 

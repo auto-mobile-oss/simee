@@ -36,6 +36,7 @@ struct Request {
     lines: Vec<String>,
     steps: Vec<Step>,
     timeout: Duration,
+    frames: crate::host_app_frames::Asked,
 }
 
 /// Android's own parameters, and why an iOS app has none of them.
@@ -78,6 +79,7 @@ impl Request {
             lines,
             steps,
             timeout: timeout_of(p)?,
+            frames: crate::host_app_frames::Asked::parse(p)?,
         })
     }
 }
@@ -133,6 +135,11 @@ fn check(host: &Host<'_>, req: &Request) -> Result<Found, String> {
 }
 
 fn act(req: &Request, found: &Found) -> Result<Value, String> {
+    let screen = (pure::SCREEN.width_px, pure::SCREEN.height_px);
+    crate::host_app_frames::with_frames(&req.frames, Platform::Ios, screen, req.timeout, &mut |frames| act_with(req, found, frames))
+}
+
+fn act_with(req: &Request, found: &Found, frames: Option<&std::fs::File>) -> Result<Value, String> {
     let text = |e: sim_hostapp::Error| e.to_string();
     let canceled = &crate::progress::call_canceled;
     let files: Files =
@@ -158,6 +165,7 @@ fn act(req: &Request, found: &Found) -> Result<Value, String> {
         network: req.network,
         dns: req.dns.as_deref(),
         sandbox: req.sandbox,
+        frames,
         work: &work.0,
         shader_cache: &shaders,
         timeout: req.timeout,
