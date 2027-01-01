@@ -1,11 +1,11 @@
 {
   "runners": [
-    {"name": "arm-a", "os": "ubuntu-24.04-arm", "order": "new new:-prop,config.disable_bluetooth=true new:-prop,ro.zygote.disable_gl_preload=true new:-prop,config.disable_bluetooth=true,-prop,ro.zygote.disable_gl_preload=true"},
-    {"name": "arm-b", "os": "ubuntu-24.04-arm", "order": "new:-prop,config.disable_bluetooth=true,-prop,ro.zygote.disable_gl_preload=true new:-prop,ro.zygote.disable_gl_preload=true new:-prop,config.disable_bluetooth=true new"}
+    {"name": "arm-a", "os": "ubuntu-24.04-arm", "order": "new"},
+    {"name": "arm-b", "os": "ubuntu-24.04-arm", "order": "new"}
   ],
   "base": "",
   "new_args": "",
   "base_args": "",
-  "boots": "4",
+  "boots": "2",
   "apps": "0"
 }

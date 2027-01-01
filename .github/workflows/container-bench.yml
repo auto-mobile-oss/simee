@@ -180,4 +180,5 @@ jobs:
             results/**/apps/tombstones.txt
             results/**/launcher-*.txt
             results/**/container.log
+            results/**/logcat-*.txt
           if-no-files-found: ignore
