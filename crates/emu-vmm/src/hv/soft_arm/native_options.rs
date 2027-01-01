@@ -33,7 +33,13 @@ pub struct Options {
     pub around: u64,
 }
 
-/// What the two variables say: `None` for interpreting all of the guest.
+impl Default for Options {
+    fn default() -> Options {
+        Options { spin: SPIN, hybrid: HYBRID, around: AROUND }
+    }
+}
+
+/// What the variables say: `None` for interpreting all of the guest.
 pub(super) fn options(
     native: Option<&OsStr>,
     spin: Option<&OsStr>,
