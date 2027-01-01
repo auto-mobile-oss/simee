@@ -1,12 +1,12 @@
 {
   "runners": [
-    {"name": "arm-a", "os": "ubuntu-24.04-arm", "order": "new@STACKS=com.android.systemui"},
-    {"name": "arm-b", "os": "ubuntu-24.04-arm", "order": "new@STACKS=com.android.systemui"}
+    {"name": "arm-a", "os": "ubuntu-24.04-arm", "order": "new new:-prop,service.sf.prime_shader_cache=0"},
+    {"name": "arm-b", "os": "ubuntu-24.04-arm", "order": "new:-prop,service.sf.prime_shader_cache=0 new"}
   ],
   "base": "",
   "new_args": "",
   "base_args": "",
-  "boots": "2",
-  "apps": "0",
-  "note": "System UI main thread stacks, as root, again"
+  "boots": "3",
+  "apps": "1",
+  "note": "SurfaceFlinger shader cache priming off against on"
 }
