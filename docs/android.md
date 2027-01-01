@@ -1694,7 +1694,7 @@ data: the network is the container's Ethernet, which `gsm data off` cuts all the
 a second one couldn't tell which modules are mounted, as a container has no loop devices, and the framework couldn't start again after a crash.
 
 **Fingerprints.** The image has no reader, so the container adds a fingerprint HAL of simee's
-(`crates/emu-container/native/SimeeFingerprint.java`, version 3 of the AIDL interface), which hears from emu, over a Unix socket, of
+(`SimeeFingerprint.java` in `crates/emu-container/native/`, version 3 of the AIDL interface), which hears from emu, over a Unix socket, of
 the fingers the console's `finger touch <id>` puts on it. `simee biometric <device> enroll --pin <PIN>` enrolls one in Settings, and the lock
 screen and apps take it. Wrong fingers lock the reader for a while, as on the emulator. As the emulator's, its tokens aren't signed;
 whether an app's Keystore key that needs a fingerprint accepts one wasn't tried.
