@@ -71,6 +71,25 @@ seed of the previous section on. With both changes, native user code starts apps
 `dex2oat` 2.2 times and the shell 21 times as fast, and is still 13 to 20 % slower for binder, 18 to 22 % for swipes
 and 55 % for `screencap`.
 
+**How long each side spins** (`EMU_ARM_NATIVE_SPIN`, loads of a word before sleeping on it; it was 20,000). Each vCPU's
+supervisor and each stub thread spins while it waits for the other, so with as many vCPUs as the host has CPUs the
+spinning takes what the vCPUs need. App runs, 4 vCPUs on a 4 CPU runner (runs 53109330287 and 53116400202), two runners,
+both orders (medians of the two runs of a value on slow runners: 200 and 2,000 and 0 were each run once on each):
+
+| | 20,000 | 2,000 | 200 | 0 |
+|---|---|---|---|---|
+| cold start of an app, median, s | 5.49 (1 run) | 5.52 | 4.98 | 5.20 |
+| `service check` 50 times, s | 17.5 (1 run) | 17.8 | 17.7 | 19.7 |
+| `settings put` and `get` 10 times, s | 13.5 (1 run) | 13.7 | 13.8 | 15.7 |
+| 20 swipes, s | 31.5 (1 run) | 31.1 | 29.5 | 31.2 |
+| `dex2oat` of Settings, s | 48.1 (1 run) | 49.9 | 44.3 | 46.0 |
+
+On fast runners (run 53109330287, 0 against 20,000, each once in each order not available: 0 first, 20,000 second on one
+runner) 0 started apps 19 % sooner and compiled 19 % sooner. With 2 vCPUs on the same 4 CPUs (run 53116400202, both orders
+on two runners) 20,000 was better than 0 everywhere: cold start 5.54 and 4.61 s against 5.95 and 5.50 s, `service check`
+16.3 and 16.1 s against 19.0 and 17.6 s. So the default is 200 when the guest has as many vCPUs as the host has
+CPUs, and 20,000 otherwise (`native_options::default_spin`). A run with it against 20,000 on 4 vCPUs is below.
+
 ## What did not help
 
 **Running a thread that traps at once in the translator for a while** (a hybrid, per address space, moved at a trap by
