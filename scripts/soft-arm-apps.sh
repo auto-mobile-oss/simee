@@ -66,7 +66,8 @@ for _ in 1 2 3 4 5; do timed adb-true 120 true; done
 # Cold starts. Round 1 is each app's first start ever.
 phase starts
 apps=
-for p in com.android.settings com.android.deskclock com.android.contacts com.android.calendar com.android.dialer \
+# Not Contacts: it starts into a permission dialog of its own, which a later start only brings back.
+for p in com.android.settings com.android.deskclock com.android.calendar com.android.dialer \
   com.android.messaging com.android.documentsui com.android.gallery3d com.android.camera2 org.chromium.webview_shell; do
   component=$(sh_ 120 "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER $p" | tail -1)
   case $component in */*) apps="$apps $component" ;; *) say "SKIP $p no-launcher-activity" ;; esac
@@ -137,7 +138,7 @@ phase binder
 for round in 1 2 3; do
   timed shell-loop-100k 600 'i=0; s=0; while [ $i -lt 100000 ]; do i=$((i+1)); s=$((s+i%7)); done; echo $s'
   got=$(cat "$out/shell-loop-100k.out")
-  if [ "$got" = 299997 ]; then say "CHECK shell-arithmetic round $round right"; else say "CHECK shell-arithmetic round $round WRONG $got"; fi
+  if [ "$got" = 300000 ]; then say "CHECK shell-arithmetic round $round right"; else say "CHECK shell-arithmetic round $round WRONG $got"; fi
   timed service-check-50 900 'i=0; while [ $i -lt 50 ]; do i=$((i+1)); service check activity; done | grep -c found'
   got=$(cat "$out/service-check-50.out")
   if [ "$got" = 50 ]; then say "CHECK service-check round $round right"; else say "CHECK service-check round $round WRONG $got"; fi
