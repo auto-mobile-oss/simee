@@ -10,10 +10,10 @@
 use std::time::Duration;
 
 /// The first burst, in instructions: some system calls' worth of the guest's kernel.
-const FIRST: u64 = 4_096;
+const FIRST: u64 = 2_048;
 /// The longest, so that a thread that turns to computing is native again within about a
-/// millisecond of translated code.
-const LONGEST: u64 = 262_144;
+/// millisecond of translated code or less.
+const LONGEST: u64 = 32_768;
 /// Short stints in a row before a burst: one trap at once after a resume is common.
 const SHORT_RUN: u32 = 2;
 
@@ -24,6 +24,16 @@ pub(super) enum Stint {
     Trap,
     /// An interrupt or the board: nothing about how the thread behaves.
     Other,
+}
+
+/// The upper bounds, in microseconds, of the lengths a stint is counted under for measuring: the last
+/// counts every longer one.
+pub(super) const BOUNDS: [u64; 5] = [10, 30, 100, 300, 1000];
+
+/// Which of [`BOUNDS`]' lengths `took` falls under, the last being longer than all.
+pub(super) fn bucket(took: Duration) -> usize {
+    let micros = took.as_micros();
+    BOUNDS.iter().position(|&b| micros < u128::from(b)).unwrap_or(BOUNDS.len())
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -104,6 +114,12 @@ mod tests {
         h.ended(QUICK, Stint::Trap);
         assert_eq!(h.ended(QUICK, Stint::Other), 0);
         assert_eq!(h.ended(QUICK, Stint::Trap), FIRST, "the interrupt neither broke the run nor made one");
+    }
+
+    #[test]
+    fn stints_are_counted_by_length() {
+        let us = Duration::from_micros;
+        assert_eq!([0, 9, 10, 29, 99, 299, 999, 1000, 90_000].map(|n| bucket(us(n))), [0, 0, 1, 1, 2, 3, 4, 5, 5]);
     }
 
     #[test]

@@ -8,12 +8,12 @@ pub const NATIVE_VAR: &str = "EMU_ARM_NATIVE";
 pub const SPIN_VAR: &str = "EMU_ARM_NATIVE_SPIN";
 
 /// A native stint shorter than this many microseconds that ends in a trap counts as the thread
-/// trapping at once: it goes to the translator for a while (`native_hybrid.rs`). `0` never.
+/// trapping at once: it goes to the translator for a while (`native_hybrid.rs`). `0` never, the default.
 /// For measuring.
 pub const HYBRID_VAR: &str = "EMU_ARM_NATIVE_HYBRID";
 
-/// The default of [`HYBRID_VAR`]: about four trapped system calls' cost.
-const HYBRID: u64 = 150;
+/// The default of [`HYBRID_VAR`]: off, until a threshold is measured that is not worse (docs/research/arm64-speed/native-stub.md).
+const HYBRID: u64 = 0;
 
 /// Pages of a stub looked up around each fault and mapped with it (`mirror.rs`): a power of two.
 /// For measuring.

@@ -25,4 +25,23 @@ native off, `base-1+native-1` a base commit's emu (see the `boots` input).
 
 ### Results
 
-Pending the first dispatch.
+**First try: a threshold of 150 µs and bursts of 4096 to 262,144 instructions is much worse** (run
+[53094611493](https://github.com/auto-mobile-oss/simee/actions/runs/53094611493), two runners, each booting three times in
+opposite orders, API 36 `default`, 4 vCPUs, translated; one boot each, shared runners). Seconds to `boot completed`:
+
+| | native, hybrid off | native, hybrid on | native off |
+|---|---|---|---|
+| runner a | 175 | 520 | 166 |
+| runner b | 155 | 526 | 145 |
+
+Hybrid on made 53,931 bursts on vCPU 0 of the first runner with 10.8 G translated instructions in them, about 200,000
+each. Two causes: the stint limit is far above what a trap costs (a thread that computes 100 µs between system calls
+is 10 times slower translated, and it is *not* trapping at once), and a burst that is long is paid in full when the
+thread turns out to compute. What translating saves is the hand-over, about 11 µs a system call and 49 µs a first touch
+(docs/research/arm64-translator.md "Native user code on the board"), against 10 or more times the compute time of a
+stint that is mostly native work: it pays only below a few microseconds of work, and a stint's time (resume to stop)
+includes the hand-over itself. So the threshold has to be near the hand-over, and the bursts short. The default is off
+until a measured threshold is not worse than both.
+
+The same boots: native off is 6 to 7 % faster than native on at 4 vCPUs here (166 against 175, 145 against 155), a smaller
+gap than #6502's, whose runs were before #6478.

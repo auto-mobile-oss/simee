@@ -22,7 +22,7 @@ use emu_hvf::GuestRam;
 use emu_rammap::Windows;
 
 use super::mirror::{self, Fault, Host, Mapping, Pages, Translated};
-use super::native_hybrid::{Hybrid, Stint};
+use super::native_hybrid::{BOUNDS, Hybrid, Stint, bucket};
 use super::native_options::Options;
 
 /// Address spaces that keep a stub, over all vCPUs, and the fewest one vCPU keeps. The least
@@ -93,6 +93,8 @@ struct Counts {
     elsewhere: u64,
     /// Times a thread that trapped at once went to the translator, and for how many instructions in all.
     bursts: u64,
+    /// Stints by how they ended (system call, fault, interrupt) and [`bucket`].
+    stints: [[u64; BOUNDS.len() + 1]; 3],
     burst_instructions: u64,
     interrupts: u64,
     others: u64,
@@ -388,6 +390,14 @@ impl Native {
             };
             regs = event.regs;
             let took = began.elapsed();
+            if let Some(kind) = match event.signal {
+                libc::SIGSYS => Some(0),
+                libc::SIGSEGV => Some(1),
+                libc::SIGUSR1 => Some(2),
+                _ => None,
+            } {
+                self.counts.stints[kind][bucket(took)] += 1;
+            }
             if event.sve {
                 // It ran an instruction it was told it doesn't have.
                 store(cpu, &regs);
@@ -618,7 +628,8 @@ impl Native {
         format!(
             "native user code: vcpu{idx}: {} entries, {} system calls, {} faults mapped, {} the guest's, {} elsewhere, {} interrupts, \
              {} other stops, {} bursts of translated code ({} instructions); {} stubs made, {} alive, {} ended for failing; {} invalidations ({} of everything); \
-             {:.2} s in all, {:.2} s mapping, {:.2} s looking again, {:.2} s making stubs",
+             {:.2} s in all, {:.2} s mapping, {:.2} s looking again, {:.2} s making stubs; stints under {:?} us and longer, \
+             by system call / fault / interrupt: {}",
             c.entries,
             c.calls,
             c.faults,
@@ -637,6 +648,8 @@ impl Native {
             c.mapping.as_secs_f64(),
             c.checking.as_secs_f64(),
             c.spawning.as_secs_f64(),
+            BOUNDS,
+            c.stints.map(|row| row.map(|n| n.to_string()).join("/")).join(" | "),
         )
     }
 }
