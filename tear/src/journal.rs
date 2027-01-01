@@ -1,5 +1,5 @@
 //! `journal`: the mutation journal `sim_core::journal::Journal` (#2462), carried out the way
-//! `sim-api` carries it out (`crates/sim-api/src/journal.rs`: `revert_one` maps each
+//! `sim-api` carries it out (`crates/sim-api-engine/src/journal.rs`: `revert_one` maps each
 //! `decide` to `mark` or `failed`, `settle_where` reverts each lapsed lease's entries and then
 //! `forget_closed`), against a fake device of two settings.
 //!
