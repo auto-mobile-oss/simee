@@ -62,6 +62,9 @@ const CARD: [(Rgb, Option<(Rgb, bool)>); 16] = [
 /// How far a channel may be off: 8-bit limited range and the chroma's rounding take 2 or 3, and the encoders' own
 /// loss the rest (most after three of them, in the MP4 made of a WebM). Reading BT.709 as BT.601 is off by 20 and more.
 const TOLERANCE: u8 = 8;
+/// The same for the lined squares: re-encoding loses some of a color that changes with every line (12 in the MP4 made
+/// of a WebM, with Linux's ffmpeg). A wrong matrix shows in the flat squares, by 20 and more.
+const LINED_TOLERANCE: u8 = 16;
 
 /// Squares of this many pixels make a card below HD, and these one above it: a reader that guesses the matrix
 /// does so by the size.
@@ -124,7 +127,7 @@ fn off(frame: &Frame, side: usize) -> Vec<String> {
                 .unwrap()
         };
         let worst = SHARES.map(worst).into_iter().min_by_key(|w| w.0).unwrap();
-        if worst.0 > TOLERANCE {
+        if worst.0 > if lines.is_some() { LINED_TOLERANCE } else { TOLERANCE } {
             out.push(format!("square {n}, {:?}: wanted {:?}, got {:?}", worst.1, worst.2, worst.3));
         }
     }
