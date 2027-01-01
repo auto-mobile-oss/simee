@@ -878,9 +878,31 @@ const PROPS_RC: &str = "vendor/etc/init/simee-props.rc";
 fn props_rc(props: &[(String, String)]) -> String {
     let mut rc = String::from("on late-init\n");
     for (name, value) in props {
-        rc.push_str(&format!("    setprop {name} {}\n", quote(value)));
+        rc.push_str(&format!("    setprop {} {}\n", init_quote(name), init_quote(value)));
     }
     rc
+}
+
+/// `s` as one word of an init script, whatever it holds. Init's tokenizer knows double quotes and the backslash (`\\n`, `\\r`,
+/// `\\t`, `\\\\`; another escaped character stands for itself) and expands `${...}` in properties' values, where `$$` is a
+/// dollar sign: not the shell's single quotes, which it would keep. A line break becomes its escape, so a value never adds a
+/// line to the script; `#` is text inside the quotes, and an empty value is `""`.
+pub fn init_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '$' => out.push_str("$$"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// Where the guest's `ueventd` reads the vendor's settings. Android asks for a 16 MB socket buffer
@@ -1505,10 +1527,30 @@ mod tests {
         let mut s = spec();
         s.setprops = vec![("debug.simee.example".into(), "true".into())];
         let p = plan_of(&s, &host());
-        let want = "on late-init\n    setprop debug.simee.example 'true'\n";
+        let want = "on late-init\n    setprop \"debug.simee.example\" \"true\"\n";
         assert!(p.steps.contains(&Step::Write { path: p.root.join(PROPS_RC), content: want.into(), mode: 0o644 }));
         let none = plan_of(&spec(), &host());
         assert!(!none.steps.iter().any(|s| matches!(s, Step::Write { path, .. } if path.ends_with(PROPS_RC))));
+    }
+
+    #[test]
+    fn a_property_value_is_one_word_of_the_init_script_whatever_it_holds() {
+        for (value, want) in [
+            ("0", r#""0""#),
+            ("", r#""""#),
+            ("two words", r#""two words""#),
+            (r#"say "hi""#, r#""say \"hi\"""#),
+            (r"a\b", r#""a\\b""#),
+            ("a # b", r##""a # b""##),
+            ("${ro.x}", r#""$${ro.x}""#),
+            ("it's", r#""it's""#),
+            ("one\ntwo\r\tthree", r#""one\ntwo\r\tthree""#),
+        ] {
+            assert_eq!(init_quote(value), want, "{value:?}");
+        }
+        let rc = props_rc(&[("debug.x".into(), "a\nservice evil /bin/sh".into()), ("debug.y".into(), "b".into())]);
+        assert_eq!(rc.lines().count(), 3, "a newline in a value adds no line: {rc}");
+        assert!(rc.lines().skip(1).all(|l| l.starts_with("    setprop ")), "{rc}");
     }
 
     #[test]
