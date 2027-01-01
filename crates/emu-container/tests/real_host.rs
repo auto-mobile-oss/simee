@@ -111,6 +111,7 @@ fn plan_in(dir: &Path, rootfs: PathBuf) -> (Plan, IdMap, bool) {
         screen: None,
         sensors: None,
         radio: None,
+        fingerprint: None,
         audio: None,
         vulkan: None,
         // The launch itself fails when the host doesn't set them.

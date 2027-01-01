@@ -108,6 +108,7 @@ use sim_api_engine::trace;
 use sim_api_engine::ui_state;
 use sim_api_engine::undo;
 use sim_api_engine::wait_for;
+use sim_api_engine::{app_info, host_app_ios, install_check};
 #[cfg(test)]
 mod android_table_tests;
 mod android_test;
@@ -138,6 +139,7 @@ mod farm;
 mod farm_metrics;
 mod finish;
 mod gym_check;
+mod host_app_from;
 /// Builds a release's prebuilt simulator helpers (`examples/ios_helpers.rs`).
 #[cfg(target_os = "macos")]
 #[doc(hidden)]

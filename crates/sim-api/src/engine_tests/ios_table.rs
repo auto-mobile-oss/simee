@@ -168,6 +168,8 @@ mod ios {
             ("phrase", "what time is it"),
             ("path", "/nonexistent/simee-409"),
             ("bundle_id", "dev.simee.none"),
+            // `host_app` connects only to take an app from a device.
+            ("from_device", UDID),
             ("text", "a"),
             ("key", "a"),
             ("button", "home"),

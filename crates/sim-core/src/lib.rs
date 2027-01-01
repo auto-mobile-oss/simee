@@ -157,6 +157,7 @@ pub mod emu_help;
 pub mod failure_feed;
 pub mod failure_group;
 pub mod host_app;
+pub mod host_app_from;
 pub mod host_app_ios;
 pub mod host_art;
 pub mod host_class;
