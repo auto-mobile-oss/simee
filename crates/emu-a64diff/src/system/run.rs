@@ -90,8 +90,8 @@ pub fn run(machine: &mut dyn Machine, scenario: &Scenario) -> Ended {
             limit = limit.min(at);
         }
         let before = (cpus[0].pc, cpus[0].pstate);
-        if chunk > 0 {
-            limit = limit.min((done / chunk + 1) * chunk);
+        if let Some(n) = done.checked_div(chunk) {
+            limit = limit.min((n + 1) * chunk);
         }
         let slice = machine.run(0, &mut cpus[0], pending, limit - done);
         if trace {
@@ -109,7 +109,7 @@ pub fn run(machine: &mut dyn Machine, scenario: &Scenario) -> Ended {
             );
         }
         instructions[0] += slice.instructions;
-        if chunk > 0 && instructions[0] % chunk == 0 && checkpoints.last().is_none_or(|(at, _)| *at != instructions[0]) {
+        if chunk > 0 && instructions[0].is_multiple_of(chunk) && checkpoints.last().is_none_or(|(at, _)| *at != instructions[0]) {
             if trace {
                 println!("   checkpoint {}: pc {:#x} {:?}", instructions[0], cpus[0].pc, cpus[0].pstate);
             }
