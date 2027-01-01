@@ -42,7 +42,7 @@ const GAP_MS: i64 = 100;
 /// A difference has to last, or it is one late frame.
 const LASTS_MS: i64 = 48;
 
-/// A frame, cut down to brightness in [`ROWS`] rows of [`COLUMNS`].
+/// A frame, cut down to brightness in a grid of rows and columns.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Picture {
     /// On the recording's clock.
