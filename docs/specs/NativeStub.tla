@@ -512,9 +512,15 @@ Shoot ==
   /\ shot' = TRUE
   /\ UNCHANGED <<procvars, kst, req, ack, op, supvars, stale, changed, poking, running>>
 
-\* The wait ends, the thread running on: the vCPU serves what was broadcast (`Native::settle` looks up
-\* again the ranges the running space has, and makes a request of the mapper when they changed), and
-\* waits again. What can't be made under a running thread stops it: that is the board's request.
+\* The wait ends, the thread running on: the vCPU serves what was broadcast and waits again.
+\* What this shows: a wait that a wake ends early leaves the calls around it as they were (the mapper requests a
+\* serving makes can come between it and the next wait, `Request`), and no call is starved by a stream of wakes, each
+\* of which the looks at the stub's threads and at whether it lives come before. What it does not show: the model has
+\* no pages and no `DSB` answer, so that no mapping the guest dropped outlives the answer is not checked here (it rests
+\* on the mapper's request having returned, and is tested natively: `tests/el0.rs`, `tests/wake.rs`); and it has no
+\* lost wake, because a wake is not a state the next wait must see: the caller looks at `shot` itself before it waits
+\* (`Native::waited`), so a wake that ended no wait is seen there, which is code, not part of this model. What can't be
+\* made under a running thread stops it by the board's request.
 WaitWoken ==
   /\ op.k = "wait" /\ shot
   \* The looks at the stub's threads and at whether it lives come first, as in `Stub::wait_woken`: a stop there is

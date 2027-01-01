@@ -129,6 +129,10 @@ struct Shared {
     mapped: HostMap,
     /// Whether a shootdown leaves a stub's thread running when it can (`EMU_ARM_NATIVE_LIVE`).
     live: bool,
+    /// A test's stream of wakes: each time a vCPU serves, it is asked to serve again and its wait is woken, after the
+    /// mark that wait was given.
+    #[cfg(test)]
+    storm: AtomicBool,
 }
 
 /// Host memory at guest addresses: what a hypervisor's stage 2 holds for it.

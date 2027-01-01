@@ -1,6 +1,8 @@
 //! A guest of a few pages: a kernel that sets up translation and a GIC, and a user program that is
 //! mapped, remapped, unmapped, refused, preempted and makes system calls. What it says is the same
 //! interpreted and, on arm64 Linux, run natively (#6234).
+use std::sync::atomic::Ordering;
+
 use super::*;
 
 /// The guest's kernel: pieces at offsets from its entry.
@@ -64,7 +66,29 @@ const DEVICE_LINE: u64 = RAM + 0x30_0000;
 /// `TPIDR_EL0`, and `I` for the interrupt that ends its loop.
 const SAYS: &str = "abFrP4TI";
 
+/// The user program's translation: the tables, its code and data pages, and the words they hold.
+fn tables(ram: &GuestRam) {
+    let put = |at: u64, value: u64| ram.write_u64(at, value).expect("in RAM");
+    put(L1, L2 | TABLE);
+    put(L1 + 8, RAM | BLOCK | UXN);
+    put(L2, L3 | TABLE);
+    for device_at in [DIST, DEVICE] {
+        put(L2 + 8 * (device_at >> 21), device_at | BLOCK | UXN | PXN);
+    }
+    put(L3 + 8 * 0x100, CODE | PAGE | EL0 | READ_ONLY | PXN);
+    put(L3 + 8 * 0x101, DATA | PAGE | EL0 | UXN | PXN);
+    put(L3 + 8 * 0x102, FIXED | PAGE | EL0 | READ_ONLY | UXN | PXN);
+    put(OTHER, u64::from(b'b'));
+    put(FIXED, u64::from(b'r'));
+}
+
 fn run(native: Option<Options>, device_line: bool) -> String {
+    run_as(native, device_line, false)
+}
+
+/// [`run`], and with `storm` a stream of invalidations' wakes: each time vCPU 0 serves it is told again that others
+/// have broadcast, and its wait is woken, after the mark the wait was given (`Shared::storm`).
+fn run_as(native: Option<Options>, device_line: bool, storm: bool) -> String {
     let hv = Arc::new(Hypervisor::with(native, 1));
     let ram = hv.guest_ram(RAM, 8 << 20).expect("ram");
     hv.map_ram(&ram);
@@ -83,18 +107,8 @@ fn run(native: Option<Options>, device_line: bool) -> String {
         words(RAM + at, piece);
     }
     words(CODE, USER);
+    tables(&ram);
     let put = |at: u64, value: u64| ram.write_u64(at, value).expect("in RAM");
-    put(L1, L2 | TABLE);
-    put(L1 + 8, RAM | BLOCK | UXN);
-    put(L2, L3 | TABLE);
-    for device_at in [DIST, DEVICE] {
-        put(L2 + 8 * (device_at >> 21), device_at | BLOCK | UXN | PXN);
-    }
-    put(L3 + 8 * 0x100, CODE | PAGE | EL0 | READ_ONLY | PXN);
-    put(L3 + 8 * 0x101, DATA | PAGE | EL0 | UXN | PXN);
-    put(L3 + 8 * 0x102, FIXED | PAGE | EL0 | READ_ONLY | UXN | PXN);
-    put(OTHER, u64::from(b'b'));
-    put(FIXED, u64::from(b'r'));
     put(DEVICE_LINE, u64::from(device_line));
     let line = device_line.then(|| hv.spi(40));
     let said = written.clone();
@@ -108,6 +122,8 @@ fn run(native: Option<Options>, device_line: bool) -> String {
             line.set(true);
         })
     });
+    hv.shared.storm.store(storm, Ordering::SeqCst);
+    hv.shared.vcpus[0].shot.store(storm, Ordering::SeqCst);
     let threads = hv.start_vcpus(&cpus, RAM, 0).expect("started");
     let stopped = cpus.wait_stop(Duration::from_secs(60));
     if stopped.is_none() {
@@ -144,4 +160,93 @@ fn a_user_program_runs_natively_as_it_does_interpreted() {
             );
         }
     }
+}
+
+/// A vCPU with no seed makes each stub as it did before, and a seed that can't fork makes the vCPU fall back to that.
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[test]
+fn a_user_program_runs_natively_with_no_seed_and_with_a_seed_that_fails() {
+    use std::sync::atomic::Ordering;
+
+    assert_eq!(run(Some(Options { seed: false, ..Options::default() }), false), SAYS, "no seed");
+    let before = super::native_el0::tests::FALLBACKS.load(Ordering::SeqCst);
+    super::native_el0::tests::BREAK_SEED.store(true, Ordering::SeqCst);
+    let said = run(Some(Options::default()), false);
+    super::native_el0::tests::BREAK_SEED.store(false, Ordering::SeqCst);
+    assert_eq!(said, SAYS, "a seed that is dead when it is asked to fork");
+    assert!(super::native_el0::tests::FALLBACKS.load(Ordering::SeqCst) > before, "the fork failed and the stub was spawned");
+}
+
+/// vCPU 0, with its MMU off: turns vCPU 1 on, waits until the user program there has counted to 1000, takes away the
+/// page it counts in and broadcasts the `TLBI`, and after its `DSB` says `O` if the count stands still for a while and
+/// `X` if it does not. (Assembled from the `.s` in the comment below `UNMAP_CPU1`.)
+const UNMAP_CPU0: &[u32] = &[
+    0xd2b88000, 0xf2800060, 0xd2800021, 0xd2a80002, 0xf2804002, 0xd2800003, 0xd4000002, 0xd2a80425, 0xf94000a6, 0xf10fa0df, 0x54ffffc3,
+    0xd2a80207, 0xf2850107, 0xf90000ff, 0xd5033a9f, 0xd2802028, 0xd5088368, 0xd5033b9f, 0xf94000a9, 0xd281a80a, 0xf2a0006a, 0xf100054a,
+    0x54ffffe1, 0xf94000ab, 0xeb0b013f, 0x528009ec, 0x52800b0d, 0x1a8d018c, 0xd2a12001, 0x3900002c, 0xd2b08000, 0xf2800100, 0xd4000002,
+];
+/// vCPU 1: the translation of the other guest, and EL0 at `CODE`'s address; its exceptions go to `b .`.
+const UNMAP_CPU1: &[u32] = &[
+    0xd2801fe1, 0xd518a201, 0xd2800321, 0xf2a01001, 0xf2c00041, 0xd5182041, 0xd2a80201, 0xf2e00021, 0xd5182001, 0xd2a80001, 0xf2810001,
+    0xd518c001, 0xd2a00601, 0xd5181041, 0xd5033fdf, 0xd5381001, 0xb2400021, 0xd5181001, 0xd5033fdf, 0xd518401f, 0xd2a00201, 0xd5184021,
+    0xd69f03e0,
+];
+/// The user program of vCPU 1: count in the word at `0x101000`, for ever.
+const COUNTING: &[u32] = &[0xd2820013, 0xf2a00213, 0xd2800002, 0x91000442, 0xf9000262, 0x17fffffe];
+
+/// Two vCPUs: one takes away the page the other's user program writes to, then checks that no write lands.
+fn run_unmap(native: Option<Options>) -> String {
+    let hv = Arc::new(Hypervisor::with(native, 2));
+    let ram = hv.guest_ram(RAM, 8 << 20).expect("ram");
+    hv.map_ram(&ram);
+    hv.create_gic(DIST, REDIST);
+    let device = Written::default();
+    let written = device.0.clone();
+    let mut bus = Bus::new();
+    bus.insert(DEVICE, 0x1000, Arc::new(device));
+    let cpus = Arc::new(Cpus::new(bus, 2, hv.clone()));
+    let words = |at: u64, words: &[u32]| {
+        for (i, word) in words.iter().enumerate() {
+            ram.write_u32(at + 4 * i as u64, *word).expect("in RAM");
+        }
+    };
+    words(RAM, UNMAP_CPU0);
+    words(RAM + 0x200, UNMAP_CPU1);
+    // The vectors of vCPU 1, at the address `VBAR_EL1` is given: each entry loops.
+    words(RAM + 0x800, &[0x1400_0000; 512]);
+    words(CODE, COUNTING);
+    tables(&ram);
+    let threads = hv.start_vcpus(&cpus, RAM, 0).expect("started");
+    let stopped = cpus.wait_stop(Duration::from_secs(60));
+    if stopped.is_none() {
+        cpus.request_stop(StopReason::Fault("the guest didn't end".into()));
+    }
+    for thread in threads {
+        thread.join().expect("the vCPU");
+    }
+    let said = String::from_utf8_lossy(&written.lock().expect("written")).into_owned();
+    assert_eq!(stopped, Some(StopReason::PowerOff), "after {said:?}");
+    said
+}
+
+#[test]
+fn no_write_lands_after_the_barrier_that_follows_an_unmap_interpreted() {
+    assert_eq!(run_unmap(None), "O");
+}
+
+/// The same natively, as it is served under the running thread and as it is served by stopping it.
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[test]
+fn no_write_lands_after_the_barrier_that_follows_an_unmap() {
+    for live in [true, false] {
+        assert_eq!(run_unmap(Some(Options { live, ..Options::default() })), "O", "serving under the running thread: {live}");
+    }
+}
+
+/// A stream of invalidations' wakes must not keep a timer from interrupting the running user program. Every wait here is
+/// woken at once, so only the look at the timer after a wake lets the timer's interrupt through.
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[test]
+fn a_stream_of_wakes_does_not_keep_the_timer_from_firing() {
+    assert_eq!(run_as(Some(Options::default()), false, true), SAYS);
 }
