@@ -1,5 +1,6 @@
 // A screen that says what the phone tells of its network, and what comes of a server on this phone whose port is typed: the
-// same on an emulator with Wi-Fi, its addresses aside.
+// same on an emulator with Wi-Fi, its addresses aside. An emulator has the server's TCP ports by `adb reverse`, and its
+// datagrams go to the address the intent's `udp` names.
 package simee.fixture.broadcasts
 
 import android.app.Activity
@@ -16,6 +17,9 @@ import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.Bundle
 import android.provider.Settings
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
@@ -27,15 +31,22 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.CopyOnWriteArrayList
+import okhttp3.OkHttpClient
+import okhttp3.Request
 
 class Online : Activity() {
   /** What the app's own library has of it (network.c); only an APK with the library has this. */
-  private external fun library(port: Int): String
+  private external fun library(port: Int, udp: String): String
+
+  /** Where datagrams go: `adb reverse` carries none, so an emulator's go to its host by that address. */
+  private val udp by lazy { intent.getStringExtra("udp") ?: "127.0.0.1" }
+
+  private fun asset(name: String) = runCatching { assets.open(name).bufferedReader().readText().trim() }.getOrNull()
 
   private val net by lazy { getSystemService(ConnectivityManager::class.java) }
 
   /** What [ask] answers, or how it fails. */
-  private fun said(ask: () -> Any?): String = runCatching { ask().toString() }.getOrElse { e -> generateSequence(e) { it.cause }.joinToString(" < ") { "${it.javaClass.simpleName}: ${it.message?.replace(Regex("port [0-9]+"), "port N")}" } }
+  private fun said(ask: () -> Any?): String = runCatching { ask().toString() }.getOrElse { e -> generateSequence(e) { it.cause }.joinToString(" < ") { "${it.javaClass.simpleName}: ${it.message?.replace(Regex("port [0-9]+"), "port N")?.replace(Regex("\\s+"), " ")}" } }
 
   private fun of(c: NetworkCapabilities?) =
     if (c == null) "none"
@@ -136,7 +147,7 @@ class Online : Activity() {
       "udp " + said {
         DatagramSocket().use {
           it.soTimeout = 3000
-          it.send(DatagramPacket("udp\n".toByteArray(), 4, here, port))
+          it.send(DatagramPacket("udp\n".toByteArray(), 4, InetAddress.getByName(udp), port))
           val back = DatagramPacket(ByteArray(64), 64)
           it.receive(back)
           "${String(back.data, 0, back.length).trim()} from ${back.port == port}, bound ${it.localPort > 0}"
@@ -144,6 +155,20 @@ class Online : Activity() {
       },
       "refused " + said { Socket().use { it.connect(InetSocketAddress(here, 1), 3000) } },
       "refused at once " + said { Socket("127.0.0.1", 1) },
+      "refused errno " + said {
+        val e = runCatching { Socket().use { it.connect(InetSocketAddress(here, 1), 3000) } }.exceptionOrNull()
+        val errno = generateSequence(e) { it.cause }.filterIsInstance<ErrnoException>().firstOrNull()?.errno
+        "$errno, is ECONNREFUSED ${errno == OsConstants.ECONNREFUSED}"
+      },
+      // SOL_SOCKET and SO_KEEPALIVE by their numbers on Android, as an app that writes them out has them.
+      "option " + said {
+        Socket().use {
+          it.bind(null)
+          val before = it.keepAlive
+          android.os.ParcelFileDescriptor.fromSocket(it).use { held -> Os.setsockoptInt(held.fileDescriptor, 1, 9, 1) }
+          "keep alive $before, then ${it.keepAlive}, numbers ${OsConstants.SOL_SOCKET} ${OsConstants.SO_KEEPALIVE}"
+        }
+      },
       "too late " + said { Socket().use { it.connect(InetSocketAddress(here, port)); it.soTimeout = 200; it.getInputStream().read() } },
       "no such name " + said { InetAddress.getByName("nobody.invalid") },
       "bound " + said { net.bindProcessToNetwork(on).toString() + " " + (net.boundNetworkForProcess == on) + " " + net.bindProcessToNetwork(null) + " " + net.boundNetworkForProcess },
@@ -160,7 +185,10 @@ class Online : Activity() {
       "resolver " + said { resolved("api.simee.invalid") },
       "asked " + said { InetAddress.getByName("other.simee.invalid").hostAddress },
       "resolver asked " + said { resolved("other.simee.invalid") },
-      "library " + said { System.loadLibrary("network"); library(port) },
+      "library " + said { System.loadLibrary("network"); library(port, udp) },
+      "okhttp " + said { ok("https://localhost:$port") },
+      "okhttp named " + said { ok("https://api.simee.invalid:$port") },
+      "okhttp http " + said { ok("http://127.0.0.1:$port") },
       "trusts " + said {
         val all = java.security.KeyStore.getInstance("AndroidCAStore").apply { load(null) }
         val one = all.getCertificate(all.aliases().nextElement()) as java.security.cert.X509Certificate
@@ -169,8 +197,20 @@ class Online : Activity() {
         android.net.http.X509TrustManagerExtensions(trust).checkServerTrusted(arrayOf(one), "RSA", "simee.example")
         "many ${all.size() > 100}, all of them the system's ${all.aliases().toList().all { it.startsWith("system:") }}, the same ${trust.acceptedIssuers.size == all.size()}"
       },
-    )
+    ) + certificates() + listOfNotNull(asset("public")?.let { at -> "public " + said { get(at) } })
   }
+
+  /** What comes of each server of the run with a certificate that isn't as it should be, whose ports the APK names. */
+  private fun certificates(): List<String> {
+    val ports = asset("tls")?.split(" ") ?: return emptyList()
+    return listOf("expired", "self-signed", "wrong name", "unpinned").zip(ports).map { (what, at) -> "tls $what " + said { hello("https://localhost:$at") } }
+  }
+
+  private fun ok(at: String): String =
+    OkHttpClient().newCall(Request.Builder().url("$at/hello").build()).execute().use { "${it.code} ${it.body.string().trim()}" }
+
+  private fun get(at: String): Int =
+    (java.net.URL(at).openConnection() as java.net.HttpURLConnection).run { responseCode.also { inputStream.close() } }
 
   private fun resolved(name: String): String {
     val answer = java.util.concurrent.LinkedBlockingQueue<String>()
@@ -230,7 +270,7 @@ class Online : Activity() {
       addView(go)
       addView(text)
       // A sign-in that needs no typing, to the server whose port the APK names.
-      runCatching { assets.open("port").bufferedReader().readText().trim().toInt() }.getOrNull()?.let { at -> addView(signIn(at, text)) }
+      asset("port")?.toIntOrNull()?.let { at -> addView(signIn(at, text)) }
     })
     intent.getStringExtra("port")?.let { port.setText(it); go.post { go.performClick() } }
   }

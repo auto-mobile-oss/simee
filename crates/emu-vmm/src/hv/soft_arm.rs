@@ -30,6 +30,7 @@ mod native_el0;
 #[path = "soft_arm/native_unavailable.rs"]
 mod native_el0;
 mod native_options;
+mod sample;
 mod smp;
 
 use board::{Board, TAKEN};
@@ -357,6 +358,9 @@ impl Hypervisor {
         let mut done = Done::default();
         let mut at = (0, 1);
         let start = clock.count();
+        // Off unless `EMU_ARM_SAMPLE` names a file (`sample.rs`), and with translation, whose
+        // instructions aren't stepped one by one.
+        done.sampler = translator.is_none().then(|| sample::Sampler::from_env(idx)).flatten();
         while let Some((entry, x0)) = boot.take().or_else(|| self.shared.turned_on(idx, cpus)) {
             let mut board = self.board(idx, cpus, clock, native.is_some());
             let mut cpu = CpuState::new(idx as u64);
@@ -373,6 +377,9 @@ impl Hypervisor {
                 native.forget();
             }
             self.shared.turn_off(idx, cpus);
+        }
+        if let Some(sampler) = &mut done.sampler {
+            sampler.flush(done.instructions);
         }
         eprintln!("emu: {}, stopped at pc {:#x} (EL{})", done.line(idx, &clock, clock.count() - start), at.0, at.1);
         if let Some(native) = &native {
@@ -405,6 +412,9 @@ impl Hypervisor {
         let mut due = 0;
         let mut report = board.count().saturating_add(every);
         shared.shootdown.enter(idx);
+        // The instruction count of the next sample; never, without a sampler.
+        let at = done.instructions;
+        let mut sample_at = done.sampler.as_mut().map_or(u64::MAX, |s| at + s.interval());
         // The count of instructions at which the clock is read next.
         let mut look = done.instructions.saturating_add(LOOK_EVERY);
         while !cpus.is_stopping() {
@@ -444,6 +454,8 @@ impl Hypervisor {
                     Ran::Interpret(more) => interpret = more,
                 }
             }
+            // The time of the step being sampled, to be closed once what it asked of others is done.
+            let mut sampled = None;
             let (came, ran) = match translator {
                 Some(translator) => {
                     let ran = translator.run(cpu, &mut mmu, board, pending, LOOK_EVERY_TRANSLATED);
@@ -455,6 +467,12 @@ impl Hypervisor {
                         && cpu.interrupt(vector)
                     {
                         done.interrupts += 1;
+                    }
+                    if done.instructions >= sample_at
+                        && let Some(sampler) = &mut done.sampler
+                    {
+                        sample_at = done.instructions + sampler.interval();
+                        sampled = Some(sampler.before(cpu, &mut mmu, board, interpret > 0));
                     }
                     (step(cpu, &mut mmu, board), 1)
                 }
@@ -498,6 +516,11 @@ impl Hypervisor {
                 );
                 done.shootdowns += 1;
                 done.shooting += board.count() - began;
+            }
+            if let Some(before) = sampled
+                && let Some(sampler) = &mut done.sampler
+            {
+                sampler.after(before, done.instructions);
             }
             match came {
                 Step::Next => {}
@@ -546,6 +569,8 @@ struct Done {
     /// Barriers that waited for other vCPUs to drop translations, and the ticks they took.
     shootdowns: u64,
     shooting: u64,
+    /// `EMU_ARM_SAMPLE`'s, while this vCPU is interpreted.
+    sampler: Option<sample::Sampler>,
 }
 
 impl Done {

@@ -574,6 +574,15 @@ const fn jmp(rel: i32) -> [u8; 6] {
     [0xe9, r[0], r[1], r[2], r[3], 0x90]
 }
 
+/// `b.eq` by `rel` bytes, as an arm64 driver ships it.
+const fn b_eq(rel: u32) -> [u8; 4] {
+    words([0x5400_0000 | (rel / 4) << 5])
+}
+/// The same jump, always taken: `b`.
+const fn b(rel: u32) -> [u8; 4] {
+    words([0x1400_0000 | (rel / 4)])
+}
+
 /// The x86_64 Vulkan drivers of API 35 and 36, which keep the host's lists of extensions, the instance's and the device's, once per process and without
 /// a lock: a list is given its size, then filled after a round trip to the renderer, and filled only while it is empty. A thread that asks in between
 /// reads blank entries and is told there is no swapchain, which takes down apps that start graphics on two threads at once (Google Maps, #6310). With
@@ -635,6 +644,99 @@ pub const EXTENSION_LISTS: &[VendorFix] = &[
         edits: &[
             Edit { at: 0xb_d780, before: &je(0x414), after: &jmp(0x414) },
             Edit { at: 0xb_dd3d, before: &je(0x2dd), after: &jmp(0x2dd) },
+        ],
+        what: EXTENSION_LISTS_WHAT,
+    },
+];
+
+/// [`EXTENSION_LISTS`] for the arm64 drivers, which have the same source and the same race: the check that skips the filling code when a list isn't
+/// empty (`b.eq`) becomes a jump to it (`b`).
+pub const EXTENSION_LISTS_ARM64: &[VendorFix] = &[
+    // API 36 `default`, `google_apis`, `google_apis_playstore`, their 16 KB page and tablet images, and ATD
+    VendorFix {
+        api: 36,
+        path: "/lib64/hw/vulkan.ranchu.so",
+        sha256: "0ce6ce18138d0f22e067869fe1f02bd29f54ef80b6d6c5ccb6680dcb3b6cf61b",
+        edits: &[
+            Edit { at: 0x6_e71c, before: &b_eq(0x3a8), after: &b(0x3a8) },
+            Edit { at: 0x6_ec48, before: &b_eq(0x2f4), after: &b(0x2f4) },
+        ],
+        what: EXTENSION_LISTS_WHAT,
+    },
+    // API 36 TV and Wear
+    VendorFix {
+        api: 36,
+        path: "/lib64/hw/vulkan.ranchu.so",
+        sha256: "0a6d875edf5b585fab5dd4c2d6cc63fd76d6859dbf05e98d531e1bfa03ee9805",
+        edits: &[
+            Edit { at: 0x6_e204, before: &b_eq(0x3a8), after: &b(0x3a8) },
+            Edit { at: 0x6_e730, before: &b_eq(0x2f4), after: &b(0x2f4) },
+        ],
+        what: EXTENSION_LISTS_WHAT,
+    },
+    // API 36 AI glasses
+    VendorFix {
+        api: 36,
+        path: "/lib64/hw/vulkan.ranchu.so",
+        sha256: "6c1772ea595e69ac69d566ba83ebbc6d4490823ac8c0c02b3f69e55feb5ce07e",
+        edits: &[
+            Edit { at: 0x7_271c, before: &b_eq(0x3a8), after: &b(0x3a8) },
+            Edit { at: 0x7_2c48, before: &b_eq(0x2f4), after: &b(0x2f4) },
+        ],
+        what: EXTENSION_LISTS_WHAT,
+    },
+    // API 36 36.1 (`google_apis`, `google_apis_playstore`, Wear and Automotive)
+    VendorFix {
+        api: 36,
+        path: "/lib64/hw/vulkan.ranchu.so",
+        sha256: "0a5fb8ef58e1a371cd6f57a5229a6f44ff5476bf72d8be21acaeadb8a54aa444",
+        edits: &[
+            Edit { at: 0x9_f08c, before: &b_eq(0x398), after: &b(0x398) },
+            Edit { at: 0x9_f5a8, before: &b_eq(0x520), after: &b(0x520) },
+        ],
+        what: EXTENSION_LISTS_WHAT,
+    },
+    // API 35 `default`, ATD and `google_apis_playstore` extension 14
+    VendorFix {
+        api: 35,
+        path: "/lib64/hw/vulkan.ranchu.so",
+        sha256: "f152208e8ac1d3bdbfed4b379f2926860b3ff81b7d0fb05e89b885e92f9b7765",
+        edits: &[
+            Edit { at: 0xb_f72c, before: &b_eq(0x3ac), after: &b(0x3ac) },
+            Edit { at: 0xb_fc64, before: &b_eq(0x2a0), after: &b(0x2a0) },
+        ],
+        what: EXTENSION_LISTS_WHAT,
+    },
+    // API 35 `google_apis`, `google_apis_playstore` and their 16 KB page images
+    VendorFix {
+        api: 35,
+        path: "/lib64/hw/vulkan.ranchu.so",
+        sha256: "a0d60a87dd2bb827195dfaaa42b878c37c99d385bba326c5e06bf616cd43134d",
+        edits: &[
+            Edit { at: 0xb_f86c, before: &b_eq(0x3ac), after: &b(0x3ac) },
+            Edit { at: 0xb_fda4, before: &b_eq(0x2a0), after: &b(0x2a0) },
+        ],
+        what: EXTENSION_LISTS_WHAT,
+    },
+    // API 35 tablets and `google_apis` extension 15
+    VendorFix {
+        api: 35,
+        path: "/lib64/hw/vulkan.ranchu.so",
+        sha256: "a212911bf281a52d8165093a6a36c6ebe87bbb5ff8a07ab1fc89ce9e7330a5a0",
+        edits: &[
+            Edit { at: 0xb_f86c, before: &b_eq(0x3ac), after: &b(0x3ac) },
+            Edit { at: 0xb_fda4, before: &b_eq(0x2a0), after: &b(0x2a0) },
+        ],
+        what: EXTENSION_LISTS_WHAT,
+    },
+    // API 35 Wear and Automotive
+    VendorFix {
+        api: 35,
+        path: "/lib64/hw/vulkan.ranchu.so",
+        sha256: "0bd80cb6d74b67dcfa4b9d19e5193c904858d25d9b80d23145d9d64ce6bda00c",
+        edits: &[
+            Edit { at: 0x6_e080, before: &b_eq(0x3c8), after: &b(0x3c8) },
+            Edit { at: 0x6_e5c4, before: &b_eq(0x2fc), after: &b(0x2fc) },
         ],
         what: EXTENSION_LISTS_WHAT,
     },
@@ -1029,6 +1131,28 @@ mod tests {
             assert!(at.windows(2).all(|w| w[0] + 4 <= w[1]), "none over another");
             assert!(!FIXES.contains(fix), "a boot asks for these by themselves");
         }
+    }
+
+    #[test]
+    fn the_arm64_extension_list_fixes_make_the_two_branches_to_the_filling_code_unconditional() {
+        assert_eq!(EXTENSION_LISTS_ARM64.len(), 8);
+        for fix in EXTENSION_LISTS_ARM64 {
+            assert_eq!(fix.edits.len(), 2, "the instance's list and the device's");
+            for e in fix.edits {
+                let word = |b: &[u8]| u32::from_le_bytes(b.try_into().expect("4 bytes"));
+                let (before, after) = (word(e.before), word(e.after));
+                // `b.eq` (condition 0) before, `b` after, to the same place.
+                assert_eq!((before & 0xff00_001f, after & 0xfc00_0000, e.at % 4), (0x5400_0000, 0x1400_0000, 0));
+                assert_eq!((before >> 5) & 0x7_ffff, after & 0x03ff_ffff);
+            }
+            assert!(!FIXES.contains(fix), "a boot asks for these by themselves");
+            assert!(!EXTENSION_LISTS.iter().any(|x86| x86.sha256 == fix.sha256));
+        }
+        // The words themselves, of the API 36 driver.
+        assert_eq!(
+            EXTENSION_LISTS_ARM64[0].edits[0],
+            Edit { at: 0x6_e71c, before: &[0x40, 0x1d, 0x00, 0x54], after: &[0xea, 0x00, 0x00, 0x14] }
+        );
     }
 
     #[test]
