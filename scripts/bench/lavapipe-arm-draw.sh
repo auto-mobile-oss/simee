@@ -21,6 +21,11 @@ sv() { glslangValidator -V -o "$out/$1.spv" "$src/$2" >/dev/null; }
 sv compositor-vert compositor.vert
 sv compositor compositor.frag
 sv texture texture.frag
+# Shaders of our own, for the layer kinds the compositor's general shader draws: see docs/research/arm64-speed/lavapipe.md.
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+for s in alpha_texture solid_layer; do
+  glslangValidator -V -o "$out/$s.spv" "$here/lavapipe-shaders/$s.frag" >/dev/null
+done
 for s in solid round image glyph; do
   sv "$s-vert" "$s.vert"
   sv "$s" "$s.frag"
@@ -36,6 +41,8 @@ cp "$out/image-vert.spv" "$out/stretch-vert.spv"
 workloads=(
   "compositor|compositor-vert|compositor|--frames 40 --warmup 4"
   "texture|compositor-vert|texture|--frames 100 --warmup 5"
+  "layer-alpha|compositor-vert|alpha_texture|--frames 40 --warmup 4"
+  "layer-solid|compositor-vert|solid_layer|--frames 40 --warmup 4"
   "solid|solid-vert|solid|--scaled --instances 150 --frames 60 --warmup 5"
   "round|round-vert|round|--scaled --instances 150 --frames 60 --warmup 5"
   "image|image-vert|image|--scaled --instances 150 --frames 40 --warmup 4"
@@ -123,6 +130,17 @@ for ((r = 1; r <= rounds; r++)); do
   done
 done
 
+# Do the compositor's shader and the branchless one with the layer's alpha draw the texture shader's picture?
+: >"$out/pictures.txt"
+for width in 1080 540; do
+  for w in compositor layer-alpha; do
+    if [[ -f $out/$w-$width-default.rgba && -f $out/texture-$width-default.rgba ]]; then
+      if cmp -s "$out/$w-$width-default.rgba" "$out/texture-$width-default.rgba"; then r=same; else r="differs (first byte $(cmp "$out/$w-$width-default.rgba" "$out/texture-$width-default.rgba" | sed -E 's/.*byte ([0-9]+).*/\1/'))"; fi
+      echo "$w $width: $r as texture" | tee -a "$out/pictures.txt"
+    fi
+  done
+done
+
 # The first frame, which pays for the shaders' compilation, with no cache, then with one the first run filled.
 : >"$out/cold.jsonl"
 for sz in "${sizes[@]}"; do
@@ -186,6 +204,7 @@ lines += ["### First run of the process: no shader cache, then the cache the fir
 for a in [c for c in cold if c["pass"] == "cold"]:
     b = next(c for c in cold if c["pass"] == "warm" and c["workload"] == a["workload"] and c["width"] == a["width"])
     lines.append(f"| {a['workload']} | {a['width']} | {a['process_s']:.2f} | {b['process_s']:.2f} | {b['cache_files']} |")
+lines += ["", "### Pictures, against the texture-only shader's (default config)", "", "```", open(out + "/pictures.txt").read().rstrip(), "```"]
 open(out + "/summary.md", "w").write("\n".join(lines) + "\n")
 print("\n".join(lines))
 PY

@@ -94,7 +94,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/dl" "$RUNNER_TEMP/lvp"
           gh release download "$tag" --repo auto-mobile-oss/mesa --dir "$RUNNER_TEMP/dl" \
             --pattern "$tag-linux-arm64.tar.gz" --pattern SHA256SUMS
-          (cd "$RUNNER_TEMP/dl" && grep -e "-linux-arm64" SHA256SUMS | sha256sum --check)
+          (cd "$RUNNER_TEMP/dl" && grep -F -e " $tag-linux-arm64.tar.gz" SHA256SUMS | sha256sum --check)
           tar -xzf "$RUNNER_TEMP/dl/$tag-linux-arm64.tar.gz" -C "$RUNNER_TEMP/lvp" --strip-components=1
       - name: Drawing
         run: scripts/bench/lavapipe-arm-draw.sh "$RUNNER_TEMP/lvp" mesa/simee/bench "$RUNNER_TEMP/out" "$ROUNDS"
