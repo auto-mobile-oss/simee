@@ -109,7 +109,7 @@ the first three never depended on a non-`ro` property or on init's script, so th
 | `config.disable_bluetooth=true`, run again (N2, both orders with the default; V3's run of it did not boot, see below) | Same: boot 10.7 and 11.1 s against 10.4 and 11.0 s |
 | **`service.sf.prime_shader_cache=0`** | **Boot 3.7 s (V3) to 6 s (N2) shorter; the log says `Shader cache generated 0 shaders`.** Below |
 | `debug.sf.prime_shader_cache.<group>=0` for each of the eleven groups, run again (V3, one order pair; `getprop` shows them set) | The same as the one property above: 0 shaders in 6 ms, boot 4.4 to 4.7 s against 8.1 to 8.3 s. (N2's run of it did not boot, see below) |
-| `debug.renderengine.backend=skiavk`, set at `late-init`, after the image's own `gles` (both runners, run again) | **The boot never finishes** (no `boot_completed` in 400 s; `zygote` and `netd` restart again and again). `skiagl` was not run again: it was the image's own `gles`'s neighbour and changed nothing the first time, when it was not set either |
+| `debug.renderengine.backend=skiavk`, set at `late-init`, after the image's own `gles` (both runners, run again) | **The boot never finishes** (no `boot_completed` in 400 s; `zygote` and `netd` restart again and again). `skiagl` was not run again, so its first row, which measured nothing, stands as unmeasured |
 
 The variants after a `skiavk` boot on a runner did not start (the bench's next boot found no launcher): the Bluetooth row
 has no V3 run and the eleven groups no N2 run. Neither matters for the result below, and neither is claimed.
