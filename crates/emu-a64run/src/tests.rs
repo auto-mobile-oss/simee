@@ -746,3 +746,72 @@ fn speed_of_a_loop() {
         }
     }
 }
+
+/// A program that sets up with `prelude`, then runs `body` and a countdown `rounds` times.
+fn counted(prelude: &[u32], body: &[u32], rounds: u32) -> Vec<u32> {
+    let mut program = vec![0xd280_0001 | (rounds << 5)]; // mov x1, #rounds
+    program.extend_from_slice(prelude);
+    program.extend_from_slice(body);
+    program.push(0xd100_0421); // sub x1, x1, #1
+    let back = -((body.len() + 1) as i32);
+    program.push(0xb500_0001 | (((back as u32) & 0x7_ffff) << 5)); // cbnz x1, loop
+    program.push(HVC);
+    program
+}
+
+/// What one trip out of translated code costs, by way out: each program is the same loop with
+/// one more thing in it, and the difference is divided by the trips. Not a check:
+/// `cargo test --release -p simee-emu-a64run -- --ignored --nocapture cost_of_exits`
+#[test]
+#[ignore = "a measurement"]
+fn cost_of_exits() {
+    const ROUNDS: u32 = 60_000;
+    const ADD: u32 = 0x9100_0400; // add x0, x0, #1
+    // Two functions a page apart whose entries share a jump cache slot, so each call leaves it.
+    let mut calls = counted(&[], &[0x9400_0000 | 1023, 0x9400_0000 | 1534], ROUNDS);
+    calls.resize(1538, 0);
+    (calls[1024], calls[1025], calls[1536], calls[1537]) = (ADD, 0xd65f_03c0, ADD, 0xd65f_03c0);
+    // Strides through every page of the RAM: more than the TLB holds, so each load misses.
+    let pages = counted(
+        &[0xd2a0_07e4, 0xf29e_0004, 0xd2a8_0005], // x4 = 0x3ff000, x5 = 0x4000_0000
+        &[
+            0xf940_0062, // ldr x2, [x3]
+            0x9140_0463, // add x3, x3, #1, lsl #12
+            0x8a04_0063, // and x3, x3, x4
+            0xaa05_0063, // orr x3, x3, x5
+        ],
+        ROUNDS,
+    );
+    let cases: Vec<(&str, Vec<u32>, f64)> = vec![
+        ("nothing", counted(&[], &[ADD], ROUNDS), 0.0),
+        ("mrs midr_el1", counted(&[], &[ADD, 0xd538_0002], ROUNDS), 1.0),
+        ("ldxr", counted(&[], &[ADD, 0xc85f_7c62], ROUNDS), 1.0),
+        ("two calls out of the jump cache", calls, 2.0),
+        ("load missing the TLB", pages, 1.0),
+    ];
+    let mut base = 0.0;
+    for (name, program, exits) in cases {
+        let mut best = f64::MAX;
+        for _ in 0..3 {
+            let mut random = Random(9);
+            let mut cpu = cpu(&mut random);
+            cpu.x[3] = MIDDLE;
+            let mut translator = Translator::new().unwrap();
+            let mut machine = machine(&program);
+            translator.map(BASE, Arc::new(RamRange::new(machine.ram.clone(), BASE, SIZE as usize).unwrap()));
+            let mut mmu = Box::new(Mmu::new());
+            let from = std::time::Instant::now();
+            loop {
+                if translator.run(&mut cpu, &mut mmu, &mut machine, None, 10_000_000).step != Step::Next {
+                    break;
+                }
+            }
+            best = best.min(from.elapsed().as_secs_f64() * 1e9 / f64::from(ROUNDS));
+        }
+        if base == 0.0 {
+            base = best;
+        }
+        let per_exit = if exits > 0.0 { (best - base) / exits } else { 0.0 };
+        println!("cost_of_exits: {name}: {best:.1} ns a round, {per_exit:.1} ns for each trip out");
+    }
+}
