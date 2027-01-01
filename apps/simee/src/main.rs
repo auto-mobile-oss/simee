@@ -1886,6 +1886,18 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Close and open a foldable over and over with an app in front, and stop at the first thing that
+    /// breaks: a crash, or a layout for the wrong screen. Fails when one did.
+    FoldStress {
+        device: String,
+        bundle_id: String,
+        /// A close and an open each (default 10, at most 1000).
+        #[arg(long)]
+        cycles: Option<u64>,
+        /// Repeat the sequence of an earlier run, which printed its seed.
+        #[arg(long)]
+        seed: Option<u64>,
+    },
     /// Send a running app to the background (Home when it is in front); `--kill` then kills it.
     BackgroundApp {
         device: String,
@@ -5968,6 +5980,13 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             let r = call("explore", p)?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?
+        }
+        Cmd::FoldStress { device, bundle_id, cycles, seed } => {
+            let r = call("fold_stress", json!({"device": device, "bundle_id": bundle_id, "cycles": cycles, "seed": seed}))?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            if let Some(f) = r.get("failure") {
+                anyhow::bail!("cycle {}: {}", f["cycle"], f["finding"].as_str().unwrap_or("the app broke"));
+            }
         }
         Cmd::BackgroundApp { device, bundle_id, kill, backend } => {
             let r = call("background_app", json!({"device": device, "bundle_id": bundle_id, "kill": kill, "backend": backend}))?;

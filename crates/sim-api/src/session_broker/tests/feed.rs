@@ -92,6 +92,7 @@ fn incident(dir: &Path, device: &str, at: u64) {
         last_frame: None,
         session: None,
         policy: RecoveryPolicy { on_loss: false, max_attempts: 0 },
+        runtime: None,
     };
     IncidentDir::new(dir.join(DIR)).open(open, None, at).expect("opens");
 }
