@@ -3085,6 +3085,37 @@ type Hold struct {
 	UntilUnixMs *int64  `json:"until_unix_ms"`
 }
 
+// HostAppPushResult is part of a result.
+type HostAppPushResult struct {
+	Activity  *string                        `json:"activity,omitzero"`
+	App       *HostAppPushResultApp          `json:"app,omitzero"`
+	Booted    *bool                          `json:"booted,omitzero"`
+	BundleID  *string                        `json:"bundle_id,omitzero"`
+	Device    *string                        `json:"device,omitzero"`
+	Devices   []HostAppPushResultDevicesItem `json:"devices,omitzero"`
+	DryRun    *bool                          `json:"dry_run,omitzero"`
+	Installed *bool                          `json:"installed,omitzero"`
+	Launched  *bool                          `json:"launched,omitzero"`
+	Name      *string                        `json:"name,omitzero"`
+	Platform  *Platform                      `json:"platform,omitzero"`
+}
+
+// HostAppPushResultApp is part of a result.
+type HostAppPushResultApp struct {
+	BundleID string   `json:"bundle_id"`
+	Platform Platform `json:"platform"`
+	Version  *string  `json:"version"`
+}
+
+// HostAppPushResultDevicesItem is part of a result.
+type HostAppPushResultDevicesItem struct {
+	Device    string  `json:"device"`
+	Name      string  `json:"name"`
+	Reason    *string `json:"reason,omitzero"`
+	State     string  `json:"state"`
+	Supported bool    `json:"supported"`
+}
+
 // HostAppResult is part of a result.
 type HostAppResult struct {
 	Activity        *string                    `json:"activity,omitzero"`

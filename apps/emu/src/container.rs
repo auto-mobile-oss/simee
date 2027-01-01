@@ -2,7 +2,7 @@
 //! virtual machine (`emu_container`; docs/android.md "Container backend"). The device is an AVD like any
 //! other to the outside: its serial is `emulator-<console port>`, it is in the running instances, and a
 //! console answers. What it runs is the pinned container image, not the AVD's system image. The hardware
-//! emu gives a virtual machine (modem, battery, camera) isn't there, and its commands say so.
+//! emu gives a virtual machine (battery, camera, hinges) isn't there, and its commands say so.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 use std::path::{Path, PathBuf};
@@ -15,6 +15,7 @@ use anyhow::{Context as _, Result};
 use emu_container::cgroup::Limits;
 use emu_container::launch::{self, AdbAuth, Display, GpuMode, Helper, IdMap, Spec};
 use emu_container::{ImageRequest, image, probe::FsView, select};
+use emu_vmm::pipe::fingerprint::{Fingerprint, FingerprintService};
 
 use crate::container_audio::Audio;
 use crate::container_net::Net;
@@ -45,10 +46,11 @@ struct Console {
     screen: Arc<Screen>,
     net: Arc<Net>,
     sensors: Arc<emu_vmm::pipe::sensors::Sensors>,
+    fingerprint: Arc<Fingerprint>,
     audio: Arc<Audio>,
 }
 
-const COMMANDS: [(&str, &str); 15] = [
+const COMMANDS: [(&str, &str); 16] = [
     ("help|h|?", "print a list of commands"),
     ("kill", "kill the emulator instance"),
     ("quit|exit", "quit control session"),
@@ -57,6 +59,7 @@ const COMMANDS: [(&str, &str); 15] = [
     ("event", "simulate hardware events"),
     ("geo", "Geo-location commands"),
     ("sensor", "manage emulator sensors"),
+    ("finger", "manage emulator fingerprint"),
     ("rotate", "rotate the screen clockwise by 90 degrees"),
     ("network", "manage network settings"),
     ("gsm", "GSM related commands"),
@@ -87,6 +90,11 @@ impl console::Served for Console {
             }
             ["event", event @ ..] => answered(self.screen.event(event)),
             ["sensor", sensor @ ..] => console::sensor(&self.sensors, None, sensor),
+            ["finger", finger @ ..] => answered(match console::finger(&self.fingerprint, finger) {
+                Ok(true) => Ok(()),
+                Ok(false) => Err("the device's fingerprint reader isn't there yet: Android is still starting".into()),
+                Err(usage) => Err(usage.into()),
+            }),
             ["rotate", ..] => console::rotate(&self.sensors),
             ["audio", audio @ ..] => console::audio(&self.audio.tap, self.audio.tee.as_deref(), &self.audio.mic, audio),
             ["sms", sms @ ..] => console::sms(self.net.telephony(), sms),
@@ -287,6 +295,7 @@ pub fn boot(
     let keys = emu_avd::adbkey::android_dir().context("no home directory for adb's key")?;
     let screen = Arc::new(Screen::create(&state, display(&avd))?);
     let sensors = container_sensors::of(&avd);
+    let fingerprint = Arc::new(Fingerprint::default());
     let net = Arc::new(Net::new(opts)?);
     let audio = Arc::new(Audio::new(|tap| console::audio_tee(&avd.dir, tap)));
     let spec = Spec {
@@ -309,6 +318,13 @@ pub fn boot(
             "qemud:gsm",
             emu_vmm::pipe::gsm::GsmService { telephony: net.telephony().clone() },
         )?),
+        fingerprint: Some(container_hal::serve(
+            &state,
+            "fingerprint",
+            launch::FINGERPRINT_PROGRAM,
+            "qemud:fingerprintlisten",
+            FingerprintService { fingerprint: fingerprint.clone() },
+        )?),
         audio: Some(audio.serve(&state)?),
         vulkan,
         limits: Limits { memory: opts.memory_mb.map(|mb| mb.saturating_mul(1 << 20)), cpus: opts.cores },
@@ -327,6 +343,7 @@ pub fn boot(
         screen: screen.clone(),
         net: net.clone(),
         sensors,
+        fingerprint,
         audio: audio.clone(),
     };
     console::serve(console_port, console)?;
@@ -445,6 +462,7 @@ mod tests {
             screen: Arc::new(screen),
             net: Arc::default(),
             sensors: Arc::default(),
+            fingerprint: Arc::default(),
             audio: Arc::new(Audio::new(|_| None)),
         }
     }
@@ -456,12 +474,15 @@ mod tests {
         assert_eq!((c.command(&["avd", "name"]), c.command(&["avd", "id"])), ("Test_AVD\r\nOK".into(), "Test_AVD\r\nOK".into()));
         let named = Console { instance_id: Some("farm-7".into()), ..console() };
         assert_eq!(named.command(&["avd", "id"]), "farm-7\r\nOK");
-        for hardware in ["fold", "power", "finger"] {
+        for hardware in ["fold", "power"] {
             let reply = c.command(&[hardware, "x"]);
             assert!(reply.starts_with("KO: ") && reply.contains("in a container"), "{hardware}: never a false OK: {reply}");
         }
         assert!(c.command(&["gsm", "status"]).starts_with("gsm voice state: home"));
         assert!(c.command(&["gsm", "call", "5551234"]).starts_with("KO: "), "the guest hasn't turned its radio on");
+        let early = c.command(&["finger", "touch", "1"]);
+        assert!(early.starts_with("KO: ") && early.contains("starting"), "never a false OK: {early}");
+        assert!(c.command(&["finger", "touch", "0"]).starts_with("KO: usage"));
         assert_eq!(c.command(&["audio", "mic", "silence"]), "KO: this device has no sound card to feed", "Android hasn't booted");
         assert_eq!(c.command(&["sms", "send", "5551234", "hello"]), "OK");
         assert_eq!(c.command(&["network", "delay", "50"]), "OK");
@@ -474,7 +495,7 @@ mod tests {
         assert_eq!(c.command(&["frobnicate"]), "KO: unknown command, try 'help'");
         assert_eq!((props("box").len(), props("my box").len()), (2, 1), "a name with a space is left out");
         let help = c.command(&["help"]);
-        assert!(help.contains("avd") && help.contains("sensor") && !help.contains("finger"), "{help}");
+        assert!(help.contains("avd") && help.contains("finger") && !help.contains("fold"), "{help}");
         c.kill();
         assert!(c.stop.load(Ordering::SeqCst));
     }

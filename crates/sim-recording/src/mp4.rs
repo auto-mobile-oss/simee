@@ -177,7 +177,15 @@ mod tests {
     use super::*;
 
     fn init() -> Init {
-        Init { sps: vec![0x67, 0x42, 0, 0x1f, 1], pps: vec![0x68, 2], width: 640, height: 360, timescale: 90_000, length_size: 4 }
+        Init {
+            sps: vec![0x67, 0x42, 0, 0x1f, 1],
+            pps: vec![0x68, 2],
+            width: 640,
+            height: 360,
+            timescale: 90_000,
+            length_size: 4,
+            color: Default::default(),
+        }
     }
 
     fn frame(ticks: u64, size: u32, keyframe: bool) -> Frame {

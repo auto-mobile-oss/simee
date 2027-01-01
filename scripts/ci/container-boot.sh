@@ -217,9 +217,15 @@ ash service call isms 5 i32 1 s16 com.android.shell i32 -1 s16 5550100 i32 -1 s1
 radio 'to \+?5550100: hello' emu sms list
 echo "calls and messages go both ways"
 
+# The fingerprint reader: Android has emu's, and a finger reaches it. container-fingerprint.sh enrolls one.
+ash dumpsys fingerprint >"$out/fingerprint.txt" || true
+grep -q FingerprintProvider "$out/fingerprint.txt" || { cat "$out/fingerprint.txt" && timeout 30 adb -s "$s" logcat -d | grep -i fingerprint | tail -60 && echo "::error::Android has no fingerprint reader" && exit 1; }
+[ "$(emu finger touch 1)" = OK ] || { echo "::error::the fingerprint reader doesn't listen" && exit 1; }
+echo "the fingerprint reader listens"
+
 # The console, with adb's own client: the device's name, and no false OK for hardware that isn't there.
 [ "$(timeout 10 adb -s "$s" emu avd name | tr -d '\r' | head -1)" = box ] || { echo "::error::the console doesn't name the AVD" && exit 1; }
-[[ $(timeout 10 adb -s "$s" emu finger touch 1 2>&1 || true) == *'in a container'* ]] || { echo "::error::the console doesn't say there is no fingerprint reader" && exit 1; }
+[[ $(timeout 10 adb -s "$s" emu power ac off 2>&1 || true) == *'in a container'* ]] || { echo "::error::the console doesn't say there is no battery" && exit 1; }
 timeout 10 adb -s "$s" emu kill >/dev/null
 for _ in $(seq 100); do
   kill -0 "$pid" 2>/dev/null || break
