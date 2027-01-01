@@ -22,6 +22,7 @@ use emu_hvf::GuestRam;
 use emu_rammap::Windows;
 
 use super::mirror::{self, Fault, Host, Mapping, Pages, Translated};
+use super::native_hybrid::{Hybrid, Stint};
 use super::native_options::Options;
 
 /// Address spaces that keep a stub, over all vCPUs, and the fewest one vCPU keeps. The least
@@ -90,6 +91,9 @@ struct Counts {
     faults: u64,
     guest_faults: u64,
     elsewhere: u64,
+    /// Times a thread that trapped at once went to the translator, and for how many instructions in all.
+    bursts: u64,
+    burst_instructions: u64,
     interrupts: u64,
     others: u64,
     stubs: u64,
@@ -141,6 +145,7 @@ struct Space {
     stale: Stale,
     code: bool,
     used: u64,
+    hybrid: Hybrid,
 }
 
 struct Stubbed<'a> {
@@ -249,6 +254,8 @@ pub(super) struct Native {
     ram: Arc<NativeRam>,
     mem: Arc<GuestRam>,
     config: Config,
+    /// See [`Options::hybrid`].
+    short: Duration,
     windows: Windows,
     spaces: Vec<Space>,
     /// The most of them.
@@ -269,7 +276,17 @@ impl Native {
             high_top: task_top - layout::MAP_MAX,
         };
         let keep = (SPACES / vcpus.max(1)).max(FEWEST_SPACES);
-        Ok(Native { ram, mem, config, windows, spaces: Vec::new(), keep, turn: 0, counts: Counts::default() })
+        Ok(Native {
+            ram,
+            mem,
+            config,
+            short: Duration::from_micros(options.hybrid),
+            windows,
+            spaces: Vec::new(),
+            keep,
+            turn: 0,
+            counts: Counts::default(),
+        })
     }
 
     /// Whether the CPU is where native code can take over.
@@ -294,7 +311,16 @@ impl Native {
                 let stub = Stub::spawn(&self.ram.0, self.config)?;
                 self.counts.spawning += start.elapsed();
                 self.counts.stubs += 1;
-                self.spaces.push(Space { ttbr, asid, stub, pages: Pages::default(), stale: Stale::new(), code: false, used: 0 });
+                self.spaces.push(Space {
+                    ttbr,
+                    asid,
+                    stub,
+                    pages: Pages::default(),
+                    stale: Stale::new(),
+                    code: false,
+                    used: 0,
+                    hybrid: Hybrid::new(self.short),
+                });
                 self.spaces.len() - 1
             }
         };
@@ -351,12 +377,14 @@ impl Native {
                 store(cpu, &regs);
                 return Ran::Look;
             }
+            let began = Instant::now();
             self.spaces[at].stub.resume(0, &regs);
             let event = match self.stopped(at, changed, &due) {
                 Ok(event) => event,
                 Err(e) => return self.end(at, cpu, &e),
             };
             regs = event.regs;
+            let took = began.elapsed();
             if event.sve {
                 // It ran an instruction it was told it doesn't have.
                 store(cpu, &regs);
@@ -366,15 +394,17 @@ impl Native {
             match event.signal {
                 libc::SIGUSR1 => {
                     self.counts.interrupts += 1;
+                    self.spaces[at].hybrid.ended(took, Stint::Other);
                     store(cpu, &regs);
                     return Ran::Look;
                 }
                 // The interpreter runs the `SVC`, which the PC is past.
                 libc::SIGSYS => {
                     self.counts.calls += 1;
+                    let burst = self.burst(at, took);
                     store(cpu, &regs);
                     cpu.pc = cpu.pc.wrapping_sub(4);
-                    return Ran::Interpret(0);
+                    return Ran::Interpret(burst);
                 }
                 libc::SIGSEGV => {
                     let started = Instant::now();
@@ -396,7 +426,14 @@ impl Native {
                         return Ran::Interpret(BURST);
                     }
                     match fault {
-                        Fault::Mapped => self.counts.faults += 1,
+                        Fault::Mapped => {
+                            self.counts.faults += 1;
+                            let burst = self.burst(at, took);
+                            if burst > 0 {
+                                store(cpu, &regs);
+                                return Ran::Interpret(burst);
+                            }
+                        }
                         Fault::Guest => {
                             self.counts.guest_faults += 1;
                             store(cpu, &regs);
@@ -416,6 +453,17 @@ impl Native {
                 }
             }
         }
+    }
+
+    /// A stint of the stub at `at` ended in a trap after `took`: the instructions the translator
+    /// runs before it goes native again.
+    fn burst(&mut self, at: usize, took: Duration) -> u64 {
+        let burst = self.spaces[at].hybrid.ended(took, Stint::Trap);
+        if burst > 0 {
+            self.counts.bursts += 1;
+            self.counts.burst_instructions += burst;
+        }
+        burst
     }
 
     /// The next event of the stub at `at`, interrupting it when the board has something.
@@ -566,7 +614,7 @@ impl Native {
         let c = &self.counts;
         format!(
             "native user code: vcpu{idx}: {} entries, {} system calls, {} faults mapped, {} the guest's, {} elsewhere, {} interrupts, \
-             {} other stops; {} stubs made, {} alive, {} ended for failing; {} invalidations ({} of everything); \
+             {} other stops, {} bursts of translated code ({} instructions); {} stubs made, {} alive, {} ended for failing; {} invalidations ({} of everything); \
              {:.2} s in all, {:.2} s mapping, {:.2} s looking again, {:.2} s making stubs",
             c.entries,
             c.calls,
@@ -575,6 +623,8 @@ impl Native {
             c.elsewhere,
             c.interrupts,
             c.others,
+            c.bursts,
+            c.burst_instructions,
             c.stubs,
             self.spaces.len(),
             c.ended,
