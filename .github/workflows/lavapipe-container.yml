@@ -16,8 +16,7 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   # lavapipe-android runs in auto-mobile-oss/mesa, as NAME=RUN.
-  BUILDS: probe=53111326757
-  PROBE: 1
+  BUILDS: copy=53121610242
 
 jobs:
   draw:
@@ -28,7 +27,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
-        replica: [0]
+        replica: [0, 1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
