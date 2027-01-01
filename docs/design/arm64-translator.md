@@ -448,13 +448,33 @@ between runs (4,096 instructions).
 
 ### vCPUs
 
-Each vCPU has its own `Translator`: cache, TLB and links. Nothing is shared but guest memory, so a broadcast `TLBI`
-or `IC` only has to reach the others (`Translator::flush_tlb`, `code_changed`) before the issuer's `DSB` completes,
-which the board's mailboxes do ([Several vCPUs](#several-vcpus)). A vCPU in translated code looks at its mailbox when
-its run ends, within 4,096 instructions. `DSB` is the interpreter's, and a run returns after it. A shared cache would translate less and
-use less memory: patching links is safe for it (above), evicting needs grace periods as
-[x86-translator.md](x86-translator.md) section 4 has them, and new code needs a context synchronization on each
-thread before it runs it (`membarrier` on Linux). Not built; measure what private caches cost first.
+Each vCPU has a code cache of its own by default; `EMU_ARM_CACHE=shared` makes them share one (it boots no faster: see
+`docs/research/arm64-speed/code-cache.md`). `EMU_ARM_CACHE_MB` sets a cache's size, 16 to 120, 120 by default: a branch reaches
+128 MiB. Each vCPU has its own `Translator`: area, software TLB, jump caches and
+lookups. A block made by one is run by the others, and a link made by one is followed by all. `cache.rs` has the rules:
+
+- **Regions and chunks.** The memory is regions of 4 MiB in a ring. A vCPU takes a chunk (256 KiB) of the region being
+  filled and puts blocks in it with no lock; the books' lock (one `RwLock`) is taken to add a block to the index, to link,
+  to take a chunk, and to drop a page's blocks. A block is generated for the word it will be at, so a chunk is the
+  vCPU's until it is full.
+- **Eviction.** When the region being filled is the last free one, the oldest goes: its blocks leave the index, and the
+  branches in other regions that were linked into it are put back as they were made (they leave for Rust again, and are
+  linked anew to another block). It is written again when no vCPU can still be in it. A vCPU that holds anything of the
+  cache (an entry, a chunk) *pins* the eviction count it saw, and lets go before the interpreter runs; an eviction raises
+  the count, and the region is free when every pin is gone or newer. A vCPU that has none to give (`no chunk`) runs the
+  interpreter for an instruction and asks again, so nothing waits. A vCPU that sees a new count when it pins empties its
+  jump cache and lookups.
+- **New code.** A block is complete (stored, data cache cleaned, instruction cache invalidated) before the index has it.
+  The Arm ARM (B2.2.5) wants an `ISB` on each thread that runs code another wrote, so a vCPU executes one before it
+  enters translated code if a block was published since its last, and a link is made only to a block that every vCPU
+  now in translated code has synchronized for (`Linked::Later`: it is made when the branch next leaves).
+- **Changing code.** The call that hears of an `IC` for a page takes the page's blocks out of the index, counts `drops`,
+  and empties its own jump cache; so does every other vCPU's when the board's mailbox reaches it. A block made from bytes
+  read before a drop is refused when it is added. What a vCPU that has heard finds in the index is from the new bytes.
+  Until the `DSB` of the `IC` completes a vCPU may run the old, as before.
+- **Sleeping vCPUs** run nothing and hold no pin, so nothing waits for them.
+
+A guest's `IC IALLU` empties the index, not the memory.
 
 ### W^X
 

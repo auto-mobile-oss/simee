@@ -2,9 +2,10 @@
 //! translator"): the code cache, one vCPU's area and software TLB, and the loop that moves between
 //! translated code and the interpreter.
 //!
-//! A [`Translator`] is one vCPU's: its cache, its area and what it knows of the guest's code are
-//! its own, so vCPUs share nothing here but guest memory. What another vCPU invalidates has to
-//! reach it through [`Translator::flush_tlb`] and [`Translator::code_changed`].
+//! A [`Translator`] is one vCPU's: its area, TLB and what it knows of the guest's code are its
+//! own. Its code cache can be shared with the translators [`Translator::sibling`] makes (`cache.rs`
+//! has the rules). What another vCPU invalidates has to reach it through
+//! [`Translator::flush_tlb`] and [`Translator::code_changed`].
 //!
 //! [`Translator::run`] stands where `emu_a64interp::step` stands in a vCPU's loop. It runs what it
 //! can as translated code, hands the rest to the interpreter one instruction at a time, and comes
@@ -14,65 +15,46 @@
 //! entries are pages of the guest RAM given to [`Translator::map`].
 
 use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::sync::Arc;
 use std::time::Instant;
 
 use emu_a64cpu::{CpuState, Vector, sctlr};
 #[cfg(target_arch = "aarch64")]
 use emu_a64gen::Feature;
-use emu_a64gen::{Features, Gate, Mode, Reason, area};
+use emu_a64gen::{Features, Mode, Reason, area};
 use emu_a64interp::{Env, Mmu, Step, Tlbi, fp_trapped, step};
 use emu_a64walk::{Access, Memory, Page, Reach, Walked};
 use emu_hvf::{HostMemory, HostView};
 
+mod cache;
 #[cfg(all(target_arch = "aarch64", any(target_os = "linux", target_os = "macos")))]
 mod code;
 #[cfg(not(all(target_arch = "aarch64", any(target_os = "linux", target_os = "macos"))))]
 #[path = "elsewhere.rs"]
 mod code;
 mod counts;
+mod table;
 #[cfg(all(test, target_arch = "aarch64", any(target_os = "linux", target_os = "macos")))]
 mod tests;
 
-use code::{Area, Code};
+use cache::{Cache, Chunk, Cpu, Found, Key, Linked, Lookup, Published, Quickly, Refused, Verified};
+use code::Area;
 use counts::{Class, Counts};
 
-/// The code cache's size. A branch reaches 128 MiB either way, and the cache is emptied when it is
-/// full.
-const CACHE: usize = 64 << 20;
-
-/// How many lookups of a block, and of a fetch's page, are remembered.
-const RECENT: usize = 4096;
-const FETCHES: usize = 64;
+/// How many lookups of a block, and of a fetch's page, are remembered (`EMU_ARM_RECENT` sets the
+/// first, a power of two).
+const RECENT: usize = 1 << 16;
+const FETCHES: usize = 1024;
 
 /// How many sets of translation registers are told apart before what was learned under them is
-/// forgotten.
-const REGIMES: usize = 256;
+/// forgotten: what a tag has bits for.
+const REGIMES: usize = 511;
 
-/// A cheap hash for keys made of addresses, which the guest doesn't choose a way to collide
-/// (`std`'s is built to resist that, and was the largest cost of finding a block).
-#[derive(Default)]
-struct Quick(u64);
+/// A tag is the generation's low 19 bits, the regime's 9 and the mode's 4. Tag 0 is no lookup.
+const GENERATION_BITS: u32 = 19;
 
-impl Hasher for Quick {
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.write_u64(u64::from(b));
-        }
-    }
-
-    fn write_u64(&mut self, n: u64) {
-        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
-
-    fn finish(&self) -> u64 {
-        // The multiplication leaves its entropy high, and the table indexes by the low bits.
-        self.0 ^ (self.0 >> 32)
-    }
-}
-
-type Quickly = BuildHasherDefault<Quick>;
+/// How often a block is made again when code changes as it is made, before giving up.
+const TRIES: usize = 4;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -100,7 +82,7 @@ pub struct Stats {
     /// Guest instructions run as translated code, and by the interpreter.
     pub translated: u64,
     pub interpreted: u64,
-    /// Blocks made, and times the cache was emptied.
+    /// Blocks made, and times a region of the cache was emptied (by any vCPU sharing it).
     pub blocks: u64,
     pub flushes: u64,
     /// Times translated code came out for the interpreter, and for the TLB.
@@ -108,32 +90,14 @@ pub struct Stats {
     pub misses: u64,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Key {
-    pc: u64,
-    /// The physical page `pc` translates to.
-    page: u64,
-    mode: Mode,
-}
-
-impl Hash for Key {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        // Equal keys have equal addresses and views, which is all a hash needs; the rest of the
-        // mode tells keys apart when the table compares them.
-        state.write_u64(self.pc);
-        state.write_u64(self.page ^ u64::from(self.mode.view));
-    }
-}
-
-/// What a lookup of the block at an address came to, good for as long as `generation` is the
-/// translator's and the translation registers are the ones `regime` names.
+/// What a lookup of the block at an address came to: good while the tag says the generation,
+/// the registers and the mode are the translator's. `at` is 0 where the first instruction isn't
+/// translated.
 #[derive(Clone, Copy)]
 struct Recent {
     pc: u64,
-    mode: Mode,
-    generation: u64,
-    regime: u32,
-    at: Option<usize>,
+    tag: u32,
+    at: u32,
 }
 
 /// The physical page a fetch from a virtual page goes to, good for the same time.
@@ -154,17 +118,17 @@ struct Ram {
 
 /// One vCPU's translated code and its software TLB.
 pub struct Translator {
-    code: Code,
+    /// The code and the books of blocks, shared with the other vCPUs' translators.
+    cache: Arc<Cache>,
+    cpu: Arc<Cpu>,
+    /// Where this one puts the blocks it makes.
+    chunk: Option<Chunk>,
+    /// The eviction count the lookups below are of, and the last block number this thread
+    /// synchronized for.
+    seen: u64,
+    synced: u64,
     area: Area,
-    /// Where the next block goes, and where the first one did.
-    next: usize,
-    first: usize,
-    gate: Gate,
-    /// Where each block is; `None` where the first instruction isn't translated.
-    blocks: HashMap<Key, Option<usize>, Quickly>,
-    /// The physical pages `blocks` has something of, and the keys of each.
-    pages: HashMap<u64, Vec<Key>, Quickly>,
-    /// In front of `blocks` and the page walk, which cost more than the code they lead to.
+    /// In front of the cache's index and the page walk, which cost more than the code they lead to.
     recent: Box<[Recent]>,
     fetches: Box<[Fetch]>,
     /// Counts the times a `TLBI` or a change of code made what `recent` and `fetches` hold wrong.
@@ -187,25 +151,27 @@ pub struct Translator {
 }
 
 impl Translator {
+    /// A translator with a code cache of its own.
     pub fn new() -> Result<Translator, Error> {
-        let mut code = Code::new(CACHE)?;
-        let gate = emu_a64gen::gate();
-        code.put(0, &gate.code);
-        let first = gate.code.len().next_multiple_of(16);
+        Translator::over(Cache::new()?)
+    }
+
+    /// Another vCPU's translator, with the code cache of this one: what either makes the other
+    /// runs. It has its own TLB, and RAM to [`Translator::map`].
+    pub fn sibling(&self) -> Result<Translator, Error> {
+        Translator::over(self.cache.clone())
+    }
+
+    pub(crate) fn over(cache: Arc<Cache>) -> Result<Translator, Error> {
         let host = host_features();
         let mut translator = Translator {
-            code,
+            cpu: cache.register(),
+            cache,
+            chunk: None,
+            seen: 0,
+            synced: 0,
             area: Area::new()?,
-            next: first,
-            first,
-            gate,
-            blocks: HashMap::default(),
-            pages: HashMap::default(),
-            recent: vec![
-                Recent { pc: 0, mode: Mode { view: 0, memory: false, check_sp: false, host }, generation: 0, regime: 0, at: None };
-                RECENT
-            ]
-            .into(),
+            recent: vec![Recent { pc: 0, tag: 0, at: 0 }; recent_entries()].into(),
             fetches: vec![Fetch::default(); FETCHES].into(),
             generation: 1,
             regime: 0,
@@ -235,12 +201,23 @@ impl Translator {
     }
 
     pub fn stats(&self) -> Stats {
-        self.stats
+        Stats { flushes: self.cache.evictions(), ..self.stats }
     }
 
     /// What it has left to the interpreter and why it has dropped what it made, in one line.
     pub fn report(&self) -> String {
-        self.counts.report()
+        let hz = code::Code::tick_hz() as f64;
+        let c = &self.counts;
+        format!(
+            "{}; {}; in seconds: table lookups {:.1}, entering code {:.1}, linking {:.1}, hashing pages {:.1}; {}",
+            c.report(),
+            self.cache.report(),
+            c.lookup_ticks as f64 / hz,
+            c.enter_ticks as f64 / hz,
+            c.link_ticks as f64 / hz,
+            c.hash_ticks as f64 / hz,
+            resident()
+        )
     }
 
     /// Forgets every translation of an address: the TLB and the jump caches. For an invalidation
@@ -253,6 +230,12 @@ impl Translator {
     /// Forgets what was learned of where addresses lead.
     fn forget_lookups(&mut self) {
         self.generation += 1;
+        // A tag keeps the generation's low bits: when they come round to nothing, so does every
+        // tag that may still say one.
+        if self.generation & ((1 << GENERATION_BITS) - 1) == 0 {
+            self.recent.fill(Recent { pc: 0, tag: 0, at: 0 });
+            self.generation += 1;
+        }
     }
 
     fn empty_jumps(&mut self) {
@@ -286,26 +269,23 @@ impl Translator {
 
     /// The guest says code at this physical address, or anywhere, may have changed.
     pub fn code_changed(&mut self, address: Option<u64>) {
-        let Some(address) = address else {
-            self.counts.code_all += 1;
-            return self.flush_code();
-        };
-        // A block is linked only to blocks of its own page, so a page's go together and leave
-        // no way into them but the jump caches. Their code stays until the cache is full.
-        let Some(keys) = self.pages.remove(&(address & !0xfff)) else { return };
-        for key in keys {
-            self.blocks.remove(&key);
+        match address {
+            None => {
+                self.counts.code_all += 1;
+                self.cache.drop_all();
+                self.empty_tlb();
+            }
+            // A block is linked only to blocks of its own page, so a page's go together and leave
+            // no way into them but the jump caches, which this empties. Their code stays until
+            // the region is evicted.
+            Some(address) => {
+                if self.cache.drop_page(address & !0xfff) {
+                    self.counts.code_page += 1;
+                }
+            }
         }
-        self.counts.code_page += 1;
+        // Another vCPU may have taken the blocks out: this one may still hold them.
         self.empty_jumps();
-    }
-
-    fn flush_code(&mut self) {
-        self.blocks.clear();
-        self.pages.clear();
-        self.next = self.first;
-        self.stats.flushes += 1;
-        self.empty_tlb();
     }
 
     /// Runs up to `budget` instructions on `cpu`, taking `pending` as soon as PSTATE allows. Comes
@@ -328,8 +308,16 @@ impl Translator {
             let left = budget - ran.instructions;
             // A caller that runs EL0 itself hears of no invalidation EL0 makes there.
             let theirs = self.leaves_at_el0 && cpu.pstate.el == 0;
-            let outcome = match view(cpu).filter(|_| !theirs).and_then(|view| self.find(cpu, view)) {
-                Some(entry) => self.execute(cpu, entry, pending.is_some() && !ran.interrupted, left, &mut ran.instructions),
+            let outcome = match view(cpu).filter(|_| !theirs) {
+                Some(view) => {
+                    self.pin();
+                    let outcome = match self.find(cpu, view) {
+                        Some(entry) => self.execute(cpu, entry, pending.is_some() && !ran.interrupted, left, &mut ran.instructions),
+                        None => Outcome::Interpret,
+                    };
+                    self.cache.unpin(&self.cpu);
+                    outcome
+                }
                 None => Outcome::Interpret,
             };
             if outcome == Outcome::Look || ran.instructions >= budget {
@@ -439,6 +427,37 @@ impl Translator {
         Some(physical)
     }
 
+    /// Holds the cache at its eviction count while this translator looks at it and runs what it
+    /// has: a region is written again only when no one holds it at an older count. What was
+    /// learned at another count is forgotten.
+    fn pin(&mut self) {
+        let epoch = self.cache.pin(&self.cpu);
+        if epoch != self.seen {
+            self.seen = epoch;
+            self.empty_jumps();
+            // A region may be written again, with code this thread may have fetched the old of.
+            code::Code::synchronize();
+        }
+        if self.chunk.is_some_and(|c| c.epoch != epoch) {
+            self.chunk = None;
+        }
+    }
+
+    /// Where a block goes, in this translator's chunk or a new one.
+    fn room(&mut self, words: usize) -> Option<usize> {
+        if let Some(chunk) = self.chunk
+            && chunk.end - chunk.next >= words
+        {
+            return Some(chunk.next);
+        }
+        let chunk = self.cache.chunk();
+        if chunk.is_none() {
+            self.counts.no_chunk += 1;
+        }
+        self.chunk = chunk;
+        self.chunk.filter(|c| c.end - c.next >= words).map(|c| c.next)
+    }
+
     /// The block at the PC, made if it has to be.
     fn find(&mut self, cpu: &CpuState, view: u32) -> Option<usize> {
         let pc = cpu.pc;
@@ -447,47 +466,131 @@ impl Translator {
             return None;
         }
         let mode = self.mode(cpu, view);
+        let tag = ((self.generation as u32 & ((1 << GENERATION_BITS) - 1)) << 13) | (self.regime << 4) | cache::mode_bits(&mode) as u32;
         // The regime spreads one address of several address spaces over several entries.
-        let slot = ((pc >> 2) as usize ^ (self.regime as usize).wrapping_mul(0x9e5)) % RECENT;
+        let slot = ((pc >> 2) as usize ^ (self.regime as usize).wrapping_mul(0x9e5)) & (self.recent.len() - 1);
         let known = self.recent[slot];
-        if known.generation == self.generation && known.regime == self.regime && known.pc == pc && known.mode == mode {
+        if known.tag == tag && known.pc == pc {
             self.counts.recent_hits += 1;
-            return known.at;
+            return (known.at != 0).then_some(known.at as usize);
         }
         let physical = self.fetch(cpu, pc)?;
         let key = Key { pc, page: physical & !0xfff, mode };
-        if let Some(&at) = self.blocks.get(&key) {
-            self.counts.found += 1;
-            self.recent[slot] = Recent { pc, mode, generation: self.generation, regime: self.regime, at };
-            return at;
+        let from = code::Code::ticks();
+        let looked = self.cache.lookup(&key);
+        self.counts.lookup_ticks += code::Code::ticks() - from;
+        let found = match looked {
+            Lookup::Hit(found) => {
+                self.counts.found += 1;
+                found
+            }
+            Lookup::Stale(all) => {
+                let drops = self.cache.drops();
+                let from = code::Code::ticks();
+                let hash = page_hash(&self.ram, key.page)?;
+                self.counts.hash_ticks += code::Code::ticks() - from;
+                match self.cache.verify(&key, hash, all, drops) {
+                    Verified::Yes(found) => {
+                        self.counts.verified += 1;
+                        found
+                    }
+                    Verified::Changed => {
+                        self.counts.changed += 1;
+                        self.make(key)?
+                    }
+                    // Code changed while the page was read: the interpreter runs, and this is asked again.
+                    Verified::Again => return None,
+                }
+            }
+            Lookup::Miss => self.make(key)?,
+        };
+        // The tag is made again: making the block may have emptied what it counts.
+        let tag = ((self.generation as u32 & ((1 << GENERATION_BITS) - 1)) << 13) | (self.regime << 4) | cache::mode_bits(&mode) as u32;
+        let at = found.map_or(0, |f| f.at as u32);
+        self.recent[slot] = Recent { pc, tag, at };
+        found.map(|f| f.at)
+    }
+
+    /// Makes the branch at `site` go to the block at `at`, the one at the PC.
+    fn link(&mut self, cpu: &CpuState, view: u32, site: usize, at: usize) {
+        let Some(physical) = self.fetch(cpu, cpu.pc) else { return };
+        let key = Key { pc: cpu.pc, page: physical & !0xfff, mode: self.mode(cpu, view) };
+        let Lookup::Hit(Some(found)) = self.cache.lookup(&key) else { return };
+        if found.at != at {
+            return;
         }
-        let mut bytes = [0; 4 * emu_a64gen::LIMIT];
-        let room = ((0x1000 - (pc & 0xfff)) as usize).min(bytes.len());
-        let (ram, offset) = self.ram(physical, room as u64)?;
-        if !ram.view.read(offset, &mut bytes[..room]) {
-            return None;
+        let from = code::Code::ticks();
+        let linked = self.cache.link(site, &key, found);
+        self.counts.link_ticks += code::Code::ticks() - from;
+        match linked {
+            Linked::Made => self.counts.linked += 1,
+            Linked::Later => self.counts.link_later += 1,
+            Linked::Not => {}
         }
-        let words: Vec<u32> = bytes[..room].as_chunks::<4>().0.iter().map(|&w| u32::from_le_bytes(w)).collect();
-        let began = Instant::now();
-        let mut made = emu_a64gen::block(pc, &words, key.mode, self.next as u32, &self.gate);
-        if made.as_ref().is_some_and(|b| self.next + b.code.len() > self.code.words()) {
-            self.counts.code_full += 1;
-            self.flush_code();
-            made = emu_a64gen::block(pc, &words, key.mode, self.next as u32, &self.gate);
+    }
+
+    /// Makes the block for `key`, whose first instruction is at `physical`, and puts it in the
+    /// cache. `None`: there is no room now, or what the bytes are keeps changing.
+    fn make(&mut self, key: Key) -> Option<Option<Found>> {
+        let pc = key.pc;
+        for _ in 0..TRIES {
+            let (drops, all) = (self.cache.drops(), self.cache.all());
+            // The page is read once, and the block and the hash are of that copy.
+            let mut page = [0; 0x1000];
+            let (ram, offset) = self.ram(key.page, 0x1000)?;
+            if !ram.view.read(offset, &mut page) {
+                return None;
+            }
+            let began = Instant::now();
+            let from = code::Code::ticks();
+            let hash = cache::hash_page(&page);
+            self.counts.hash_ticks += code::Code::ticks() - from;
+            let start = (pc & 0xfff) as usize;
+            let room = (0x1000 - start).min(4 * emu_a64gen::LIMIT);
+            let words: Vec<u32> = page[start..start + room].as_chunks::<4>().0.iter().map(|&w| u32::from_le_bytes(w)).collect();
+            let mut at = self.room(self.cache.geometry.least)?;
+            let mut made = emu_a64gen::block(pc, &words, key.mode, at as u32, &self.cache.gate);
+            if let Some(block) = &made
+                && at + block.code.len() > self.chunk?.end
+            {
+                // The chunk's end: another, where it surely fits.
+                self.chunk = None;
+                at = self.room(self.cache.geometry.least)?;
+                made = emu_a64gen::block(pc, &words, key.mode, at as u32, &self.cache.gate);
+            }
+            let at = made.map(|block| {
+                let len = block.code.len();
+                assert!(at + len <= self.chunk.map_or(0, |c| c.end), "a block of {len} words is longer than the room for it");
+                // SAFETY: the range is in this translator's chunk, which no one else writes, and
+                // no one runs code in a region that nothing has published.
+                unsafe { self.cache.code.put(at, &block.code) };
+                if let Some(chunk) = &mut self.chunk {
+                    chunk.next = (at + len).next_multiple_of(4);
+                }
+                at
+            });
+            self.counts.making_ns += began.elapsed().as_nanos() as u64;
+            match self.cache.publish(key, at, drops, all, hash) {
+                Ok(Published::Added(found)) => {
+                    self.stats.blocks += u64::from(found.is_some());
+                    return Some(found);
+                }
+                Ok(Published::Had(found)) => {
+                    self.counts.made_twice += 1;
+                    return Some(found);
+                }
+                Err(Refused::Dropped) => self.counts.refused_dropped += 1,
+                Err(Refused::Evicted) => {
+                    self.counts.refused_evicted += 1;
+                    self.chunk = None;
+                }
+                Err(Refused::Full) => {
+                    self.counts.refused_full += 1;
+                    return None;
+                }
+            }
         }
-        let at = made.map(|block| {
-            let at = self.next;
-            self.code.put(at, &block.code);
-            self.next = (at + block.code.len()).next_multiple_of(4);
-            self.stats.blocks += 1;
-            at
-        });
-        self.counts.making_ns += began.elapsed().as_nanos() as u64;
-        self.pages.entry(key.page).or_default().push(key);
-        self.blocks.insert(key, at);
-        // The generation is read here: making the block may have emptied the cache.
-        self.recent[slot] = Recent { pc, mode, generation: self.generation, regime: self.regime, at };
-        at
+        None
     }
 
     /// Translated code from `entry` until something has to be done outside it.
@@ -500,30 +603,38 @@ impl Translator {
         let reason = loop {
             // Taken anew each time: what ran in between may have borrowed `cpu`.
             self.area.set(area::V, cpu.fp.v.as_mut_ptr().addr() as u64);
-            // SAFETY: the cache starts with the gate, `entry` is a block `find` made since the
-            // cache was last emptied, and the TLB's entries are pages of `ram`, which lives as
-            // long as this value (`fill`). `V` is the address of `cpu`'s 32 vector registers,
-            // which nothing else touches while the code runs.
-            unsafe { self.code.run(entry, &mut self.area) };
+            let from = code::Code::ticks();
+            self.cache.enter(&self.cpu, &mut self.synced);
+            self.counts.enter_ticks += code::Code::ticks() - from;
+            // SAFETY: the cache starts with the gate, `entry` is a block in the index at the
+            // count this translator holds the cache at (`find`), and the TLB's entries are pages
+            // of `ram`, which lives as long as this value (`fill`). `V` is the address of `cpu`'s
+            // 32 vector registers, which nothing else touches while the code runs.
+            unsafe { self.cache.code.run(entry, &mut self.area) };
+            self.cache.leave(&self.cpu);
             let Some(reason) = Reason::from_code(self.area.get(area::REASON)) else { break Reason::Interpret };
+            self.counts.exits[match reason {
+                Reason::Next => 0,
+                Reason::Link => 1,
+                Reason::Budget => 2,
+                Reason::Interpret => 3,
+                Reason::Miss { write: false, .. } => 4,
+                Reason::Miss { write: true, .. } => 5,
+            }] += 1;
             if !matches!(reason, Reason::Next | Reason::Link) {
                 break reason;
             }
             let target = self.area.get(area::PC);
             cpu.branch_to(target);
             let site = self.area.get(area::DETAIL) as usize;
-            let flushes = self.stats.flushes;
             let Some(found) = self.find(cpu, view) else { break reason };
             entry = found;
             if reason == Reason::Link {
-                // Unless making the block emptied the cache the branch was in.
-                if flushes == self.stats.flushes {
-                    self.code.put(site, &[emu_a64gen::asm::b(found as i32 - site as i32)]);
-                }
+                self.link(cpu, view, site, found);
             } else if cpu.pc == target {
                 let slot = area::jump_cache(view) + 16 * area::jump_index(target);
                 self.area.set(slot, target);
-                let host = self.code.address(found);
+                let host = self.cache.code.address(found);
                 self.area.set(slot + 8, host);
             }
         };
@@ -619,12 +730,27 @@ impl Translator {
     }
 }
 
+impl Drop for Translator {
+    fn drop(&mut self) {
+        self.cache.unregister(&self.cpu);
+    }
+}
+
 /// What to do after translated code.
 #[derive(PartialEq, Eq)]
 enum Outcome {
     /// Look again: at the interrupt, the budget and the block at the PC.
     Look,
     Interpret,
+}
+
+/// How many lookups of a block are remembered: `EMU_ARM_RECENT` if it is a power of two of at least 1024.
+fn recent_entries() -> usize {
+    std::env::var("EMU_ARM_RECENT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|n: &usize| n.is_power_of_two() && *n >= 1024)
+        .unwrap_or(RECENT)
 }
 
 /// The view of memory the CPU has, when its code is translated in this state.
@@ -641,6 +767,21 @@ fn view(cpu: &CpuState) -> Option<u32> {
 /// Whether the page is not Device memory.
 fn normal(cpu: &CpuState, page: Page) -> bool {
     (cpu.sys.mair >> (8 * u32::from(page.attribute & 7))) & 0xf0 != 0
+}
+
+/// The emulator's resident memory and its peak, from `/proc/self/status` where there is one.
+fn resident() -> String {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let field =
+        |name: &str| status.lines().find_map(|l| l.strip_prefix(name)?.trim().strip_suffix(" kB")?.trim().parse::<u64>().ok()).unwrap_or(0);
+    format!("resident {} MiB, peak {} MiB", field("VmRSS:") / 1024, field("VmHWM:") / 1024)
+}
+
+/// What the page at `physical` holds, if it is RAM.
+fn page_hash(ram: &[Ram], physical: u64) -> Option<u128> {
+    let (ram, offset) = ram_at(ram, physical, 0x1000)?;
+    let mut bytes = [0; 0x1000];
+    ram.view.read(offset, &mut bytes).then(|| cache::hash_page(&bytes))
 }
 
 fn ram_at(ram: &[Ram], physical: u64, len: u64) -> Option<(&Ram, u64)> {
