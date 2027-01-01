@@ -172,6 +172,7 @@ pub fn check() -> (bool, String) {
 
 /// A virtual machine is about to boot on a host without usable KVM: say that a container would be faster, or the one
 /// step that would let it be (`select::advice`). One line on stderr; nothing when KVM works or a container couldn't help.
+#[cfg(target_os = "linux")]
 pub fn hint_without_kvm(env: &emu_avd::Env, name: &str, opts: &args::Opts) {
     if emu_kvm::open().and_then(|k| k.create_vm(0)).is_ok() {
         return;
