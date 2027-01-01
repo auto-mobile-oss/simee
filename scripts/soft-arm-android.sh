@@ -95,6 +95,12 @@ if [ "${SOFT_ARM_PS:-0}" = 1 ] && grep -aq "$done_line" "$log"; then
       echo "soft-arm-android: no process list"
   fi
 fi
+# SOFT_ARM_STARTS=1: once booted, what an app start and an install make the guest do (scripts/soft-arm-starts.sh, #6235).
+if [ "${SOFT_ARM_STARTS:-0}" = 1 ] && grep -aq "$done_line" "$log"; then
+  EMU_LOG=$log timeout "${SOFT_ARM_STARTS_SECONDS:-14400}" scripts/soft-arm-starts.sh emulator-5580 "$dir" ||
+    echo "soft-arm-android: the starts run failed or timed out: status $?"
+  kill -0 "$pid" 2>/dev/null || echo "soft-arm-android: emu exited during the starts run"
+fi
 # SOFT_ARM_SETTLE=<s> lets the guest go on that long after `boot completed` (its background work); SOFT_ARM_POWEROFF=1 then
 # has the guest shut itself down (`adb shell reboot -p`: it syncs and unmounts /data), so the next boot of these disks, or a
 # clone of them, starts from a clean shutdown as a golden's does (docs/farm-android.md); emu stops when the guest powers off.
