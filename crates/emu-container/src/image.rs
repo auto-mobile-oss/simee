@@ -203,19 +203,19 @@ pub fn pull_command(image: &Pinned, pin: &ArchPin, layout: &Path) -> Vec<String>
     ]
 }
 
-/// The command that unpacks the verified layer into `rootfs`, keeping numeric owners and modes.
-/// It runs inside the container's user namespace, where the ids map as the container will see them.
-pub fn unpack_command(layer: &Path, rootfs: &Path) -> Vec<String> {
+/// The command that unpacks a layer, gunzipped on its standard input (by the helper's `gunzip`, which is faster than
+/// `tar --gzip`'s `gzip`), into `rootfs`, keeping numeric owners and modes. It runs inside the container's user namespace,
+/// where the ids map as the container will see them.
+pub fn unpack_command(rootfs: &Path) -> Vec<String> {
     vec![
         "tar".into(),
         "--extract".into(),
-        "--gzip".into(),
         "--numeric-owner".into(),
         "--same-owner".into(),
         "--same-permissions".into(),
         "--xattrs".into(),
         "--file".into(),
-        layer.display().to_string(),
+        "-".into(),
         "--directory".into(),
         rootfs.display().to_string(),
     ]
@@ -501,12 +501,13 @@ mod tests {
 
     #[test]
     fn the_unpack_command_keeps_owners_and_modes() {
-        let cmd = unpack_command(Path::new("/l/blob"), Path::new("/r"));
+        let cmd = unpack_command(Path::new("/r"));
         for flag in ["--numeric-owner", "--same-owner", "--same-permissions", "--xattrs"] {
             assert!(cmd.iter().any(|a| a == flag), "{flag}");
         }
         assert_eq!(cmd[cmd.len() - 2..], ["--directory", "/r"]);
-        assert_eq!(cmd[cmd.len() - 4..cmd.len() - 2], ["--file", "/l/blob"]);
+        assert_eq!(cmd[cmd.len() - 4..cmd.len() - 2], ["--file", "-"], "the layer comes gunzipped on standard input");
+        assert!(!cmd.iter().any(|a| a == "--gzip"));
     }
 
     #[test]

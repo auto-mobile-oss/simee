@@ -105,6 +105,7 @@
 - `issue_gate.py` (reads the shell command, URL or MCP call without running it, and looks up who wrote what it would print)
 - `issues.py` (issues, comments and reviews with only the text of the logins in `.github/trusted-authors`: `show N`, `list`, `search`; `--outside` prints one number whole, which the hook has the owner approve; `hook` says whether the hook runs in this session)
 - `kvm-android.sh` (boots an arm64 AVD under the KVM backend with KVM nested in QEMU TCG, on an arm64 host with no `/dev/kvm`; `kvm-android.yml`) (#6224)
+- `container-bench.sh` (what Android costs in the container backend on one host: first, empty-data and kept-data boots to `boot_completed` and the home screen, the control group's memory and settled CPU, and `soft-arm-apps.sh`'s apps and frames; `container-bench.yml`) (#210)
 - `soft-arm-android.sh` (boots an arm64 AVD to `boot completed` on simee's own arm64 CPU; `soft-arm-boot.yml`) (#6233)
 - `soft-arm-apps.sh` (what apps do on a booted guest of simee's own arm64 CPU: cold starts, checked CPU, binder and file work, UI scrolls, dex2oat, crashes and ANRs; `soft-arm-boot.yml` with `apps`) (#6235)
 - `soft-arm-phases.py` (when each phase of an Android boot on simee's own arm64 CPU came, from the guest's logcat: system_server, package scan, first-boot dexopt, System UI, launcher; `soft-arm-android.sh`) (#6233)

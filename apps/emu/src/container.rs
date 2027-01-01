@@ -170,6 +170,56 @@ pub fn check() -> (bool, String) {
     (report.usable(), std::iter::once(head.to_owned()).chain(report.lines()).collect::<Vec<_>>().join("\n"))
 }
 
+/// A virtual machine is about to boot on a host without usable KVM: say what runs the guest instead (or that nothing does), and
+/// that a container would be faster, or the one step that would let it be (`select::advice`). One line on stderr; nothing when
+/// KVM works or there is nothing to add.
+#[cfg(target_os = "linux")]
+pub fn hint_without_kvm(env: &emu_avd::Env, name: &str, opts: &args::Opts) {
+    let kvm = emu_kvm::open().and_then(|k| k.create_vm(0).map(drop));
+    let Err(why) = kvm else { return };
+    let Ok(avd) = opts.load_imageless(env, name) else { return };
+    let denied = matches!(why, emu_kvm::Error::Access(emu_kvm::AccessProblem::Denied { .. })).then(|| why.to_string());
+    let advice = select::advice(&FsView, avd.get("abi.type").unwrap_or(""));
+    if let Some(text) = no_kvm_line(denied.as_deref(), &own_cpu(), advice.as_deref()) {
+        eprintln!("{text}");
+    }
+}
+
+/// What runs a guest on this host when KVM can't: simee's own CPU, or the reason nothing does.
+#[cfg(target_os = "linux")]
+fn own_cpu() -> Result<&'static str, String> {
+    #[cfg(soft)]
+    return emu_vmm::hv::x86::soft_usable().map(|()| "simee's own x86-64 CPU").map_err(|e| e.to_string());
+    #[cfg(all(hv, not(soft)))]
+    return match crate::instance::arm_cpu_is_emulated() {
+        Ok(true) => Ok("simee's own arm64 CPU"),
+        Ok(false) => {
+            Err(format!("an arm64 guest runs on KVM only here; {} = interpreter picks simee's own CPU", emu_vmm::hv::arm::CPU_VAR))
+        }
+        Err(e) => Err(format!("{e:#}")),
+    };
+    #[cfg(not(any(soft, hv)))]
+    Err("this host has no CPU to run a guest on".into())
+}
+
+/// [`hint_without_kvm`]'s text. `denied` is the fix for a `/dev/kvm` this user can't open, and comes first: with it, KVM
+/// is one step away. `cpu` is what runs the guest otherwise.
+#[cfg(target_os = "linux")]
+fn no_kvm_line(denied: Option<&str>, cpu: &std::result::Result<&str, String>, advice: Option<&str>) -> Option<String> {
+    let mut line = String::from("emu: no usable KVM on this host");
+    if let Some(fix) = denied {
+        line.push_str(&format!(". The fastest fix: {fix} Without it"));
+    }
+    match (cpu, advice) {
+        (Ok(cpu), Some(advice)) => line.push_str(&format!(", the guest runs on {cpu}, far slower than a container: {advice}")),
+        (Ok(cpu), None) if denied.is_some() => line.push_str(&format!(", the guest runs on {cpu}")),
+        (Err(why), Some(advice)) => line.push_str(&format!(", and the virtual machine can't boot ({why}); {advice}")),
+        (Err(why), None) if denied.is_some() => line.push_str(&format!(", the virtual machine can't boot ({why})")),
+        _ => return None,
+    }
+    Some(line)
+}
+
 /// The AVD's screen, as the container's display.
 fn display(avd: &emu_avd::Avd) -> Display {
     let (width, height, dpi) = avd.lcd();
@@ -232,10 +282,34 @@ fn plan_text(avd: &emu_avd::Avd, opts: &args::Opts, rootfs: &Path, step: (image:
     .join("\n")
 }
 
+/// Whether init's arguments can set the property `key`; another is set by a script of simee's (`Spec::setprops`).
+fn init_argument(key: &str) -> bool {
+    key.starts_with("ro.") || key.starts_with("androidboot.")
+}
+
+/// `-prop`'s other names, each once.
+fn setprops(asked: &[(String, String)]) -> Vec<(String, String)> {
+    last_wins(asked).into_iter().filter(|(key, _)| !init_argument(key)).collect()
+}
+
+/// `asked` with one value for each name, the last one asked for, as the virtual machine's boot has it.
+fn last_wins(asked: &[(String, String)]) -> Vec<(String, String)> {
+    let mut kept: Vec<(String, String)> = Vec::new();
+    for (key, value) in asked {
+        match kept.iter_mut().find(|(k, _)| k == key) {
+            Some(entry) => entry.1.clone_from(value),
+            None => kept.push((key.clone(), value.clone())),
+        }
+    }
+    kept
+}
+
 /// What tools read to know the device is an emulator and which one: AutoMobile turns its accessibility service on
 /// through settings only there, and the image, made for servers, says neither.
-fn props(name: &str) -> Vec<String> {
+fn props(name: &str, asked: &[(String, String)]) -> Vec<String> {
     let mut props = vec!["ro.kernel.qemu=1".to_owned()];
+    // `-prop`: init turns `ro.*` and `androidboot.*` arguments into properties.
+    props.extend(last_wins(asked).iter().filter(|(key, _)| init_argument(key)).map(|(key, value)| format!("{key}={value}")));
     // An argument of `/init` holds no spaces, which a name made by hand may have.
     if !name.contains(char::is_whitespace) {
         props.push(format!("androidboot.qemu.avd_name={name}"));
@@ -304,7 +378,8 @@ pub fn boot(
         entrypoint: img.entrypoint.iter().map(|s| (*s).to_owned()).collect(),
         display: display(&avd),
         gpu: GpuMode::Guest,
-        props: props(&avd.name),
+        props: props(&avd.name, &opts.props),
+        setprops: setprops(&opts.props),
         adb_port,
         adb_auth: AdbAuth::host_keys(&keys)?,
         // To compare with: whatever tool the host has.
@@ -493,11 +568,41 @@ mod tests {
         assert!(c.command(&["geo", "fix", "1", "2"]).contains("starting"));
         assert!(c.command(&["event", "send", "EV_KEY:nope:1"]).contains("unknown key"));
         assert_eq!(c.command(&["frobnicate"]), "KO: unknown command, try 'help'");
-        assert_eq!((props("box").len(), props("my box").len()), (2, 1), "a name with a space is left out");
+        assert_eq!((props("box", &[]).len(), props("my box", &[]).len()), (2, 1), "a name with a space is left out");
+        let asked = [("ro.hwui.use_vulkan".to_owned(), "false".to_owned()), ("debug.x".to_owned(), "1".to_owned())];
+        assert!(props("box", &asked).contains(&"ro.hwui.use_vulkan=false".to_owned()));
+        assert_eq!(props("box", &asked).len(), 3, "a name init can't take from its arguments is left out");
+        assert_eq!(setprops(&asked), [("debug.x".to_owned(), "1".to_owned())]);
+        let twice = [
+            ("ro.x".to_owned(), "a".to_owned()),
+            ("debug.y".to_owned(), "1".to_owned()),
+            ("ro.x".to_owned(), String::new()),
+            ("debug.y".to_owned(), "2".to_owned()),
+        ];
+        assert!(
+            props("box", &twice).contains(&"ro.x=".to_owned()) && !props("box", &twice).contains(&"ro.x=a".to_owned()),
+            "the last ro.x"
+        );
+        assert_eq!(setprops(&twice), [("debug.y".to_owned(), "2".to_owned())], "the last debug.y");
         let help = c.command(&["help"]);
         assert!(help.contains("avd") && help.contains("finger") && !help.contains("fold"), "{help}");
         c.kill();
         assert!(c.stop.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_no_kvm_line_names_the_cpu_that_runs_the_guest_and_a_denied_device_first() {
+        let own = Ok("simee's own x86-64 CPU");
+        let line = no_kvm_line(None, &own, Some("a container would help")).expect("line");
+        assert!(line.contains("runs on simee's own x86-64 CPU") && line.ends_with("a container would help"), "{line}");
+        let none = Err("an arm64 guest runs on KVM only here".to_owned());
+        let line = no_kvm_line(None, &none, Some("a container would help")).expect("line");
+        assert!(line.contains("can't boot") && !line.contains("runs on simee's own"), "{line}");
+        let line = no_kvm_line(Some("Add yourself to the `kvm` group."), &own, Some("a container")).expect("line");
+        assert!(line.find("Add yourself").expect("fix") < line.find("a container").expect("advice"), "{line}");
+        assert_eq!(no_kvm_line(None, &own, None), None, "nothing to add");
+        assert!(no_kvm_line(Some("fix."), &none, None).expect("line").contains("can't boot"));
     }
 
     #[test]

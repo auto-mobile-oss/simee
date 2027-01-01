@@ -44,7 +44,13 @@ cat "$out/plan.txt"
 [ -z "$(find "$ANDROID_HOME" -type f)" ] || { echo "::error::the dry run wrote into the SDK" && exit 1; }
 
 adb start-server >/dev/null 2>&1
-"$emu" -avd box -backend container -container-pull -memory 3072 -cores 4 -port "$port" -verbose >"$out/launcher.txt" 2>&1 &
+# -prop names init can't take as arguments are set by a script of simee's: the value must arrive as given.
+# shellcheck disable=SC2016 # the dollar signs are the point
+spaced='two  words, "quoted", a\b, a # not a comment, ${ro.build.type} kept, $dollar'
+multiline=$'line one\nline two\ttabbed'
+"$emu" -avd box -backend container -container-pull -memory 3072 -cores 4 -port "$port" -verbose \
+  -prop "debug.simee.spaced=$spaced" -prop "debug.simee.multiline=$multiline" -prop debug.simee.flag=0 -prop debug.simee.empty= -prop debug.simee.twice=first \
+  -prop debug.simee.twice=second -prop ro.simee.twice=first -prop ro.simee.twice=second >"$out/launcher.txt" 2>&1 &
 pid=$!
 for _ in $(seq 1200); do
   grep -q 'on emulator-' "$out/launcher.txt" && break
@@ -63,6 +69,19 @@ done
 [ -n "$booted" ] || { echo "::error::Android didn't finish booting in $budget s" && exit 1; }
 echo "booted in $((SECONDS - start)) s: Android $(ash getprop ro.build.version.release), $(ash getprop ro.product.cpu.abi)"
 
+# The properties -prop asked for, exactly, and the last of a name asked for twice.
+prop_is() { # NAME VALUE
+  local got
+  got=$(ash getprop "$1")
+  [ "$got" = "$2" ] || { echo "::error::$1 is '$got', not '$2'" && return 1; }
+}
+prop_is debug.simee.spaced "$spaced"
+prop_is debug.simee.multiline "$multiline"
+prop_is debug.simee.flag 0
+prop_is debug.simee.empty ''
+prop_is debug.simee.twice second
+prop_is ro.simee.twice second
+echo "-prop values arrive as given"
 ash id >"$out/id.txt" || true
 grep -q '^uid=' "$out/id.txt" || { echo "::error::adb shell doesn't work" && exit 1; }
 # Without an address of its own the guest has no network at all.

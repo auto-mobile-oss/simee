@@ -75,6 +75,19 @@ fn run(argv: &[String]) -> Result<()> {
     Err(Error::Command { command: argv.join(" "), status: out.status, detail })
 }
 
+/// The unpack's script for `/bin/sh` (each argument a command line): wait for the id maps, then `gunzip | tar`, then the APEX
+/// packages in what it wrote. A pipeline's status is its last command's, so the script keeps gunzip's own: a helper that dies
+/// between two of the layer's members leaves `tar` a clean end of input, and the rootfs would pass for unpacked. The status
+/// travels through file descriptor 3 into the command substitution, which any POSIX shell runs (`pipefail` is not POSIX).
+fn unpack_script(gunzip: &str, tar: &str, apexes: &str) -> String {
+    format!(
+        "set -eu\nread -r _go\nexec 4>&1\n\
+         status=$( {{ {{ {gunzip} && echo 0 >&3 || echo \"$?\" >&3; }} | {tar} >&4; }} 3>&1 )\n\
+         [ \"$status\" = 0 ] || {{ echo \"the layer's gunzip ended with status $status\" >&2; exit 1; }}\n\
+         exec {apexes}\n"
+    )
+}
+
 /// Makes sure the pinned image is unpacked under `req.cache` and returns where. A download
 /// happens only when `req.fetch` allows it; what is on disk is verified against the pin before it
 /// is unpacked, so a bad download or a swapped file stops here.
@@ -88,13 +101,24 @@ pub fn ensure_image(req: &ImageRequest) -> Result<image::Paths> {
 fn ensure_pinned(img: &image::Pinned, pin: &image::ArchPin, req: &ImageRequest, helper: Option<&launch::Helper>) -> Result<image::Paths> {
     let paths = image::paths(req.cache, img, pin);
     let mut step = image::next_step(&paths, pin, req.fetch)?;
+    // `SIMEE_IMAGE_TIMING=1`: what each part of preparing the image took, on stderr (docs/research/arm64-speed/container.md).
+    let timing = std::env::var_os("SIMEE_IMAGE_TIMING").is_some();
+    let mut lap = std::time::Instant::now();
+    let mut took = |what: &str| {
+        if timing {
+            eprintln!("emu: image: {what} {:.2}s", lap.elapsed().as_secs_f64());
+        }
+        lap = std::time::Instant::now();
+    };
     if step == image::Step::Pull {
         std::fs::create_dir_all(paths.layout.parent().unwrap_or(req.cache)).map_err(|e| image::Error::Io(paths.layout.clone(), e))?;
         run(&image::pull_command(img, pin, &paths.layout))?;
+        took("pulled");
         step = image::Step::Unpack;
     }
     if step == image::Step::Unpack {
         let layer = image::verify_layout(&paths.layout, pin)?;
+        took("verified");
         // Container root must be able to read the layer and run the helper (root-run: it is
         // another user).
         launch::check_searchable(req.idmap, &layer)?;
@@ -107,10 +131,12 @@ fn ensure_pinned(img: &image::Pinned, pin: &image::ArchPin, req: &ImageRequest, 
         // Unpack inside the container's user namespace, so file owners land as the container sees
         // them (script: wait for the id maps, then tar, then the APEX packages in what it wrote).
         let words = |argv: Vec<String>| argv.iter().map(|a| launch::quote(a)).collect::<Vec<_>>().join(" ");
-        let tar = words(image::unpack_command(&layer, &paths.rootfs));
+        let gunzip = words(req.helper.argv(&["gunzip".into(), layer.display().to_string()]));
+        let tar = words(image::unpack_command(&paths.rootfs));
         let apexes = words(req.helper.argv(&["unpack-apexes".into(), paths.rootfs.display().to_string()]));
-        let script = format!("set -eu\nread -r _go\n{tar}\nexec {apexes}\n");
+        let script = unpack_script(&gunzip, &tar, &apexes);
         let reach = [layer.as_path(), &paths.rootfs, &req.helper.program];
+        took("prepared");
         let child = launch::spawn_isolated(req.idmap, &script, helper, &reach, Stdio::null(), Stdio::piped())?;
         let out = child.wait_with_output().map_err(|err| Error::Spawn { command: "unshare tar".into(), err })?;
         if !out.status.success() {
@@ -121,6 +147,7 @@ fn ensure_pinned(img: &image::Pinned, pin: &image::ArchPin, req: &ImageRequest, 
                 detail: format!(": {}", String::from_utf8_lossy(&out.stderr).trim()),
             });
         }
+        took("unpacked (tar, then the APEX packages)");
         std::fs::write(&paths.unpacked, format!("{}\n", image::unpacked_marker(pin)))
             .map_err(|e| image::Error::Io(paths.unpacked.clone(), e))?;
     }
@@ -146,6 +173,38 @@ mod tests {
 
     fn request<'a>(cache: &'a Path, fetch: image::Fetch, idmap: &'a launch::IdMap) -> ImageRequest<'a> {
         ImageRequest { cache, android: 15, arch: "x86_64", fetch, idmap, helper: &NO_HELPER }
+    }
+
+    /// Runs [`unpack_script`] with stand-ins: `gunzip` writes two members' worth and exits with `code`, `tar` is `cat`.
+    #[cfg(unix)]
+    fn run_unpack(shell: &str, code: i32) -> (bool, String, String) {
+        use std::io::Write as _;
+        let gunzip = format!("sh -c 'printf member; exit {code}'");
+        let script = unpack_script(&gunzip, "cat", "echo apexes");
+        let mut child = Command::new(shell)
+            .args(["-c", &script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("shell");
+        child.stdin.take().expect("stdin").write_all(b"go\n").expect("go");
+        let out = child.wait_with_output().expect("wait");
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).into(), String::from_utf8_lossy(&out.stderr).into())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_gunzip_that_dies_fails_the_unpack_whatever_tar_made_of_its_end_of_input() {
+        for shell in ["/bin/sh", "/bin/dash", "/bin/bash"].into_iter().filter(|s| Path::new(s).exists()) {
+            let (ok, out, _) = run_unpack(shell, 0);
+            assert!(ok && out == "memberapexes\n", "{shell}: {out:?}");
+            for code in [1, 3, 137] {
+                let (ok, out, err) = run_unpack(shell, code);
+                assert!(!ok && !out.contains("apexes"), "{shell} {code}: the APEX step must not run: {out:?}");
+                assert!(err.contains(&format!("status {code}")), "{shell} {code}: {err:?}");
+            }
+        }
     }
 
     #[test]
