@@ -137,7 +137,7 @@ fn a_user_program_runs_interpreted() {
 fn a_user_program_runs_natively_as_it_does_interpreted() {
     for spin in [0, 20_000] {
         for device_line in [false, true] {
-            assert_eq!(run(Some(Options { spin, seed: true }), device_line), SAYS, "spin {spin}, device line {device_line}");
+            assert_eq!(run(Some(Options { spin, ..Options::default() }), device_line), SAYS, "spin {spin}, device line {device_line}");
         }
     }
 }

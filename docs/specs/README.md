@@ -147,7 +147,8 @@ proof leaves out, the order of the calls and the other threads and processes.
 
 What is modeled: one supervisor thread (in the emulator, one vCPU with its own stubs), in one call at a time; a stub and one fork of it; start-up up to the first
 stop of each vCPU thread; stops and resumes; a kick, pending on a stopped thread; group stops; the wait's time limit
-and its periodic look; mapper requests and their acknowledgements; a stub killed at any time; drop. Guest code may
+and its periodic look; a wake that ends a wait with the thread still running, for a vCPU that serves invalidations under it
+(`Shoot`, `WaitWoken`: the wait returns and the caller may make mapper requests and wait again); mapper requests and their acknowledgements; a stub killed at any time; drop. Guest code may
 write its own process's mailboxes and process ID word at any moment.
 
 Not modeled: registers and SVE state, what the three filters allow, the mappings themselves and their invalidation

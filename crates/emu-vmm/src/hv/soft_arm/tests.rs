@@ -278,7 +278,7 @@ fn two_vcpus_that_shoot_at_once_both_end() {
             scope.spawn(move || {
                 let mut mmu = Box::new(Mmu::new());
                 for _ in 0..100 {
-                    let mut own = Caches { mmu: &mut mmu, native: &mut None, translator: &mut None };
+                    let mut own = Caches { mmu: &mut mmu, native: None, translator: &mut None, cpu: None };
                     hv.shared.shoot_down(idx, asked, cpus, &mut own);
                 }
                 // As a vCPU that waits for an interrupt: no longer waited for.

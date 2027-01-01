@@ -188,7 +188,13 @@ runs the guest's EL0 in stubs (`hv/soft_arm/native_el0.rs`). It is off by defaul
   range, so a guest's page by page range flush stays one, a full set widens a range, and the kernel's half is left
   out. An address invalidation reaches other ASIDs' stubs only if they hold a global page. A stub that never runs
   again is never looked through; when a stub is made, those whose whole ASID was invalidated are brought up to date and
-  the empty ones ended, so an exited process's stub does not linger. A local `TLBI VMALLE1`, with which Linux starts its ASIDs over, ends every stub.
+  the empty ones ended, so an exited process's stub does not linger. A vCPU whose stub thread is running serves what the
+  others broadcast without stopping it (`Native::settle`, `EMU_ARM_NATIVE_LIVE`): the poster wakes the vCPU's wait
+  (`Wake`) instead of signaling the thread, and the vCPU looks up again the ranges its running space has and makes the
+  mapper's requests under the thread, before it answers the `DSB`. A page taken away is gone when the mapper's request
+  returns, as the host's `munmap` reaches every CPU, so no stale mapping outlives the `DSB`; the thread's next touch
+  faults as any does. What can't be made under a running thread (every page of the space, its code, a request that
+  failed) stops it first, by the kick that serves every other request of the board. A local `TLBI VMALLE1`, with which Linux starts its ASIDs over, ends every stub.
 - **Faults and calls.** A system call, a fault the tables explain and any other stop put the thread's registers back
   into the CPU, and the interpreter runs the instruction there: the guest's exception is the architecture's, with no
   second path that builds it.

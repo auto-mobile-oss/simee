@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use emu_a64cpu::CpuState;
 use emu_a64interp::Mmu;
 use emu_a64run::Translator;
 use emu_a64walk::stale::Stale;
@@ -36,8 +37,10 @@ const PAGES: usize = 16;
 /// What one vCPU has of its own that holds what the guest may invalidate.
 pub(super) struct Caches<'a> {
     pub(super) mmu: &'a mut Mmu,
-    pub(super) native: &'a mut Option<Native>,
+    pub(super) native: Option<&'a mut Native>,
     pub(super) translator: &'a mut Option<Translator>,
+    /// The registers the guest's tables are read by, where a stub is running guest code as this is served.
+    pub(super) cpu: Option<&'a CpuState>,
 }
 
 impl Inbox {
@@ -85,15 +88,22 @@ impl Gic {
 }
 
 impl Shared {
-    pub(super) fn new(count: usize) -> Shared {
+    pub(super) fn new(count: usize, live: bool) -> Shared {
         let cpus = (0..count).map(|i| Cpu::new(i as u16, i as u32, i == count - 1)).collect();
-        let vcpu = |_| Vcpu { wake: Condvar::new(), changed: true.into(), running: native_el0::Running::new(0) };
+        let vcpu = |_| Vcpu {
+            wake: Condvar::new(),
+            changed: true.into(),
+            running: native_el0::Running::new(0),
+            shot: false.into(),
+            nudge: native_el0::Wake::default(),
+        };
         Shared {
             gic: Mutex::new(Gic { dist: Distributor::new(), cpus }),
             vcpus: (0..count).map(vcpu).collect(),
             slots: (0..count).map(|i| CpuSlot::new(if i == 0 { Power::On } else { Power::Off })).collect(),
             shootdown: Shootdown::new(count),
             mapped: HostMap::default(),
+            live,
         }
     }
 
@@ -120,6 +130,13 @@ impl Shared {
         }
     }
 
+    /// Has a vCPU serve what was posted to it, without stopping the guest code that runs for it: where that is a
+    /// stub's thread, the vCPU looks at the stub, and only what can't be made under it stops it.
+    fn tap(vcpu: &Vcpu) {
+        vcpu.shot.store(true, Ordering::SeqCst);
+        vcpu.nudge.post();
+    }
+
     /// The GIC changed, under `guard`, for the vCPUs in `mask`: whether they run or wait, they ask
     /// it again.
     pub(super) fn poke(&self, guard: MutexGuard<'_, Gic>, mask: u32) {
@@ -143,7 +160,7 @@ impl Shared {
             for &what in asked.tlb.items.iter().take(asked.tlb.len) {
                 own.mmu.flush(what);
             }
-            if let Some(native) = own.native {
+            if let Some(native) = own.native.as_deref_mut() {
                 native.note(&asked.stale);
             }
             if asked.tlb.len != 0
@@ -152,9 +169,12 @@ impl Shared {
                 translator.flush_tlb();
             }
             if asked.code
-                && let Some(native) = own.native
+                && let Some(native) = own.native.as_deref_mut()
             {
                 native.code_changed(None);
+            }
+            if let (Some(native), Some(cpu)) = (own.native.as_deref_mut(), own.cpu) {
+                native.settle(cpu);
             }
             if let Some(translator) = own.translator {
                 if asked.code {
@@ -174,7 +194,11 @@ impl Shared {
         let mut waits = [0; super::MAX_CPUS as usize];
         for (to, vcpu) in self.of(others) {
             waits[to] = self.shootdown.post(to, |inbox| inbox.add(asked));
-            Self::interrupt(vcpu);
+            if self.live {
+                Self::tap(vcpu);
+            } else {
+                Self::interrupt(vcpu);
+            }
         }
         for (to, _) in self.of(others) {
             let mut looks = 0u32;
