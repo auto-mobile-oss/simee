@@ -21,13 +21,13 @@ set_option maxRecDepth 2048
 namespace simee.a64walk
 
 /-- Trait declaration: [simee_emu_a64walk::Memory]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 84:0-88:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 86:0-90:1
     Visibility: public -/
 structure Memory (Self : Type _) where
   read : Self → Std.U64 → Result ((Option Std.U64) × Self)
 
 /-- [simee_emu_a64walk::Granule]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 92:0-97:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 94:0-99:1
     Visibility: public -/
 @[discriminant isize]
 inductive Granule where
@@ -35,7 +35,7 @@ inductive Granule where
 | Medium : Granule
 
 /-- [simee_emu_a64walk::Half]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 127:0-138:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 129:0-140:1
     Visibility: public -/
 structure Half where
   ttbr : Std.U64
@@ -46,7 +46,7 @@ structure Half where
   unprivileged_faults : Bool
 
 /-- [simee_emu_a64walk::Translation]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 142:0-155:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 144:0-157:1
     Visibility: public -/
 structure Translation where
   lower : Half
@@ -57,7 +57,7 @@ structure Translation where
   asid : Std.U16
 
 /-- [simee_emu_a64walk::Reach]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 230:0-236:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 232:0-238:1
     Visibility: public -/
 @[discriminant isize]
 inductive Reach where
@@ -67,14 +67,14 @@ inductive Reach where
 | Fetch : Reach
 
 /-- [simee_emu_a64walk::Access]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 239:0-243:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 241:0-245:1
     Visibility: public -/
 structure Access where
   reach : Reach
   unprivileged : Bool
 
 /-- [simee_emu_a64walk::Cause]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 247:0-252:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 249:0-254:1
     Visibility: public -/
 @[discriminant isize]
 inductive Cause where
@@ -84,7 +84,7 @@ inductive Cause where
 | Permission : Cause
 
 /-- [simee_emu_a64walk::Abort]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 255:0-261:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 257:0-263:1
     Visibility: public -/
 structure Abort where
   cause : Cause
@@ -92,7 +92,7 @@ structure Abort where
   write : Bool
 
 /-- [simee_emu_a64walk::Page]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 303:0-324:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 305:0-326:1
     Visibility: public -/
 structure Page where
   frame : Std.U64
@@ -107,7 +107,7 @@ structure Page where
   shareability : Std.U8
 
 /-- [simee_emu_a64walk::Cursor]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 368:0-380:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 370:0-382:1
     Visibility: public -/
 structure Cursor where
   table : Std.U64
@@ -120,7 +120,7 @@ structure Cursor where
   pxn : Bool
 
 /-- [simee_emu_a64walk::Descriptor]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 417:0-421:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 419:0-423:1
     Visibility: public -/
 @[discriminant isize]
 inductive Descriptor where
@@ -129,7 +129,7 @@ inductive Descriptor where
 | Page : Page → Descriptor
 
 /-- [simee_emu_a64walk::Walked]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 546:0-554:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 548:0-556:1
     Visibility: public -/
 @[discriminant isize]
 inductive Walked where
