@@ -39,7 +39,7 @@ use crate::{Action, State, icons};
 
 pub mod solid;
 
-use solid::{Asked, Cuts, Device, Given, Glass, Solid};
+use solid::{Asked, Cuts, Device, Given, Glass, Screens, Solid};
 
 /// Why the live controls are off while a recording plays.
 pub const LIVE_OFF: &str = "Playing a recording: live controls are off";
@@ -74,6 +74,10 @@ pub struct Opened {
     pub pictures: Vec<Picture>,
     /// The device as the 3D view draws it; none without a body for it.
     pub device: Option<Arc<Device>>,
+    /// Its screens' own pixels, which the touches are in, also without a body.
+    pub screens: Screens,
+    /// Why the 3D view doesn't fold or hold it as recorded.
+    pub warning: Option<String>,
 }
 
 /// What the decoder thread needs to cut a frame into the pictures of the device's glasses.
@@ -145,13 +149,18 @@ impl Source for ApiSource {
         let kind = manifest.device.platform.zip(manifest.device.form_factor).and_then(|(p, f)| Kind::new(p, f).ok());
         let last = index.times().last().copied().unwrap_or(0);
         let pictures = pictures(&dir, &manifest);
+        let mut warning = None;
         // A track that can't be read leaves the hinge at rest, as without one.
-        let states = playback::read_device_states(&dir, &manifest.tracks).ok().flatten().unwrap_or_default();
+        let states = playback::read_device_states(&dir, &manifest.tracks).unwrap_or_else(|why| {
+            warning = Some(format!("How the device was held can't be read from this recording: {why}"));
+            None
+        });
+        let states = states.unwrap_or_default();
         let device = Device::of(&manifest.device, states).map(Arc::new);
         let fold = device.as_ref().and_then(|d| {
             let fold = sim_api::RecordedFold::open_with(&dir, &manifest, &d.body, |_| Ok(index.clone()));
             fold.unwrap_or_else(|why| {
-                eprintln!("recording {} is drawn as one picture, without its fold: {why}", self.id);
+                warning.get_or_insert(format!("Drawn as one picture, without the recorded fold: {why}"));
                 None
             })
         });
@@ -166,6 +175,8 @@ impl Source for ApiSource {
             touches: touch::gestures(&recorded),
             pictures,
             device,
+            screens: Screens::of(&manifest.device),
+            warning,
         })
     }
 
@@ -382,12 +393,13 @@ impl sim_api::Codec for VtCodec {
 
 /// What the decoder thread tells the window.
 enum Event {
-    Opened(Result<Opened, String>),
-    /// `glass`: its pictures for the 3D view, where that was asked for.
+    Opened(Result<Box<Opened>, String>),
+    /// `glass`: its pictures for the 3D view, where that was asked for, and `warning`: what is wrong with them.
     Frame {
         index: usize,
         frame: Arc<Frame>,
         glass: Option<Glass>,
+        warning: Option<String>,
     },
     Failed {
         index: usize,
@@ -477,7 +489,7 @@ impl Drop for Decoder {
 fn run(source: &mut dyn Source, shared: &Shared, wake: &dyn Fn()) {
     let opened = source.open();
     let index = opened.as_ref().ok().map(|o| o.index.clone());
-    shared.post(Event::Opened(opened), wake);
+    shared.post(Event::Opened(opened.map(Box::new)), wake);
     let Some(index) = index else { return };
     let mut cache: GopCache<Arc<Frame>> = GopCache::new(playback::MAX_HELD_FRAMES);
     let (mut cutter, mut cuts) = (source.cutter(), Cuts::default());
@@ -500,7 +512,10 @@ fn run(source: &mut dyn Source, shared: &Shared, wake: &dyn Fn()) {
         // The other glass's picture first: the decoder then goes on from the frame that plays.
         let glass = solid.then(|| cut(source, &index, &mut cache, cutter.as_mut(), &mut cuts, target)).transpose();
         let event = match glass.and_then(|glass| Ok((serve(source, &index, &mut cache, target)?, glass))) {
-            Ok((frame, glass)) => Event::Frame { index: target, frame, glass },
+            Ok((frame, glass)) => {
+                let fold = cutter.as_ref().filter(|_| solid).and_then(|c| c.fold.as_ref());
+                Event::Frame { index: target, frame, glass, warning: fold.and_then(sim_api::RecordedFold::warning) }
+            }
             Err(error) => {
                 cache.reset_decoder();
                 Event::Failed { index: target, error }
@@ -586,8 +601,14 @@ pub struct PlaybackSession {
     pub shown: Option<usize>,
     /// The frame last asked of the decoder, and when.
     asked: Option<(Want, Instant)>,
-    /// The last frame the decoder couldn't give: a capture waits for it no longer.
-    failed: Option<usize>,
+    /// The last frame the decoder couldn't give, and how often it was asked: [`TRIES`] times at most.
+    failed: Option<(Want, u32)>,
+    /// Where the last tick left the cursor: where it is elsewhere by the next one, somebody moved it.
+    ticked: u64,
+    /// The frame a seek went to, until it or a later one is there.
+    sought: Option<usize>,
+    /// What the decoder thread says of the fold's pictures.
+    fold_said: Option<String>,
     decoder: Option<Decoder>,
     /// The window's time at the last tick while playing.
     played_at: Option<f64>,
@@ -613,6 +634,10 @@ pub struct PlaybackSession {
     /// The script in the Storyboard pane, for the 3D view's camera.
     pub script: Option<Arc<crate::storyboard::Source>>,
 }
+
+/// How often a frame that doesn't decode is asked for while the cursor stays on it: a host too busy the first time
+/// may have it the next, and a damaged one never comes.
+const TRIES: u32 = 2;
 
 /// What a window asks of the 3D view.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -642,6 +667,9 @@ impl PlaybackSession {
             shown: None,
             asked: None,
             failed: None,
+            ticked: 0,
+            sought: None,
+            fold_said: None,
             decoder: None,
             played_at: None,
             frame_times: Vec::new(),
@@ -699,10 +727,14 @@ impl PlaybackSession {
                     let playing = self.cursor.playing;
                     self.cursor = Cursor::new(o.duration_ns);
                     self.cursor.playing = playing;
-                    self.opened = Some(o);
+                    self.opened = Some(*o);
                 }
                 Event::Opened(Err(e)) => self.error = Some(format!("Can't open the recording: {e}")),
-                Event::Frame { index, frame, glass } => {
+                Event::Frame { index, frame, glass, warning } => {
+                    // Without glasses the fold wasn't looked at.
+                    if glass.is_some() {
+                        self.fold_said = warning;
+                    }
                     if let (Some(solid), Some(glass)) = (&mut self.solid, glass.filter(|_| self.shows.is_ok())) {
                         solid.show(index, glass);
                     }
@@ -717,13 +749,14 @@ impl PlaybackSession {
                 }
                 Event::Failed { index, error } => {
                     self.error = Some(format!("Can't show that frame: {error}"));
-                    self.failed = Some(index);
-                    if self.asked.is_some_and(|(w, _)| w.index == index) {
-                        self.asked = None;
+                    if let Some((want, _)) = self.asked.take_if(|(w, _)| w.index == index) {
+                        let before = self.failed.filter(|(w, _)| *w == want).map_or(0, |(_, tries)| tries);
+                        self.failed = Some((want, before + 1));
                     }
                 }
             }
         }
+        self.look_for_a_seek();
         if self.cursor.playing && self.opened.is_some() {
             // Rounded, not cut: the capture clock adds `1/fps` a frame, so a step comes a rounding
             // error short (0.4 - 0.30000000000000004), and cut it would leave a playing cursor a
@@ -735,10 +768,26 @@ impl PlaybackSession {
         } else {
             self.played_at = None;
         }
+        self.ticked = self.cursor.t_ns;
         changed |= self.arrange(t);
         changed |= self.draw(t);
         self.request();
         changed
+    }
+
+    /// Notes a cursor that was moved since the last tick, by whatever moved it, and forgets a seek that is over.
+    fn look_for_a_seek(&mut self) {
+        let wanted = self.wanted();
+        if self.cursor.t_ns != self.ticked {
+            (self.ticked, self.sought) = (self.cursor.t_ns, wanted);
+        }
+        // A loop may have gone back from there meanwhile.
+        self.sought = self.sought.filter(|n| self.shown.is_none_or(|shown| shown < *n) && wanted >= Some(*n));
+    }
+
+    /// What is wrong with the recorded fold, for the 3D view to say.
+    pub fn fold_warning(&self) -> Option<&str> {
+        self.fold_said.as_deref().or_else(|| self.opened.as_ref()?.warning.as_deref())
     }
 
     /// Settles whether the 3D view shows. Flat, it lets go of its pictures.
@@ -764,11 +813,12 @@ impl PlaybackSession {
 
     /// Works out what the 3D view draws at `now`, and sees to it that `pixels` are the frame's while it doesn't show.
     fn draw(&mut self, now: f64) -> bool {
+        self.look_for_a_seek();
         let mut changed = false;
         if let (Some(solid), Some(o), Ok(())) = (&mut self.solid, &self.opened, self.shows) {
             let given = Given {
                 cursor: self.cursor.t_ns,
-                playing: self.cursor.playing,
+                ran: self.cursor.playing && self.sought.is_none(),
                 times: o.index.times(),
                 pictures: &o.pictures,
                 touches: &o.touches,
@@ -810,13 +860,26 @@ impl PlaybackSession {
         self.played().is_some() && self.solid.as_ref().is_some_and(|s| s.moving(now))
     }
 
-    /// Asks the decoder for the frame at the cursor, unless it is on screen or already asked for.
+    /// The frame at the cursor, for the view that shows.
+    fn want(&self) -> Option<Want> {
+        self.wanted().map(|index| Want { index, solid: self.shows.is_ok() })
+    }
+
+    /// Whether `want` failed so often that it isn't asked for again until the cursor is on another frame.
+    fn gave_up(&self, want: Want) -> bool {
+        self.failed.is_some_and(|(w, tries)| w == want && tries >= TRIES)
+    }
+
+    /// Asks the decoder for the frame at the cursor, unless it is on screen, already asked for or given up.
     fn request(&mut self) {
-        let (Some(want), Some(decoder)) = (self.wanted(), &self.decoder) else { return };
-        let want = Want { index: want, solid: self.shows.is_ok() };
+        let (Some(want), Some(decoder)) = (self.want(), &self.decoder) else { return };
+        if self.failed.is_some_and(|(w, _)| w.index != want.index) {
+            // The cursor moved on: what was said of that frame is over too, also where this one is on screen already.
+            (self.failed, self.error) = (None, None);
+        }
         // One asked for with its glasses' pictures is as good where those aren't wanted any more.
         let coming = |(w, _): (Want, _)| w.index == want.index && w.solid >= want.solid;
-        if self.has(want.index) || self.asked.is_some_and(coming) {
+        if self.has(want.index) || self.gave_up(want) || self.asked.is_some_and(coming) {
             return;
         }
         decoder.want(want);
@@ -839,7 +902,7 @@ impl PlaybackSession {
         if self.opened.is_none() {
             return self.error.is_some();
         }
-        self.wanted().is_none_or(|w| self.has(w) || self.failed == Some(w))
+        self.want().is_none_or(|w| self.has(w.index) || self.gave_up(w))
     }
 
     /// Whether the window should keep ticking on its own: while playing. (A decode in flight
@@ -1000,8 +1063,12 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
 
 /// The recorded device the window's compositor draws this frame; none gives its GPU memory back.
 pub fn scene_of(s: &State) -> Option<simee_scene::gpu::played::Played> {
-    let sight = s.visible && crate::placement::open_page(s).is_none();
-    s.player.shown().filter(|_| sight)?.played().cloned()
+    s.player.shown().filter(|_| s.visible && on_stage(s))?.played().cloned()
+}
+
+/// Whether the stage shows the recording, not a host page or the note that the device is in a pop-out.
+fn on_stage(s: &State) -> bool {
+    crate::placement::open_page(s).is_none() && !s.selected.as_deref().is_some_and(|u| s.popouts.is_open(u))
 }
 
 /// ⌘3 and the view's shortcuts while a recording shows: whether the player took `action`. A recording's device is
@@ -1013,6 +1080,8 @@ pub fn takes(s: &mut State, action: &Action, now: f64) -> bool {
     }
     match action {
         Action::ToggleView3d => apply(s, Op::Toggle3d, now),
+        // Out of sight the camera stays as it is.
+        Action::View3d(_) if !on_stage(s) => {}
         Action::View3d(View3d::FaceOn) => apply(s, Op::Camera(solid::Move::Look(Preset::Face)), now),
         Action::View3d(View3d::View(view)) => apply(s, Op::Camera(solid::Move::Look(*view)), now),
         Action::View3d(View3d::Flip | View3d::Spin(_)) => {}
@@ -1042,7 +1111,7 @@ pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
             let mut chars = t.chars();
             match (chars.next(), chars.next()) {
                 (Some(c), None) => {
-                    let solid = s.player.shown().is_some_and(|p| p.played().is_some());
+                    let solid = on_stage(s) && s.player.shown().is_some_and(|p| p.played().is_some());
                     if let Some(m) = solid::move_for(c, k.mods.shift).filter(|_| solid) {
                         s.actions.push(Action::Playback(Op::Camera(m)));
                         tx.request_poll();
@@ -1118,6 +1187,9 @@ pub fn canvas(p: &PlaybackSession, hidden: &[sim_recording::timeline::Track], da
     if let Some(said) = p.played().and(p.solid.as_ref()).and_then(Solid::said) {
         out = out.child(text(said.to_owned()).key("playback-script").font(type_::LABEL).color(t.text_secondary).truncate());
     }
+    if let Some(why) = p.played().and(p.fold_warning()) {
+        out = out.child(text(why.to_owned()).key("playback-fold").font(type_::LABEL).color(t.text_secondary).truncate());
+    }
     out = out.child(transport(p, t));
     match &p.timeline {
         Some(tl) => out.child(crate::timeline::view(tl, &p.cursor, hidden, t, dark, crate::timeline::WINDOW)),
@@ -1192,22 +1264,28 @@ fn view_buttons(p: &PlaybackSession, t: Theme) -> Vec<El> {
 fn touch_layer(p: &PlaybackSession) -> Option<El> {
     let (style, opened) = (p.touches.as_ref()?, p.opened.as_ref()?);
     let (w, h) = p.pixels.size();
-    let marks = opened.touches.marks(style, i64::try_from(p.cursor.t_ns).unwrap_or(i64::MAX));
+    let t_ns = p.shown.and_then(|n| opened.index.times().get(n).copied());
+    let picture = t_ns.and_then(|t| playback::picture_at(&opened.pictures, t));
+    let since = t_ns.map_or(0, |t| solid::shown_since(&opened.pictures, t));
+    let ns = |t| i64::try_from(t).unwrap_or(i64::MAX);
+    let marks = opened.touches.marks_since(style, ns(p.cursor.t_ns), ns(since));
     if marks.is_empty() || w == 0 || h == 0 {
         return None;
     }
-    let (left, top, scale) = picture_place(opened, p.shown, (w, h));
-    let on = |at: [f64; 2]| [left + at[0] as f32 * scale, top + at[1] as f32 * scale];
+    let [left, top, width, height] = picture_place(picture, (w, h));
+    // The video may be smaller than the screen, whose pixels the touches are in.
+    let space = opened.screens.touch_space(None, picture, (width as u32, height as u32));
+    let on = |at: [f64; 2]| [left + at[0] as f32 / space.0 * width, top + at[1] as f32 / space.1 * height];
     let [r, g, b] = style.color;
     let base = rune::color::hex(&format!("#{r:02x}{g:02x}{b:02x}")).unwrap_or(rune::Color::WHITE);
     let mut shape = rune::Shape::new().view_box(w as f32, h as f32);
     for m in &marks {
         let color = base.alpha(m.alpha.clamp(0.0, 1.0));
-        let width = (w as f32 * 0.004).max(2.0);
+        let line = (w as f32 * 0.004).max(2.0);
         if m.trail.len() > 1 {
-            shape = shape.stroke(m.trail.iter().map(|q| on(*q)).collect::<Vec<_>>(), width * 2.0, base.alpha(m.alpha * 0.6));
+            shape = shape.stroke(m.trail.iter().map(|q| on(*q)).collect::<Vec<_>>(), line * 2.0, base.alpha(m.alpha * 0.6));
         }
-        let radius = (w as f32 - 2.0 * left) * m.size / 2.0;
+        let radius = width * m.size / 2.0;
         let [x, y] = on(m.at);
         let ring = (0..=RING_POINTS)
             .map(|i| {
@@ -1215,24 +1293,16 @@ fn touch_layer(p: &PlaybackSession) -> Option<El> {
                 [x + radius * a.cos(), y + radius * a.sin()]
             })
             .collect::<Vec<_>>();
-        shape = shape.stroke(ring, width, color);
+        shape = shape.stroke(ring, line, color);
     }
     Some(rune::canvas(shape).key("playback-touches").role("none").absolute(0.0, 0.0).w_full().h_full().inert())
 }
 
-/// Where the device's picture lies in frame `shown`, `size` pixels large: its left and top there, and its
-/// scale. The whole frame for a recording that says nothing, and for a frame already cut to its picture.
-fn picture_place(opened: &Opened, shown: Option<usize>, size: (u32, u32)) -> (f32, f32, f32) {
-    let t_ns = shown.and_then(|n| opened.index.times().get(n).copied());
-    let picture = t_ns.and_then(|t| playback::picture_at(&opened.pictures, t));
-    match picture.and_then(|p| Some((p.width.max(1), p.rect.as_ref()?))) {
-        Some((width, r)) => {
-            let cut = (r.width, r.height) == size;
-            let (x, y) = if cut { (0, 0) } else { (r.x, r.y) };
-            (x as f32, y as f32, r.width as f32 / width as f32)
-        }
-        None => (0.0, 0.0, 1.0),
-    }
+/// Where the device's `picture` lies in a frame `size` pixels large: left, top, width and height. The whole frame for a
+/// recording that says nothing, and for a frame already cut to its picture.
+fn picture_place(picture: Option<&Picture>, size: (u32, u32)) -> [f32; 4] {
+    let rect = picture.and_then(|p| p.rect.as_ref()).filter(|r| (r.width, r.height) != size && r.width > 0 && r.height > 0);
+    rect.map_or([0, 0, size.0, size.1], |r| [r.x, r.y, r.width, r.height]).map(|v| v as f32)
 }
 
 /// Straight pieces a touch ring is drawn as.
@@ -1360,6 +1430,7 @@ fn scene_opened(kind: Option<Kind>) -> Opened {
         touches: Gestures::default(),
         pictures: Vec::new(),
         device: None,
+        ..Opened::default()
     }
 }
 
@@ -1406,6 +1477,7 @@ impl Source for LateSource {
             touches: Gestures::default(),
             pictures: Vec::new(),
             device: None,
+            ..Opened::default()
         })
     }
 
@@ -1444,12 +1516,17 @@ fn solid_scene(s: &mut State, asked: Asked) {
     let device = serde_json::from_value(json!({"id": "recorded", "name": "iPhone Duo", "platform": "ios", "form_factor": "foldable",
         "screen": {"width": 1398, "height": 2034, "scale": 3.0},
         "displays": [{"name": "outer", "width": 1398, "height": 2034}, {"name": "inner", "width": 2853, "height": 2007}]}));
+    let screens = device.as_ref().map(Screens::of).unwrap_or_default();
     let device = device.ok().and_then(|d| Device::of(&d, DeviceStates::parse(rows.join("\n").as_bytes())));
     let swipe = json!({"t": 3_900_000_000u64, "d": 400_000_000, "track": "input", "type": "swipe", "src": "api",
         "args": {"x1": 1900.0, "y1": 1500.0, "x2": 2500.0, "y2": 700.0}, "ok": true});
     let swipe: Vec<Recorded> = serde_json::from_value(swipe).into_iter().collect();
-    let opened =
-        Opened { device: device.map(Arc::new), touches: touch::gestures(&swipe), ..scene_opened(s.selected_info().and_then(|d| d.kind())) };
+    let opened = Opened {
+        device: device.map(Arc::new),
+        screens,
+        touches: touch::gestures(&swipe),
+        ..scene_opened(s.selected_info().and_then(|d| d.kind()))
+    };
     let (inner, outer) = (counter_frame(952, 670, 43), counter_frame(466, 678, 12));
     let mut session = PlaybackSession::fixed("20261202-101500", opened, &inner, 4_300_000_000);
     session.still = Some(Glass { live: Some(sim_body::body::Display::Inner), first: Arc::new(inner), other: Some(Arc::new(outer)) });
@@ -1525,6 +1602,7 @@ mod tests {
             touches: Gestures::default(),
             pictures: Vec::new(),
             device: None,
+            ..Opened::default()
         }
     }
 
@@ -1643,6 +1721,50 @@ mod tests {
         settle(&mut p);
         assert_eq!(p.error.as_deref(), Some("Can't open the recording: no such recording"));
         assert!(!p.command(Command::Toggle), "nothing to play");
+    }
+
+    /// A recording whose frame 5 is damaged; it counts how often that one is asked for.
+    struct Damaged(Arc<AtomicUsize>);
+
+    impl Source for Damaged {
+        fn open(&mut self) -> Result<Opened, String> {
+            Ok(opened(30, 1))
+        }
+
+        fn decode(&mut self, _: &FrameIndex, from: usize, to: usize, _: bool, out: &mut dyn FnMut(usize, Frame)) -> Result<(), String> {
+            if to == 5 {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                return Err("damaged".into());
+            }
+            (from..=to).for_each(|i| out(i, counter_frame(8, 8, i)));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_frame_that_doesnt_decode_is_tried_twice_and_then_left_until_the_cursor_moves() {
+        let asked = Arc::<AtomicUsize>::default();
+        let mut p = PlaybackSession::open("rec", Box::new(Damaged(asked.clone())), Box::new(|| {}));
+        settle(&mut p);
+        for times in [2, 4] {
+            p.command(Command::Seek(500_000_000));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            p.tick(0.0);
+            while !p.settled() {
+                assert!(Instant::now() < deadline, "the decoder answered");
+                p.wait(Duration::from_millis(50));
+                p.tick(0.0);
+            }
+            for _ in 0..5 {
+                p.wait(Duration::from_millis(20));
+                p.tick(0.0);
+            }
+            assert_eq!(asked.load(Ordering::SeqCst), times);
+            assert_eq!(p.error.as_deref(), Some("Can't show that frame: damaged"));
+            p.command(Command::Frame(Dir::Forward));
+            until(&mut p);
+            assert_eq!(p.shown, Some(6), "the next one comes, and nothing is said any more");
+        }
     }
 
     /// A ring save keeps the GOP before its origin (#1049): its frames are all at 0, and the
@@ -1806,6 +1928,37 @@ mod tests {
         assert_eq!(p.played().expect("drawn").glasses.hinge, 0.0);
     }
 
+    /// The same while it plays, where a late frame has the hinge go to the end of the one shown.
+    #[test]
+    fn a_seek_ahead_while_playing_keeps_the_hinge_and_a_late_frame_moves_it_on() {
+        let (mut p, _) = folding();
+        p.command(Command::Seek(1_500_000_000));
+        until(&mut p);
+        let time = |p: &PlaybackSession| p.solid.as_ref().and_then(Solid::time);
+        p.command(Command::Toggle);
+        p.tick(0.0);
+        p.command(Command::Seek(3_500_000_000));
+        p.draw(0.0);
+        assert_eq!(time(&p), Some(1_500_000_000), "the moment before the seek stays");
+        // Ticks go on before the decoder has it: the playing cursor moves, the picture doesn't.
+        p.look_for_a_seek();
+        p.cursor.advance(10_000_000);
+        p.ticked = p.cursor.t_ns;
+        p.draw(0.01);
+        assert_eq!(time(&p), Some(1_500_000_000));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while p.shown != Some(35) {
+            assert!(Instant::now() < deadline, "the decoder answered");
+            p.wait(Duration::from_millis(50));
+            p.tick(0.0);
+        }
+        assert_eq!((p.sought, time(&p)), (None, Some(3_510_000_000)));
+        p.cursor.advance(200_000_000);
+        p.ticked = p.cursor.t_ns;
+        p.draw(0.2);
+        assert_eq!(time(&p), Some(3_599_999_999), "played on, its frame is late");
+    }
+
     fn solid_runtime(scene: &str) -> Runtime<State> {
         let scene = SOLID_SCENES.iter().find(|(name, _)| *name == scene).expect("a scene").1;
         let mut s = crate::init();
@@ -1839,8 +1992,26 @@ mod tests {
         frames(&mut rt);
         assert!(info(&rt, "playback-3d").is_some());
         assert_eq!(rt.state.scene.view3d.on, on);
+        assert!(info(&rt, "playback-fold").is_none());
+        rt.update(|s, _| s.player.shown_mut().expect("shown").fold_said = Some("2 frames couldn't be decoded".into()));
+        frames(&mut rt);
+        assert!(info(&rt, "playback-fold").is_some(), "a damaged fold is said under the picture");
         rt.state.player.close();
         frames(&mut rt);
+        assert!(scene_of(&rt.state).is_none());
+    }
+
+    /// The stage says that the device is in a pop-out: the recording behind it draws nothing and holds no GPU memory.
+    #[test]
+    fn a_popped_out_device_covers_the_recording() {
+        let mut rt = solid_runtime("playback-3d");
+        assert!(scene_of(&rt.state).is_some());
+        let udid = rt.state.selected.clone().expect("a device");
+        rt.update(|s, _| s.actions.push(Action::PopOut(udid.clone())));
+        frames(&mut rt);
+        rt.state.selected = Some(udid);
+        frames(&mut rt);
+        assert!(info(&rt, "popped-placeholder").is_some() && info(&rt, "playback-3d").is_none());
         assert!(scene_of(&rt.state).is_none());
     }
 
@@ -1870,7 +2041,15 @@ mod tests {
             (0..3).for_each(|_| frames(rt));
         };
         assert!(follows(&rt));
-        key(&mut rt, "4");
+        // Behind a host page no key moves it.
+        crate::placement::toggle_page(&mut rt.state, crate::sidebar::PaneId::Tooling);
+        assert!(crate::placement::open_page(&rt.state).is_some() && scene_of(&rt.state).is_none());
+        key(&mut rt, "5");
+        rt.key(KeyEvent { key: Key::Command('5'), mods: Mods { cmd: true, ..Mods::default() } });
+        frames(&mut rt);
+        assert!(follows(&rt));
+        crate::placement::toggle_page(&mut rt.state, crate::sidebar::PaneId::Tooling);
+        key(&mut rt, "5");
         assert!(!follows(&rt));
         let yaw = solid::looks(rt.state.player.shown().and_then(|p| p.played()).expect("drawn"))[0];
         assert!(yaw.abs() > 90.0, "from behind: {yaw}");
@@ -1958,13 +2137,12 @@ mod tests {
     fn touch_marks_lie_on_the_picture_not_on_the_bars_beside_it() {
         let rect = |x, y, width, height| Some(sim_recording::recording::Rect { x, y, width, height, ..Default::default() });
         let picture = |t_ns, width, height, rect| Picture { t_ns, width, height, rect, ..Default::default() };
-        let mut o = opened(10, 5);
-        assert_eq!(picture_place(&o, Some(0), (880, 1280)), (0.0, 0.0, 1.0), "a recording that says nothing");
-        let second = o.index.times()[5];
-        o.pictures = vec![picture(0, 880, 1280, rect(0, 0, 880, 1280)), picture(second, 1280, 880, rect(0, 338, 880, 604))];
-        assert_eq!(picture_place(&o, Some(4), (880, 1280)), (0.0, 0.0, 1.0));
-        assert_eq!(picture_place(&o, Some(5), (880, 1280)), (0.0, 338.0, 0.6875), "turned, and shrunk to fit");
-        assert_eq!(picture_place(&o, Some(5), (880, 604)), (0.0, 0.0, 0.6875), "a frame without its bars");
+        assert_eq!(picture_place(None, (880, 1280)), [0.0, 0.0, 880.0, 1280.0], "a recording that says nothing");
+        let whole = picture(0, 880, 1280, rect(0, 0, 880, 1280));
+        assert_eq!(picture_place(Some(&whole), (880, 1280)), [0.0, 0.0, 880.0, 1280.0]);
+        let turned = picture(1, 1280, 880, rect(0, 338, 880, 604));
+        assert_eq!(picture_place(Some(&turned), (880, 1280)), [0.0, 338.0, 880.0, 604.0], "turned, and shrunk to fit");
+        assert_eq!(picture_place(Some(&turned), (880, 604)), [0.0, 0.0, 880.0, 604.0], "a frame without its bars");
     }
 
     /// #6298: a held recording keeps its segments beside the WebM, and it is the segments that play.
@@ -1978,16 +2156,30 @@ mod tests {
         let (width, height) = (video.pictures[1].width, video.pictures[1].height);
         let rect = video.pictures[1].rect.as_mut().unwrap();
         (rect.width, rect.height) = (width / 2, height / 2);
-        let bars = (rect.x as f32, rect.y as f32, 0.5);
-        let place = |dir: &std::path::Path| {
-            let mut o = opened(10, 5);
-            o.pictures = pictures(dir, &manifest);
-            o.index = playback::read_index(dir, manifest.video.as_ref().unwrap()).unwrap();
-            let shown = o.index.times().iter().position(|t| *t == o.pictures[1].t_ns).expect("a picture begins at a frame");
-            picture_place(&o, Some(shown), (width, height))
-        };
-        assert_eq!(place(&segments), (0.0, 0.0, 1.0), "a segment holds the picture alone");
+        let bars = [rect.x, rect.y, rect.width, rect.height].map(|v| v as f32);
+        let place = |dir: &std::path::Path| picture_place(Some(&pictures(dir, &manifest)[1]), (width, height));
+        assert_eq!(place(&segments), [0.0, 0.0, width as f32, height as f32], "a segment holds the picture alone");
         assert_eq!(place(&webm), bars, "the WebM's own layout");
+    }
+
+    /// The corpus's Duo is recorded 480 pixels wide, and its touches are in the screens' own pixels.
+    #[test]
+    fn a_flat_touch_lies_where_it_was_made_on_a_picture_smaller_than_the_screen() {
+        let dir = corpus();
+        let manifest = Manifest::parse(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+        let (screens, pictures) = (Screens::of(&manifest.device), pictures(&dir, &manifest));
+        let inner = pictures.iter().find(|p| p.display.as_deref() == Some("inner")).expect("it unfolds");
+        let [_, _, w, h] = picture_place(Some(inner), (480, 480));
+        assert_eq!((w, h), (480.0, 336.0));
+        let space = screens.touch_space(None, Some(inner), (w as u32, h as u32));
+        let x = 1997.0 / space.0 * w;
+        assert!((x - 1997.0 / 2853.0 * 480.0).abs() < 1.0, "{x} of 480, in {space:?}");
+        let outer = screens.touch_space(None, Some(&pictures[0]), (328, 480));
+        assert_eq!(outer, (1398.0, 2034.0), "each screen has its own");
+        // One screen, held on its side: the same pixels the other way round.
+        let phone = serde_json::from_value(json!({"id": "x", "screen": {"width": 1206, "height": 2622, "scale": 3.0}})).expect("a device");
+        assert_eq!(Screens::of(&phone).touch_space(None, None, (1280, 588)), (2622.0, 1206.0));
+        assert_eq!(Screens::default().touch_space(None, None, (8, 8)), (8.0, 8.0), "a recording that says nothing");
     }
 
     #[test]
@@ -2269,6 +2461,7 @@ mod tests {
                 touches: Gestures::default(),
                 pictures: Vec::new(),
                 device: None,
+                ..Opened::default()
             })
         }
 

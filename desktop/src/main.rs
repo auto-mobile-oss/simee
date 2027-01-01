@@ -2590,6 +2590,19 @@ pub fn live_point_of(turn: Rotation, raw: Option<(u32, u32)>, p: (f32, f32), edg
     }
 }
 
+/// The other way around: the upright screen's pixel that the `raw` panel's pixel `p` shows as, turned `turn`.
+#[cfg(any(target_os = "macos", test))]
+pub fn upright_point_of(turn: Rotation, raw: Option<(u32, u32)>, p: (f32, f32)) -> (f32, f32) {
+    match raw.filter(|_| turn != Rotation::Deg0) {
+        Some(raw) => {
+            // A cast of a float saturates, and the turn clamps onto the panel.
+            let (x, y) = turn.panel_to_screen((p.0 as u32, p.1 as u32), raw);
+            (x as f32, y as f32)
+        }
+        None => p,
+    }
+}
+
 /// An input on its way to the device: a touch rings on the screen, and the foreground app is
 /// read again soon ([`ripple`], [`device_header`], #3443).
 fn note_touch(s: &mut State, input: &Input, t: f64) {
@@ -4164,6 +4177,12 @@ mod tests {
         // Unturned (the cover), and before a frame: as they are.
         assert_eq!(live_point_of(Rotation::Deg0, Some(outer), (10.5, 20.5), Some(Bottom)), ((10.5, 20.5), Some(Bottom)));
         assert_eq!(live_point_of(turn, None, (10.5, 20.5), None), ((10.5, 20.5), None));
+        // A recording gets the point back as it was clicked, whichever way the screen is turned.
+        for turn in [Rotation::Deg0, Rotation::Deg90, Rotation::Deg180, Rotation::Deg270] {
+            let (panel, _) = live_point_of(turn, Some(inner), (700.0, 1000.0), None);
+            assert_eq!(upright_point_of(turn, Some(inner), panel), (700.0, 1000.0), "{turn:?}");
+        }
+        assert_eq!(upright_point_of(Rotation::Deg90, None, (10.5, 20.5)), (10.5, 20.5), "before the first frame");
         assert_eq!(live_turn_of(None), Rotation::Deg0, "before a device connects");
     }
 

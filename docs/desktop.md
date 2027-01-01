@@ -1722,17 +1722,20 @@ quits. A device simee has no body for stays flat.
   its picture and the other the last one it had. Both are always of one recorded time. While the frame for a seek is still
   being decoded, the earlier moment stays as a whole; when a frame is late in playback, the hinge waits with it.
 - **The camera** moves by itself: it looks from a side that follows the hinge and keeps the body, as folded, in the stage.
-  A drag orbits, a shift-drag or a trackpad's scroll pans, the wheel, ⌘ and a scroll, a pinch and + / - zoom; `1` to `5` are front,
-  three quarters, side, back and face, W A S D orbit (with shift they pan). From then on it is moved by hand, until `C` or the
+  A drag orbits, a shift-drag or a trackpad's scroll pans, the wheel, ⌘ and a scroll, a pinch and + / - zoom; `1`, `2`, `4` and `5`
+  are three quarters, front, side and back as with ⌘ on a live device, `3` is the face, W A S D orbit (with shift they pan). From then on it is moved by hand, until `C` or the
   eye in the transport lets it follow the device again. None of this stops the recording.
-- **Touches** lie on the glass where they were made, with a gap where the body hides them.
+- **Touches** lie on the glass where they were made, with a gap where the body hides them. One that still fades when the
+  other screen takes over, or the screen turns, goes with the old picture.
+- **What can't be read** of the recorded fold is said under the picture: frames that don't decode, or a track that is damaged.
 
 Paused and with the camera at rest nothing is drawn. Closing the recording or going flat gives the GPU memory back. Code:
 `desktop/src/player/solid.rs`, `player/scene/src/gpu/played.rs`. Scenes: `playback-3d`, `playback-3d-light`, `playback-3d-flat`.
 
 **A camera script.** While the Storyboard pane shows with a script open, its script moves the camera (and the device, where it
 flips, spins or folds it) on the recording's clock, as `scene_record` would draw it: its time 0 is the recording's start. A
-drag pauses the script's camera, not the recording, and `C` or the eye gives it back. Saving the file plays the new one; what
+drag pauses the script's camera, not the recording, and `C` or the eye gives it back. A camera already moved by hand stays
+where it is when the pane opens. Saving the file plays the new one; what
 of a script isn't drawn here (`environment`, `finish`) is said under the picture. Leave the pane and the camera follows the
 device.
 

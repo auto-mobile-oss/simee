@@ -196,10 +196,16 @@ impl Gestures {
     /// What is on the screen at `t_ns`: the latest [`MAX_MARKS`] gestures that began by then and
     /// haven't faded.
     pub fn marks(&self, style: &Style, t_ns: i64) -> Vec<Mark> {
+        self.marks_since(style, t_ns, i64::MIN)
+    }
+
+    /// [`Gestures::marks`] without the gestures that began before `since`: when the screen they were made on gave way
+    /// to another, or turned, their places are none of the one that shows now.
+    pub fn marks_since(&self, style: &Style, t_ns: i64, since: i64) -> Vec<Mark> {
         let fade = i64::from(style.fade_ms) * 1_000_000;
         let begun = self.items.partition_point(|g| g.t_ns <= t_ns);
         let live = self.latest(begun, |end| t_ns.saturating_sub(end) < fade);
-        let mut marks: Vec<Mark> = live.into_iter().map(|g| mark(g, style, t_ns, fade)).collect();
+        let mut marks: Vec<Mark> = live.into_iter().filter(|g| g.t_ns >= since).map(|g| mark(g, style, t_ns, fade)).collect();
         marks.reverse();
         marks
     }
@@ -400,6 +406,13 @@ mod tests {
         let hold = |i: i64| input(i, "tap", json!({"x": i, "y": 1, "hold_ms": 1e15}), None);
         let marks = gestures(&(0..1_000).map(hold).collect::<Vec<_>>()).marks(&Style::default(), 2_000_000_000);
         assert_eq!((marks.len(), marks[0].at[0], marks[MAX_MARKS - 1].at[0]), (MAX_MARKS, 936.0, 999.0));
+    }
+
+    #[test]
+    fn a_touch_of_the_screen_before_is_left_out() {
+        let g = gestures(&[input(100, "tap", json!({"x": 1, "y": 1}), None), input(300, "tap", json!({"x": 2, "y": 2}), None)]);
+        let at = |since: i64| g.marks_since(&Style::default(), 350 * MS, since * MS).iter().map(|m| m.at[0]).collect::<Vec<_>>();
+        assert_eq!((at(0), at(200), at(300), at(301)), (vec![1.0, 2.0], vec![2.0], vec![2.0], vec![]));
     }
 
     #[test]

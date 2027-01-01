@@ -100,7 +100,13 @@ impl Live {
     /// it is unfolded, the CarPlay display while it shows, through its HID service).
     pub fn touch(&self, x: f32, y: f32, phase: Phase) {
         let (Some(hid), Some(screen)) = (&self.hid, self.screen()) else { return };
-        crate::record::note_touch(&self.udid, x, y, phase);
+        // A recording's video and the API's taps are upright, so this is too. Recordings from before #6297 have the
+        // panel's point here, and nothing in them tells the two apart: a click of theirs on a turned screen (an iPhone
+        // Duo's inner one always is) reads as an upright point and is drawn in the wrong place. Clicks on an unturned
+        // screen and everything the API sent read right.
+        let (turn, raw) = self.shared.view();
+        let (up_x, up_y) = crate::upright_point_of(turn, raw, (x, y));
+        crate::record::note_touch(&self.udid, up_x, up_y, phase);
         let at = screen.normalize(Point::new(f64::from(x), f64::from(y)));
         let carplay = self.shared.showing_carplay.load(Ordering::Relaxed);
         let target = Target::of(carplay, self.shared.screen_id.load(Ordering::Relaxed));

@@ -962,7 +962,7 @@ pub fn touch_args(x: f32, y: f32, phase: sim_core::gesture::Phase) -> Value {
 
 /// Tells the recorder of `device` (when something records it) of one touch phase the window sent
 /// by itself, without the API: a take's events track would otherwise miss what a person did by
-/// hand (#1041). Cheap when nothing records.
+/// hand (#1041). `x` and `y` are the upright screen's pixels, as the API's are. Cheap when nothing records.
 pub fn note_touch(device: &str, x: f32, y: f32, phase: sim_core::gesture::Phase) {
     sim_api::note_input(device, "touch", touch_args(x, y, phase), sim_hostclock::mono_ns(), 0);
 }

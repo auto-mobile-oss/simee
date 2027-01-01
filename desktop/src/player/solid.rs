@@ -20,7 +20,7 @@ use sim_core::frame::Frame;
 use sim_core::rotation::Rotation;
 use sim_recording::playback::picture_at;
 use sim_recording::recording::device_state::{DeviceStates, Screen};
-use sim_recording::recording::touch::{Gestures, Style};
+use sim_recording::recording::touch::{self, Gestures, Style};
 use sim_recording::recording::{Device as ManifestDevice, Picture};
 use simee_scene::gpu::played::Played;
 
@@ -69,15 +69,16 @@ pub enum Move {
 const STEP: f32 = 12.0;
 const STOPS: f32 = 0.25;
 
-/// The camera's keys, which the transport leaves free. Shift pans where it would orbit.
+/// The camera's keys, which the transport leaves free: 1, 2, 4 and 5 are the live view's ⌘1, ⌘2, ⌘4 and ⌘5
+/// (`scene::Command::for_key`), and 3, whose ⌘3 is the switch, is its ⌘0. Shift pans where it would orbit.
 pub fn move_for(key: char, shift: bool) -> Option<Move> {
     let go = |x, y| Some(if shift { Move::Pan(x, y) } else { Move::Orbit(x, y) });
     match key.to_ascii_lowercase() {
-        '1' => Some(Move::Look(View::Front)),
-        '2' => Some(Move::Look(View::ThreeQuarter)),
-        '3' => Some(Move::Look(View::Side)),
-        '4' => Some(Move::Look(View::Back)),
-        '5' => Some(Move::Look(View::Face)),
+        '1' => Some(Move::Look(View::ThreeQuarter)),
+        '2' => Some(Move::Look(View::Front)),
+        '3' => Some(Move::Look(View::Face)),
+        '4' => Some(Move::Look(View::Side)),
+        '5' => Some(Move::Look(View::Back)),
         'c' => Some(Move::Follow),
         'a' => go(-STEP, 0.0),
         'd' => go(STEP, 0.0),
@@ -89,6 +90,50 @@ pub fn move_for(key: char, shift: bool) -> Option<Move> {
     }
 }
 
+/// The recorded device's screens in their own pixels, which the touches are in: by name where there are two, and the one
+/// it started with.
+#[derive(Clone, Debug, Default)]
+pub struct Screens {
+    displays: Vec<(String, (u32, u32))>,
+    screen: Option<(u32, u32)>,
+}
+
+impl Screens {
+    pub fn of(d: &ManifestDevice) -> Screens {
+        Screens {
+            displays: d.displays.iter().map(|p| (p.name.clone(), (p.width, p.height))).collect(),
+            screen: d.screen.as_ref().map(|s| (s.width, s.height)),
+        }
+    }
+
+    fn named(&self, name: &str) -> Option<(u32, u32)> {
+        self.displays.iter().find(|(n, _)| n == name).map(|(_, px)| *px)
+    }
+
+    /// The pixels the touches on `live`'s picture are in, where `live` isn't known on the screen `picture` names. The
+    /// picture itself may be smaller: `shown` is its size on screen, which says how it lies.
+    pub fn touch_space(&self, live: Option<Display>, picture: Option<&Picture>, shown: (u32, u32)) -> (f32, f32) {
+        let live = live.map(|d| if d == Display::Outer { "outer" } else { "inner" });
+        let own = live.or_else(|| picture?.display.as_deref()).and_then(|name| self.named(name));
+        let encoded = picture.map(|p| (p.width, p.height));
+        let some = |(w, h): &(u32, u32)| *w > 0 && *h > 0;
+        let (w, h) = own.or(self.screen).filter(some).or(encoded.filter(some)).unwrap_or(shown);
+        let turned = (shown.0 > shown.1) != (w > h);
+        if turned { (h as f32, w as f32) } else { (w as f32, h as f32) }
+    }
+}
+
+/// Since when the screen at `t_ns` has shown as it does then: the last time another one took its place, or it turned.
+/// A touch from before lies in other pixels.
+pub fn shown_since(pictures: &[Picture], t_ns: u64) -> u64 {
+    let Some(now) = picture_at(pictures, t_ns) else { return 0 };
+    let Some(at) = pictures.iter().position(|p| std::ptr::eq(p, now)) else { return 0 };
+    let same = |p: &&Picture| (&p.display, p.width, p.height) == (&now.display, now.width, now.height);
+    let run = pictures[..=at].iter().rev().take_while(same).count();
+    // The first one has shown all along.
+    if run > at { 0 } else { pictures[at + 1 - run].t_ns }
+}
+
 /// The recorded device, read once when the recording opens.
 #[derive(Clone, Debug)]
 pub struct Device {
@@ -96,27 +141,23 @@ pub struct Device {
     /// Its id and its name, by which a script may call it.
     names: [String; 2],
     states: DeviceStates,
-    /// The screens' own pixels, which the touches are in: by name where there are two, and the one it started with.
-    displays: Vec<(String, (u32, u32))>,
-    screen: Option<(u32, u32)>,
+    screens: Screens,
 }
 
 impl Device {
     /// None for a device simee has no body for.
     pub fn of(d: &ManifestDevice, states: DeviceStates) -> Option<Device> {
-        let displays: Vec<_> = d.displays.iter().map(|p| (p.name.clone(), (p.width, p.height))).collect();
-        let named = |name: &str| displays.iter().find(|(n, _)| n == name).map(|(_, px)| *px);
-        let screen = d.screen.as_ref().map(|s| (s.width, s.height));
+        let screens = Screens::of(d);
         let recorded = Recorded {
             names: [d.id.clone(), d.name.clone()],
             platform: d.platform,
             kind: kind(d),
             screen: d.screen.as_ref().map(|s| ((s.width, s.height), s.scale)),
-            outer: named("outer"),
-            inner: named("inner"),
+            outer: screens.named("outer"),
+            inner: screens.named("inner"),
         };
         let names = recorded.names.clone();
-        Some(Device { body: recorded.body()?, names, states, displays, screen })
+        Some(Device { body: recorded.body()?, names, states, screens })
     }
 
     /// How it was held at `t_ns`.
@@ -128,16 +169,6 @@ impl Device {
     fn went_dark(&self, from: u64, to: u64) -> bool {
         let ns = |t| i64::try_from(t).unwrap_or(i64::MAX);
         self.states.rows().iter().any(|r| r.t > ns(from) && r.t <= ns(to) && r.state.screen == Some(Screen::Off))
-    }
-
-    /// The pixels the touches on `live`'s picture are in: the picture itself may be smaller.
-    fn touch_space(&self, live: Option<Display>, picture: Option<&Picture>, shown: (u32, u32)) -> (f32, f32) {
-        let live = live.map(|d| if d == Display::Outer { "outer" } else { "inner" });
-        let name = live.or_else(|| picture?.display.as_deref());
-        let own = self.displays.iter().find(|(n, _)| name == Some(n.as_str())).map(|(_, px)| *px);
-        let (w, h) = own.or(self.screen).filter(|(w, h)| *w > 0 && *h > 0).unwrap_or(shown);
-        let turned = (shown.0 > shown.1) != (w > h);
-        if turned { (h as f32, w as f32) } else { (w as f32, h as f32) }
     }
 }
 
@@ -163,14 +194,14 @@ pub struct Glass {
 }
 
 /// The time to draw with the frame shown from `from` to before `until`: the cursor's while it is there. While the frame
-/// for the cursor is still coming it is a time this frame was on screen at: when playing, its last one; else the one
-/// drawn `last`, if it was this frame's, and its first one if not.
-pub fn drawn_time(last: Option<u64>, cursor: u64, (from, until): (u64, u64), playing: bool) -> u64 {
+/// for the cursor is still coming it is a time this frame was on screen at: where playback `ran` past it, its last one;
+/// after a seek the one drawn `last`, if it was this frame's, and its first one if not.
+pub fn drawn_time(last: Option<u64>, cursor: u64, (from, until): (u64, u64), ran: bool) -> u64 {
     let end = until.saturating_sub(1).max(from);
     if (from..=end).contains(&cursor) {
         return cursor;
     }
-    if playing && cursor > end {
+    if ran && cursor > end {
         return end;
     }
     last.filter(|t| (from..=end).contains(t)).unwrap_or(from)
@@ -202,17 +233,16 @@ fn thinned<T: Copy>(points: &[T], most: usize) -> Vec<T> {
     (0..most).map(|i| points[i * (points.len() - 1) / (most - 1)]).collect()
 }
 
-/// The touches at `t_ns` on `played`'s live glass, whose picture they are on in pixels of `space`.
-fn marks(touches: &Gestures, style: &Style, t_ns: u64, space: (f32, f32), played: &Played, size: [f32; 2]) -> Vec<Mark> {
-    let all = touches.marks(style, i64::try_from(t_ns).unwrap_or(i64::MAX));
-    if all.is_empty() {
+/// The `touches` on `played`'s live glass, whose picture they are on in pixels of `space`.
+fn marks(touches: &[touch::Mark], space: (f32, f32), played: &Played, size: [f32; 2]) -> Vec<Mark> {
+    if touches.is_empty() {
         return Vec::new();
     }
     let Some(pick) = played.pick((size[0], size[1])) else { return Vec::new() };
     let (w, h) = space;
     let uv = |p: [f64; 2]| [p[0] as f32 / w, p[1] as f32 / h];
     let seen = |uvs: Vec<[f32; 2]>| runs(&pick.places(Target::Device, &uvs));
-    let drawn = all.iter().map(|m| {
+    let drawn = touches.iter().map(|m| {
         let ([u, v], r) = (uv(m.at), m.size / 2.0);
         let ring = (0..=RING).map(|i| {
             let (sin, cos) = (i as f32 / RING as f32 * std::f32::consts::TAU).sin_cos();
@@ -227,7 +257,8 @@ fn marks(touches: &Gestures, style: &Style, t_ns: u64, space: (f32, f32), played
 /// What of the session a moment is drawn from.
 pub struct Given<'a> {
     pub cursor: u64,
-    pub playing: bool,
+    /// Playback brought the cursor there, not a seek whose frame is still to come.
+    pub ran: bool,
     /// The frames' times.
     pub times: &'a [u64],
     pub pictures: &'a [Picture],
@@ -322,7 +353,7 @@ impl Solid {
     }
 
     /// The script the camera plays from now on, on the recording's clock; none leaves it to follow the device. A camera
-    /// moved by hand stays where it is, and [`Move::Follow`] takes up the script.
+    /// moved by hand stays where it is, also for the first script, and [`Move::Follow`] takes up the script.
     pub fn set_script(&mut self, source: Option<&Source>, now: f64) {
         // One that can't play isn't read again either.
         if std::mem::replace(&mut self.load, source.map(|s| s.load)) == source.map(|s| s.load) {
@@ -338,12 +369,11 @@ impl Solid {
         let device = &self.device;
         let names = device.names.each_ref().map(String::as_str);
         let angle = |ms: u64| device.held(ms.saturating_mul(1_000_000)).hinge(&device.body, None);
-        let first = self.script.is_none();
         match Script::read(script, &device.body, &names, angle) {
             Ok(script) => {
                 self.said = (!script.skipped().is_empty()).then(|| format!("Camera script: {}", script.skipped().join("; ")));
                 self.script = Some(script.clone());
-                if first || self.viewer.mode() == Mode::Script {
+                if self.viewer.mode() != Mode::Free {
                     self.viewer.script(script, now);
                 }
             }
@@ -377,7 +407,7 @@ impl Solid {
         // Before the first frame it is shown already.
         let begins = if *index == 0 { 0 } else { from };
         let until = g.times.get(index + 1).copied().unwrap_or(u64::MAX);
-        let t_ns = drawn_time(self.time(), g.cursor, (begins, until), g.playing);
+        let t_ns = drawn_time(self.time(), g.cursor, (begins, until), g.ran);
         let held = self.device.held(t_ns);
         let body = &self.device.body;
         let size = (glass.first.width, glass.first.height);
@@ -407,8 +437,10 @@ impl Solid {
         };
         let marks = match g.style.filter(|_| held.on) {
             Some(style) => {
-                let space = self.device.touch_space(glass.live, picture_at(g.pictures, from), size);
-                marks(g.touches, style, t_ns, space, &played, self.slot)
+                let space = self.device.screens.touch_space(glass.live, picture_at(g.pictures, from), size);
+                let ns = |t| i64::try_from(t).unwrap_or(i64::MAX);
+                let touches = g.touches.marks_since(style, ns(t_ns), ns(shown_since(g.pictures, from)));
+                marks(&touches, space, &played, self.slot)
             }
             None => Vec::new(),
         };
@@ -548,7 +580,6 @@ pub fn looks(p: &Played) -> [f32; 2] {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use sim_recording::recording::touch;
 
     use super::*;
 
@@ -590,9 +621,9 @@ mod tests {
             Tape { times: (0..10).map(|n| n * S).collect(), touches: Gestures::default() }
         }
 
-        fn at(&self, cursor: u64, playing: bool) -> Given<'_> {
+        fn at(&self, cursor: u64, ran: bool) -> Given<'_> {
             const STYLE: &Style = &Style { size: 0.08, color: [255, 255, 255], fade_ms: 450 };
-            Given { cursor, playing, times: &self.times, pictures: &[], touches: &self.touches, style: Some(STYLE) }
+            Given { cursor, ran, times: &self.times, pictures: &[], touches: &self.touches, style: Some(STYLE) }
         }
     }
 
@@ -614,19 +645,30 @@ mod tests {
             assert_eq!((command_for(Key::Char(c), false), command_for(Key::Char(c), true)), (None, None), "{c}");
         }
         assert_eq!(move_for('W', true), Some(Move::Pan(0.0, -STEP)));
+        // A digit is the view that it is with ⌘ on a live device.
+        for (plain, live) in [('1', '1'), ('2', '2'), ('3', '0'), ('4', '4'), ('5', '5')] {
+            use crate::scene::Command;
+            let k = rune::KeyEvent { key: rune::Key::Command(live), mods: Mods { cmd: true, ..Mods::default() } };
+            let want = match Command::for_key(&k) {
+                Some(Command::FaceOn) => View::Face,
+                Some(Command::View(view)) => view,
+                other => panic!("⌘{live}: {other:?}"),
+            };
+            assert_eq!(move_for(plain, false), Some(Move::Look(want)), "{plain}");
+        }
     }
 
     #[test]
     fn the_time_drawn_is_one_the_picture_was_on_screen_at() {
         let span = (2 * S, 3 * S);
-        for (last, cursor, playing, want, why) in [
+        for (last, cursor, ran, want, why) in [
             (None, 2 * S + 7, false, 2 * S + 7, "the cursor's, while its frame shows"),
             (Some(2 * S + 7), 9 * S, false, 2 * S + 7, "a seek away: as it was"),
             (Some(7 * S), 9 * S, false, 2 * S, "another seek's frame came first"),
             (Some(2 * S + 7), 3 * S + 1, true, 3 * S - 1, "playing, the next frame is late"),
             (Some(2 * S + 7), S, true, 2 * S + 7, "a loop jumped back"),
         ] {
-            assert_eq!(drawn_time(last, cursor, span, playing), want, "{why}");
+            assert_eq!(drawn_time(last, cursor, span, ran), want, "{why}");
         }
         assert_eq!(drawn_time(None, 5, (5, 5), false), 5, "two frames of one time");
     }
@@ -713,8 +755,17 @@ mod tests {
         assert_eq!(yaw(&mut s, 4), by_hand);
         s.go(Move::Follow, 7.0);
         assert_eq!(yaw(&mut s, 4), 30.0);
+        // The first script of a pane opened now takes no camera from a hand either.
+        s.set_script(None, 7.5);
+        s.go(Move::Orbit(60.0, 0.0), 7.5);
+        let by_hand = yaw(&mut s, 4);
+        s.set_script(Some(&source(4, 30.0)), 7.6);
+        assert!(!s.follows() && s.has_script());
+        assert_eq!(yaw(&mut s, 4), by_hand);
+        s.go(Move::Follow, 7.7);
+        assert_eq!(yaw(&mut s, 4), 30.0);
         // One that can't play says so, and the last good one stays.
-        s.set_script(Some(&Source { load: 3, script: json!([{"yaw": "left"}]) }), 8.0);
+        s.set_script(Some(&Source { load: 5, script: json!([{"yaw": "left"}]) }), 8.0);
         assert!(s.said().is_some_and(|m| m.contains("left")), "{:?}", s.said());
         assert_eq!(yaw(&mut s, 4), 30.0);
         s.set_script(None, 9.0);
@@ -746,6 +797,34 @@ mod tests {
         s.go(Move::Look(View::Back), 2.0);
         s.update(&tape.at(3 * S + 1, false), 3.0);
         assert!(s.marks.is_empty() && s.touches(&Style::default()).is_none(), "the body is before it");
+    }
+
+    /// The cover's tap still fades when the inner screen takes over: its place is none of that one's.
+    #[test]
+    fn a_touch_doesnt_go_over_to_the_next_screen() {
+        let picture =
+            |t_ns, display: &str, width, height| Picture { t_ns, display: Some(display.into()), width, height, ..Default::default() };
+        let pictures = [picture(0, "outer", 328, 480), picture(2 * S, "inner", 480, 336), picture(4 * S, "inner", 480, 336)];
+        assert_eq!([S, 2 * S, 3 * S, 5 * S].map(|t| shown_since(&pictures, t)), [0, 2 * S, 2 * S, 2 * S]);
+        assert_eq!(shown_since(&[], S), 0);
+        let turned = [picture(0, "inner", 480, 336), picture(S, "inner", 336, 480)];
+        assert_eq!(shown_since(&turned, 2 * S), S, "turned, its pixels are others too");
+        let tap = |t: u64| {
+            serde_json::from_value(
+                json!({"t": t, "track": "input", "type": "tap", "src": "api", "args": {"x": 700.0, "y": 1000.0}, "ok": true}),
+            )
+            .expect("an event")
+        };
+        let mut tape = Tape::new();
+        let mut s = Solid::new(duo());
+        s.set_still(true);
+        s.show(2, inner());
+        s.go(Move::Look(View::Front), 0.0);
+        for (at, drawn) in [(2 * S - 1, 0), (2 * S, 1)] {
+            tape.touches = touch::gestures(&[tap(at)]);
+            s.update(&Given { pictures: &pictures, ..tape.at(2 * S + 2, false) }, 1.0);
+            assert_eq!(s.marks.len(), drawn, "a tap at {at}");
+        }
     }
 
     #[test]
