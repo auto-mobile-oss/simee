@@ -102,6 +102,8 @@ simee --set ~/farm/sims shutdown farm-1 && simee --set ~/farm/sims delete farm-1
 `ci` the device for 5 minutes (`renew`, `release`, `force` and `status` are the other actions; every action but `status` needs `simee serve` and fails without it,
 as a lease lives in the server). While it is held, other owners' mutating commands fail with `device_owned_by_other`
 naming the holder, and reads still work. A command acts as the holder with `--owner ci` (or `SIMEE_LEASE_OWNER=ci`).
+`device-lease <device> wait --quiet 5 --timeout 60` waits until nobody else holds the device and nobody else acted on it for
+5 seconds. A command that runs on a device somebody else just used says so on stderr: who it was, what they did and how long ago.
 See docs/api.md "Device leases and ordering".
 
 **A broker session (`session-open`, `session-close`, `sessions`).** `simee session-open '{"platform":"android"}'` gives a ready
@@ -187,6 +189,7 @@ what only got a default answer in place of a system, and exits non-zero unless e
 ```bash
 simee host-app app-debug.apk --step 'tap Settings' --step 'screenshot settings.png' --step back
 simee host-app setup                                  # what it needs on this computer, and getting it
+simee host-app --from "Pixel 9"                        # the app in front of a running device, here (`--app ID` names another)
 simee host-app push app-debug.apk --to "Pixel 9"       # the same app on a device, booted if it is off
 ```
 

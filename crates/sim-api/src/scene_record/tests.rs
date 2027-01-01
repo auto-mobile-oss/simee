@@ -8,6 +8,7 @@ use sim_body::scene::record::Pose;
 /// The scene and the run are the process's: a test takes both, and starts from the default scene.
 /// The state and performance stores are the tests' private ones, never the user's (#1580).
 fn fresh() -> MutexGuard<'static, ()> {
+    crate::table::register_table();
     crate::isolate_for_tests();
     let g = crate::scene::TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     *run_lock() = None;
@@ -43,6 +44,7 @@ fn pngs(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 
 #[test]
 fn a_call_says_what_is_wrong_with_its_output_and_source() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, root) = session("rec-params");
     let script = json!([{"yaw": 40}]);
@@ -94,6 +96,7 @@ fn a_call_says_what_is_wrong_with_its_output_and_source() {
 
 #[test]
 fn hevc_main10_is_unsupported_and_says_what_is_missing() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, root) = session("rec-master");
     // A dry run refuses too: it would otherwise promise a file that can't be made.
@@ -111,6 +114,7 @@ fn hevc_main10_is_unsupported_and_says_what_is_missing() {
 
 #[test]
 fn a_prores_take_refuses_a_bitrate_and_a_crf_and_plans_on_every_host() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, root) = session("rec-prores-plan");
     let path = root.join("a.mov");
@@ -133,6 +137,7 @@ fn ffprobe_available() -> bool {
 
 #[test]
 fn a_prores_take_writes_a_mov_ffprobe_reads_as_prores_4444() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, root) = session("rec-prores");
     let path = root.join("take.mov");
@@ -167,6 +172,7 @@ fn a_prores_take_writes_a_mov_ffprobe_reads_as_prores_4444() {
 
 #[test]
 fn a_dry_run_answers_the_master_settings_it_would_use() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, root) = session("rec-dry-master");
     let dir = root.join("t");
@@ -193,6 +199,7 @@ fn a_dry_run_answers_the_master_settings_it_would_use() {
 
 #[test]
 fn a_16_bit_take_writes_16_bit_pngs_that_round_to_the_8_bit_ones() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, root) = session("rec-deep");
     let script = json!([{"view": "front"}, {"yaw": 60, "duration_ms": 200}]);
@@ -217,6 +224,7 @@ fn a_16_bit_take_writes_16_bit_pngs_that_round_to_the_8_bit_ones() {
 
 #[test]
 fn supersampling_is_the_calls_to_choose_and_changes_the_edges() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, root) = session("rec-ss");
     let mut pictures = Vec::new();
@@ -234,6 +242,7 @@ fn supersampling_is_the_calls_to_choose_and_changes_the_edges() {
 #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "openh264"))]
 #[test]
 fn a_crf_or_bitrate_sets_how_much_of_the_take_the_mp4_keeps() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, root) = session("rec-rate");
     let script = json!([{"view": "front"}, {"yaw": 120, "duration_ms": 1000}]);
@@ -252,6 +261,7 @@ fn a_crf_or_bitrate_sets_how_much_of_the_take_the_mp4_keeps() {
 
 #[test]
 fn a_dry_run_plans_the_take_and_writes_nothing() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, root) = session("rec-dry");
     let dir = root.join("out");
@@ -275,6 +285,7 @@ fn a_dry_run_plans_the_take_and_writes_nothing() {
 
 #[test]
 fn a_take_is_a_png_per_frame_the_same_every_time_and_ends_on_the_scenes_render() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, root) = session("rec-png");
     let before = crate::scene::snapshot();
@@ -313,6 +324,7 @@ fn a_take_is_a_png_per_frame_the_same_every_time_and_ends_on_the_scenes_render()
 
 #[test]
 fn a_take_pulls_focus_while_the_camera_holds_still_and_ends_on_the_scenes_render() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, root) = session("rec-focus");
     let script = json!([
@@ -338,6 +350,7 @@ fn a_take_pulls_focus_while_the_camera_holds_still_and_ends_on_the_scenes_render
 
 #[test]
 fn a_take_starts_from_the_scene_that_is_set_and_other_devices_are_warned_about() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, root) = session("rec-start");
     dispatch(&mut s, "scene_set", &json!({"yaw": 70})).expect("set");
@@ -363,6 +376,7 @@ fn a_take_starts_from_the_scene_that_is_set_and_other_devices_are_warned_about()
 
 #[test]
 fn one_take_runs_at_a_time_and_stop_and_status_answer() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, root) = session("rec-run");
     assert_eq!(call_with(&mut s, json!({"status": true})).expect("status"), json!({"running": false}));
@@ -390,6 +404,7 @@ fn one_take_runs_at_a_time_and_stop_and_status_answer() {
 
 #[test]
 fn an_output_that_cannot_be_written_is_refused_before_a_frame_is_drawn() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, root) = session("rec-where");
     let script = json!([{"yaw": 90, "duration_ms": 1000}]);
@@ -443,6 +458,7 @@ fn check_ended_early(out: &Value, dir: &std::path::Path) {
 
 #[test]
 fn stop_mid_take_keeps_the_frames_drawn_and_writes_no_mp4() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, root) = session("rec-stop");
     let dir = root.join("out");
@@ -466,6 +482,7 @@ fn stop_mid_take_keeps_the_frames_drawn_and_writes_no_mp4() {
 
 #[test]
 fn canceling_the_task_mid_take_keeps_the_frames_drawn_and_writes_no_mp4() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, root) = session("rec-cancel");
     let dir = root.join("out");
@@ -514,6 +531,7 @@ fn boxes(data: &[u8]) -> Vec<([u8; 4], &[u8])> {
 #[cfg(any(target_os = "macos", all(any(target_os = "linux", target_os = "windows"), feature = "openh264")))]
 #[test]
 fn an_mp4_holds_every_frame_in_fragments_that_start_on_keyframes() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, root) = session("rec-mp4");
     let path = root.join("take.mp4");
@@ -552,6 +570,7 @@ fn an_mp4_holds_every_frame_in_fragments_that_start_on_keyframes() {
 
 #[test]
 fn a_recording_of_another_device_is_refused_and_no_recording_is_an_error() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, root) = session("rec-src");
     let e =
@@ -654,6 +673,7 @@ fn a_panicking_take_clears_its_slot() {
 #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "openh264"))]
 #[test]
 fn a_take_encodes_to_the_same_mp4_bytes_every_time() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, root) = session("rec-same");
     let script = json!([{"view": "front"}, {"yaw": 90, "pitch": 20, "duration_ms": 1500}]);
@@ -671,6 +691,7 @@ fn a_take_encodes_to_the_same_mp4_bytes_every_time() {
 
 #[test]
 fn a_dry_run_refuses_a_crf_where_the_real_encode_would() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, root) = session("rec-dry-crf");
     let output = json!({"path": root.join("a.mp4"), "crf": 20, "width": 160, "height": 100});
@@ -689,6 +710,7 @@ fn a_dry_run_refuses_a_crf_where_the_real_encode_would() {
 
 #[test]
 fn a_render_the_host_cannot_hold_is_refused_before_it_starts() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, root) = session("rec-memory");
     let output = json!({"frames_dir": root.join("f"), "width": 4096, "height": 4096, "supersample": 4, "png_depth": 16});
@@ -792,6 +814,7 @@ fn take_pngs(dir: &std::path::Path) -> Vec<Vec<u8>> {
 
 #[test]
 fn gpu_runs_the_registered_renderer_frame_by_frame_and_draws_the_steps_software_refuses() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, root) = session("rec-gpu");
     let (registered, log) = Registered::new(Ok(()), None);
@@ -833,6 +856,7 @@ fn gpu_runs_the_registered_renderer_frame_by_frame_and_draws_the_steps_software_
 
 #[test]
 fn software_stays_byte_for_byte_and_auto_falls_back_to_it_saying_why() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, root) = session("rec-fallback");
     let script = json!([{"view": "front"}, {"yaw": 90, "pitch": 20, "duration_ms": 300}]);
@@ -870,6 +894,7 @@ fn software_stays_byte_for_byte_and_auto_falls_back_to_it_saying_why() {
 
 #[test]
 fn depth_of_field_renders_in_software_under_auto_and_is_refused_under_gpu() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, root) = session("rec-fnumber");
     let (_r, log) = Registered::new(Ok(()), None);
@@ -888,6 +913,7 @@ fn depth_of_field_renders_in_software_under_auto_and_is_refused_under_gpu() {
 
 #[test]
 fn a_device_lost_mid_take_fails_it_under_gpu_and_auto_without_switching_renderers() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, root) = session("rec-lost");
     let (_r, log) = Registered::new(Ok(()), Some(3));
@@ -906,6 +932,7 @@ fn a_device_lost_mid_take_fails_it_under_gpu_and_auto_without_switching_renderer
 
 #[test]
 fn stop_partway_ends_a_gpu_take_at_its_next_frame() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, root) = session("rec-gpu-stop");
     let (_r, _log) = Registered::new(Ok(()), None);
@@ -933,6 +960,7 @@ fn stop_partway_ends_a_gpu_take_at_its_next_frame() {
 
 #[test]
 fn a_dry_run_names_the_renderer_that_would_draw() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, root) = session("rec-dry");
     let output = json!({"frames_dir": root.join("f"), "fps": 10, "width": 160, "height": 100});
@@ -947,6 +975,7 @@ fn a_dry_run_names_the_renderer_that_would_draw() {
 
 #[test]
 fn scene_render_defaults_to_software_and_takes_the_same_renderer_choice() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, root) = session("render-gpu");
     let ask = |extra: Value| {
@@ -993,6 +1022,7 @@ const SOFTWARE_TAKE_BEFORE_THE_SEAM: u64 = 0x7b48_57bd_05a7_5902;
 
 #[test]
 fn a_software_take_has_the_same_pixels_as_the_one_before_the_renderer_seam() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, root) = session("rec-pinned");
     let script = json!([{"view": "front"}, {"yaw": 90, "pitch": 20, "duration_ms": 300}]);
@@ -1046,6 +1076,7 @@ fn assert_pinned(got: &sim_core::frame::Frame, name: &str) {
 /// times, closed, half open and open.
 #[test]
 fn a_take_of_a_recorded_fold_folds_as_the_device_did() {
+    crate::table::register_table();
     let _g = fresh();
     if !decodes() {
         return;
@@ -1079,6 +1110,7 @@ fn a_take_of_a_recorded_fold_folds_as_the_device_did() {
 
 #[test]
 fn a_hinge_step_takes_a_recorded_fold_over_and_a_reset_gives_it_back() {
+    crate::table::register_table();
     let _g = fresh();
     if !decodes() {
         return;
@@ -1109,6 +1141,7 @@ fn a_hinge_step_takes_a_recorded_fold_over_and_a_reset_gives_it_back() {
 /// picture on the glass of the first one's shape, to the byte, with a warning only for the last.
 #[test]
 fn a_recording_without_its_fold_is_drawn_as_one_picture() {
+    crate::table::register_table();
     let _g = fresh();
     if !decodes() {
         return;
@@ -1135,6 +1168,7 @@ fn a_recording_without_its_fold_is_drawn_as_one_picture() {
 
 #[test]
 fn a_render_of_a_recording_says_what_is_wrong_with_its_source() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, root) = session("render-src");
     for (extra, want) in [
@@ -1159,6 +1193,7 @@ fn a_render_of_a_recording_says_what_is_wrong_with_its_source() {
 /// A call this process hands to the desktop reads nothing of the recording: the desktop does.
 #[test]
 fn a_render_handed_to_the_desktop_reads_no_picture_first() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, root) = session("render-hand-off");
     let p = json!({"device": "p", "platform": "android", "renderer": "gpu", "source": {"recording": "rec-none"}});
@@ -1170,6 +1205,7 @@ fn a_render_handed_to_the_desktop_reads_no_picture_first() {
 /// A take ended while it looks for a picture keeps the frames before it, as one ended between batches.
 #[test]
 fn a_take_of_a_recorded_fold_ended_mid_batch_keeps_its_frames() {
+    crate::table::register_table();
     let _g = fresh();
     if !decodes() {
         return;
@@ -1199,6 +1235,7 @@ fn a_take_of_a_recorded_fold_ended_mid_batch_keeps_its_frames() {
 /// A take the renderer can't draw reads nothing of the recording first, like `scene_render`.
 #[test]
 fn a_take_refused_by_its_renderer_reads_no_picture_first() {
+    crate::table::register_table();
     let _g = fresh();
     let (mut s, root) = session("rec-choose");
     let (_r, _log) = Registered::new(Ok(()), None);

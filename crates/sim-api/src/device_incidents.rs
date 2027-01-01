@@ -1,6 +1,6 @@
 //! `device_incidents` (#2469): the devices this host lost, newest first, from the incidents
-//! `simee-android`'s `loss` writes. An iOS simulator has no process of simee's to lose; one is here
-//! when a broker session lost it ([`session_lost`]).
+//! `simee-android`'s `loss` and `ios::diagnose` (#6422) write, and those of a broker session that lost its
+//! device ([`session_lost`]).
 
 use serde_json::{Value, json};
 use sim_core::broker::incident::{Detection, Open, RecoveryPolicy, SessionSnapshot};
@@ -15,6 +15,8 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
     let limit = opt_whole(p, "limit")?.map(|n| usize::try_from(n).unwrap_or(usize::MAX));
     let android = s.android.backend();
     android.sweep_lost(&android.listed_devices());
+    crate::ios::sweep_lost_now(&mut s.ios);
+    let android = s.android.backend();
     let dir = android.incidents().ok_or("no state directory: set HOME (LOCALAPPDATA on Windows) or SIMEE_STATE_DIR")?;
     Ok(json!({"incidents": dir.list(str_param(p, "device"), limit).map_err(err)?}))
 }
@@ -37,6 +39,7 @@ pub(crate) fn session_lost(dir: &IncidentDir, device: &str, session: SessionSnap
         last_frame: None,
         session: Some(session),
         policy: RecoveryPolicy { on_loss: false, max_attempts: 0 },
+        runtime: None,
     };
     dir.open(open, None, now_ms).map(drop)
 }
@@ -85,6 +88,7 @@ mod tests {
             last_frame: None,
             session: None,
             policy: RecoveryPolicy { on_loss: false, max_attempts: 0 },
+            runtime: None,
         };
         dir.open(lost, None, 20).expect("open");
         session_lost(&dir, "phone", session("s2"), 15, 21).expect("attached");
