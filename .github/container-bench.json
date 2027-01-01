@@ -8,5 +8,5 @@
   "base_args": "",
   "boots": "2",
   "apps": "0",
-  "note": "where System UI's main thread waits in the boot"
+  "note": "System UI main thread stacks, as root"
 }
