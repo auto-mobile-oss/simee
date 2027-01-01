@@ -21,6 +21,7 @@ sv() { glslangValidator -V -o "$out/$1.spv" "$src/$2" >/dev/null; }
 sv compositor-vert compositor.vert
 sv compositor compositor.frag
 sv texture texture.frag
+sv push3 push3.frag
 # Shaders of our own, for the layer kinds the compositor's general shader draws: see docs/research/arm64-speed/lavapipe.md.
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 for s in alpha_texture alpha_push solid_layer; do
@@ -43,6 +44,8 @@ workloads=(
   "texture|compositor-vert|texture|--frames 100 --warmup 5"
   "layer-alpha|compositor-vert|alpha_texture|--frames 40 --warmup 4"
   "layer-alpha-push|compositor-vert|alpha_push|--push --frames 40 --warmup 4"
+  "layer-fade|compositor-vert|texture|--fade --frames 40 --warmup 4"
+  "layer-solid-push|compositor-vert|push3|--push --frames 40 --warmup 4"
   "layer-solid|compositor-vert|solid_layer|--frames 40 --warmup 4"
   "solid|solid-vert|solid|--scaled --instances 150 --frames 60 --warmup 5"
   "round|round-vert|round|--scaled --instances 150 --frames 60 --warmup 5"
@@ -144,7 +147,7 @@ done
 
 # Which of these draws take llvmpipe's scanline path, and why the others do not (its own debug output).
 : >"$out/why.txt"
-for w in texture compositor layer-alpha layer-alpha-push layer-solid; do
+for w in texture compositor layer-alpha layer-alpha-push layer-fade layer-solid layer-solid-push; do
   for e in "${workloads[@]}"; do
     [[ $e == "$w|"* ]] || continue
     IFS='|' read -r wname vert frag args <<<"$e"
@@ -153,7 +156,7 @@ for w in texture compositor layer-alpha layer-alpha-push layer-solid; do
     # shellcheck disable=SC2086
     env VK_DRIVER_FILES="$lvp/lib64/vulkan/lvp_icd.json" VK_ICD_FILENAMES="$lvp/lib64/vulkan/lvp_icd.json" \
       LP_DEBUG=linear,linear2 "$out/quadbench" "$out/$vert.spv" "$out/$frag.spv" --width 540 --height 960 \
-      $once --frames 1 --warmup 0 --no-check 2>&1 >/dev/null | sort | uniq -c | sort -rn | head -12 >>"$out/why.txt" || true
+      $once --frames 1 --warmup 0 --no-check 2>&1 >/dev/null | grep -E '^ *--|linear|Linear' | sort | uniq -c | sort -rn | head -12 >>"$out/why.txt" || true
   done
 done
 cat "$out/why.txt"
