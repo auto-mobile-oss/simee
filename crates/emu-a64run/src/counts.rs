@@ -142,6 +142,7 @@ pub struct Counts {
     pub recent_hits: u64,
     pub found: u64,
     pub regimes: u64,
+<<<<<<< HEAD
     /// Times a block was wanted and the cache had no chunk to give, blocks another vCPU made
     /// first, blocks refused because code changed or the region was evicted, and links made and
     /// left for later.
@@ -160,6 +161,8 @@ pub struct Counts {
     pub link_ticks: u64,
     pub verified: u64,
     pub changed: u64,
+=======
+>>>>>>> origin/main
 }
 
 impl Counts {
@@ -189,8 +192,12 @@ impl Counts {
             out,
             "; untranslated-state={}; tlb flushes: registers={} tlbi={} asked={}; code flushes: full={} page={} all={}; \
              making blocks {:.1} s; unfilled misses={}; \
+<<<<<<< HEAD
              lookups: recent={} table={} regimes={}; \
              no chunk={} made twice={} refused dropped={} evicted={} full={}; links made={} later={}; after IC IALLU: verified={} changed={}; exits next={} link={} budget={} interpret={} read miss={} write miss={}",
+=======
+             lookups: recent={} table={} regimes={}",
+>>>>>>> origin/main
             self.untranslated_state,
             self.flushed_registers,
             self.flushed_tlbi,
@@ -203,6 +210,7 @@ impl Counts {
             self.recent_hits,
             self.found,
             self.regimes,
+<<<<<<< HEAD
             self.no_chunk,
             self.made_twice,
             self.refused_dropped,
@@ -218,6 +226,8 @@ impl Counts {
             self.exits[3],
             self.exits[4],
             self.exits[5],
+=======
+>>>>>>> origin/main
         );
         out
     }

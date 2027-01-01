@@ -4,7 +4,7 @@
 //! way (`simee_emu_a64diff::corpus::compare_all`).
 
 use simee_emu_a64diff::corpus::{compare_all, faults, stack};
-use simee_emu_a64diff::{Access, Allowed, Executor, Image, Interpreter, Outcome, Random, Run, State, compare, run_of};
+use simee_emu_a64diff::{Access, Allowed, Executor, Flow, Image, Interpreter, Outcome, Random, Run, State, compare, run_of};
 
 /// An executor that is the interpreter but for a bit it gets wrong.
 struct Broken {
@@ -150,4 +150,47 @@ fn the_interpreter_agrees_with_itself_on_stack_pointer_operands() {
     println!("{} groups, {} instructions compared", report.groups, report.compared);
     report.assert_clean(seed, 4);
     assert!(report.groups > 40, "{}", report.groups);
+}
+
+#[test]
+fn programs_that_branch_agree_with_the_interpreter_cold_and_warm() {
+    use simee_emu_a64diff::flow::{compare_flows, program, shrink, start};
+    let (seed, rounds) = run_of("branching programs, interpreter against itself", 300);
+    compare_flows(&mut Interpreter::new(), &mut Interpreter::cold(), seed, rounds).assert_clean(seed, rounds);
+    // The programs are what they say: every word decodes, and none leaves its page.
+    let mut random = Random::of(seed, "shape");
+    let image = image();
+    for _ in 0..50 {
+        let words = program(&mut random, 200);
+        assert!(words.iter().all(|&w| emu_a64dec::decode(w).is_some()));
+        let mut run = image.clone();
+        let done = Interpreter::new().run_flow(&words, 2000, &start(&mut random), &mut run);
+        assert_eq!(done.outcome, Outcome::Done, "{words:08x?}");
+    }
+    // A wrong executor is found, and shrunk to the words that matter.
+    struct Skewed(Interpreter);
+    impl Executor for Skewed {
+        fn name(&self) -> String {
+            "skewed".into()
+        }
+        fn run(&mut self, w: &[u32], s: &State, i: &mut Image) -> Run {
+            self.run_flow(w, w.len(), s, i)
+        }
+    }
+    impl Flow for Skewed {
+        fn run_flow(&mut self, w: &[u32], steps: usize, s: &State, i: &mut Image) -> Run {
+            let mut run = self.0.run_flow(w, steps, s, i);
+            // Gets a taken CBZ wrong: a stand-in for a branch the translator links badly.
+            if w.iter().any(|&x| x & 0x7f00_0000 == 0x3400_0000) {
+                run.state.x[7] ^= 1;
+            }
+            run
+        }
+    }
+    let state = start(&mut random);
+    let words = program(&mut random, 200);
+    let mut with_cbz = words.clone();
+    with_cbz[10] = 0xb400_0040;
+    let (small, _) = shrink(&mut Interpreter::new(), &mut Skewed(Interpreter::new()), &with_cbz, 400, &state, &image);
+    assert_eq!(small.iter().filter(|&&w| w != 0xd503_201f).count(), 1, "{small:08x?}");
 }
