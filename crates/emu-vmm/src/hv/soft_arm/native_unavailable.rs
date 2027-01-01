@@ -41,6 +41,24 @@ pub(super) enum Ran {
 
 pub(super) type Running = AtomicU64;
 
+/// Ends no wait: there is none.
+#[derive(Default)]
+pub(super) struct Wake(());
+
+impl Wake {
+    pub(super) fn post(&self) {}
+}
+
+#[allow(dead_code)]
+pub(super) struct Control<'a> {
+    pub(super) running: &'a Running,
+    pub(super) changed: &'a AtomicBool,
+    pub(super) shot: &'a AtomicBool,
+    pub(super) wake: &'a Wake,
+}
+
+pub(super) type Serve<'a> = dyn FnMut(&mut Native, &CpuState) + 'a;
+
 pub(super) fn unpacked(_word: u64) -> Option<(u32, i32)> {
     None
 }
@@ -57,7 +75,11 @@ impl Native {
         false
     }
 
-    pub(super) fn run(&mut self, _: &mut CpuState, _: &Running, _: &AtomicBool, _: impl Fn() -> Option<Duration>) -> Ran {
+    pub(super) fn run(&mut self, _: &mut CpuState, _: &Control<'_>, _: impl Fn() -> Option<Duration>, _: &mut Serve<'_>) -> Ran {
+        match *self {}
+    }
+
+    pub(super) fn settle(&mut self, _: &CpuState) {
         match *self {}
     }
 

@@ -17,12 +17,14 @@ use emu_a64walk::tlb::COMPARED;
 use emu_a64walk::{Access, Memory, Reach, Translation, Walked};
 use emu_arm64stub::layout;
 use emu_arm64stub::regs::{Regs, el0_pstate};
+pub(super) use emu_arm64stub::stub::Wake;
 use emu_arm64stub::stub::{self, Config, Error, Event, Ram, Stub};
 use emu_hvf::GuestRam;
 use emu_rammap::Windows;
 
 use super::mirror::{self, Fault, Host, Mapping, Pages, Translated};
-use super::native_options::Options;
+use super::native_options::{Options, default_spin};
+use super::native_stints::{BOUNDS, bucket};
 
 /// Address spaces that keep a stub, over all vCPUs, and the fewest one vCPU keeps. The least
 /// lately run is ended for another.
@@ -31,6 +33,8 @@ const FEWEST_SPACES: usize = 64;
 /// Instructions the interpreter runs after a fault on memory no stub can have, before guest code
 /// goes native again: whatever reached it likely reaches it again.
 const BURST: u64 = 20_000;
+/// How long a stub that is to be ended has to end.
+const ENDED: Duration = Duration::from_secs(1);
 /// How long a stub may take to answer an interrupt before it is ended.
 const ANSWER: Duration = Duration::from_millis(500);
 
@@ -75,6 +79,20 @@ pub(super) enum Ran {
 /// Where the running stub's thread is, for whoever has to interrupt it.
 pub(super) type Running = AtomicU64;
 
+/// What others tell a vCPU that runs native code.
+pub(super) struct Control<'a> {
+    pub(super) running: &'a Running,
+    /// The board has something the running thread must stop for: it is interrupted.
+    pub(super) changed: &'a AtomicBool,
+    /// Another vCPU broadcast invalidations: this one serves them, the thread running on.
+    pub(super) shot: &'a AtomicBool,
+    /// Ends the wait for the thread, for `shot`.
+    pub(super) wake: &'a Wake,
+}
+
+/// What a vCPU does when it is asked to drop what the others invalidated, given its native code and its registers.
+pub(super) type Serve<'a> = dyn FnMut(&mut Native, &CpuState) + 'a;
+
 pub(super) fn packed(pid: u32, tid: i32) -> u64 {
     u64::from(pid) << 32 | u64::from(tid as u32)
 }
@@ -90,9 +108,15 @@ struct Counts {
     faults: u64,
     guest_faults: u64,
     elsewhere: u64,
+    /// Invalidations made under a running thread, and ones that stopped it.
+    live: u64,
+    stopped_for_invalidation: u64,
+    /// Stints by how they ended (system call, fault, interrupt) and [`bucket`].
+    stints: [[u64; BOUNDS.len() + 1]; 3],
     interrupts: u64,
     others: u64,
     stubs: u64,
+    forked: u64,
     ended: u64,
     invalidations: u64,
     wholes: u64,
@@ -102,6 +126,8 @@ struct Counts {
     checking: Duration,
     spawning: Duration,
     checks: Checks,
+    /// The mapping requests made for faults.
+    faulting: Requests,
 }
 
 /// What invalidations cost, by what asked and by what was done.
@@ -124,6 +150,7 @@ struct Checks {
 /// The mapping requests made of stubs when pages were looked up again.
 #[derive(Default)]
 struct Requests {
+    mapped: u64,
     unmapped: u64,
     protected: u64,
     made: u64,
@@ -141,6 +168,8 @@ struct Space {
     stale: Stale,
     code: bool,
     used: u64,
+    /// A mapping that should have gone is still there: the stub must not run again.
+    dead: bool,
 }
 
 struct Stubbed<'a> {
@@ -161,7 +190,14 @@ impl Stubbed<'_> {
 impl Host for Stubbed<'_> {
     fn map(&mut self, address: u64, len: u64, mapping: Mapping) -> bool {
         self.coherent(len, mapping);
-        self.stub.map(address, len, u64::from(mapping.prot), mapping.offset).is_ok()
+        let began = Instant::now();
+        let done = self.stub.map(address, len, u64::from(mapping.prot), mapping.offset).is_ok();
+        if let Some(requests) = &mut self.requests {
+            requests.made += 1;
+            requests.mapped += len / mirror::PAGE;
+            requests.took += began.elapsed();
+        }
+        done
     }
 
     fn protect(&mut self, address: u64, len: u64, mapping: Mapping) -> bool {
@@ -255,12 +291,21 @@ pub(super) struct Native {
     keep: usize,
     turn: u64,
     counts: Counts,
+    /// The space whose thread runs now, in [`Native::stopped`]: invalidations that concern it are made while it runs.
+    live: Option<usize>,
+    /// A stub with no mappings that never runs guest code, for the others to be forked from (`EMU_ARM_NATIVE_SEED`).
+    seed: Option<Stub>,
+    seeding: bool,
+    /// What stopping the running thread for an invalidation it could not have run on gave.
+    halted: Option<Result<Event, Error>>,
 }
 
 impl Native {
     pub(super) fn new(ram: Arc<NativeRam>, mem: Arc<GuestRam>, options: Options, vcpus: usize) -> anyhow::Result<Native> {
         anyhow::ensure!(stub::page_size() == mirror::PAGE, "native user code needs a host with 4 KiB pages");
-        let config = Config { vcpus: 1, base: layout::BASE_HIGH, spin: options.spin, no_pac: true };
+        let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+        let spin = options.spin.unwrap_or_else(|| default_spin(vcpus, cpus));
+        let config = Config { vcpus: 1, base: layout::BASE_HIGH, spin, no_pac: true };
         let task_top = stub::task_top();
         anyhow::ensure!(layout::high_bottom(config.base) < task_top, "native user code needs a host with 48-bit addresses");
         let windows = Windows {
@@ -269,7 +314,20 @@ impl Native {
             high_top: task_top - layout::MAP_MAX,
         };
         let keep = (SPACES / vcpus.max(1)).max(FEWEST_SPACES);
-        Ok(Native { ram, mem, config, windows, spaces: Vec::new(), keep, turn: 0, counts: Counts::default() })
+        Ok(Native {
+            ram,
+            mem,
+            config,
+            windows,
+            spaces: Vec::new(),
+            keep,
+            turn: 0,
+            counts: Counts::default(),
+            live: None,
+            halted: None,
+            seed: None,
+            seeding: options.seed,
+        })
     }
 
     /// Whether the CPU is where native code can take over.
@@ -291,15 +349,54 @@ impl Native {
                     self.spaces.swap_remove(oldest);
                 }
                 let start = Instant::now();
-                let stub = Stub::spawn(&self.ram.0, self.config)?;
+                let stub = self.new_stub()?;
                 self.counts.spawning += start.elapsed();
                 self.counts.stubs += 1;
-                self.spaces.push(Space { ttbr, asid, stub, pages: Pages::default(), stale: Stale::new(), code: false, used: 0 });
+                self.spaces.push(Space {
+                    ttbr,
+                    asid,
+                    stub,
+                    pages: Pages::default(),
+                    stale: Stale::new(),
+                    code: false,
+                    used: 0,
+                    dead: false,
+                });
                 self.spaces.len() - 1
             }
         };
         self.spaces[at].used = self.turn;
         Ok(at)
+    }
+
+    /// A stub for a new address space. The first of a vCPU's makes the seed, which has no mappings and never runs guest
+    /// code: a stub is forked from it in the time of a small process's fork, not the emulator's.
+    fn new_stub(&mut self) -> Result<Stub, Error> {
+        if self.seeding {
+            if self.seed.is_none() {
+                self.seed = Some(Stub::spawn(&self.ram.0, self.config)?);
+            }
+            if let Some(seed) = &mut self.seed {
+                #[cfg(test)]
+                if tests::BREAK_SEED.load(Ordering::SeqCst) {
+                    seed.kill(Duration::from_secs(1));
+                }
+                match seed.fork() {
+                    Ok(stub) => {
+                        self.counts.forked += 1;
+                        return Ok(stub);
+                    }
+                    Err(e) => {
+                        eprintln!("emu: native user code: no stub from the seed: {e}");
+                        #[cfg(test)]
+                        tests::FALLBACKS.fetch_add(1, Ordering::SeqCst);
+                        self.seed = None;
+                        self.seeding = false;
+                    }
+                }
+            }
+        }
+        Stub::spawn(&self.ram.0, self.config)
     }
 
     /// Ends the stubs whose whole ASID was invalidated and that have nothing left when looked up:
@@ -321,15 +418,15 @@ impl Native {
     /// Runs the guest's user code from the CPU's registers until something needs the interpreter or
     /// the board, and leaves the registers as the code left them. `due` says that the board has
     /// something to look at; `running` is where the thread to interrupt is told.
-    pub(super) fn run(&mut self, cpu: &mut CpuState, running: &Running, changed: &AtomicBool, due: impl Fn() -> Option<Duration>) -> Ran {
+    pub(super) fn run(&mut self, cpu: &mut CpuState, ctl: &Control<'_>, due: impl Fn() -> Option<Duration>, serve: &mut Serve<'_>) -> Ran {
         let start = Instant::now();
-        let ran = self.enter(cpu, running, changed, due);
-        running.store(0, Ordering::SeqCst);
+        let ran = self.enter(cpu, ctl, due, serve);
+        ctl.running.store(0, Ordering::SeqCst);
         self.counts.ran += start.elapsed();
         ran
     }
 
-    fn enter(&mut self, cpu: &mut CpuState, running: &Running, changed: &AtomicBool, due: impl Fn() -> Option<Duration>) -> Ran {
+    fn enter(&mut self, cpu: &mut CpuState, ctl: &Control<'_>, due: impl Fn() -> Option<Duration>, serve: &mut Serve<'_>) -> Ran {
         let at = match self.space(cpu) {
             Ok(at) => at,
             Err(e) => {
@@ -346,17 +443,49 @@ impl Native {
         loop {
             let (pid, tid) = self.spaces[at].stub.thread(0);
             // Told before the look at `changed`, so that whoever changes it after sees the thread.
-            running.store(packed(pid, tid), Ordering::SeqCst);
-            if changed.load(Ordering::SeqCst) || due().is_some_and(|left| left.is_zero()) {
+            ctl.running.store(packed(pid, tid), Ordering::SeqCst);
+            if ctl.changed.load(Ordering::SeqCst) || due().is_some_and(|left| left.is_zero()) {
                 store(cpu, &regs);
                 return Ran::Look;
             }
+            // The thread is stopped: what the others invalidated is looked up before it runs, as for any entry.
+            if ctl.shot.swap(false, Ordering::SeqCst) {
+                serve(self, cpu);
+                if !self.bring_up_to_date(at, cpu) {
+                    self.spaces.swap_remove(at);
+                    store(cpu, &regs);
+                    return Ran::Interpret(0);
+                }
+            }
+            let began = Instant::now();
             self.spaces[at].stub.resume(0, &regs);
-            let event = match self.stopped(at, changed, &due) {
+            let event = match self.stopped(at, cpu, ctl, &due, serve) {
                 Ok(event) => event,
                 Err(e) => return self.end(at, cpu, &e),
             };
             regs = event.regs;
+            let took = began.elapsed();
+            if self.spaces[at].dead {
+                // A mapping that should have gone may be there: the guest's instruction is the interpreter's.
+                self.spaces.swap_remove(at);
+                store(cpu, &regs);
+                return match event.signal {
+                    libc::SIGUSR1 => Ran::Look,
+                    libc::SIGSYS => {
+                        cpu.pc = cpu.pc.wrapping_sub(4);
+                        Ran::Interpret(0)
+                    }
+                    _ => Ran::Interpret(0),
+                };
+            }
+            if let Some(kind) = match event.signal {
+                libc::SIGSYS => Some(0),
+                libc::SIGSEGV => Some(1),
+                libc::SIGUSR1 => Some(2),
+                _ => None,
+            } {
+                self.counts.stints[kind][bucket(took)] += 1;
+            }
             if event.sve {
                 // It ran an instruction it was told it doesn't have.
                 store(cpu, &regs);
@@ -380,7 +509,7 @@ impl Native {
                     let started = Instant::now();
                     let tables = Tables::of(&self.mem, cpu, self.spaces[at].ttbr, self.windows);
                     let space = &mut self.spaces[at];
-                    let mut host = Stubbed { stub: &mut space.stub, ram: &self.ram.0, requests: None };
+                    let mut host = Stubbed { stub: &mut space.stub, ram: &self.ram.0, requests: Some(&mut self.counts.faulting) };
                     let address = event.address & !(0xff << 56);
                     let fault = space.pages.fault(&mut host, address, &mut |va| tables.translate(va));
                     self.counts.mapping += started.elapsed();
@@ -418,25 +547,100 @@ impl Native {
         }
     }
 
-    /// The next event of the stub at `at`, interrupting it when the board has something.
-    fn stopped(&mut self, at: usize, changed: &AtomicBool, due: &impl Fn() -> Option<Duration>) -> Result<Event, Error> {
+    /// The next event of the stub at `at`, interrupting it when the board has something. Invalidations the others
+    /// broadcast are served while it runs, and stop it only when they can't be made under it.
+    fn stopped(
+        &mut self,
+        at: usize,
+        cpu: &CpuState,
+        ctl: &Control<'_>,
+        due: &impl Fn() -> Option<Duration>,
+        serve: &mut Serve<'_>,
+    ) -> Result<Event, Error> {
+        self.live = Some(at);
+        let event = self.waited(at, cpu, ctl, due, serve);
+        self.live = None;
+        self.halted = None;
+        event
+    }
+
+    fn waited(
+        &mut self,
+        at: usize,
+        cpu: &CpuState,
+        ctl: &Control<'_>,
+        due: &impl Fn() -> Option<Duration>,
+        serve: &mut Serve<'_>,
+    ) -> Result<Event, Error> {
         /// How often a wait looks at what the board has.
         const LOOK: Duration = Duration::from_millis(100);
-        let stub = &mut self.spaces[at].stub;
         loop {
+            // A wake after this mark ends the wait: the look at `shot` is after it.
+            let mark = ctl.wake.mark();
+            if ctl.shot.swap(false, Ordering::SeqCst) {
+                serve(self, cpu);
+                if let Some(stopped) = self.halted.take() {
+                    return stopped;
+                }
+            }
             // Device interrupts signal the thread themselves; a timer is waited out here.
-            match stub.wait(0, due().map_or(LOOK, |left| left.min(LOOK))) {
-                Err(Error::Timeout) if changed.load(Ordering::SeqCst) || due().is_some_and(|left| left.is_zero()) => break,
-                Err(Error::Timeout) => {}
+            let limit = due().map_or(LOOK, |left| left.min(LOOK));
+            match self.spaces[at].stub.wait_woken(0, limit, Some((ctl.wake, mark))) {
+                // A wake is no reason to put off what the board asked for, or a timer that is due: a stream of them
+                // must not keep the thread from being stopped for either.
+                Err(Error::Timeout | Error::Woken) if ctl.changed.load(Ordering::SeqCst) || due().is_some_and(|left| left.is_zero()) => {
+                    break;
+                }
+                Err(Error::Timeout | Error::Woken) => {}
                 other => return other,
             }
         }
+        let stub = &mut self.spaces[at].stub;
         stub.kick(0)?;
         stub.wait(0, ANSWER)
     }
 
-    /// A stub that died or can't be used: only the guest's own doing does that, so its kernel is
-    /// told the code did something it couldn't, and the address space gets a new one.
+    /// The running thread's space was told of invalidations, as this vCPU served them: up to date before the
+    /// vCPU answers, so no mapping the guest dropped outlives its `DSB`. Ranges are looked up again under the
+    /// running thread, whose next touch of a page that went faults as any does. What can't be (all of the space's
+    /// pages, its code) or failed stops the thread first, which the wait returns.
+    pub(super) fn settle(&mut self, cpu: &CpuState) {
+        let Some(at) = self.live else { return };
+        let space = &self.spaces[at];
+        if space.stale.is_empty() && !space.code {
+            return;
+        }
+        if !(space.stale.all || space.code || space.dead) && self.bring_up_to_date(at, cpu) {
+            self.counts.live += 1;
+            return;
+        }
+        self.spaces[at].dead = true;
+        self.counts.stopped_for_invalidation += 1;
+        self.halt(at);
+    }
+
+    /// Stops the running thread of the space at `at`, for the vCPU to answer with nothing of the space's that the guest
+    /// dropped left in it: the stop is what the wait returns. A thread that is not stopped is ended here, so that no
+    /// answer goes out while it might still use what it has.
+    fn halt(&mut self, at: usize) {
+        let stub = &mut self.spaces[at].stub;
+        let stopped = if stub.ended() {
+            // A request it left unanswered ended it, with the thread stopped first where that could be done.
+            stub.salvaged(0).ok_or(Error::Ended)
+        } else {
+            stub.kick(0).map_err(Error::from).and_then(|()| stub.wait(0, ANSWER))
+        };
+        if stopped.is_err() && !stub.kill(ENDED) {
+            eprintln!("emu: native user code: a stub that would not end");
+        }
+        self.halted = Some(stopped);
+        self.live = None;
+    }
+
+    /// A stub that died or can't be used, and whose thread's registers are lost: the guest's kernel is told the code did
+    /// something it couldn't, the nearest thing to the process it has lost, and the address space gets a new stub. The
+    /// guest's own doing only sometimes; a stub that is ended for a request it left unanswered gives up its running
+    /// thread's registers first ([`Stub::salvaged`]), and then the guest goes on from them.
     fn end(&mut self, at: usize, cpu: &mut CpuState, why: &Error) -> Ran {
         self.counts.ended += 1;
         if self.counts.ended <= 16 {
@@ -496,6 +700,9 @@ impl Native {
     /// Looks up again what the stub at `at` was told is stale. `false`: it must not run again.
     fn bring_up_to_date(&mut self, at: usize, cpu: &CpuState) -> bool {
         let space = &mut self.spaces[at];
+        if space.dead {
+            return false;
+        }
         if space.stale.is_empty() && !space.code {
             return true;
         }
@@ -566,8 +773,9 @@ impl Native {
         let c = &self.counts;
         format!(
             "native user code: vcpu{idx}: {} entries, {} system calls, {} faults mapped, {} the guest's, {} elsewhere, {} interrupts, \
-             {} other stops; {} stubs made, {} alive, {} ended for failing; {} invalidations ({} of everything); \
-             {:.2} s in all, {:.2} s mapping, {:.2} s looking again, {:.2} s making stubs",
+             {} other stops; {} stubs made ({} forked), {} alive, {} ended for failing; {} requests to map ({} pages) for faults in {:.2} s; {} invalidations ({} of everything, {} made under a running thread, {} stopped it); \
+             {:.2} s in all, {:.2} s mapping, {:.2} s looking again, {:.2} s making stubs; stints under {:?} us and longer, \
+             by system call / fault / interrupt: {}; making stubs (all vCPUs, s): {:.2} preparing, {:.2} in fork and exec, {:.2} until the stub answered, {:.2} tracing its threads",
             c.entries,
             c.calls,
             c.faults,
@@ -576,16 +784,32 @@ impl Native {
             c.interrupts,
             c.others,
             c.stubs,
+            c.forked,
             self.spaces.len(),
             c.ended,
+            c.faulting.made,
+            c.faulting.mapped,
+            c.faulting.took.as_secs_f64(),
             c.invalidations,
             c.wholes,
+            c.live,
+            c.stopped_for_invalidation,
             c.ran.as_secs_f64(),
             c.mapping.as_secs_f64(),
             c.checking.as_secs_f64(),
             c.spawning.as_secs_f64(),
+            BOUNDS,
+            c.stints.map(|row| row.map(|n| n.to_string()).join("/")).join(" | "),
+            secs(&stub::SPAWN.made),
+            secs(&stub::SPAWN.forked),
+            secs(&stub::SPAWN.ran),
+            secs(&stub::SPAWN.started),
         )
     }
+}
+
+fn secs(nanos: &AtomicU64) -> f64 {
+    nanos.load(Ordering::Relaxed) as f64 / 1e9
 }
 
 fn registers(cpu: &CpuState) -> Regs {
@@ -620,4 +844,13 @@ fn store(cpu: &mut CpuState, regs: &Regs) {
     }
     // An exception return and a signal both clear the host's monitor.
     cpu.monitor = None;
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+    /// A test's way to make every seed die before the fork asked of it, and the forks that then fell back to `spawn`.
+    pub(in crate::hv::soft_arm) static BREAK_SEED: AtomicBool = AtomicBool::new(false);
+    pub(in crate::hv::soft_arm) static FALLBACKS: AtomicUsize = AtomicUsize::new(0);
 }
