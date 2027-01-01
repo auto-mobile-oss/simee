@@ -1460,6 +1460,14 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             plan?: [{method: string, params: object, label: string|null, score: number, leads_to: string|null}]}"#,
     ),
     (
+        "fold_stress",
+        r#"{app: string, seed: integer, cycles: integer, passed: boolean, canceled?: boolean, steps: integer, checks: integer,
+            screens: {closed: {width: integer, height: integer}|null, open: {width: integer, height: integer}}, hinge: number, duration_ms: integer,
+            failure?: {step: integer, cycle: integer, kind: "sweep"|"stop"|"reversal", moves: [{to: number, ms: integer, rest: boolean}], angle: number,
+            id: "not_running"|"not_in_front"|"wrong_screen"|"no_window"|"window_size"|"other_screen"|"outside", finding: string, evidence: object,
+            crash: object|null, screenshot: string|null}, again?: {bundle_id: string, seed: integer, cycles: integer}}"#,
+    ),
+    (
         "share_sheet",
         r#"{kind?: "android_intentresolver"|"android_legacy"|"ios_activity_view_controller", collapsed?: boolean,
             targets?: [{label: string, title: string, kind: "app"|"direct"|"action", app_id?: string, position?: object, suggested?: boolean, bounds: @bounds}],
@@ -1963,7 +1971,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "fold",
         "{angle?: number|null, angle_source?: string, target?: number, posture?: string, device_state?: string, springboard_posture?: string, folded?: boolean, display?: string, display_source?: string, \
          width?: number, height?: number, postures?: [string], motion?: string, profile?: string|null, band?: string|null, \
-         duration?: number|null, orientation?: string|null, seconds?: number}",
+         duration?: number|null, orientation?: string|null, seconds?: number, continuous?: boolean, held_s?: integer}",
     ),
     ("xr", "[string]"),
     ("touchpad", "null"),

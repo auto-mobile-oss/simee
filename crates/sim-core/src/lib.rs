@@ -92,6 +92,7 @@ pub mod exe;
 pub mod fault;
 pub mod ffmpeg;
 pub mod fold;
+pub mod fold_stress;
 pub mod foreground;
 pub mod form_factor;
 pub mod frame;

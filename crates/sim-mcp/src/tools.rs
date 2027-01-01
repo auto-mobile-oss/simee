@@ -169,6 +169,8 @@ pub const LONG_RUNNING: &[&str] = &[
     // A path through an app, and up to an hour of pressing (#4035).
     "navigate_to",
     "explore",
+    // A thousand cycles of a foldable, a few seconds each (#6421).
+    "fold_stress",
     // Up to two minutes of typing and scrolling (#4776).
     "set_ui_state",
     "notification",

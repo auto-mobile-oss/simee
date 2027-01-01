@@ -3341,6 +3341,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          first. Answers {app, stopped: why, interactions, screens, new_screens, new_transitions, coverage: {pressed, found, percent}, current, duration_ms}; validate {holds, transitions: [{id, \
          from, to, holds, ended, error?}]}; dry_run {found, plan: [{method, params, label, score, leads_to}]}",
     ),
+    // A foldable opened and closed until the app breaks (#6421).
+    (
+        "fold_stress",
+        "device, bundle_id, cycles?(10, at most 1000), seed?; iOS: set?",
+        "Closes and opens a foldable over and over with the app bundle_id in front, on the screen it shows (launched when it isn't in front), and stops at the first thing that breaks. A cycle is one close and one open, \
+         each a whole sweep, a sweep with a stop partway, or one turned around before it ends, at speeds from 0.12 to 1 s: a seeded sequence, the same for the same seed. \
+         After each rest the app must be the same process, in front, its window filling the screen in use, its content not the size of the other screen, and nothing that can be pressed off the screen \
+         (a list's items aside); each gets 5 s to settle. Takes about 1 to 3 s a rest. Answers {app, seed, cycles, passed, steps: how many ran, checks, screens: {closed, open}, hinge: where it was put back, duration_ms, \
+         failure? {step, cycle, kind: sweep|stop|reversal, moves: [{to, ms, rest}], angle, id: not_running|not_in_front|wrong_screen|no_window|window_size|other_screen|outside, \
+         finding, evidence, crash?, screenshot?}, again?: the parameters that reach it again, from the same screen of the app}. An app that is wrong before the first fold is an error. Android's lock screen, which closing brings up, is taken away first. \
+         Simulated foldables only: an iPhone Duo and Android's foldable AVDs, both natively; there is no stock path",
+    ),
     // The open share sheet (#4100).
     (
         "share_sheet",
@@ -4331,7 +4343,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          the screen in use, named in display), and on iOS display_source (what says which screen display and folded name: settled, that screen was read as the only one lit; springboard, SpringBoard logged the move to it; both are reads. fallback, neither within 3 s: check with screen before relying on it), motion, profile, band, duration, orientation and seconds (the fold's time). iOS: a new set of fold options first parses SpringBoard's settings, about 4 s once \
          before the hinge moves and not in seconds; the 32 most recent sets are kept. iOS continuous (with angle alone, iOS 27.2) moves the hinge as \
          Xcode's hinge slider does, through the runtime's device-state relay, which takes it there over 0.3 s while SpringBoard's \
-         continuous fold follows; it returns once the angle is sent, with angle (the whole degrees sent, 0-180), target and posture. \
+         continuous fold follows; it returns once the angle is sent, with angle (the whole degrees sent, 0-180), target and posture, and held_s while a fold of the other kind before it still \
+         holds the pose: the angle has no effect until so many seconds later, and then only if it is another than the last one sent. \
          Send angles as a slider moves, every 1/30 s or so: SpringBoard settles a hinge held mid-way to one screen. The first call \
          starts the device's relay program, kept until shutdown, erase or delete",
     ),
@@ -4680,6 +4693,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "nav_graph",
     "navigate_to",
     "explore",
+    "fold_stress",
     "set_ui_state",
     // The active notifications, and one found, tapped, dismissed or answered (#2471).
     "notifications",
@@ -8111,6 +8125,21 @@ fn routed_around(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
             reads_only: false,
         };
         return crate::navigation::run(&mut live, platform, store, &device, p, req);
+    }
+    // A foldable's hinge, moved over and over with an app in front (#6421).
+    if method == "fold_stress" {
+        let req = crate::fold_stress::Request::parse(p)?;
+        let (platform, _) = resolve(s, p)?;
+        let picture = crate::fold_stress::picture(&crate::lease::device_key(s, p)?);
+        let mut live = crate::by_selector::Live {
+            session: s,
+            platform,
+            params: p,
+            route: routed_around,
+            started: std::time::Instant::now(),
+            reads_only: false,
+        };
+        return crate::fold_stress::run(&mut live, platform, picture, p, &req);
     }
     // A call on a device whose screens are being learned: sent as it is, and where it led is kept.
     if let Some(store) = crate::navigation::recorded(method, || crate::lease::device_key(s, p).ok()) {
@@ -12587,6 +12616,10 @@ pub(crate) mod tests {
             "reads through the device's UI reader, which the shared fake adb can't run: navigation_tests.rs runs it on a fake app",
         ),
         ("explore", "reads through the device's UI reader, which the shared fake adb can't run: navigation_tests.rs runs it on a fake app"),
+        (
+            "fold_stress",
+            "reads through the device's UI reader, which the shared fake adb can't run: fold_stress_tests.rs runs it on a fake foldable",
+        ),
         (
             "share_sheet",
             "reads through the device's UI reader, which the shared fake adb can't run: share_sheet_tests.rs runs it on a fake sheet",

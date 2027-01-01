@@ -5,18 +5,21 @@ import SwiftUI
 import UIKit
 
 /// The URLs this app was opened with (`automobile://playground/...`). The path
-/// `/demos/device_events` opens `DeviceEventsDemo`, and `/demos/notifications` `NotificationsDemo`.
+/// `/demos/device_events` opens `DeviceEventsDemo`, `/demos/notifications` `NotificationsDemo`, and
+/// `/demos/fold?mode=...` `FoldDemo` over the whole app.
 @MainActor
 @Observable
 final class OpenedLinks {
     static let shared = OpenedLinks()
     static let deviceEventsPath = "/demos/device_events"
     static let notificationsPath = "/demos/notifications"
+    static let foldPath = "/demos/fold"
 
     private(set) var last: URL?
     private(set) var count = 0
     var showDeviceEvents = false
     var showNotifications = false
+    private(set) var fold: FoldDemo.Mode?
 
     func open(_ url: URL) {
         last = url
@@ -26,6 +29,10 @@ final class OpenedLinks {
         }
         if url.path == Self.notificationsPath {
             showNotifications = true
+        }
+        if url.path == Self.foldPath {
+            let mode = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "mode" }
+            fold = mode?.value.flatMap(FoldDemo.Mode.init) ?? .good
         }
     }
 }

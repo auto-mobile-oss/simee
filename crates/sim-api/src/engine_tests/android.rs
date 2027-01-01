@@ -775,7 +775,7 @@ fn every_declared_android_method_says_which_backend_ran(shard: usize) {
             )
             // Their native path is the UI reader, which the fake emulator doesn't run:
             // `keyboard_tests.rs` drives both paths on a fake reader and a fake guest.
-            || matches!(*method, "keyboard" | "ime_action" | "focus_navigate" | "screen_reader_nav" | "system_alert" | "wait_for" | "set_ui_state" | "nav_graph" | "navigate_to" | "explore" | "notification" | "share_sheet")
+            || matches!(*method, "keyboard" | "ime_action" | "focus_navigate" | "screen_reader_nav" | "system_alert" | "wait_for" | "set_ui_state" | "nav_graph" | "navigate_to" | "explore" | "fold_stress" | "notification" | "share_sheet")
             // The same reader: `each_accessibility_backend_says_which_reader_answered` runs the choice,
             // `sim_android::a11y`'s tests the reads, and `parity_backend.rs` both on a device.
             || matches!(*method, "a11y_tree" | "a11y_element" | "a11y_audit")

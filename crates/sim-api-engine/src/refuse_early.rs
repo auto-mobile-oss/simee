@@ -74,6 +74,7 @@ pub fn covered(platform: Platform, method: &str) -> bool {
 
 /// The iOS methods that refuse a call for its parameters before they reach the device.
 pub const IOS: &[(&str, Early)] = &[
+    ("fold_stress", |p| crate::fold_stress::Request::parse(p).map(drop)),
     ("trace_start", |p| crate::trace::options("trace_start", Platform::Ios, p).map(drop)),
     ("trace", |p| crate::trace::options("trace", Platform::Ios, p).map(drop)),
     ("focus_navigate", |p| crate::focus_navigate::early(Platform::Ios, p)),
