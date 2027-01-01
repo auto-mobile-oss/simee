@@ -291,14 +291,16 @@ at the C library's socket calls and `getaddrinfo`. So `java.net`, `java.nio` and
 
 Offline with no host kept online is flight mode. The default network and every other callback that had it get `onLost`;
 `getActiveNetwork()` is null; the flight-mode setting reads 1, Wi-Fi reads off, and `AIRPLANE_MODE_CHANGED`, `CONNECTIVITY_ACTION` and
-Wi-Fi's broadcasts reach the receivers the app registered. The TCP connections already open are ended, new connections and datagrams
+Wi-Fi's broadcasts reach the receivers the app registered. The TCP connections already open are aborted (`ECONNABORTED`), new connections and datagrams
 fail as unreachable and no name but `localhost` resolves. Back, the callbacks get `onAvailable` and capabilities with `VALIDATED` for
-a new `Network`.
+a new `Network`,
+first without it.
 
-Where this differs from a phone, or from an emulator under `network_shape` (not compared with one):
+An emulator under `network_shape {offline: true}` and back tells an app the same callbacks, broadcasts and state, and ends and fails
+its connections with the same errors (compared on Android 16; `e2e_host_app` compares them again with an emulator that is running).
 
-- A connection held open ends at once, but cleanly: a read sees the end of the stream and a write fails with a broken pipe, where a
-  phone may report the connection as aborted. A response that only its connection's end delimits can so look whole.
+Where this differs from a phone or an emulator:
+
 - A datagram still arrives on a socket that was open and connected to nobody.
 - A `ContentObserver` on the flight-mode setting isn't called, and `android_res_nquery` finds no network either way.
 
