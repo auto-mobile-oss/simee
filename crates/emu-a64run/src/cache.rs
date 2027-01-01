@@ -27,6 +27,7 @@
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, BuildHasherDefault, Hasher};
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -284,6 +285,9 @@ pub(crate) struct Cache {
     table: Table,
     /// For each of `Books::infos`, the `IC IALLU` count when its page was last known to hold what it did.
     checked: Box<[AtomicU64]>,
+    /// More than one vCPU has registered: the protocols between vCPUs are needed. They cost a store and a
+    /// load ordered after it at each way into translated code, which one vCPU alone doesn't pay.
+    shared: std::sync::atomic::AtomicBool,
     /// Counts evictions.
     epoch: AtomicU64,
     /// Counts what makes a block made from bytes read earlier wrong.
@@ -368,6 +372,7 @@ impl Cache {
             table: Table::new(table_bits),
             // SAFETY: atomics, for which zero is a value; the system gives the memory as it is touched.
             checked: unsafe { Box::<[AtomicU64]>::new_zeroed_slice(1 << PAGE_BITS).assume_init() },
+            shared: std::sync::atomic::AtomicBool::new(false),
             epoch: AtomicU64::new(1),
             drops: AtomicU64::new(1),
             all: AtomicU64::new(1),
@@ -396,7 +401,10 @@ impl Cache {
 
     pub(crate) fn register(&self) -> Arc<Cpu> {
         let cpu = Arc::new(Cpu { pinned: AtomicU64::new(0), running: AtomicU64::new(u64::MAX) });
-        self.write().cpus.push(cpu.clone());
+        let mut b = self.write();
+        b.cpus.push(cpu.clone());
+        // Set before the second translator runs: `Translator::sibling` makes them all first.
+        self.shared.store(b.cpus.len() > 1, SeqCst);
         cpu
     }
 
@@ -428,6 +436,12 @@ impl Cache {
 
     /// Holds the cache at its eviction count until [`Cache::unpin`], and says which.
     pub(crate) fn pin(&self, cpu: &Cpu) -> u64 {
+        if !self.shared.load(Relaxed) {
+            // Nobody else to wait for this: what an eviction of this vCPU's own does is done by it.
+            let epoch = self.epoch.load(Relaxed);
+            cpu.pinned.store(epoch, Relaxed);
+            return epoch;
+        }
         loop {
             let epoch = self.epoch.load(SeqCst);
             cpu.pinned.store(epoch, SeqCst);
@@ -438,7 +452,7 @@ impl Cache {
     }
 
     pub(crate) fn unpin(&self, cpu: &Cpu) {
-        cpu.pinned.store(0, SeqCst);
+        cpu.pinned.store(0, if self.shared.load(Relaxed) { SeqCst } else { Relaxed });
     }
 
     /// The count that says what makes a block from bytes read now wrong.
@@ -449,6 +463,10 @@ impl Cache {
     /// The vCPU is about to run translated code: synchronizes it for every block published so
     /// far, when it hasn't, and says so. `synced` is the last number it did it for.
     pub(crate) fn enter(&self, cpu: &Cpu, synced: &mut u64) {
+        if !self.shared.load(Relaxed) {
+            // A vCPU synchronizes for what it wrote when it wrote it.
+            return;
+        }
         loop {
             let published = self.published.load(SeqCst);
             cpu.running.store(published, SeqCst);
@@ -463,7 +481,9 @@ impl Cache {
     }
 
     pub(crate) fn leave(&self, cpu: &Cpu) {
-        cpu.running.store(u64::MAX, SeqCst);
+        if self.shared.load(Relaxed) {
+            cpu.running.store(u64::MAX, SeqCst);
+        }
     }
 
     /// What the index has for `key`.

@@ -157,9 +157,6 @@ pub struct Counts {
     /// Blocks found after an `IC IALLU` whose page was as it was, and whose page was not.
     /// Times translated code came out, by reason: next block (not linked), link, budget, the interpreter's, a TLB miss on a read, on a write.
     pub exits: [u64; 6],
-    pub lookup_ticks: u64,
-    pub enter_ticks: u64,
-    pub link_ticks: u64,
     pub hash_ticks: u64,
     pub verified: u64,
     pub changed: u64,

@@ -886,6 +886,8 @@ fn a_link_into_a_region_is_put_back_when_it_is_evicted() {
 fn a_link_waits_for_a_vcpu_that_has_not_synchronized_for_the_block() {
     let cache = Cache::of(4, SMALL).unwrap();
     let cpu = cache.register();
+    // With a second, they share the cache: what a vCPU alone needn't do is done.
+    let _other = cache.register();
     let mut chunk = cache.chunk().unwrap();
     let target = add(&cache, &mut chunk, 0x1000, 16);
     let site = chunk.next;
