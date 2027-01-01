@@ -12,7 +12,7 @@ pub const MODES: &[&str] =
 /// What the mode runs the renderer on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
-    /// The host GPU through MoltenVK, falling back to software if it fails on this machine.
+    /// The host GPU (MoltenVK on macOS, the system's driver on Linux and Windows), falling back to software if it fails on this machine.
     Host,
     SwiftShader,
     Lavapipe,
@@ -112,18 +112,17 @@ impl System {
 pub const LINUX_SOFTWARE_NOTICE: &str = "emu: this mode runs SwiftShader with this renderer; only -gpu lavapipe (or \
      hw.gpu.mode=lavapipe) runs its lavapipe, which can crash late in boot (#4033)";
 
-/// Notice on Linux for `host`: there is no host GPU backend there yet.
-pub const LINUX_HOST_NOTICE: &str = "emu: -gpu host has no host GPU backend on Linux yet; running SwiftShader \
-     (-gpu-driver names a Vulkan driver)";
-
 /// The mode Linux's tables go by: the flag, else the AVD's `hw.gpu.mode` where it names one (`off`,
 /// `none` and unknown names keep the default).
 fn linux_mode<'a>(flag: Option<&'a str>, config_mode: Option<&'a str>) -> Option<&'a str> {
     flag.or_else(|| config_mode.filter(|m| !matches!(*m, "off" | "none") && choose(m).is_some()))
 }
 
-/// Notice for `host` where simee's lavapipe draws: Linux has no host GPU backend yet.
-pub const LAVAPIPE_HOST_NOTICE: &str = "emu: -gpu host has no host GPU backend on Linux yet; running lavapipe (software Vulkan)";
+/// The notice for `-gpu host` on Linux when the host's GPU can't draw for the guest and the default driver runs instead: `why` is
+/// what the probe found ([`crate::pick`]'s callers run it in a child process). Linux's `auto` never goes to the GPU.
+pub fn host_fallback_notice(why: &str, software: &str) -> String {
+    format!("emu: -gpu host: {why}; running {software} (software Vulkan) instead")
+}
 
 /// Notice on arm64 Linux when SwiftShader is asked for and the renderer comes without it.
 pub const KVM_NO_SWIFTSHADER_NOTICE: &str = "emu: this renderer has no SwiftShader (arm64 Linux gets lavapipe alone); running lavapipe";
@@ -138,20 +137,24 @@ pub fn resolve_lavapipe(flag: Option<&str>, config_mode: Option<&str>, swiftshad
     match asked.map(|c| c.backend) {
         Some(Backend::SwiftShader) if swiftshader_ships => GpuChoice { backend: Backend::SwiftShader, guest_fallback: false, notice: None },
         Some(Backend::SwiftShader) => lavapipe(Some(KVM_NO_SWIFTSHADER_NOTICE)),
-        Some(Backend::Host) if linux_mode(flag, config_mode) == Some("host") => lavapipe(Some(LAVAPIPE_HOST_NOTICE)),
+        // Only by name: `auto` stays on lavapipe until the GPU path is measured on real hardware. The caller probes the host's
+        // driver, and runs the default driver ([`resolve_lavapipe`] with no mode) when it can't draw.
+        Some(Backend::Host) if linux_mode(flag, config_mode) == Some("host") => {
+            GpuChoice { backend: Backend::Host, guest_fallback: false, notice: None }
+        }
         _ => lavapipe(None),
     }
 }
 
-/// Linux's table where simee's lavapipe isn't in the renderer: `lavapipe` runs lavapipe; `auto` and the default run SwiftShader; `host` and
-/// every other software mode do too, with a notice.
+/// Linux's table where simee's lavapipe isn't in the renderer: `lavapipe` runs lavapipe; `auto` and the default run SwiftShader; `host`
+/// is the host's GPU, and every other software mode runs SwiftShader with a notice.
 fn linux(flag: Option<&str>, config_mode: Option<&str>) -> GpuChoice {
     let mode = linux_mode(flag, config_mode);
     let swift = |notice| GpuChoice { backend: Backend::SwiftShader, guest_fallback: false, notice };
     match mode {
         Some("lavapipe") => GpuChoice { backend: Backend::Lavapipe, guest_fallback: false, notice: None },
         None | Some("auto" | "swiftshader" | "swiftshader_indirect") => swift(None),
-        Some("host") => swift(Some(LINUX_HOST_NOTICE)),
+        Some("host") => GpuChoice { backend: Backend::Host, guest_fallback: false, notice: None },
         Some(_) => swift(Some(LINUX_SOFTWARE_NOTICE)),
     }
 }
@@ -307,8 +310,10 @@ mod tests {
             for m in ["software", "guest", "off", "none"] {
                 assert_eq!(resolve_lavapipe(Some(m), None, ships), lavapipe(true, None), "{m}: stock's in-guest notice");
             }
-            assert_eq!(resolve_lavapipe(Some("host"), None, ships), lavapipe(false, Some(LAVAPIPE_HOST_NOTICE)));
-            assert_eq!(resolve_lavapipe(None, Some("host"), ships), lavapipe(false, Some(LAVAPIPE_HOST_NOTICE)));
+            let host = GpuChoice { backend: Backend::Host, guest_fallback: false, notice: None };
+            assert_eq!(resolve_lavapipe(Some("host"), None, ships), host, "by name, the GPU is tried");
+            assert_eq!(resolve_lavapipe(None, Some("host"), ships), host);
+            assert_eq!(resolve_lavapipe(Some("lavapipe"), Some("host"), ships), lavapipe(false, None), "the flag wins");
             assert_eq!(resolve_lavapipe(Some("lavapipe"), Some("swiftshader"), ships), lavapipe(false, None), "the flag wins");
         }
         for m in ["swiftshader", "swiftshader_indirect"] {
@@ -425,8 +430,9 @@ mod tests {
         for (f, c) in [(None, None), (Some("auto"), None), (None, Some("auto")), (Some("swiftshader_indirect"), None)] {
             assert_eq!(on(f, c), swift(None), "{f:?} {c:?}");
         }
-        assert_eq!(on(Some("host"), None), swift(Some(LINUX_HOST_NOTICE)));
-        assert_eq!(on(None, Some("host")), swift(Some(LINUX_HOST_NOTICE)));
+        let host = GpuChoice { backend: Backend::Host, guest_fallback: false, notice: None };
+        assert_eq!(on(Some("host"), None), host);
+        assert_eq!(on(None, Some("host")), host);
         for m in ["software", "swangle", "angle_indirect", "guest", "off", "none"] {
             assert_eq!(on(Some(m), None), swift(Some(LINUX_SOFTWARE_NOTICE)), "-gpu {m}");
         }
@@ -436,7 +442,19 @@ mod tests {
         // In config.ini `off` and `none` keep the default, as on every system.
         assert_eq!(on(None, Some("off")), swift(None));
         assert_eq!(on(None, Some("mesa")), swift(None));
-        assert!(!LINUX_SOFTWARE_NOTICE.contains('\n') && !LINUX_HOST_NOTICE.contains('\n'));
+        assert!(!LINUX_SOFTWARE_NOTICE.contains('\n'));
+    }
+
+    #[test]
+    fn auto_never_goes_to_the_gpu_on_linux_and_the_fallback_says_why() {
+        for ships in [true, false] {
+            for (f, c) in [(None, None), (Some("auto"), None), (None, Some("auto"))] {
+                assert_ne!(resolve_lavapipe(f, c, ships).backend, Backend::Host, "{f:?} {c:?}");
+                assert_ne!(resolve_on(f, c, System::Linux).backend, Backend::Host, "{f:?} {c:?}");
+            }
+        }
+        let n = host_fallback_notice("no Vulkan driver but llvmpipe", "lavapipe");
+        assert_eq!(n, "emu: -gpu host: no Vulkan driver but llvmpipe; running lavapipe (software Vulkan) instead");
     }
 
     #[test]

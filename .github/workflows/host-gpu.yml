@@ -1,0 +1,105 @@
+name: Host GPU path
+
+# `-gpu host` on Linux with Mesa's lavapipe standing in for the host's GPU driver (#4032, #2239, scripts/ci/host-gpu-standin.sh):
+# GitHub's runners have no GPU, so the loader's own llvmpipe is the "driver" (the probe takes it only with
+# EMU_HOST_GPU_ALLOW_SOFTWARE=1). Everything after the probe is what a GPU takes: the driver is the loader's, the renderer
+# asks it for opaque file descriptors alone, and emu maps each blob through the one the driver exports. Proves the path, times
+# nothing worth publishing. x86_64 boots on KVM to a drawn launcher; arm64 has no KVM on a hosted runner, so it runs the probe,
+# and a whole boot on simee's own CPU (hours) only when dispatched with `arm_boot`.
+on:
+  workflow_dispatch:
+    inputs:
+      arm_boot:
+        description: Also boot on arm64 on simee's own CPU, until the launcher is drawn (hours)
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - .github/workflows/host-gpu.yml
+      - scripts/ci/host-gpu-standin.sh
+      - apps/emu/src/hostgpu.rs
+      - crates/emu-avd/src/gpu.rs
+      - crates/emu-avd/src/pick.rs
+      - crates/emu-gfxstream/src/device.rs
+      - crates/emu-vmm/src/virtio/blob_window.rs
+
+concurrency:
+  group: host-gpu-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # Accepts the Android SDK License for what `emu -provision` downloads: CI has no terminal to ask at.
+  SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
+
+jobs:
+  standin:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: x86_64
+            runs-on: ubuntu-24.04
+            abi: x86_64
+            env: '{"EMU_X86_BOARD":"native"}'
+            boot: 900
+          - name: arm64
+            runs-on: ubuntu-24.04-arm
+            abi: arm64-v8a
+            env: '{"EMU_ARM_CPU":"interpreter","EMU_ARM_TRANSLATE":"1"}'
+            boot: 20000
+    name: lavapipe as the host's driver, ${{ matrix.name }}
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 355
+    steps:
+      - name: Paths
+        run: |
+          {
+            echo "ANDROID_HOME=$RUNNER_TEMP/sdk"
+            echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk"
+            echo "ANDROID_AVD_HOME=$RUNNER_TEMP/avd"
+          } >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/enable-kvm
+        if: matrix.name == 'x86_64'
+      - uses: ./.github/actions/rust-toolchain
+      - name: Build emu
+        run: cargo build --locked --release -p simee-emu
+      # The renderer's libraries, and the Vulkan loader with Mesa's lavapipe: the only "GPU" here.
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1 \
+            libvulkan1 mesa-vulkan-drivers vulkan-tools
+      - name: Provision API 36
+        run: |
+          target/release/emu -provision 36 -tag default -abi ${{ matrix.abi }}
+          target/release/emu -create-avd host -sysdir system-images/android-36/default/${{ matrix.abi }} -no-golden
+      - name: The probe alone
+        run: HOST_GPU_PROBE_ONLY=1 scripts/ci/host-gpu-standin.sh target/release/emu "$ANDROID_HOME/platform-tools/adb" host host-gpu
+      - name: Boot to a drawn launcher
+        if: matrix.name == 'x86_64' || inputs.arm_boot
+        run: |
+          eval "$(echo '${{ matrix.env }}' | jq -r 'to_entries[] | "export \(.key)=\(.value)"')"
+          scripts/ci/host-gpu-standin.sh target/release/emu "$ANDROID_HOME/platform-tools/adb" host host-gpu ${{ matrix.boot }}
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## Host GPU path on ${{ matrix.name }}, lavapipe as the driver (not a GPU, not publishable)"
+            echo '```'
+            cat host-gpu/summary.txt 2>/dev/null || echo "no summary"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: host-gpu-${{ matrix.name }}
+          path: host-gpu
+          if-no-files-found: ignore

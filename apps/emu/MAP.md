@@ -20,6 +20,7 @@ the Android emulator binary, a drop-in for the SDK's `emulator`: `args.rs` (SDK 
 - `grpc.rs` (stock's gRPC service, opt-in with `-grpc <port>` or `SIMEE_EMU_GRPC`, on 127.0.0.1 with the token in the running-instance file (0600): `streamAudio` from the sound card's tap, `injectAudio` into its capture, and the unary `getStatus`, `sendTouch`, `sendKey`, `getScreenshot` and `setVmState` through the `Input`, `Frames` and `Run` hooks, other methods UNIMPLEMENTED; its `Limits` bound what a peer can make it hold, docs/android.md "The gRPC service")
 - `grpc_machine.rs` (the real `Input`, `Frames` and `Run` behind the gRPC unary methods: touch and key events to the virtio input devices, the display's upright frames, and the run state, where only RUNNING can be set)
 - `host_windows.rs` (emu's process plumbing on Windows: console control events as the stop request, no open-file limit to raise)
+- `hostgpu.rs` (`-gpu host` on Linux: whether the host's own Vulkan driver can draw for the guest, asked in a child process before the boot commits, with the reason for the software driver that runs instead; a device that draws on the CPU is never the GPU)
 - `instance.rs` (disks, bootconfig, boot props)
 - `locale.rs` (`-change-locale`, `-change-language` and `-change-country`: runs `sim_core::guest_flags`' commands through adb once the guest has booted)
 - `netsim.rs` (joining a netsimd (#1454, #435): the Bluetooth group, finding or starting its netsimd and connecting the `bluetooth` port)
