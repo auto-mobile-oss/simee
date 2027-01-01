@@ -524,11 +524,133 @@ Next, by size:
    (the boot profile's item 3, #6388).
 
 A boot in seconds is out of the translator's reach: a 4 vCPU first boot is some 70 G guest instructions, and each vCPU is
-idle for a quarter to a half of it. What an app's code pays after boot wasn't measured here.
+idle for a quarter to a half of it.
+
+## Apps after the boot (#6235)
+
+`soft-arm-boot.yml`'s `android` job with `apps` set runs `scripts/soft-arm-apps.sh` after `boot completed`: built-in apps
+started four times each with `am start -W`, [a static program](arm64-translator/app-work.c) whose every result is compared
+with its run on the host, shell and binder loops, a 16 MiB file pushed, hashed, compressed and pulled, 20 swipes,
+`dex2oat` of Settings, and a search of logcat, dmesg, dropbox and the tombstones. API 36 `default`, 4 vCPUs, shared
+`ubuntu-24.04-arm` runners, 2026-12-31, so not publishable numbers.
+
+Run [53067792625](https://github.com/auto-mobile-oss/simee/actions/runs/53067792625), four runners: two with native user
+code off and two with it on, each booting interpreted and translated, one runner of each pair in the opposite order.
+A cell is `first runner / second runner`; interpreted against translated is the same runner, native off against on is not.
+Each cold start is the median of rounds 2 to 4, each work row the median of 3. The guest was still busy when they began
+(a load average of 13 to 23, but 3 in one boot, after a 60 s wait past the boot's broadcasts), as a user's first minutes are.
+
+| | interpreted | translated | interpreted, native | translated, native |
+|---|---|---|---|---|
+| boot to `boot completed`, s | 1356 / 1318 | 499 / 419 | 1016 / 1013 | 536 / 652 |
+| first start of an app ever (median of 9 apps), s | 28.9 / 21.8 | 10.3 / 7.78 | 18.8 / 29.6 | 22.5 / 30.0 |
+| cold start, Settings, s | 22.3 / 22.4 | 9.65 / 9.48 | 18.5 / 19.7 | 14.3 / 15.6 |
+| cold start, Clock, s | 20.4 / 19.2 | 9.70 / 8.50 | 17.5 / 17.7 | 15.1 / 16.6 |
+| cold start, Calendar, s | 11.8 / 10.6 | 6.18 / 5.44 | 15.0 / 15.4 | 12.0 / 15.2 |
+| cold start, Phone, s | 13.1 / 14.9 | 7.87 / 6.64 | 17.8 / 16.7 | 13.2 / 15.0 |
+| cold start, Messaging, s | 13.2 / 12.9 | 6.76 / 5.98 | 18.0 / 17.8 | 14.0 / 16.0 |
+| cold start, Files, s | 18.2 / 16.4 | 7.63 / 7.02 | 18.0 / 17.8 | 13.4 / 12.9 |
+| cold start, Gallery, s | 18.5 / 18.7 | 6.73 / 6.17 | 19.5 / 20.1 | 15.3 / 17.4 |
+| cold start, Camera, s | 17.2 / 17.4 | 8.56 / 7.62 | 27.3 / 24.5 | 18.7 / 22.8 |
+| cold start, WebView shell, s | 23.8 / 25.4 | 10.0 / 9.48 | 39.8 / 40.9 | 31.7 / 34.0 |
+| integer work, s | 38.7 / 38.7 | 0.95 / 0.95 | 0.70 / 0.71 | 0.59 / 0.64 |
+| floating point work, s | 12.6 / 12.5 | 15.1 / 15.0 | 0.05 / 0.06 | 0.05 / 0.05 |
+| SIMD, CRC32, AES, SHA-256 work, s | 36.9 / 36.7 | 37.9 / 37.7 | 0.07 / 0.07 | 0.07 / 0.07 |
+| copies (`memcpy`, `memmove`), s | 4.73 / 4.71 | 4.34 / 4.34 | 0.17 / 0.18 | 0.09 / 0.10 |
+| 4 threads of atomics and locks, s | 9.52 / 9.33 | 0.31 / 0.30 | 0.11 / 0.11 | 0.10 / 0.13 |
+| code rewritten while it runs, s | 0.99 / 0.99 | 0.51 / 0.47 | 13.3 / 13.0 | 11.0 / 13.1 |
+| page faults, s | 3.30 / 3.12 | 0.88 / 0.81 | 5.09 / 4.50 | 1.88 / 2.08 |
+| system calls, pipe, `fork`, s | 7.71 / 7.60 | 4.03 / 3.88 | 13.7 / 13.6 | 9.33 / 13.2 |
+| toybox `sh`, 100,000 rounds, s | 186 / 187 | 24.2 / 23.5 | 2.38 / 2.56 | 2.07 / 2.21 |
+| `gzip` and back, 16 MiB, s | 70.2 / 73.5 | 6.93 / 4.41 | 7.50 / 7.32 | 5.20 / 5.54 |
+| `sha256sum`, 16 MiB, s | 3.91 / 3.89 | 3.06 / 3.00 | 4.57 / 4.53 | 3.33 / 3.09 |
+| 50 `service check` (binder), s | 47.4 / 47.5 | 18.3 / 17.2 | 107 / 107 | 71.9 / 77.4 |
+| 10 `settings put` and `get`, s | 36.3 / 36.6 | 14.7 / 13.5 | 73.7 / 74.3 | 47.7 / 54.0 |
+| `cmd package list packages`, s | 1.93 / 1.98 | 0.77 / 0.72 | 4.09 / 4.05 | 2.77 / 3.11 |
+| `dumpsys activity activities`, s | 2.11 / 2.15 | 0.89 / 0.81 | 3.79 / 3.94 | 2.64 / 3.22 |
+| 20 swipes in Settings, s | 59.4 / 60.9 | 29.9 / 28.5 | 95.1 / 95.4 | 76.6 / 77.6 |
+| `screencap`, s | 30.5 / 30.5 | 8.74 / 8.62 | 31.6 / 33.3 | 25.1 / 23.7 |
+| `uiautomator dump`, s | 35.4 / 35.5 | 14.5 / 13.2 | 73.1 / 78.8 | 52.1 / 53.8 |
+| `dex2oat` of Settings, s | 579 / 579 | 154 / 140 | 133 / 141 | 86.0 / 84.9 |
+| Settings frame time, 50th percentile, ms | 200 / 200 | 150 / 150 | 101 / 93 | 85 / 93 |
+| Settings frame time, 90th percentile, ms | 250 / 250 | 200 / 200 | 150 / 150 | 150 / 150 |
+| Settings frame time, 99th percentile, ms | 700 / 950 | 500 / 450 | 400 / 500 | 450 / 500 |
+
+`native` is `EMU_ARM_NATIVE=1`. Swipes and frame times are drawn by the host's CPU (lavapipe); `adb`'s round trip, 0.4 to
+2.3 s, is in every row timed from the host.
+
+### What went wrong
+
+- **Results.** All 40 checks that have one right value were right in each of the eight boots: integer, floating point
+  (four rounding modes, subnormals, NaN), SIMD with CRC32, AES and SHA-256 instructions, copies, atomics and locks across
+  4 threads, code rewritten in place, behind `mprotect` and by another thread, faults, system calls, files and binder.
+- **Crashes.** No Java crash, ANR, watchdog or kernel complaint. One Bluetooth abort on its own 5 s HCI timeout, with
+  translation and native user code on, just after the boot ([#6494](https://github.com/auto-mobile-oss/simee/issues/6494)):
+  probably the guest's slowness, not established.
+- **Contacts** starts into its own permission dialog, so later starts bring that back; it is left out.
+
+### Where runtime goes
+
+vCPU counts over the app run (`scripts/soft-arm-delta.py`, summed over 4 vCPUs) and the host profile, translated, first
+runner of each kind:
+
+| | native off | native on |
+|---|---|---|
+| instructions translated / interpreted | 192.9 G / 9.4 G | 73.4 G / 3.5 G |
+| interpreted: floating point and SIMD | 6.2 G | 0.6 G |
+| interpreted: loads | 1.8 G | 1.2 G |
+| TLB misses | 2.4 G | 1.1 G |
+| TLB emptied: register writes, own `TLBI`, another's | 19.0 M, 3.2 M, 1.7 M | 21.6 M, 3.4 M, 2.1 M |
+| code cache emptied because full; blocks made | 952; 215 M | 38; 13 M |
+| making blocks | 287 s | 49 s |
+| waiting at `DSB` for other vCPUs | 106 s | 2159 s |
+| stubs: reading mappings again after invalidations | | 2654 s |
+| host samples in `Translator::find` | 17 % | 4 % |
+| host samples in the stubs' address translation, walk and invalidation | | 24 % |
+
+Translated code itself is about 13 % of host samples with native off. The levers, in order:
+
+1. **Translate floating point and SIMD.** Two of three interpreted instructions, and the one kind of work the translator
+   does slower than the interpreter: each leaves translated code and looks a block up again.
+2. **Turn KPTI off for the guest** ([#6475](https://github.com/auto-mobile-oss/simee/issues/6475)), measured below.
+3. **Keep TLB entries and recent blocks across a change of address space**, tagged by ASID. Loads after a miss are the
+   second kind left to the interpreter, and `find` is the largest symbol of the host's profile.
+4. **Code cache**, below.
+5. **Native user code**: invalidate by ASID instead of looking through every stub (#6388). Until then it is slower than
+   translating for app starts, binder, system calls, faults, code rewriting and scrolling, and far faster for code that
+   computes (floating point 300 times, shell 11 times, `dex2oat` 1.7 times).
+
+#### Without KPTI
+
+The guest kernel says `kernel page table isolation forced ON by KASLR`, so every entry to it switches the page table
+registers. Run [53067926910](https://github.com/auto-mobile-oss/simee/actions/runs/53067926910) (translated, native off)
+booted with `kpti=0` added to the kernel's command line, on an experiment branch, against the same without, both orders
+on two runners. Register writes emptying the TLB went from 18 M to 2.1 M over the app run. Boot 285 to 255 s and 265 to
+235 s; system calls 1.69 to 0.66 s; page faults 0.51 to 0.21 s and 0.55 to 0.12 s; 50 `service check` 10.5 to 8.1 s and 9.6
+to 7.5 s; app cold starts, swipes and `dex2oat` about 10 % faster.
+
+#### Code cache
+
+Each vCPU's 64 MiB cache filled about every other second of the app run with native off. Run
+[53084638364](https://github.com/auto-mobile-oss/simee/actions/runs/53084638364) (translated, native off, an experiment
+branch) booted with 64 and with 127 MiB, both orders on two runners. Full flushes went from 1,036 to 303 and from 897 to
+246, blocks made from 234 M to 146 M and from 209 M to 120 M, and the time making them from 294 to 195 s and from 193 to
+114 s. What a user sees moved little: median cold start 3 % faster on one runner and 9 % on the other, boot 455 to 435 s
+and 276 to 270 s, `dex2oat` slower on both (136 to 148 s, 84 to 90 s). Not changed: it could take up to 63 MiB more
+host memory for each vCPU. Reusing the space of a dropped page's blocks may buy the same without it.
+
+### Translation as the default
+
+The measurements support it, for native user code off: every same-runner comparison of app starts, binder, system calls,
+faults, UI, compiling and boot was faster translated, integer code 40 times, and no checked result was wrong.
+The one crash is a timeout that nothing ties to translation, though nothing clears it either. Against: floating point and SIMD code is no faster (up to 20 %
+slower), and what was run is one image, one page size, about half an hour of use for each boot and no soak. The software
+CPU itself is still asked for by name (`EMU_ARM_CPU=interpreter`), so the default would reach only those who chose it.
+Recommendation: make it the default and keep `EMU_ARM_TRANSLATE=0`; keep native user code opt-in.
 
 ## Not measured
 
-- A translated boot's effect on apps: nothing ran after `boot completed`.
+- Apps after the boot on a host that isn't shared, on a `google_apis` image, with third party apps, or for hours.
 - How often the guest changes mappings (`mmap`, `munmap`, `mprotect` and the kernel's own).
 - A software TLB's cost for stores and independent loads on arm64.
 - Any host with 16 KiB or 64 KiB pages, or 39-bit addresses.
