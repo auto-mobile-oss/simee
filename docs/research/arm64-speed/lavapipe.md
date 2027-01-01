@@ -25,6 +25,10 @@ frame times are within 4 % of them. Every table is from that run unless it names
   Blending by a constant alpha with the texture shader (3.6 ms) and a solid color from push constants (0.5 ms) stay on the fast
   path, so those two can be fixed in gfxstream. A shader that multiplies the texture by an alpha does not, whether the alpha is in the
   uniform block or in push constants (37 ms): that one is in lavapipe. See "Which layers miss the texture-only path".
+- **mesa#23 (stencil buffers and `noperspective` inputs on the linear path) is 2.3 to 3.3 times faster on the draws it targets and exact**
+  (`image-android` 57 to 25 ms, `stretch-android` 70 to 22 ms at 1080x2400), and neutral elsewhere. **On the emulator path nothing shows**:
+  the rasterizer threads are about 1 % of the host's samples, and frame times of Settings and the launcher are the same within the noise. It
+  has been merged; `lavapipe-26.2.8-16` ships it. See "Stencil buffers and noperspective inputs".
 - **Where the time goes inside the driver was not measured**: the `perf` step failed on both runners and is removed (below).
 
 ## How
@@ -126,15 +130,15 @@ runners of the median of all four rounds. Every picture was the default's, byte 
 
 What was measured: the Linux arm64 build of [mesa run 53121614093](https://github.com/auto-mobile-oss/mesa/actions/runs/53121614093) (the
 `lavapipe` workflow on pull request #23, event `pull_request`, conclusion success), against `lavapipe-26.2.8-15` as the base in the same job.
-Checked before use: the run's head is `5dc44ded8`, a merge of it into `b4d1fbba5`, which is exactly the `lavapipe-26.2.8-15` tag (`BUILD-INFO.json`
-of the build says commit `57cf41c66`, that merge); `5dc44ded8` is two commits over the tag (the driver change and a bench commit); the
+Checked before use: the run's head is `5dc44de`, a merge of it into `b4d1fbba5`, which is exactly the `lavapipe-26.2.8-15` tag (`BUILD-INFO.json`
+of the build says commit `57cf41c66`, that merge); `5dc44de` is two commits over the tag (the driver change and a bench commit); the
 archive's SHA-256 matches its `.sha256`. It is used in the workflow run only (`new_run`, `lavapipe_run`), downloaded from the run and pinned nowhere.
 **#23 has since been merged** (11:34 UTC), and `lavapipe-26.2.8-16` is the tag plus that one commit, so what is measured here is what `-16` ships.
 
 ### Drawing alone
 
 [Run 53141602044](https://github.com/auto-mobile-oss/simee/actions/runs/53141602044), three `ubuntu-24.04-arm` runners, 4 rounds,
-`mesa_ref` `5dc44ded8` for the bench (its `quadbench` has `--stencil`). Rounds alternate which build draws first; the two orders and the three
+`mesa_ref` `5dc44de` for the bench (its `quadbench` has `--stencil`). Rounds alternate which build draws first; the two orders and the three
 runners each differ by at most 0.02 except where noted. New over base (below 1 is faster), ms a frame of the base:
 
 | workload (what it draws) | 1080x2400 base ms | 1080x2400 | 540x960 |
@@ -162,6 +166,51 @@ runners each differ by at most 0.02 except where noted. New over base (below 1 i
   whole gain is the fast path.
 - Not measured here: the dEQP groups (the mesa run's `check` jobs passed on both architectures; what they cover is that repository's), and shader compile time and memory, which the
   change does not touch (it changes which path a draw takes, not the shaders).
+
+### On the emulator path
+
+[Run 53142527673](https://github.com/auto-mobile-oss/simee/actions/runs/53142527673) of `soft-arm-boot.yml`: four `ubuntu-24.04-arm` runners,
+each booting twice, `EMU_ARM_TRANSLATE=1`, `EMU_ARM_NATIVE=0`, 4 vCPUs, `apps=1` with `apps_script=scripts/soft-arm-frames.sh` (new in this
+branch: a lighter run than `soft-arm-apps.sh`: the guest's rendering facts, then 20 swipes in Settings and 20 on the launcher, with the
+framework's frame statistics after a warm-up scroll) and `lavapipe_run=53121614093`. Runners `a` and `c` boot the base first, `b` and `d` the new
+build first. **Both boots use the unstripped library** of their build (the release's symbols archive, and the mesa run's symbols artifact, whose `.text`
+is byte for byte the stripped build's, checked locally), so the host profile names the driver's functions; the only difference is the code. Every
+boot's `libvulkan_lvp.so` SHA-256 is in `results.txt` of the run's artifacts. Guest: Android 36, 720x1280 at 320 dpi.
+
+What the guest draws app windows with (`GUEST` lines of every boot): `debug.hwui.renderer=skiavk`, `dumpsys gfxinfo` says `Pipeline=Skia (Vulkan)`
+for both Settings and the launcher, and SurfaceFlinger's RenderEngine is Vulkan (Ganesh). So app windows and the compositor's client target are Skia's
+Vulkan draws, which gfxstream sends to the host's lavapipe.
+
+Frame statistics of 20 swipes (`dumpsys gfxinfo`), base then new, ms at the 50th and 90th percentile, share of janky frames, frames rendered.
+Runners differ: `b` is about 1.7 times as fast a machine as the others (boot 141 s against 225 to 251 s), so compare within a row.
+
+| runner (order) | Settings, base | Settings, new | Launcher, base | Launcher, new |
+|---|---|---|---|---|
+| a (base first) | 73 / 101, 95 %, 184 | 73 / 113, 90 %, 175 | 57 / 109, 94 %, 187 | 73 / 150, 95 %, 110 |
+| b (new first) | 44 / 65, 56 %, 264 | 46 / 69, 59 %, 252 | 44 / 81, 93 %, 188 | 44 / 81, 89 %, 184 |
+| c (base first) | 81 / 117, 96 %, 169 | 85 / 109, 96 %, 161 | 57 / 121, 96 %, 169 | 73 / 133, 99 %, 94 |
+| d (new first) | 81 / 117, 93 %, 172 | 81 / 113, 96 %, 166 | 57 / 109, 97 %, 171 | 57 / 105, 95 %, 154 |
+
+- **No change that the runs can show.** Settings is the same within the noise in all four (the 50th percentile 73, 44, 81, 81 against 73, 46, 85, 81).
+  The launcher is worse with the new build on the two runners that booted it second (`a`, `c`: 73 ms against 57, and 110 and 94 frames against 187
+  and 169) and the same on the two that booted it first (`b`, `d`). That points at the order (the second boot of a runner, 4 to 8 minutes
+  after the first) and not the build; it was not separated further. Percentiles are coarse: the framework buckets frame times, and 150 ms is its last.
+- **Drawing is about 1 % of the host's time here.** In the host profile of the apps phase (`perf-apps.txt`, 49 Hz, all CPUs) the `llvmpipe-N`
+  threads are 0.70 to 0.90 % of the samples in all eight boots, the vCPU threads 49 to 73 % and idle 25 to 49 %. A change of 40 to 70 % in
+  a part of 1 % cannot show in frame times.
+- **The linear scanline paths already run in app windows, in both builds.** The named symbols of the llvmpipe threads (`perf-apps-lavapipe.txt`)
+  are mostly the linear path's (`fetch_exact`, `fetch_tint_mask`, `fetch_memcpy_bgra`, `lp_fill_rows`, `lp_fs_linear_run`), 43 to 52 % of the
+  rasterizer threads' samples in every boot, base or new, and the rest is generated shader code. The base does not run `fetch_tint_mask` or `fetch_exact` for a
+  draw with a stencil buffer or `noperspective` inputs (mesa#23's finding, and `image-stencil` above), so **some of the draws of app windows on this
+  path had neither blocker**, or were not images. Which ones is not known.
+- **Whether a stencil buffer is attached, and whether the inputs are `noperspective`, was not observed** on this path: the release build prints
+  nothing of it, and a probe build is a Mesa change, which this lane does not make. What is known: Skia's Vulkan renderer draws the windows (above),
+  and gfxstream hands its SPIR-V and render passes to the host driver as they are, so the host sees the same shaders and attachments as a guest driver does
+  in a container, where mesa#23 measured 92 to 98 % of the drawn area in framebuffers with a stencil buffer. That is an inference. The one check the data gives
+  contradicts "all of it": both builds run the linear image paths.
+- **So mesa#23 matters here as the drawing alone says, and not more**: up to 0.3 to 0.4 times the time of an image, mask or stretch draw with either
+  blocker, of a part that is 1 % of the host's time at 720x1280. A guest that draws more (a larger screen, more windows, a scroll with animated content) or a host
+  with fewer guest vCPUs to spare would move more of it. The frame cost on this path is the guest's CPU, as the app-start lane found.
 
 ## Which layers miss the texture-only path
 
@@ -276,7 +325,8 @@ Ranked by expected gain on drawing time (on lavapipe; drawing was about 1 % of t
 2. **Solid color layers from push constants** (gfxstream): 8.3 to 0.5 ms a layer. Rare, so lower.
 3. **A "texture times a value" path in llvmpipe's matchers** (lavapipe): the same 10 times for any shader of that shape, with no gfxstream change;
    first find why `layer-alpha-push` misses. Then the same might hold for Skia's `texture * coverage` with a uniform.
-4. **Get Android's own images onto the linear path** (auto-mobile-oss/mesa#23): at most the 2.4 times (`image`) `no-linear` shows on `-15`.
+4. **Ship `-16` (mesa#23)**: measured, exact, free where it does not apply; on the emulator path it shows nothing at 720x1280 (drawing is 1 % of the host's time), so it
+   is for larger screens and containers. A probe of which app-window draws still miss the linear path would say what is left of the 2.4 times (`image`) the paths give.
 5. **`blur`** (66 ms, the same as `-14`, unchanged by vector width): already on a fast path; it needs a per-function profile from the fork's owner.
 6. **Priority rather than thread count** against busy vCPUs: up to the 2.3 to 2.7 times of a busy host, taken from the guest.
 7. **Not worth doing:** 256-bit vectors on `-15` (see above), fewer rasterizer threads, a shader cache for steady drawing.
