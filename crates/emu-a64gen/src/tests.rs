@@ -219,7 +219,7 @@ fn no_branch_matches_an_empty_jump() {
 #[test]
 fn a_tlbi_drops_the_slots_of_its_block_and_no_others() {
     let address = 0x0000_0040_0012_3000u64;
-    // A page: its own slot, not its neighbour's, with or without the top byte a tagged pointer has.
+    // A page: its own slot, not its neighbor's, with or without the top byte a tagged pointer has.
     assert!(area::dropped_by(address, address | 0xfff, 12));
     assert!(area::dropped_by(address | (0xab << 56), address, 12));
     assert!(area::dropped_by(address, address | (0xff << 56), 12));
