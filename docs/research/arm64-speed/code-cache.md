@@ -46,6 +46,24 @@ Shared runners vary between 150 and 380 s from one to the next, so only the two 
 Private caches with everything else: **11% faster boots in both orders** on the same runner (255 against 286 s, 250 against 280 s).
 Shared: no better than the base.
 
+### Apps after boot (run 53115063289, `apps=1`, private caches, this branch before the jump-cache change)
+
+`scripts/soft-arm-apps.sh`, 9 built-in apps cold-started 4 times each, medians of the 36 starts, base against branch, one runner each order. No step failed
+and every checked result was right in all four boots.
+
+| | order A (base, branch) | order B (branch, base) |
+|---|---|---|
+| cold start, median | 4,051 ms, 3,465 (-14%) | 5,258, 5,894 (branch 11% faster) |
+| `dex2oat` of Settings | 59.5 s, 57.3 (-4%) | 84.8, 99.8 (-15%) |
+| 50 `service check` | 7.7 s, 7.5 | 12.8, 13.8 |
+| 20 swipes | 16.5 s, 16.5 | 21.9, 23.6 |
+
+### Jump caches and `TLBI` of one address (runs 53115281421, 53117763067)
+
+A view's jump cache is kept across a `TTBR` write: boots 265 to 230 s and 256 (branch first) against 285; exits for the next block 266 to 218 million a vCPU.
+A `TLBI` of one address drops that page's or block's lookups, not all: 265 to 240 s and 230 against 260; lookups that reach the index 143 to 66 million a vCPU.
+Against the branch before, the boots differ by less than the few percent two boots of one build differ on a runner.
+
 ### Why a shared cache does not pay here (measured)
 
 - **The same work is not made four times.** Blocks made in a boot (millions, a vCPU's and all vCPUs'): base, each vCPU 11.0 and 4 vCPUs together 44;
