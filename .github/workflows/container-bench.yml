@@ -62,8 +62,8 @@ jobs:
         env:
           IN_RUNNERS: ${{ inputs.runners }}
           IN_BASE: ${{ inputs.base }}
-          IN_NEW_ARGS: ${{ needs.plan.outputs.new_args }}
-          IN_BASE_ARGS: ${{ needs.plan.outputs.base_args }}
+          IN_NEW_ARGS: ${{ inputs.new_args }}
+          IN_BASE_ARGS: ${{ inputs.base_args }}
           IN_BOOTS: ${{ inputs.boots }}
           IN_APPS: ${{ inputs.apps }}
         run: |
@@ -152,7 +152,7 @@ jobs:
             emu=target/release/emu args=$NEW_ARGS
             if [ "$which" = base ]; then emu=target/base/release/emu args=$BASE_ARGS; fi
             name=$(echo "$v" | tr -c 'A-Za-z0-9\n_-' _)
-            TAG=$v EMU_ARGS="$args ${extra//,/ }" scripts/container-bench.sh "$emu" "$PWD/results/$name" $work || status=1
+            TAG=$v EMU_ARGS="$args ${extra//,/ }" scripts/container-bench.sh "$emu" "$PWD/results/$name" ${work:+"$work"} || status=1
           done
           {
             echo '```'
