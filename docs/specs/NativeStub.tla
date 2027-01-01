@@ -39,6 +39,7 @@ CONSTANTS NCpu,          \* vCPU threads in a stub
           MaxReq,        \* mapper requests to a stub, after its start
           Forks,         \* may stub 1 be forked?
           Pokes,         \* does the board ask for the vCPU back?
+          Shoots,        \* do other vCPUs ask this one to serve invalidations while its thread runs?
           GuestWrites,   \* does guest code write mailboxes?
           GroupStops,    \* stops that are no event of the guest's
           MayDie,        \* can a stub process be killed from outside the protocol?
@@ -79,13 +80,14 @@ VARIABLES
   \* The board.
   changed,  \* it wants the vCPU back
   poking,   \* it has set `changed` and not yet kicked
-  running   \* the thread the run loop told it of
+  running,  \* the thread the run loop told it of
+  shot      \* other vCPUs broadcast invalidations: the wait is woken, the thread not signaled
 
 procvars == <<proc, th, pend, slot, pidw, mapper, seen, done, forkmsg>>
 supvars == <<handle, traced, stopped, unread, tid, pidok>>
-board == <<changed, poking, running>>
+board == <<changed, poking, running, shot>>
 vars == <<proc, th, kst, pend, slot, pidw, mapper, seen, done, req, ack, forkmsg,
-          op, handle, traced, stopped, unread, tid, pidok, stale, changed, poking, running>>
+          op, handle, traced, stopped, unread, tid, pidok, stale, changed, poking, running, shot>>
 
 FailedFork == MaxReq + 1
 
@@ -118,6 +120,7 @@ Init ==
   /\ changed = FALSE
   /\ poking = FALSE
   /\ running = NoThread
+  /\ shot = FALSE
 
 \* ---- the kernel ----
 
@@ -422,7 +425,7 @@ Enter(t) ==
   /\ LET u == tid[t] IN u # NoThread /\ stopped[u] /\ ~unread[u]
   /\ running' = tid[t]
   /\ op' = Call("enter", t[1], t[2])
-  /\ UNCHANGED <<procvars, kst, req, ack, supvars, stale, changed, poking>>
+  /\ UNCHANGED <<procvars, kst, req, ack, supvars, stale, changed, poking, shot>>
 
 \* The look at `changed`, then `resume`. A thread that can't be resumed ends the stub.
 Resume ==
@@ -431,9 +434,11 @@ Resume ==
      IF changed
      THEN /\ changed' = FALSE
           /\ running' = NoThread
+          /\ shot' = FALSE
           /\ op' = Idle
           /\ UNCHANGED <<proc, th, kst, pend, mapper, handle, stopped>>
      ELSE /\ UNCHANGED <<changed, running>>
+          /\ shot' = FALSE
           /\ IF stopped[u] /\ ~unread[u] /\ th[u] = "trap"
              THEN /\ Continued(u)
                   /\ stopped' = [stopped EXCEPT ![u] = FALSE]
@@ -456,7 +461,7 @@ Event ==
         /\ unread' = unread
   /\ op' = Idle
   /\ running' = NoThread
-  /\ UNCHANGED <<procvars, kst, req, ack, handle, traced, tid, pidok, stale, changed, poking>>
+  /\ UNCHANGED <<procvars, kst, req, ack, handle, traced, tid, pidok, stale, changed, poking, shot>>
 
 \* The wait's time limit: the thread runs on, and the caller may wait for it again later. The run
 \* loop returns to no one while the board asks for the vCPU: it kicks then (LookKick).
@@ -470,7 +475,7 @@ WaitAgain(t) ==
   /\ LET u == tid[t] IN u # NoThread /\ (~stopped[u] \/ unread[u])
   /\ running' = tid[t]
   /\ op' = Call("wait", t[1], t[2])
-  /\ UNCHANGED <<procvars, kst, req, ack, supvars, stale, changed, poking>>
+  /\ UNCHANGED <<procvars, kst, req, ack, supvars, stale, changed, poking, shot>>
 
 \* The wait's periodic look: the board has something, so kick.
 LookKick ==
@@ -491,7 +496,7 @@ PokeFlag ==
   /\ Pokes /\ ~poking /\ ~changed
   /\ changed' = TRUE
   /\ poking' = TRUE
-  /\ UNCHANGED <<procvars, kst, req, ack, op, supvars, stale, running>>
+  /\ UNCHANGED <<procvars, kst, req, ack, op, supvars, stale, running, shot>>
 
 PokeKick ==
   /\ poking
@@ -499,13 +504,32 @@ PokeKick ==
   /\ IF running = NoThread
      THEN UNCHANGED <<th, kst, pend>>
      ELSE Signaled(running)
-  /\ UNCHANGED <<proc, slot, pidw, mapper, seen, done, req, ack, forkmsg, op, supvars, stale, changed, running>>
+  /\ UNCHANGED <<proc, slot, pidw, mapper, seen, done, req, ack, forkmsg, op, supvars, stale, changed, running, shot>>
+
+\* Another vCPU broadcast invalidations. It sets `shot` and wakes the wait; it doesn't signal the thread.
+Shoot ==
+  /\ Shoots /\ ~shot
+  /\ shot' = TRUE
+  /\ UNCHANGED <<procvars, kst, req, ack, op, supvars, stale, changed, poking, running>>
+
+\* The wait ends, the thread running on: the vCPU serves what was broadcast (`Native::settle` looks up
+\* again the ranges the running space has, and makes a request of the mapper when they changed), and
+\* waits again. What can't be made under a running thread stops it: that is the board's request.
+WaitWoken ==
+  /\ op.k = "wait" /\ shot
+  \* The looks at the stub's threads and at whether it lives come first, as in `Stub::wait_woken`: a stop there is
+  \* the answer, and a stub that died ends the call.
+  /\ LET u == tid[<<op.p, op.i>>] IN ~unread[u] /\ ~(traced[u] /\ kst[u] # "none")
+  /\ ~(proc[op.p] = "dead" /\ \A i \in Cpus : ~traced[<<op.p, i>>])
+  /\ shot' = FALSE
+  /\ op' = Idle
+  /\ UNCHANGED <<procvars, kst, req, ack, supvars, stale, changed, poking, running>>
 
 \* The board between entries.
 Look ==
   /\ op = Idle /\ changed
   /\ changed' = FALSE
-  /\ UNCHANGED <<procvars, kst, req, ack, op, supvars, stale, poking, running>>
+  /\ UNCHANGED <<procvars, kst, req, ack, op, supvars, stale, poking, running, shot>>
 
 ----------------------------------------------------------------------------
 
@@ -519,7 +543,7 @@ Next ==
   \/ Spawn \/ Fork \/ StartTimesOut \/ ForkGivenUp \/ RequestTimesOut \/ LookKick
   \/ \E p \in Procs : \/ Request(p) \/ Release(p) \/ Die(p)
                       \/ MapperStarts(p) \/ MapperTakes(p) \/ MapperDoes(p)
-  \/ WaitTimesOut
+  \/ WaitTimesOut \/ Shoot \/ WaitWoken
   \/ \E t \in Threads : \/ Enter(t) \/ WaitAgain(t) \/ SayTid(t) \/ SayReady(t)
                         \/ GuestEvent(t) \/ GuestWrite(t) \/ GroupStop(t)
   \/ ForkerClones \/ ChildSaysPid \/ PokeFlag \/ PokeKick \/ Look

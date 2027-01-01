@@ -750,9 +750,6 @@ impl Stub {
             if let Some(signal) = taken.signal {
                 return self.event(vcpu, signal);
             }
-            if wake.is_some_and(|(word, mark)| word.mark() != mark) {
-                return Err(Error::Woken);
-            }
             spins = spins.saturating_add(1);
             if spins < self.config.spin {
                 std::hint::spin_loop();
@@ -772,6 +769,9 @@ impl Stub {
                 nap = (nap * 2).min(Duration::from_millis(1));
             }
             self.alive()?;
+            if wake.is_some_and(|(word, mark)| word.mark() != mark) && self.vcpus[vcpu].thread.take().signal.is_none() {
+                return Err(Error::Woken);
+            }
             if start.elapsed() > limit && self.vcpus[vcpu].thread.take().signal.is_none() {
                 return Err(Error::Timeout);
             }
