@@ -80,6 +80,11 @@ x86-64 KVM first: CI's hosted runners have real KVM, and `emu-kvm` already reads
 (Hypervisor.framework, macOS 15 or newer) and arm64 KVM. WHPX and simee's software CPUs later. The container backend has
 no VM and is separate work.
 
+simee's software arm64 CPU (`EMU_ARM_CPU=interpreter`) gains the most from a load, since its boot is the slowest. All
+of its state is data in `emu`'s process: registers (`emu-a64cpu`), GIC and timers (`emu-gicv3`) and RAM, with the timer
+counter's offset set on a load. Translated code and TLBs start empty, and `EMU_ARM_NATIVE`'s stub processes end before a
+save and start again after a load.
+
 ## Pieces
 
 Each is one pull request with tests. Pieces 1 to 5 do not depend on the graphics choice.
