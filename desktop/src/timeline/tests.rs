@@ -1,5 +1,6 @@
 use rune::{Cx, Env, Runtime};
 use serde_json::{Value, json};
+use sim_recording::timeline::client as lanes_client;
 use sim_recording::timeline::lanes::{self, RULER_H};
 use sim_recording::timeline::{Anchor, Cursor, Track};
 
@@ -300,6 +301,130 @@ fn read_pages_every_track_into_the_lanes() {
     assert_eq!(logs[2]["cursor"], "4");
 }
 
+/// The recording of [`fake`] with the tracks of an agent and of a test (#6296), whose file is gone.
+fn fake_clients(calls: &mut Vec<Value>, m: &str, p: &Value) -> Result<Value, String> {
+    if m == "recording_events" && p["track"] == "client" {
+        calls.push(p.clone());
+        return match p["source"].as_str() {
+            Some("agent") => Ok(json!({"rows": [
+                {"t": 10, "kind": "span", "id": "run", "open": true, "title": "Buy a ticket"},
+                {"t": 20, "kind": "call", "id": "c1", "d": 30, "title": "tap", "ok": false, "error": "404"},
+                {"t": 60, "kind": "text", "role": "assistant", "body": "It failed"},
+            ], "next_cursor": null})),
+            _ => Err("the recording has no client track\nmore".into()),
+        };
+    }
+    let mut out = fake(&mut Vec::new(), m, p)?;
+    if m == "recording" {
+        out["state"] = json!("complete");
+        out["tracks"]["client"] = json!([
+            {"name": "agent", "label": "Shopping agent", "color": "#3366ff", "file": "client/agent.jsonl", "count": 3},
+            {"name": "steps", "file": "client/steps.jsonl", "count": 2},
+        ]);
+    }
+    Ok(out)
+}
+
+/// #6296: a client's track has a lane in its color, whose rows the pointer names and which can be hidden.
+#[test]
+fn a_clients_track_is_a_lane_in_its_color() {
+    let mut calls = Vec::new();
+    let Tracks { data, missing, .. } = read(&mut |m: &str, p: &Value| fake_clients(&mut calls, m, p), |_| Ok(None), "r1").unwrap();
+    assert_eq!((missing, calls.len()), (None, 2));
+    let (agent, steps) = (Track::Client(0), Track::Client(1));
+    let mut rt = window();
+    rt.update(|h, _| h.tl = Timeline::new("r2", 100, data, h.tl.view.width()));
+    settle(&mut rt);
+    let label =
+        |rt: &Runtime<Host>, track| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(&label_key(track))).and_then(|e| e.text);
+    assert_eq!((label(&rt, agent).as_deref(), label(&rt, steps).as_deref()), (Some("Shopping agent"), Some("steps")));
+    let data = rt.state.tl.data.clone();
+    assert_eq!(own_color(&data, agent), Color::srgb_u8(0x33, 0x66, 0xff));
+    assert_eq!(own_color(&data, steps), lane_color(steps), "one without a color has the timeline's");
+    let t = tok::theme(true);
+    assert_eq!(color(Role::Dot(agent, Tone::Plain), &data, t), own_color(&data, agent));
+    assert_eq!(color(Role::Dot(agent, Tone::Failed), &data, t), tone_color(Tone::Failed), "a failure stands out in it");
+    // What can't be read is said in its lane.
+    let said = |rt: &Runtime<Host>, what: &str| rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains(what)));
+    assert!(said(&rt, "Can't read this track: the recording has no client track"));
+
+    // The lane's rows: the message, the span to the end, the call in it.
+    let lane = laid_out(&rt.state.tl, &[]).into_iter().find(|l| l.track == agent).unwrap();
+    let [x, y, ..] = rect(&rt, LANES_KEY);
+    for (time, row, want) in [(60, 0.5, "assistant: It failed"), (90, 1.5, "Buy a ticket"), (30, 2.5, "tap · failed: 404")] {
+        rt.pointer_move(x + rt.state.tl.view.x_of(time), y + RULER_H + lane.y + row * lanes_client::ROW_H);
+        settle(&mut rt);
+        let hover = rt.state.tl.hover.clone().expect("hovering");
+        assert!(hover.hit.text.starts_with(want) && matches!(hover.hit.target, Target::Row(t, _) if t == agent), "{hover:?}");
+        assert!(said(&rt, want), "in the tooltip");
+    }
+
+    let before = rect(&rt, LANES_KEY)[3];
+    let (hx, hy) = rt.find(&label_key(agent)).unwrap();
+    rt.pointer_down(hx, hy);
+    rt.pointer_up(hx, hy);
+    settle(&mut rt);
+    assert_eq!(rt.state.hidden, [agent]);
+    assert_eq!(rect(&rt, LANES_KEY)[3], before - lane.h - GAP);
+    assert!(rt.find(&label_key(agent)).is_none() && rt.find(&label_key(steps)).is_some());
+    let (cx, cy) = rt.find(&hidden_key(agent)).expect("its chip");
+    rt.pointer_down(cx, cy);
+    rt.pointer_up(cx, cy);
+    settle(&mut rt);
+    assert!(rt.find(&label_key(agent)).is_some());
+}
+
+/// A manifest from elsewhere may name two tracks alike, and the rows of a name are the first one's.
+#[test]
+fn a_track_of_another_ones_name_says_so() {
+    let mut calls = Vec::new();
+    let mut call = |m: &str, p: &Value| {
+        let mut out = fake_clients(&mut calls, m, p)?;
+        if m == "recording" {
+            out["tracks"]["client"][1]["name"] = json!("agent");
+        }
+        Ok(out)
+    };
+    let Tracks { data, .. } = read(&mut call, |_| Ok(None), "r1").unwrap();
+    assert_eq!(calls.len(), 1, "it is asked for once");
+    assert_eq!(data.clients.iter().map(|c| c.items.len()).collect::<Vec<_>>(), [3, 0]);
+    assert_eq!(data.clients[1].note.as_deref(), Some("Can't read this track: another track has its name"));
+    assert_ne!(data.lane_name(Track::Client(0)), data.lane_name(Track::Client(1)));
+}
+
+/// A hidden client's lane is kept by its track's name: in another recording it may be at another place.
+#[test]
+fn a_hidden_clients_lane_is_kept_by_name() {
+    use crate::registry::testing::{settle, window};
+    let of = |names: &[&str]| {
+        let mut m = Manifest::new("r".into(), Default::default(), Default::default(), sim_recording::recording::Clock::start("x", 0, 0));
+        m.tracks.client = names
+            .iter()
+            .map(|n| sim_recording::recording::ClientTrack { name: (*n).into(), file: format!("client/{n}.jsonl"), ..Default::default() })
+            .collect();
+        let mut data = Data::default();
+        data.set_clients(&m);
+        data.finish();
+        data
+    };
+    let mut rt = window(super::scene);
+    rt.update(|s, _| {
+        let tl = s.player.shown_mut().and_then(|p| p.timeline.as_mut()).expect("a timeline");
+        tl.data = Arc::new(of(&["agent", "steps"]));
+        tl.changed();
+    });
+    settle(&mut rt);
+    let (x, y) = rt.find(&label_key(Track::Client(1))).expect("the lane's name");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(&mut rt);
+    assert_eq!(rt.state.prefs.current.tool_layout.timeline_hidden, ["client:steps"]);
+    assert!(rt.find(&label_key(Track::Client(1))).is_none() && rt.find(&hidden_key(Track::Client(1))).is_some());
+    let prefs = &rt.state.prefs.current.tool_layout;
+    assert_eq!(prefs.hidden_lanes(&of(&["steps", "agent"])), [Track::Client(0)]);
+    assert_eq!(prefs.hidden_lanes(&of(&["agent"])), []);
+}
+
 /// #6293: the device lane has the hinge's movements and the screen's changes, as the web player's.
 #[test]
 fn the_device_lane_has_the_hinge_and_the_screens() {
@@ -449,6 +574,6 @@ fn in_the_window_the_lanes_move_the_playback_sessions_cursor() {
     rt.pointer_down(hx, hy);
     rt.pointer_up(hx, hy);
     settle(&mut rt);
-    assert_eq!(rt.state.prefs.current.tool_layout.hidden_lanes(), [Track::Video]);
+    assert_eq!(rt.state.prefs.current.tool_layout.hidden_lanes(&Data::default()), [Track::Video]);
     assert!(rt.find(&hidden_key(Track::Video)).is_some());
 }

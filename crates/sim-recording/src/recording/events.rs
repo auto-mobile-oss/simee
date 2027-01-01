@@ -106,7 +106,8 @@ impl Event {
         let label = (self.track == "marker").then(|| self.args.get("label").and_then(Value::as_str)).flatten();
         let scalar = |v: &Value| match v {
             Value::String(s) => s.clone(),
-            v => v.to_string(),
+            // Not `to_string`: a second writer of JSON in the web player's module. A `Value` always can be written.
+            v => serde_json::to_string(v).unwrap_or_default(),
         };
         match (&self.args, label) {
             (_, Some(l)) => out = l.to_owned(),

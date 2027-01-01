@@ -6,9 +6,11 @@
 //! `line` is its index in that slice. Rows may share a timestamp (a burst of log lines in one
 //! millisecond, a tap's down and up), which is why the cursor also carries an [`Anchor`].
 //!
-//! [`lanes`] is the timeline's render model: what each lane draws for the span on screen.
+//! [`lanes`] is the timeline's render model: what each lane draws for the span on screen, [`client`] the
+//! lanes of the program that drove the device.
 //! [`list`] is that as shapes, which the desktop and the web player paint.
 
+pub mod client;
 pub mod lanes;
 pub mod list;
 
@@ -25,10 +27,13 @@ pub enum Track {
     Perf,
     Attachments,
     Markers,
+    /// A track of the program that drove the device (#6296), by its place in the manifest's
+    /// `tracks.client`. Which there are is the recording's: [`lanes::Data::clients`] has them.
+    Client(u8),
 }
 
 impl Track {
-    /// Every track in lane order.
+    /// Every track that isn't a client's, in lane order. The clients' lanes come after them.
     pub const ALL: [Track; 10] = [
         Track::Video,
         Track::Input,
@@ -42,6 +47,7 @@ impl Track {
         Track::Markers,
     ];
 
+    /// Its name. All clients' tracks are `client` here: [`lanes::Data::lane_name`] tells them apart.
     pub fn name(self) -> &'static str {
         match self {
             Track::Video => "video",
@@ -54,9 +60,19 @@ impl Track {
             Track::Perf => "perf",
             Track::Attachments => "attachments",
             Track::Markers => "marker",
+            Track::Client(_) => "client",
         }
     }
 
+    /// Its number: the place in [`Track::ALL`], and after those a client's by its own.
+    pub fn index(self) -> usize {
+        match self {
+            Track::Client(i) => Track::ALL.len() + usize::from(i),
+            own => Track::ALL.iter().position(|t| *t == own).unwrap_or(0),
+        }
+    }
+
+    /// The track of [`Track::name`]. A client's name is in its recording: [`lanes::Data::lane_named`].
     pub fn parse(name: &str) -> Option<Track> {
         Track::ALL.into_iter().find(|t| t.name() == name)
     }
@@ -346,6 +362,8 @@ mod tests {
         for t in Track::ALL {
             assert_eq!(Track::parse(t.name()), Some(t));
         }
+        assert_eq!(Track::ALL.map(Track::index), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!((Track::Client(2).index(), Track::parse(Track::Client(2).name())), (12, None));
         assert_eq!(Track::parse("nope"), None);
         // Event rows name the track "marker".
         assert_eq!(Track::parse("marker"), Some(Track::Markers));

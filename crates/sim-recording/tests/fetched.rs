@@ -311,9 +311,12 @@ fn every_row_is_the_files_readers_whatever_the_pieces() {
                 assert!(serde_json::from_str::<Value>(&d.json).unwrap().is_object());
             }
             // The timeline's number of a row is the row's.
-            if let Lane::Track(track) = lane
-                && let Some(items) = rows.data.items(track)
-            {
+            let track = match lane {
+                Lane::Track(track) => Some(track),
+                Lane::Client(i) => Some(Track::Client(i as u8)),
+                Lane::State => None,
+            };
+            if let Some(items) = track.and_then(|t| rows.data.items(t)) {
                 assert_eq!(items.items.iter().map(|i| i.t).collect::<Vec<_>>(), rows.times(lane), "{name} {lane:?}");
             }
         }
@@ -356,6 +359,39 @@ fn a_hit_on_the_timeline_names_a_row() {
         }
     }
     assert!(found > 50, "{found}");
+}
+
+/// The rows of the program that drove the device are on the timeline, and each can be found there (#6296).
+#[test]
+fn every_row_of_a_clients_track_can_be_hit() {
+    let m = manifest("webm");
+    let rows = load(&m, &files("webm"), usize::MAX).unwrap();
+    let shown: Vec<_> = lanes::layout_of(&rows.data, &[], 2.0).iter().map(|l| rows.data.lane_label(l.track).to_owned()).collect();
+    assert_eq!(shown[shown.len() - 2..], ["Agent", "Test steps"]);
+    assert_eq!(rows.data.clients[0].color, Some([0x33, 0x66, 0xff]));
+    for (i, lane) in rows.data.clients.iter().enumerate() {
+        let track = Track::Client(i as u8);
+        let mut found = std::collections::BTreeSet::new();
+        // Near enough to tell rows of a few milliseconds apart.
+        let mut view = View::new(rows.data.end_ns(), 1_000.0);
+        view.zoom(4.0, 0.0);
+        while found.len() < lane.items.len() {
+            for (x, row) in (0..1_000u16).flat_map(|x| (0..lane.row_count()).map(move |row| (x, row))) {
+                let hit = lanes::hit(&view, &rows.data, track, x.into(), (f32::from(row) + 0.5) / f32::from(lane.row_count()));
+                let lanes::Target::Row(track, n) = hit.target else { continue };
+                let detail = rows.detail(Lane::Track(track), n).unwrap();
+                assert!(hit.text.starts_with(detail.summary.unwrap()), "{hit:?} {detail:?}");
+                found.insert(n);
+            }
+            if view.t1() == view.duration_ns() {
+                break;
+            }
+            view.pan(-1_000.0);
+        }
+        assert_eq!(found.len(), lane.items.len(), "{}: {found:?}", lane.name);
+        // A secret that wasn't marked isn't in what the timeline says.
+        assert!(lane.items.items.iter().all(|item| !item.text.contains("not-marked")), "{:?}", lane.items);
+    }
 }
 
 #[test]
@@ -531,7 +567,7 @@ fn use_all(files: &Files) {
     let Ok(rows) = load(&m, files, 4_096) else { return };
     let mut view = View::new(m.span.t1_ns, 300.0);
     for _ in 0..2 {
-        for track in Track::ALL {
+        for track in rows.data.tracks() {
             for x in [0.0, 150.0, 300.0] {
                 lanes::hit(&view, &rows.data, track, x, 0.5);
             }
