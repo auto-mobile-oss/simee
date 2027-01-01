@@ -7,13 +7,16 @@
 //!
 //! The socket's lines, all numbers in decimal:
 //!
-//! - to the app, first: `ring <slots> <slot bytes>`, with the memory; then `watch 1` when somebody wants frames and `watch 0` when nobody
-//!   does, and `release <seq>` for each frame whose slot is the app's again.
+//! - to the app, first: `ring <slots> <slot bytes>`, with the memory; then `watch <side> <rate>` when somebody wants
+//!   frames, at most `rate` a second, and `watch 0 0` when nobody does; `release <seq>` for each frame whose slot is the app's again.
 //! - from the app: `frame <seq> <slot> <width> <height> <age us> <dropped> <copies>`. The slot holds BGRA rows, top row
 //!   first, [`stride`] bytes apart, and is simee's until released. `seq` goes up from 1. `age` is how long ago the app's
 //!   frame began: a time of the app's own clock would need both to read the same one. `dropped` is how many frames the
 //!   app has not drawn, in all, because it had no slot; it never waits for one. `copies` is how often the processor
 //!   copied this picture on its way into the slot.
+//!
+//! `side` is the longest side anybody wants: an app for which a smaller picture is less work may draw one of that size,
+//! in the screen's proportions.
 //!
 //! An app draws nothing while nobody watches, one frame when somebody begins to, and then only what changes: a still
 //! screen costs nothing. What the app says isn't trusted: `Table::arrive` holds every line against what is out, and one
@@ -144,7 +147,7 @@ struct State {
     frames: u64,
     /// The newest frame, while somebody watches.
     newest: Option<RunFrame>,
-    watchers: usize,
+    watchers: Vec<Want>,
     /// Why no more frames come, and since when.
     over: Option<(String, Instant)>,
 }
@@ -270,7 +273,7 @@ impl RunFrames {
 
     /// Waits for the app's first picture, having it draw one. False when the run ends or `canceled` says so first.
     pub fn first(&self, canceled: &dyn Fn() -> bool) -> bool {
-        let _watching = Watching::new(&self.shared);
+        let _watching = Watching::new(&self.shared, Want::default());
         let mut state = self.shared.lock();
         while state.frames == 0 {
             if state.over.is_some() || canceled() {
@@ -322,7 +325,7 @@ fn read(shared: &Arc<Shared>, link: UnixStream) {
             let at = now.checked_sub(said.age.min(MAX_AGE)).unwrap_or(now);
             let frame = RunFrame(Arc::new(Held { shared: shared.clone(), slot: said.slot, seq: said.seq, size: said.size, at }));
             // One that was on its way when the last watcher left goes straight back.
-            if state.watchers > 0 { state.newest.replace(frame) } else { Some(frame) }
+            if state.watchers.is_empty() { Some(frame) } else { state.newest.replace(frame) }
         };
         drop(before);
         shared.changed.notify_all();
@@ -331,17 +334,38 @@ fn read(shared: &Arc<Shared>, link: UnixStream) {
 }
 
 /// Somebody who wants the frames: while one is there, the app draws.
-struct Watching(Arc<Shared>);
+struct Watching(Arc<Shared>, Want);
+
+/// What a watcher has use for: no longer side and no higher rate.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Want {
+    side: u32,
+    fps: u32,
+}
+
+impl Default for Want {
+    fn default() -> Want {
+        Want { side: MAX_SIDE, fps: 60 }
+    }
+}
+
+/// What all the watchers together have use for, as the app is told.
+fn watch_line(all: &[Want]) -> String {
+    let most = |of: fn(&Want) -> u32| all.iter().map(of).max().unwrap_or(0);
+    format!("watch {} {}\n", most(|w| w.side), most(|w| w.fps))
+}
 
 impl Watching {
-    fn new(shared: &Arc<Shared>) -> Watching {
+    fn new(shared: &Arc<Shared>, want: Want) -> Watching {
         let mut state = shared.lock();
-        state.watchers += 1;
-        if state.watchers == 1 {
-            shared.tell("watch 1\n");
+        let before = watch_line(&state.watchers);
+        state.watchers.push(want);
+        let now = watch_line(&state.watchers);
+        if now != before {
+            shared.tell(&now);
         }
         drop(state);
-        Watching(shared.clone())
+        Watching(shared.clone(), want)
     }
 }
 
@@ -349,11 +373,17 @@ impl Drop for Watching {
     fn drop(&mut self) {
         let last = {
             let mut state = self.0.lock();
-            state.watchers -= 1;
-            if state.watchers > 0 {
+            let before = watch_line(&state.watchers);
+            if let Some(i) = state.watchers.iter().position(|w| *w == self.1) {
+                state.watchers.swap_remove(i);
+            }
+            let now = watch_line(&state.watchers);
+            if now != before {
+                self.0.tell(&now);
+            }
+            if !state.watchers.is_empty() {
                 return;
             }
-            self.0.tell("watch 0\n");
             state.newest.take()
         };
         drop(last);
@@ -376,8 +406,11 @@ pub struct RunSource {
 }
 
 impl RunSource {
-    pub fn new(frames: Arc<RunFrames>) -> RunSource {
-        let watching = Watching::new(&frames.shared);
+    /// For an encoder of `max_size` (the longest side; none: the screen's own) and `fps`.
+    pub fn new(frames: Arc<RunFrames>, max_size: Option<u32>, fps: u32) -> RunSource {
+        let all = Want::default();
+        let want = Want { side: max_size.map_or(all.side, |m| m.clamp(1, all.side)), fps: fps.clamp(1, all.fps) };
+        let watching = Watching::new(&frames.shared, want);
         RunSource {
             frames,
             watching,

@@ -288,6 +288,22 @@ animation that never stops is given 1.5.
 A step that can't be done ends the run, and the ones after it are not in the answer. Every step says what the
 window's texts are, which activity is on top and whether the app went `home`.
 
+## Recording and watching a run
+
+`record: true` (`--record`) makes a recording of the run, from its first picture to its end, as `record_start` does of a device; `video` takes the
+same options. `show_as: NAME` (`--show-as NAME`) names the run as a device, `host-app-NAME`, which `record_start` and `stream_start` of the same server
+take for as long as the run lasts. Both work for Android and iOS apps, on macOS and Linux (iOS apps on a Mac only), and have no sound, device state or log.
+
+- The app draws into memory simee shared with it before the sandbox closed. An iOS app's pictures reach the encoder with no copy by a CPU, an
+  Android app's with one (out of its renderer's buffer). Linux's encoder adds the conversion to I420.
+- Nobody watching, or nothing changed: nothing is drawn.
+- The app never waits for the encoder. A frame with no free buffer is dropped, and the answer's `frames` has `drawn`, `dropped` and `cpu_copies`.
+- While somebody watches, an Android app's frames come 60 a second with the time drawing takes counted in, as a phone's do.
+- An Android app's pictures are drawn on one CPU core. A phone's whole screen (1080 x 2400) takes longer than a 60th of a second for most lists,
+  so a recording is 1280 pixels tall unless `video` says otherwise (`max_size: 0` is the full size, with more frames dropped). An iOS app's are drawn by
+  the GPU and recorded at full size.
+- A run ends with its call, and so does its recording (#5838 is about one that stays).
+
 ## Later starts
 
 Where an APK's code is packed so that Android's runtime can't map it, `host_app` starts from a copy it keeps under
@@ -539,7 +555,8 @@ The steps are the ones above but for `back`, which iOS hasn't got. X,Y are the p
 
 The answer has `bundle_id` in place of `package` and `activity`, and each step has `settled`: false when the screen was still changing after
 3 seconds. `exact` is always false, since nobody has reviewed what the stand-ins change. `pid` is the app's process. Calls side by side are separate
-processes, and the app ends with its call (#5838 is about one that stays).
+processes, and the app ends with its call (#5838 is about one that stays). [Recording and watching](#recording-and-watching-a-run) a run work as
+for an Android app.
 
 ### The sandbox on iOS
 

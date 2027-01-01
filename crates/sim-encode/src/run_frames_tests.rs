@@ -1,7 +1,5 @@
 //! The ring against an app's side of it, as the app's process has it: the memory mapped again, and the socket.
 
-use std::collections::HashMap;
-
 use super::*;
 
 const SIZE: (u32, u32) = (160, 160);
@@ -49,8 +47,8 @@ impl App {
             self.out[slot] = None;
         } else {
             self.watched = match &*line {
-                "watch 1" => true,
-                "watch 0" => false,
+                "watch 0 0" => false,
+                l if l.starts_with("watch ") => true,
                 _ => panic!("what is {line:?}"),
             };
         }
@@ -93,8 +91,8 @@ fn soon() -> Instant {
 #[test]
 fn a_frame_is_read_where_the_app_drew_it() {
     let (frames, mut app) = start();
-    let mut source = RunSource::new(frames.clone());
-    assert_eq!(app.hear(), "watch 1");
+    let mut source = RunSource::new(frames.clone(), None, 60);
+    assert_eq!(app.hear(), "watch 8192 60");
     let slot = app.draw([10, 20, 30]).expect("a slot");
     assert!(source.wait(soon()).expect("a frame").is_some());
     source.picture().expect("the ring is fine").expect("a picture");
@@ -109,7 +107,7 @@ fn a_frame_is_read_where_the_app_drew_it() {
 #[test]
 fn an_app_without_a_slot_drops_the_frame_and_gets_its_slots_back() {
     let (frames, mut app) = start();
-    let mut source = RunSource::new(frames.clone());
+    let mut source = RunSource::new(frames.clone(), None, 60);
     app.hear();
     // The encoder is at the first, and the second is waiting.
     app.draw([1, 1, 1]);
@@ -135,9 +133,9 @@ fn an_app_without_a_slot_drops_the_frame_and_gets_its_slots_back() {
 #[test]
 fn nobody_watching_means_no_frames_and_a_watcher_gets_the_screen_as_it_is() {
     let (frames, mut app) = start();
-    let first = RunSource::new(frames.clone());
-    let second = RunSource::new(frames.clone());
-    assert_eq!(app.hear(), "watch 1", "said once for two");
+    let first = RunSource::new(frames.clone(), None, 60);
+    let second = RunSource::new(frames.clone(), None, 60);
+    assert_eq!(app.hear(), "watch 8192 60", "said once for two");
     drop(first);
     app.draw([7, 7, 7]);
     let mut second = second;
@@ -151,8 +149,8 @@ fn nobody_watching_means_no_frames_and_a_watcher_gets_the_screen_as_it_is() {
     // One that was on its way when the last one left.
     app.draw([8, 8, 8]);
     assert_eq!(app.hear(), "release 2");
-    let _third = RunSource::new(frames);
-    assert_eq!(app.hear(), "watch 1");
+    let _third = RunSource::new(frames, None, 60);
+    assert_eq!(app.hear(), "watch 8192 60");
 }
 
 #[test]
@@ -173,7 +171,7 @@ fn what_an_app_may_not_say_ends_its_frames() {
         ("x".repeat(5000), "not a line"),
     ] {
         let (frames, mut app) = start();
-        let mut source = RunSource::new(frames);
+        let mut source = RunSource::new(frames, None, 60);
         // Its own frames may come first.
         app.say(&said);
         let end = loop {
@@ -190,7 +188,7 @@ fn what_an_app_may_not_say_ends_its_frames() {
 #[test]
 fn an_app_that_ends_and_one_that_hears_nothing_hold_nobody_up() {
     let (frames, app) = start();
-    let mut source = RunSource::new(frames);
+    let mut source = RunSource::new(frames, None, 60);
     drop(app);
     assert!(source.wait(soon()).expect_err("it has ended").to_string().contains("has ended"));
 
@@ -210,7 +208,7 @@ fn an_app_that_ends_and_one_that_hears_nothing_hold_nobody_up() {
 #[test]
 fn a_frames_time_is_when_it_began_and_never_far_off() {
     let (frames, mut app) = start();
-    let mut source = RunSource::new(frames);
+    let mut source = RunSource::new(frames, None, 60);
     for (seq, age, want) in [(1, 20_000, 20), (2, u64::MAX, 1000)] {
         app.say(&format!("frame {seq} {} {} {} {age} 0 0\n", seq - 1, SIZE.0, SIZE.1));
         let at = source.wait(soon()).expect("fine").expect("a frame");
@@ -224,11 +222,11 @@ fn a_frames_time_is_when_it_began_and_never_far_off() {
 #[test]
 fn each_frames_colors_come_out_as_they_went_in() {
     let (frames, mut app) = start();
-    let mut source = RunSource::new(frames.clone());
+    let mut source = RunSource::new(frames.clone(), None, 60);
     app.hear();
     let mut encoder = crate::host_encoder(crate::EncoderConfig::default()).expect("config");
     let colors = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0], [128, 128, 128], [255, 255, 255], [0, 0, 0]];
-    let mut units = HashMap::new();
+    let mut units = std::collections::HashMap::new();
     for (i, color) in (0u32..).zip(colors) {
         app.draw(color).expect("a slot");
         source.wait(soon()).expect("a frame");
@@ -263,4 +261,17 @@ fn decoded(unit: &[u8]) -> [u8; 3] {
     let rgba = sim_core::frame::from_i420_bt709(p.width, p.height, &p.y, &p.u, &p.v).expect("a picture").rgba;
     let at = (80 * p.width as usize + 80) * 4;
     [rgba[at], rgba[at + 1], rgba[at + 2]]
+}
+
+#[test]
+fn an_app_hears_the_largest_size_and_the_highest_rate_anybody_wants() {
+    let (frames, mut app) = start();
+    let small = RunSource::new(frames.clone(), Some(1280), 30);
+    assert_eq!(app.hear(), "watch 1280 30");
+    let fast = RunSource::new(frames.clone(), Some(640), 240);
+    assert_eq!(app.hear(), "watch 1280 60");
+    drop(small);
+    assert_eq!(app.hear(), "watch 640 60");
+    drop(fast);
+    assert_eq!(app.hear(), "watch 0 0");
 }

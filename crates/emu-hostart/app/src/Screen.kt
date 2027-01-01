@@ -37,8 +37,13 @@ private inline fun loopUntil(over: () -> Boolean) {
   } while (!over())
 }
 
+/** A class with a name: R8 doesn't know the framework, and would give a lambda's method another. */
+private class Taken(private val then: () -> Unit) : android.graphics.HardwareRenderer.FrameDrawingCallback {
+  override fun onFrameDraw(frame: Long) = then()
+}
+
 /** Android's renderer over a buffer. Kept for the process: destroying it with a ripple on screen crashed layoutlib 16.0.1. */
-class OffScreen(val w: Int, val h: Int) {
+class OffScreen(private val w: Int, private val h: Int, private val scale: Float = 1f) {
   private val reader = android.media.ImageReader.newInstance(w, h, android.graphics.PixelFormat.RGBA_8888, 1)
   private val node = android.graphics.RenderNode("host").apply { setPosition(0, 0, w, h) }
   private val renderer = android.graphics.HardwareRenderer().apply {
@@ -46,22 +51,37 @@ class OffScreen(val w: Int, val h: Int) {
     isOpaque = false
     // The light ThreadedRenderer sets from the theme's defaults: without it nothing casts a shadow.
     val dp = DPI / 160f
-    setLightSourceGeometry(screen().width() / 2f, 0f, 500 * dp * (WIDTH / (450 * dp) + 2) / 3, 800 * dp)
+    setLightSourceGeometry(scale * screen().width() / 2f, 0f, scale * 500 * dp * (WIDTH / (450 * dp) + 2) / 3, scale * 800 * dp)
     setLightSourceAlpha(0.039f, 0.19f)
     setContentRoot(node)
   }
 
-  /** Draws what [paint] does, and gives [use] the picture, whose bytes are gone after. */
-  fun render(paint: (android.graphics.RecordingCanvas) -> Unit, use: (android.media.Image.Plane) -> Unit) {
-    paint(node.beginRecording(w, h))
+  /** Takes what [paint] draws, in the size before the scale. */
+  fun record(paint: (android.graphics.RecordingCanvas) -> Unit) {
+    val c = node.beginRecording(w, h)
+    c.scale(scale, scale)
+    paint(c)
     node.endRecording()
+  }
+
+  /**
+   * Draws what was recorded and gives [use] the picture, whose bytes are gone after. [taken] is called once the renderer has
+   * what it draws from, on a thread of its own: from then on the app may change its views.
+   */
+  fun render(taken: (() -> Unit)? = null, use: (android.media.Image.Plane) -> Unit) {
+    if (taken != null) renderer.setFrameCallback(Taken(taken))
     val did = renderer.createRenderRequest().syncAndDraw()
     val image = checkNotNull(reader.acquireNextImage()) { "no image, syncAndDraw said $did" }
     use(image.planes[0])
     image.close()
   }
 
-  fun draw(v: View, to: Bitmap) = render({ v.draw(it) }) { plane ->
+  fun draw(v: View, to: Bitmap) {
+    record(v::draw)
+    render { copy(it, to) }
+  }
+
+  private fun copy(plane: android.media.Image.Plane, to: Bitmap) {
     val row = IntArray(w)
     // The host's renderer writes BGRA whatever format was asked for, which is a little-endian ARGB int.
     val pixels = plane.buffer.order(java.nio.ByteOrder.LITTLE_ENDIAN)
@@ -87,6 +107,10 @@ class Screen(private val frames: Frames? = null) {
 
   private val renderers = HashMap<Pair<Point, Boolean>, OffScreen>()
   private var focused: Any? = null
+
+  init {
+    frames?.again = { show(false) }
+  }
 
   /** The app's windows on the screen, lowest first. */
   private fun windows(): List<Window> {
@@ -123,6 +147,20 @@ class Screen(private val frames: Frames? = null) {
   /** What each window drew last, by its ViewRootImpl. */
   private val recordings = java.util.WeakHashMap<Any, android.graphics.RenderNode>()
 
+  /** When the last frame was to come, on System.nanoTime()'s clock. */
+  private var came = 0L
+
+  /**
+   * How many of [ms] are left to the next frame, while somebody watches: what the app and its drawing took is part of them,
+   * and a screen's 17 ms are 60 a second in the long run.
+   */
+  private fun untilFrame(ms: Long): Long {
+    val now = System.nanoTime()
+    val each = if (ms == 17L) 1_000_000_000L / 60 else ms * 1_000_000
+    came = maxOf(came + each, now)
+    return maxOf(1, (came - now + 500_000) / 1_000_000)
+  }
+
   /** When the frame that is drawn now began: the Choreographer's, if that is a new one. */
   private var began = 0L
 
@@ -131,7 +169,7 @@ class Screen(private val frames: Frames? = null) {
    * skips that, and Compose only finishes a scroll's layout when it draws. Recorded, not rendered.
    */
   private fun frame(ms: Long) {
-    Spans.of("pump") { pump(ms) }
+    Spans.of("pump") { pump(if (frames?.isWatched == true) untilFrame(ms) else ms) }
     if (draw()) Spans.drawn(this)
   }
 
@@ -140,8 +178,12 @@ class Screen(private val frames: Frames? = null) {
     val now = System.nanoTime()
     began = (android.view.Choreographer.getInstance().get("mLastFrameTimeNanos") as Long).takeIf { it in began + 1..now } ?: now
     val drew = drawWindows()
-    if (frames != null && frames.wants(drew)) screen().let { frames.show(it.width(), it.height(), began, ::compose) }
+    show(drew)
     return drew
+  }
+
+  private fun show(changed: Boolean) {
+    if (frames != null && frames.wants(changed)) screen().let { frames.show(it.width(), it.height(), began, changed, Surfaces.any(), ::compose) }
   }
 
   /** What [picture] shows, of what the windows drew last. */

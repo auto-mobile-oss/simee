@@ -26,7 +26,7 @@ static size_t slots, slotBytes;
 static uint8_t *memory;
 static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT; // over `out`
 static uint64_t out[SLOTS]; // the frame simee has in each slot, or 0
-static _Atomic bool watched;
+static _Atomic unsigned rate; // frames a second somebody has use for, or 0
 // The main thread's: the frames told, those not drawn for want of a slot, and whether one is owed though nothing changes.
 static uint64_t told, dropped;
 static BOOL owed;
@@ -118,7 +118,7 @@ static int freeSlot(void) {
 
 // Draws what changed since the last frame, if anything did, and hands it over.
 static void tick(void) {
-  if (!watched || !setUp()) return;
+  if (!rate || !setUp()) return;
   NSArray<UIWindow *> *all = windows();
   if (!all.count) return;
   double began = CACurrentMediaTime();
@@ -136,7 +136,7 @@ static void tick(void) {
   }
   int slot = freeSlot();
   if (slot < 0) {
-    dropped++;
+    if (!CGRectIsEmpty(changed)) dropped++;
     owed = YES; // or the last picture before a pause would never come
     [renderer endFrame];
     return;
@@ -170,17 +170,19 @@ static void tick(void) {
   [c commit];
 }
 
-static void watch(BOOL on) {
-  watched = on;
+static void watch(unsigned fps) {
+  rate = fps;
   dispatch_async(dispatch_get_main_queue(), ^{
-    if (!watched) {
+    unsigned most = rate;
+    if (!most) {
       if (ticks) dispatch_source_cancel(ticks), ticks = nil;
       return;
     }
     owed = YES;
-    if (ticks) return;
-    ticks = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, DISPATCH_TIMER_STRICT, dispatch_get_main_queue());
-    dispatch_source_set_timer(ticks, DISPATCH_TIME_NOW, NSEC_PER_SEC / 60, 0);
+    BOOL first = !ticks;
+    if (first) ticks = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, DISPATCH_TIMER_STRICT, dispatch_get_main_queue());
+    dispatch_source_set_timer(ticks, DISPATCH_TIME_NOW, NSEC_PER_SEC / most, 0);
+    if (!first) return;
     dispatch_source_set_event_handler(ticks, ^{
       tick();
     });
@@ -198,8 +200,9 @@ static void *listen_(void *first) {
     while ((end = memchr(at, '\n', text + have - at))) {
       *end = 0;
       unsigned long long seq;
-      if (!strcmp(at, "watch 1")) watch(YES);
-      else if (!strcmp(at, "watch 0")) watch(NO);
+      unsigned side, fps;
+      // The GPU draws the whole screen as fast as a part of it, so the size is no matter here.
+      if (sscanf(at, "watch %u %u", &side, &fps) == 2) watch(fps);
       else if (sscanf(at, "release %llu", &seq) == 1) {
         os_unfair_lock_lock(&lock);
         for (size_t i = 0; i < slots; i++)
@@ -215,7 +218,7 @@ static void *listen_(void *first) {
     if (n <= 0) break;
     have += n;
   }
-  watch(NO);
+  watch(0);
   return NULL;
 }
 

@@ -1,6 +1,7 @@
 // The screen in memory this process shares with simee (simee#6477), for a recording or a stream while the app runs: simee's
 // encoder reads each picture where it lies. The lines and the slots: crates/sim-encode/src/run_frames.rs. Nothing is drawn
-// for it while nobody watches or nothing changes, and the app waits for no slot: a frame without one is dropped and counted.
+// for it while nobody watches or nothing changes, and the app waits for no slot: a frame without one is dropped and counted,
+// as is one that comes while the last is still drawn, which a thread of this file's does.
 package simee.host
 
 import android.graphics.RecordingCanvas
@@ -25,9 +26,6 @@ fun takeInput(): FileDescriptor {
   return socket
 }
 
-/** How many frames a second are drawn at most: an encoder's 60, with room for a clock that is off. */
-private const val LEAST_BETWEEN_NS = 1_000_000_000L / 75
-
 class Frames {
   private val socket = takeInput()
   private val out = FileOutputStream(socket)
@@ -36,12 +34,22 @@ class Frames {
 
   /** The frame simee has in each slot, or 0. */
   private val had: LongArray
-  private var renderer: OffScreen? = null
+  private val renderers = HashMap<Pair<Int, Int>, OffScreen>()
+  private val drawing = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "frame").apply { isDaemon = true } }
+
+  /** Whether the last frame is still drawn. */
+  @Volatile private var busy = false
   private var told = 0L
   private var dropped = 0L
-  private var last = 0L
 
-  @Volatile private var watched = false
+  /** Whether the app's newest frame is still to be drawn. */
+  private var late = false
+
+  /** When the next frame is to be drawn. */
+  private var due = 0L
+
+  /** The longest side and the rate somebody has use for; nobody watches while it is null. */
+  @Volatile private var watched: Pair<Int, Int>? = null
 
   /** Whether simee is to get the screen though nothing on it changed: it has just begun to watch, or a frame was dropped. */
   @Volatile private var owed = false
@@ -75,62 +83,93 @@ class Frames {
         rest += String(some, 0, n)
       }
     } catch (_: IOException) {}
-    watched = false
+    watched = null
   }
 
   private fun hear(line: String) {
     when {
-      line == "watch 1" -> { owed = true; watched = true }
-      line == "watch 0" -> watched = false
+      line.startsWith("watch ") -> {
+        val (side, rate) = line.split(' ').drop(1).map { it.toInt() }
+        owed = rate > 0
+        watched = if (rate > 0) side to rate else null
+      }
       line.startsWith("release ") -> {
         val seq = line.substring(8).toLong()
         synchronized(had) { had.indexOf(seq).let { if (it >= 0) had[it] = 0 } }
       }
     }
-    // The main thread may wait for a message with nothing to do.
-    if (owed) main.post {}
+    wake()
   }
 
+  /** Draws the screen again, when it is owed and nothing the app does next may come soon. */
+  var again: () -> Unit = {}
+
+  private fun wake() {
+    if (owed) main.post { if (owed && !busy) again() }
+  }
+
+  val isWatched get() = watched != null
+
   /** Whether the screen as it is now is to be drawn for simee, when it [changed] or not. */
-  fun wants(changed: Boolean) = watched && (changed || owed)
+  fun wants(changed: Boolean) = watched != null && (changed || owed)
 
   /**
-   * Has [paint] draw a screen of [w] by [h] and hands it over, if there is a slot for it. The frame began at [began], on
-   * System.nanoTime()'s clock.
+   * Has [paint] draw a screen of [w] by [h] and hands it over, if there is a slot for it, in the size somebody has use for.
+   * The frame began at [began], on System.nanoTime()'s clock. The app goes on as soon as the renderer has what it draws
+   * from; with [pictures], bitmaps the app may draw into next, only when all is drawn.
    */
-  fun show(w: Int, h: Int, began: Long, paint: (RecordingCanvas) -> Unit) {
-    val stride = (w * 4 + 63) / 64 * 64
-    if (stride.toLong() * h > slots[0].capacity()) return
+  fun show(w: Int, h: Int, began: Long, changed: Boolean, pictures: Boolean, paint: (RecordingCanvas) -> Unit) {
+    val (side, rate) = watched ?: return
     owed = true // Until it is drawn: else the last picture before a pause might never come.
-    if (began - last < LEAST_BETWEEN_NS) return
-    val slot = synchronized(had) { had.indexOf(0).also { if (it >= 0) had[it] = told + 1 } }
+    // The app's own frames may come more often: of 100 a second 60 are drawn, and not every other one.
+    val each = 1_000_000_000L / rate
+    val now = System.nanoTime()
+    if (now < due - each / 5) return
+    // No room for the one before this either: that one is never drawn.
+    if (changed && late) dropped++
+    val scale = minOf(1f, side.toFloat() / maxOf(w, h))
+    val (pw, ph) = listOf(w, h).map { maxOf(2, (it * scale).toInt() and 1.inv()) }
+    val stride = (pw * 4 + 63) / 64 * 64
+    if (stride.toLong() * ph > slots[0].capacity()) return
+    val slot = if (busy) -1 else synchronized(had) { had.indexOf(0).also { if (it >= 0) had[it] = told + 1 } }
     if (slot < 0) {
-      dropped++
-      last = began
+      late = true
       return
     }
-    last = began
+    due = maxOf(due + each, now)
     owed = false
-    val to = renderer?.takeIf { it.w == w && it.h == h } ?: OffScreen(w, h).also { renderer = it }
-    Spans.of("frame") {
-      to.render(paint) { plane ->
-        val from = plane.buffer.duplicate()
-        val into = slots[slot].duplicate()
-        if (plane.rowStride == stride) {
-          from.limit(stride * h)
-          into.put(from)
-        } else for (y in 0 until h) {
-          from.limit(y * plane.rowStride + w * 4).position(y * plane.rowStride)
-          into.position(y * stride)
-          into.put(from)
-        }
+    late = false
+    busy = true
+    val missed = dropped
+    val seq = ++told
+    val to = renderers.getOrPut(pw to ph) { OffScreen(pw, ph, scale) }
+    Spans.of("record_frame") { to.record(paint) }
+    val goOn = java.util.concurrent.CountDownLatch(1)
+    drawing.execute {
+      try {
+        to.render(if (pictures) null else goOn::countDown) { copy(it, slots[slot].duplicate(), stride, pw, ph) }
+        out.write("frame $seq $slot $pw $ph ${(System.nanoTime() - began) / 1000} $missed 1\n".toByteArray())
+      } catch (t: Throwable) {
+        // simee is gone, or this screen can't be drawn: the run goes on without its frames.
+        if (t !is IOException) println(t.stackTraceToString())
+        watched = null
       }
+      busy = false
+      goOn.countDown()
+      wake()
     }
-    val age = (System.nanoTime() - began) / 1000
-    try {
-      out.write("frame ${++told} $slot $w $h $age $dropped 1\n".toByteArray())
-    } catch (_: IOException) {
-      watched = false
+    Spans.of("sync_frame") { goOn.await() }
+  }
+
+  private fun copy(plane: android.media.Image.Plane, into: ByteBuffer, stride: Int, w: Int, h: Int) {
+    val from = plane.buffer.duplicate()
+    if (plane.rowStride == stride) {
+      from.limit(stride * h)
+      into.put(from)
+    } else for (y in 0 until h) {
+      from.limit(y * plane.rowStride + w * 4).position(y * plane.rowStride)
+      into.position(y * stride)
+      into.put(from)
     }
   }
 }

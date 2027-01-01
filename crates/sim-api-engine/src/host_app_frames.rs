@@ -12,7 +12,7 @@ use crate::params::opt_bool;
 /// What a call asked for.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Asked {
-    /// `record_start`'s `video`, when the run is recorded.
+    /// `record_start`'s `video` when the run is recorded: null when the call leaves it to [`usual_video`].
     record: Option<Value>,
     show_as: Option<String>,
 }
@@ -22,10 +22,10 @@ impl Asked {
         let record = match (opt_bool(p, "record")?.unwrap_or(false), &p["video"]) {
             (false, Value::Null) => None,
             (false, _) => return Err("`video` says how a run is recorded: it needs `record: true`".into()),
-            // All the run draws, at its size.
-            (true, Value::Null) => Some(json!({"quality": "high"})),
             (true, video) => {
-                crate::record::check_video(video)?;
+                if !video.is_null() {
+                    crate::record::check_video(video)?;
+                }
                 Some(video.clone())
             }
         };
@@ -35,6 +35,15 @@ impl Asked {
             other => return Err(format!("`show_as` is a name, not {other}")),
         };
         Ok(Asked { record, show_as })
+    }
+}
+
+/// How a run is recorded when the call doesn't say: 60 a second in the size its platform draws that often. Android's
+/// pictures are drawn on a CPU, where a whole phone screen takes more than a frame's time (docs/host-app.md).
+fn usual_video(platform: Platform) -> Value {
+    match platform {
+        Platform::Android => json!({"fps": 60, "max_size": 1280, "bitrate": 6_000_000}),
+        _ => json!({"quality": "high"}),
     }
 }
 
@@ -69,6 +78,7 @@ pub(crate) fn with_frames(
     let (answer, recording) = std::thread::scope(|s| {
         let recorder = asked.record.as_ref().map(|video| {
             let (frames, device, ended) = (&frames, shown.device(), &ended);
+            let video = if video.is_null() { usual_video(platform) } else { video.clone() };
             s.spawn(move || {
                 // From its first picture on: the start before it shows nothing.
                 if !frames.first(&|| ended.load(Ordering::Relaxed)) {
@@ -117,8 +127,11 @@ mod tests {
     fn a_call_says_what_its_frames_are_for() {
         assert_eq!(Asked::parse(&json!({"record": false})), Ok(Asked::default()));
         let all = Asked::parse(&json!({"record": true, "show_as": "mine"})).expect("asked");
-        assert_eq!((all.record, all.show_as.as_deref()), (Some(json!({"quality": "high"})), Some("mine")));
+        assert_eq!((all.record, all.show_as.as_deref()), (Some(Value::Null), Some("mine")));
         assert_eq!(Asked::parse(&json!({"record": true, "video": {"fps": 30}})).expect("asked").record, Some(json!({"fps": 30})));
+        for platform in [Platform::Android, Platform::Ios] {
+            assert_eq!(crate::record::check_video(&usual_video(platform)), Ok(()));
+        }
         assert!(Asked::parse(&json!({"record": true, "video": {"speed": 30}})).expect_err("no such thing").contains("speed"));
         assert!(Asked::parse(&json!({"video": {"fps": 30}})).expect_err("recorded or not").contains("record: true"));
         assert!(Asked::parse(&json!({"record": "yes"})).is_err());

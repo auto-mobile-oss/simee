@@ -70,6 +70,9 @@ object Surfaces {
 
   @Synchronized private fun of(id: Long) = all[id]
 
+  /** Whether any has a picture of the app's: a renderer's own buffer never does. */
+  @Synchronized fun any() = all.values.any { it.shown != null || it.next != null }
+
   fun install() {
     val surface = Surface::class.java
     val own = listOf("nativeIsValid", "nativeLockCanvas", "nativeUnlockCanvasAndPost", "nativeRelease", "nativeGetWidth", "nativeGetHeight", "nativeGetNextFrameNumber",

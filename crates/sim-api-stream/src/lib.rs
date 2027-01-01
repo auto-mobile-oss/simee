@@ -275,7 +275,7 @@ impl Media for HostMedia {
         let text = |e: sim_encode::Error| e.to_string();
         let mut encoder = sim_encode::VtEncoder::new(config.clone()).map_err(text)?;
         if let Some(frames) = runs::frames(&target.udid) {
-            let mut source = sim_encode::run_frames::RunSource::new(frames);
+            let mut source = sim_encode::run_frames::RunSource::new(frames, config.max_size, config.fps);
             return sim_encode::stream::run(&mut source, &mut encoder, pacing, controls, sink).map(drop).map_err(text);
         }
         match target.platform {
@@ -306,7 +306,7 @@ impl Media for HostMedia {
         let text = |e: sim_encode::Error| e.to_string();
         if let Some(frames) = runs::frames(&target.udid) {
             let mut encoder = sim_encode::OpenH264Encoder::new(config.clone()).map_err(text)?;
-            let mut source = sim_encode::run_frames::RunSource::new(frames);
+            let mut source = sim_encode::run_frames::RunSource::new(frames, config.max_size, config.fps);
             return sim_encode::stream::run(&mut source, &mut encoder, pacing, controls, sink).map(drop).map_err(text);
         }
         match target.platform {
