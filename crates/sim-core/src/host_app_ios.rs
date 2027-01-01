@@ -55,7 +55,9 @@ pub fn choose<'a>(installed: &'a [Runtime], wanted: Option<&str>, force: bool) -
             have()
         )),
         (None, Some(w)) => Err(format!("iOS {w} isn't installed; {}", have())),
-        (None, None) => Err(format!("host_app was walked on iOS {}, and none of these is installed; {}", walked(), have())),
+        (None, None) => {
+            Err(format!("host_app was walked on iOS {}, and none of these is installed; {}. `host_app_setup` gets one", walked(), have()))
+        }
     }
 }
 

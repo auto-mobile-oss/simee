@@ -217,6 +217,10 @@ pub const LONG_RUNNING: &[&str] = &[
     "tooling_check",
     // A system image's archive is close to 2 GB; a switch can wait for a device to stop (`when: idle`).
     "tooling_install",
+    // The same for what `host_app` needs, or an iOS runtime of several GB (#6466).
+    "host_app_setup",
+    // A boot, an install and a launch.
+    "host_app_push",
     // `install` is `tooling_install` per named image.
     "tooling_images",
     "tooling_stage",

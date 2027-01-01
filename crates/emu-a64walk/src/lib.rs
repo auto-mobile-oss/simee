@@ -38,6 +38,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod stale;
 pub mod tlb;
 
 /// Descriptor bits (D8.3, "Translation table descriptor formats").

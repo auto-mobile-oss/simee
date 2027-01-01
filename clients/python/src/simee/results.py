@@ -3096,6 +3096,37 @@ class Hold(TypedDict):
     until_unix_ms: Optional[int]
 
 
+class HostAppPushResult(TypedDict, total=False):
+    activity: str
+    app: HostAppPushResultApp
+    booted: bool
+    bundle_id: str
+    device: str
+    devices: List[HostAppPushResultDevicesItem]
+    dry_run: bool
+    installed: bool
+    launched: bool
+    name: str
+    platform: Literal["android", "ios"]
+
+
+class HostAppPushResultApp(TypedDict):
+    bundle_id: str
+    platform: Literal["android", "ios"]
+    version: Optional[str]
+
+
+class _HostAppPushResultDevicesItem(TypedDict):
+    device: str
+    name: str
+    state: str
+    supported: bool
+
+
+class HostAppPushResultDevicesItem(_HostAppPushResultDevicesItem, total=False):
+    reason: str
+
+
 class _HostAppResult(TypedDict):
     backend_used: Literal["native"]
     duration_ms: int
@@ -3203,6 +3234,21 @@ _HostAppResultStoodInItemOptional = TypedDict("_HostAppResultStoodInItemOptional
 
 class HostAppResultStoodInItem(_HostAppResultStoodInItem, _HostAppResultStoodInItemOptional, total=False):
     harmless: str
+
+
+class _HostAppSetupResult(TypedDict):
+    dry_run: bool
+    items: List[Dict[str, Any]]
+    platform: Literal["android", "ios"]
+    ready: bool
+    supported: bool
+
+
+class HostAppSetupResult(_HostAppSetupResult, total=False):
+    needs_confirmation: bool
+    needs_license: bool
+    next: str
+    reason: str
 
 
 class _HostResult(TypedDict):
