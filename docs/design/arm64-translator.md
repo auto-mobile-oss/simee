@@ -135,6 +135,7 @@ bootconfig). The start says which trims it used, and `-dry-run` lists them.
 | Trim | Default | What it does | What a user loses |
 |---|---|---|---|
 | `boot-animation` | yes | bootconfig `androidboot.debug.sf.nobootanimation=1`, what `-no-boot-anim` sends | the boot animation, which a `-no-window` boot doesn't show anyway; the boot goes on as soon as the home screen is up |
+| `animations` | no | once booted, `settings put global` of the three animation scales to 0 (no property carries them, so it needs adb on the host's `PATH`) | window, transition and animator animations: an app that waits for one never sees it. Scrolling Settings, a frame finished every 26 to 29 ms against 34 to 39, and took 57 to 67 ms against 88 to 105 (hosted runners, same-job pairs, docs/research/arm64-speed/frames.md) |
 
 No security feature is turned off by a trim. Turning off `dm-verity` or `/data`'s encryption would save more, and is not here:
 that is a choice for the owner, and would be off by default. Where the rest of a boot's time goes, and the trims tried that
