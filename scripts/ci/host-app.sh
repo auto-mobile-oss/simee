@@ -165,7 +165,8 @@ run() {
   log=$(mktemp)
   # The sandbox's own tests, on this kernel, then the Playground in it.
   SIMEE_REQUIRE_SANDBOX=1 timed sandbox "${sandbox[@]}" sandbox -- --nocapture 2>&1 | tee "$log"
-  SIMEE_REQUIRE_SANDBOX=1 SIMEE_E2E_HOST_APP=$(realpath "$apk") timed tests "${test[@]}" -- --include-ignored --nocapture 2>&1 | tee -a "$log"
+  SIMEE_REQUIRE_SANDBOX=1 SIMEE_E2E_HOST_APP=$(realpath "$apk") timed tests "${test[@]}" -- --include-ignored --nocapture zz_frames_measured 2>&1 | tee -a "$log"
+  grep -m1 "model name" /proc/cpuinfo; nproc; uptime
   # A test that finds something missing says so and passes: here that is a failure.
   ! grep -q skipped: "$log" || die "a test skipped itself: $(grep -m 1 skipped: "$log")"
   grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$log" || die "no test ran"

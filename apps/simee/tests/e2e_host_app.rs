@@ -2007,3 +2007,64 @@ fn the_network_goes_and_comes_back() {
     assert!(asked < lost, "no network was given at the start: {lines:#?}");
     assert_eq!(v["steps"][0]["network"]["profile"]["offline"], true);
 }
+
+/// Temporary: what a frame takes on this host, by screen and size (#6477).
+#[test]
+#[ignore = "a measurement"]
+fn zz_frames_measured() {
+    let Ok(apk) = std::env::var("SIMEE_E2E_HOST_APP") else { return eprintln!("skipped: SIMEE_E2E_HOST_APP isn't set") };
+    let (up, down) = ("swipe 540,1900 540,500 1500", "swipe 540,500 540,1900 1500");
+    for (name, way) in
+        [("demos list", vec!["tap Demos"]), ("tap tab", vec!["tap Discover"]), ("media tab", vec!["tap Discover", "tap Media"])]
+    {
+        for size in [0, 1280, 720] {
+            let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-measure");
+            let mut steps = vec!["tap Skip", "tap Continue as Guest"];
+            steps.extend(&way);
+            for _ in 0..4 {
+                steps.extend([up, down]);
+            }
+            let p = json!({"apk": apk, "steps": steps, "record": true, "video": {"fps": 60, "max_size": size}, "timeout_s": 300});
+            let t = std::time::Instant::now();
+            let out = Command::new(env!("CARGO_BIN_EXE_simee"))
+                .args(["--in-process", "call", "host_app", &p.to_string()])
+                .env("SIMEE_PERF_DIR", &*dir)
+                .output()
+                .expect("simee runs");
+            let Ok(v) = serde_json::from_slice::<Value>(&out.stdout) else {
+                println!("MM {name} {size}: {}", String::from_utf8_lossy(&out.stderr));
+                continue;
+            };
+            let v = if v["result"].is_object() { v["result"].clone() } else { v };
+            let rows: Vec<Vec<u64>> = v["output"]
+                .as_str()
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|l| l.strip_prefix("TT "))
+                .map(|l| l.split(' ').filter_map(|n| n.parse().ok()).collect::<Vec<u64>>())
+                .filter(|r| r.len() == 5)
+                .collect();
+            let rows = &rows[rows.len().min(20)..];
+            let of = |i: usize, q: usize| {
+                let mut a: Vec<u64> = rows.iter().map(|r| r[i]).collect();
+                a.sort_unstable();
+                a.get(a.len() * q / 100).copied().unwrap_or(0) as f64 / 1000.0
+            };
+            let said: Vec<String> = ["app", "record", "held up", "raster", "copy"]
+                .iter()
+                .enumerate()
+                .map(|(i, n)| format!("{n} {:.1}/{:.1}", of(i, 50), of(i, 95)))
+                .collect();
+            println!(
+                "MM {name} {size}: {} {} {} rec {} ms p50/p95 of {}: {} ({:.0} s)",
+                v["status"],
+                v["error"],
+                v["frames"],
+                v["recording"],
+                rows.len(),
+                said.join(", "),
+                t.elapsed().as_secs_f64()
+            );
+        }
+    }
+}

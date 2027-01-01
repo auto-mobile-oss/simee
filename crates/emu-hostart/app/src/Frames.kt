@@ -40,6 +40,7 @@ class Frames {
   /** Whether the last frame is still drawn. */
   @Volatile private var busy = false
   private var told = 0L
+  @Volatile private var last = "0 0"
   private var dropped = 0L
 
   /** Whether the app's newest frame is still to be drawn. */
@@ -143,11 +144,18 @@ class Frames {
     val missed = dropped
     val seq = ++told
     val to = renderers.getOrPut(pw to ph) { OffScreen(pw, ph, scale) }
-    Spans.of("record_frame") { to.record(paint) }
+    val t0 = System.nanoTime()
+    to.record(paint)
+    val t1 = System.nanoTime()
+    val was = began
     val goOn = java.util.concurrent.CountDownLatch(1)
     drawing.execute {
       try {
-        to.render(if (pictures) null else goOn::countDown) { copy(it, slots[slot].duplicate(), stride, pw, ph) }
+        to.render(if (pictures) null else goOn::countDown) {
+          val t2 = System.nanoTime()
+          copy(it, slots[slot].duplicate(), stride, pw, ph)
+          last = "${(t2 - t1) / 1000} ${(System.nanoTime() - t2) / 1000}"
+        }
         out.write("frame $seq $slot $pw $ph ${(System.nanoTime() - began) / 1000} $missed 1\n".toByteArray())
       } catch (t: Throwable) {
         // simee is gone, or this screen can't be drawn: the run goes on without its frames.
@@ -158,7 +166,8 @@ class Frames {
       goOn.countDown()
       wake()
     }
-    Spans.of("sync_frame") { goOn.await() }
+    goOn.await()
+    println("TT ${(t0 - was) / 1000} ${(t1 - t0) / 1000} ${(System.nanoTime() - t1) / 1000} $last")
   }
 
   private fun copy(plane: android.media.Image.Plane, into: ByteBuffer, stride: Int, w: Int, h: Int) {
