@@ -1820,16 +1820,19 @@ class DeviceIncidentsResultIncidentsItemSession(TypedDict):
 class _DeviceLeaseResult(TypedDict):
     action: str
     device: str
-    held: bool
 
 
 class DeviceLeaseResult(_DeviceLeaseResult, total=False):
+    held: bool
     holder: Optional[DeviceLeaseResultHolder]  # None or absent: no value
+    last_action_ms_ago: Optional[int]  # None or absent: no value
     observers: int
     observing: bool
     previous: Optional[DeviceLeaseResultPrevious]  # None or absent: no value
+    quiet: bool
     released: bool
     restored: List[DeviceLeaseResultRestoredItem]
+    waited_ms: int
 
 
 class DeviceLeaseResultHolder(TypedDict):

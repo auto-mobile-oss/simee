@@ -44,6 +44,7 @@
 - `demo.rs`, `demo/tests.rs` (the demo clip format, #3605, docs/demos.md: `demos/<area>/<feature>.yaml` parsed with line and column errors and validated (5 to 15 s, steps, camera moments and cut points inside it, fixtures from the area's own `<area>:fixtures`, `needs` matching the devices), every number in a caption checked against the rows of `docs/benchmarks.md`, and the catalog of a set of files; `demo_list` reads them)
 - `desktop_fetch.rs` (`simee ui`, #2082: the host's release target, the desktop asset's name and URL, where a desktop is looked for (beside the CLI, the Homebrew prefix, `/Applications` and `~/Applications`, then `<state dir>/desktop/<version>/`), an app's bundle version and the note when it differs, the `.sha256` parser and streamed hash, the launch command and the download's approval)
 - `device.rs` (device, runtime and device-type models, labeled with the platform that runs them)
+- `device_activity.rs` (who has acted on a device, #6419: its last 128 deeds in a file every simee process shares, a caller's place in them, and what others did since)
 - `device_getenv.rs` (reading a simulator launchd's environment without a spawn, #141: what `-[SimDevice getenv:error:]`'s answer means and when the in-device `launchctl getenv` is still needed)
 - `device_groups.rs` (the desktop's tabs layout, #1352: every device in one tab, the user's groups then runtimes, the Booted filter, which tabs fit the strip and which go to More)
 - `device_icons.rs` (each kind's outline icon, drawn by the website and the desktop's create-device window)

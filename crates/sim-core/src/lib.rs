@@ -58,6 +58,7 @@ pub mod defaults_value;
 pub mod demo;
 pub mod desktop_fetch;
 pub mod device;
+pub mod device_activity;
 pub mod device_dedupe;
 pub mod device_getenv;
 pub mod device_groups;

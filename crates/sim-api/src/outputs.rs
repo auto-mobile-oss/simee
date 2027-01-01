@@ -576,9 +576,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("farm_ceiling", "{ceiling: integer|null, android: integer|null, ios: integer|null, android_vcpus: integer|null, android_boots: integer|null, ios_boots: integer|null, by_form_factor: {*: integer}, sleep_hold: string}"),
     (
         "device_lease",
-        "{device: string, action: string, held: boolean, holder?: {owner: string, expires_in_s: integer, persist: boolean}|null,
+        "{device: string, action: string, held?: boolean, holder?: {owner: string, expires_in_s: integer, persist: boolean}|null,
             previous?: {owner: string, expires_in_s: integer, persist: boolean}|null, released?: boolean, observers?: integer, observing?: boolean,
-            restored?: [{device: string, restored: [string], unfollowed: boolean, error?: string, diverged?: integer}]}",
+            restored?: [{device: string, restored: [string], unfollowed: boolean, error?: string, diverged?: integer}],
+            quiet?: boolean, waited_ms?: integer, last_action_ms_ago?: integer|null}",
     ),
     (
         "journal",
