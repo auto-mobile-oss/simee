@@ -306,9 +306,14 @@ fn a_running_recording_gives_its_sealed_files_only() {
     let (id, dir) = recorded(&p.store, "phone");
     p.store.update("phone", &id, |m| m.state = State::Recording).expect("update");
     std::fs::write(dir.join("device_state.jsonl"), b"{\"t\":1}\n").expect("a growing track");
+    std::fs::write(dir.join("video/index.jsonl"), b"{\"seq\":0}\n").expect("a growing index");
     let base = p.base(&id);
-    // The video is listed in its final form; what may still change isn't served.
-    for path in ["manifest.json", "device_state.jsonl", VIDEO] {
+    // Without a transcode a closed segment is the video's final form.
+    let piece = p.get(&format!("{base}{VIDEO}"), "");
+    assert_eq!((piece.status, piece.body.as_slice()), (200, b"0123456789".as_slice()));
+    p.store.update("phone", &id, |m| m.transcode_off = false).expect("update");
+    // With one the video is listed in its final form; what may still change isn't served.
+    for path in ["manifest.json", "device_state.jsonl", "video/index.jsonl", VIDEO] {
         assert_eq!(p.get(&format!("{base}{path}"), "").status, 404, "{path}");
     }
     let base = p.revealed(&id);

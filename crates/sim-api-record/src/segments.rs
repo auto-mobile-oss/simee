@@ -18,6 +18,7 @@ use sim_encode::annexb::{self, NAL_PPS, NAL_SPS};
 use sim_encode::stream::AccessUnit;
 use sim_recording::fmp4::{self, Fmp4Muxer, Sample};
 use sim_recording::playback::segment_pictures;
+use sim_recording::recording::files::Sealed;
 use sim_recording::recording::{Manifest, SEGMENT_NS, ring};
 
 /// A segment is cut at the first IDR once it holds this much: two 1 s GOPs, less what jitter in
@@ -246,6 +247,8 @@ pub(super) struct Segmenter {
     pub bytes: u64,
     pub sealed: u32,
     pub end_ns: u64,
+    /// The files written since [`Segmenter::take_closed`], with their checksums; `None` when nobody asked.
+    closed: Option<Vec<Sealed>>,
 }
 
 impl Segmenter {
@@ -258,7 +261,18 @@ impl Segmenter {
         let init = cutter.first_init();
         write_new(&dir.join("init.mp4"), &init).map_err(io("init.mp4"))?;
         let index = private_file().append(true).create(true).open(dir.join("index.jsonl")).map_err(io("index.jsonl"))?;
-        Ok((Segmenter { dir, cutter, index, bytes: init.len() as u64, sealed: 0, end_ns: 0 }, size))
+        Ok((Segmenter { dir, cutter, index, bytes: init.len() as u64, sealed: 0, end_ns: 0, closed: None }, size))
+    }
+
+    /// Keeps the checksum of each file it writes from here on, and of `init.mp4`, for [`Segmenter::take_closed`].
+    pub fn sealing(mut self) -> Segmenter {
+        self.closed = Some(vec![Sealed::of_bytes("video/init.mp4", &self.cutter.first_init())]);
+        self
+    }
+
+    /// The files that were written whole since the last call, by their paths in the recording.
+    pub fn take_closed(&mut self) -> Vec<Sealed> {
+        self.closed.as_mut().map(std::mem::take).unwrap_or_default()
     }
 
     /// Takes the next unit (at `t_ns`, never before the last one's). A keyframe that arrives once
@@ -293,6 +307,11 @@ impl Segmenter {
         for cut in cuts {
             let line = cut.line(0, cut.new_init);
             let bytes = write_cut(&self.dir, &mut self.index, &line, &cut.media, &cut.init)?;
+            if let Some(closed) = self.closed.as_mut() {
+                let init = line.init.as_ref().map(|name| Sealed::of_bytes(&format!("video/{name}"), &cut.init));
+                closed.extend(init);
+                closed.push(Sealed::of_bytes(&format!("video/{}", segment_file(line.seq)), &cut.media));
+            }
             self.sealed += 1;
             self.bytes += bytes;
             self.end_ns = line.end_ns;
@@ -317,6 +336,10 @@ impl Cut {
     }
 }
 
+fn segment_file(seq: u32) -> String {
+    format!("seg-{seq:06}.m4s")
+}
+
 /// Writes one segment's `media` (and `init`, when its line names a new one) into `video/`, then
 /// its index line; the bytes written.
 fn write_cut(dir: &Path, index: &mut File, line: &IndexLine, media: &[u8], init: &[u8]) -> Result<u64, String> {
@@ -325,7 +348,7 @@ fn write_cut(dir: &Path, index: &mut File, line: &IndexLine, media: &[u8], init:
         write_new(&dir.join(name), init).map_err(|e| format!("{name}: {e}"))?;
         bytes += init.len() as u64;
     }
-    let name = format!("seg-{:06}.m4s", line.seq);
+    let name = segment_file(line.seq);
     write_new(&dir.join(&name), media).map_err(|e| format!("{name}: {e}"))?;
     let mut text = serde_json::to_vec(line).map_err(|e| e.to_string())?;
     text.push(b'\n');
@@ -382,6 +405,14 @@ pub(super) fn name_pictures(take_dir: &Path, m: &mut Manifest) {
     if let Some(v) = m.video.as_mut() {
         v.pictures = pictures;
     }
+}
+
+/// [`name_pictures`] of a recording that still runs. Only by the shapes of the device's screens: what its
+/// device-state track has said so far may not hold to the end.
+pub(super) fn name_pictures_so_far(take_dir: &Path, m: &mut Manifest) {
+    let track = m.tracks.device_state.take();
+    name_pictures(take_dir, m);
+    m.tracks.device_state = track;
 }
 
 fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {

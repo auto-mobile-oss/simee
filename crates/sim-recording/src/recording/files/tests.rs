@@ -675,6 +675,50 @@ fn a_running_recording_says_what_it_can_and_no_more() {
     }
 }
 
+/// Segments that nothing will replace are offered as they are sealed, and only then.
+#[test]
+fn a_running_recording_without_a_transcode_offers_its_sealed_segments() {
+    let root = Scratch::new("files-live-video");
+    let mut take = Take::new(root.path());
+    for _ in 0..8 {
+        take.step();
+    }
+    fs::write(take.dir.join("video/index.jsonl"), b"{\"seq\":0}\n{\"se").unwrap();
+    let first = "video/seg-000000.m4s";
+    take.store.seal(DEV, &take.id, vec![Sealed::of_bytes(first, &[7; 5000])]).unwrap();
+    let video = |take: &Take| paths(&take.files()).into_iter().filter(|p| p.starts_with("video/")).map(str::to_owned).collect::<Vec<_>>();
+    assert_eq!(video(&take), [""; 0], "a transcode may replace them");
+    take.store.update(DEV, &take.id, |m| m.transcode_off = true).unwrap();
+    assert_eq!(video(&take), ["video/index.jsonl", first], "the others aren't sealed");
+    let live = take.files();
+    assert_eq!((promise(&live, "video/index.jsonl"), live.complete), (&Promise::Growing, false));
+    assert!(take.store.open_listed(DEV, &take.id, first).unwrap().is_some());
+    assert!(take.store.open_listed(DEV, &take.id, "video/seg-000001.m4s").unwrap().is_none());
+}
+
+/// A manifest made again doesn't know what the take was asked for; the journal knows what was promised.
+#[test]
+fn a_rebuilt_manifest_keeps_sealed_segments_from_a_transcode() {
+    for (sealed, damaged) in [(false, false), (true, false), (true, true)] {
+        let root = Scratch::new("files-rebuilt");
+        let mut take = Take::new(root.path());
+        for _ in 0..4 {
+            take.step();
+        }
+        if sealed {
+            take.store.seal(DEV, &take.id, vec![Sealed::of_bytes("video/seg-000000.m4s", &[7; 5000])]).unwrap();
+        }
+        if damaged {
+            let text = fs::read(take.dir.join(JOURNAL)).unwrap();
+            fs::write(take.dir.join(JOURNAL), [b"garbage\n".to_vec(), text].concat()).unwrap();
+        }
+        fs::remove_file(take.dir.join(MANIFEST)).unwrap();
+        assert_eq!(take.store.recover(DEV).unwrap().rebuilt, [take.id.clone()]);
+        let m = take.store.open(DEV, &take.id).unwrap().manifest;
+        assert_eq!((m.transcode_off, crate::recording::queue::is_pending(&m)), (sealed, !sealed), "{sealed} {damaged}");
+    }
+}
+
 /// A cursor from a journal that was lost still finds everything newer than it.
 #[test]
 fn a_damaged_journal_is_started_over_past_every_old_cursor() {

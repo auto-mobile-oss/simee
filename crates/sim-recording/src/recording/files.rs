@@ -9,15 +9,18 @@
 //! ```
 //!
 //! [`RecordingStore::files`] is what a client reads. Each file comes with a [`Promise`]:
-//! - [`Promise::Sealed`]: written, with its checksum, and it won't change. Closed audio segments and
-//!   attachments seal while the recording runs, the tracks and logs after it stops. It says nothing of
+//! - [`Promise::Sealed`]: written, with its checksum, and it won't change. Closed audio segments, attachments
+//!   and, without a transcode, closed video segments seal while the recording runs, the tracks and logs after it stops. It says nothing of
 //!   stable storage: a power loss can still take a sealed file.
 //! - [`Promise::Growing`]: the first `bytes` won't change; more may follow. Tracks, logs and their indexes.
 //! - [`Promise::Provisional`]: whole whenever it is read, but another file may replace it. The manifest
 //!   until the end, and `perf/samples.jsonl`, whose gaps are filled from the perf store at the stop.
 //!
-//! The video is listed once, in its final form: `video.webm`, or the segments where none will come
-//! (`transcode: "off"`, no ffmpeg on the host, a failed transcode). Until then nothing of it is. A WebM
+//! With `transcode: "off"` ([`Manifest::transcode_off`] from the first frame on) nothing ever replaces a
+//! segment of the video, so the init segments and each segment seal as they close, while the recording
+//! runs, and their index is growing. Any other video is listed once, in its final form: `video.webm`, or
+//! the segments where none will come (no ffmpeg on the host, a failed transcode). Until then nothing of it
+//! is. A manifest made again from the files keeps that promise by this journal (`segments_were_sealed`). A WebM
 //! whose sound couldn't be read (`audio_kept:`) is final as it is; a retry that gets the sound in puts
 //! another version in its place.
 //!
@@ -243,7 +246,8 @@ fn is_webm(m: &Manifest) -> bool {
 /// Whether `path` belongs to the recording `m` describes, now or once its video is final.
 fn belongs(m: &Manifest, path: &str) -> bool {
     match path.split_once('/') {
-        Some(("video", _)) => video_is_final(m) && !is_webm(m),
+        // Segments that no transcode will replace are the final form from the first on.
+        Some(("video", _)) => (video_is_final(m) || m.transcode_off) && !is_webm(m),
         Some(("audio", _)) => !audio_is_superseded(m),
         // Rows whose manifest couldn't be written are taken back once the lock is let go.
         Some(("client", _)) => {
@@ -507,6 +511,15 @@ pub(super) fn lock_present(dir: &Path) -> io::Result<File> {
     let lock = open_lock(dir, false)?;
     fs::metadata(dir.join(MANIFEST))?;
     Ok(lock)
+}
+
+/// Whether a segment of the video was ever sealed: then no transcode may replace the segments. Any line that
+/// can be read counts, also in a journal that is damaged elsewhere.
+pub(super) fn segments_were_sealed(dir: &Path) -> bool {
+    let mut bytes = Vec::new();
+    let read = open_own(dir, JOURNAL).and_then(|mut f| f.read_to_end(&mut bytes));
+    let sealed = |v: Value| v["path"].as_str().is_some_and(|p| p.starts_with("video/")) && v["sha256"].is_string();
+    read.is_ok() && bytes.split(|&b| b == b'\n').filter_map(|line| serde_json::from_slice(line).ok()).any(sealed)
 }
 
 /// Starts the journal over. Its first `seq` is past any the old one can have had (each line had more

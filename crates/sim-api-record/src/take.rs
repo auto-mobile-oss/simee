@@ -6,7 +6,7 @@
 //! and its events sink, both behind locks held for a moment.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -25,7 +25,7 @@ use sim_recording::recording::{Audio, EventsTrack, NetworkTrack, PerfTrack, Reco
 
 use super::audio::{AudioSource, AudioTap};
 use super::logs::{self, LogSource, Tap};
-use super::segments::{Segmenter, name_pictures};
+use super::segments::{IndexLine, Segmenter, name_pictures, name_pictures_so_far};
 use crate::transcode::Preset;
 
 /// How long the worker waits for a unit before looking at its stop flag and its clocks.
@@ -143,6 +143,8 @@ pub(super) struct Take {
     /// Set under the track locks when [`Take::finish`] closes the files: a line fed after it is dropped.
     finished: AtomicBool,
     worker: Mutex<Option<JoinHandle<()>>>,
+    /// One more than the device's screens when the manifest's pictures were last named; 0 before.
+    pictured: AtomicUsize,
 }
 
 /// The name of the lock file a take holds in its directory.
@@ -221,6 +223,7 @@ impl Take {
             guest: Mutex::default(),
             finished: AtomicBool::new(false),
             worker: Mutex::default(),
+            pictured: AtomicUsize::new(0),
         }
     }
 
@@ -711,8 +714,10 @@ impl Take {
         };
         if segmenter.is_none() {
             let (seg, (width, height)) = Segmenter::create(&self.dir, &unit)?;
-            *segmenter = Some(seg);
+            // Nothing will replace these segments: each can be copied once it is closed (#6298).
+            let seg = segmenter.insert(if self.preset == Preset::Off { seg.sealing() } else { seg });
             self.first_frame(width, height, t_ns)?;
+            self.seal_closed(seg);
             if let Some(ready) = ready.take() {
                 let _ = ready.send(Ok(()));
             }
@@ -725,8 +730,8 @@ impl Take {
             p.t_ns = t_ns;
         }
         let sealed = segmenter.as_mut().map(|s| s.push(unit, t_ns)).transpose()?.unwrap_or_default();
-        if let (false, Some(seg)) = (sealed.is_empty(), segmenter.as_ref()) {
-            self.sealed(seg)?;
+        if let (false, Some(seg)) = (sealed.is_empty(), segmenter.as_mut()) {
+            self.sealed(seg, &sealed)?;
         }
         Ok(())
     }
@@ -765,7 +770,7 @@ impl Take {
         })
     }
 
-    fn sealed(&self, segmenter: &Segmenter) -> Result<(), String> {
+    fn sealed(&self, segmenter: &mut Segmenter, lines: &[IndexLine]) -> Result<(), String> {
         let (bytes, end) = (segmenter.bytes, segmenter.end_ns);
         {
             let mut p = self.progress();
@@ -778,7 +783,29 @@ impl Take {
             if let Some(v) = m.video.as_mut() {
                 v.bytes = bytes;
             }
-        })
+            // Who copies the segments as they close is told which screen each shows: again when the picture
+            // may have changed, or the screens were read.
+            if self.preset == Preset::Off {
+                let screens = m.device.displays.len() + 1;
+                if self.pictured.swap(screens, Ordering::Relaxed) != screens || lines.iter().any(|l| l.init.is_some()) {
+                    name_pictures_so_far(&self.dir, m);
+                }
+            }
+        })?;
+        // Last: whoever waits for the seal finds the manifest up to date.
+        self.seal_closed(segmenter);
+        Ok(())
+    }
+
+    /// Puts the video's closed files in the journal. One that can't be is sealed after the stop, as all are
+    /// with a transcode.
+    fn seal_closed(&self, segmenter: &mut Segmenter) {
+        let closed = segmenter.take_closed();
+        if !closed.is_empty()
+            && let Err(e) = self.store.seal(&self.device, &self.id, closed)
+        {
+            self.warn(format!("no copy of a part of the video while it recorded: files.jsonl: {e}"));
+        }
     }
 
     /// Once a second: flushes a quiet events track and keeps the clock's snapshots.
@@ -833,7 +860,7 @@ impl Take {
             let sealed = seg.seal(end);
             match sealed {
                 Ok(lines) if !lines.is_empty() => {
-                    result = self.sealed(&seg);
+                    result = self.sealed(&mut seg, &lines);
                     tail = Some(seg.end_ns);
                 }
                 Ok(_) => {}

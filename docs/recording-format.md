@@ -72,9 +72,11 @@ Each file has a `promise`:
 | `growing` | Its first `bytes` won't change, and more may follow | Copy up to `bytes`; next time add what is new |
 | `provisional` | It is whole now, and another may replace it: the manifest, and `perf/samples.jsonl` | Copy it whole each time, or wait until it is sealed |
 
-- Sound segments and attachments are sealed while the take runs, the tracks and logs after it stops. The video is listed
-  once, in its final form: `video.webm`, or the segments where no transcode will come (`transcode: "off"`, no ffmpeg on
-  the host, a failed transcode). The manifest is sealed last.
+- Sound segments and attachments are sealed while the take runs, the tracks and logs after it stops. The manifest is
+  sealed last.
+- The video is sealed while the take runs only when it was started with `video: {transcode: "off"}`: see
+  [The video while it records](#the-video-while-it-records). Any other video is listed once, in its final form:
+  `video.webm`, or the segments where no transcode will come (no ffmpeg on the host, a failed transcode).
 - When a path has another `version` than before, the file was replaced. Drop what you have of it and copy it again.
 - What `superseded` names is no longer part of the recording: delete your copy. A `/` at the end means a directory.
 - `unreadable` names files the host can't read. `final` doesn't wait for them, so a copy without them is all there is.
@@ -140,6 +142,22 @@ a `recording_files` answer has there, with ranges ([mcp.md](mcp.md#a-recordings-
 
 A transcode can take longer than an hour: a loop that waits for it calls `recording_hold {id, hold}` now and then, which
 starts the time again. A copy that was cut short still opens when it has a `manifest.json`, as far as its files go.
+
+### The video while it records
+
+With `record_start {video: {transcode: "off"}}` the segments in `video/` are the video's final form, and simee never
+replaces one: not at the stop, not after a crash, and there is no way to ask for a transcode later. So each is listed as
+`sealed` when it is closed, about every 2 s. The segment being written isn't listed.
+
+- **The order and the times** are in `video/index.jsonl`, which is `growing` until the stop: a line for each closed
+  segment, with its `t_ns`, its `end_ns` and the init segment it needs. An answer may have a line a moment before its
+  segment: go on with the files you have.
+- **The screen** is in the manifest's `video.pictures`, by time. It is kept current while such a recording runs, and a
+  segment is sealed after the manifest has its picture.
+- A take of the stock path (`backend: "stock"`) has no segments before it stops: all of them are sealed after it.
+- The sealed segments alone are served over HTTP while it records, without the index and the manifest. Their names give
+  the order, `init-<seq>.mp4` holds from segment `<seq>` on, and a segment's `tfdt` is its start.
+- Until the recording ends nothing prunes it. Hold it for the time after, as for any other copy.
 
 ## Time
 
@@ -367,6 +385,8 @@ When a recording's manifest was lost or cut short, simee makes a new one from th
 - **The video's times may be off against the tracks'.** `video.offset_ns` and `video.tfdt_base_ns` are 0, whatever they
   were. For segments, take the base from the files: the first segment's `tfdt` as nanoseconds, less its `t_ns` in
   `video/index.jsonl`, or 0 if that is negative (`tfdt` is cut down to a tick). In a WebM the first frame's `t` is lost: its frames show early by that much.
+- **Segments that were sealed stay.** `transcode_off` is then `true`, whatever it was, so that nothing replaces what a
+  program may have copied.
 - **The device is only an id.** Its platform is `null`, and `video.width` and `video.height` are 0.
 - **An attachment's `kind` is `unknown`**, and its `t0_ns` and `t1_ns` are 0, which isn't when it was made.
 - `logs[].clock` is empty, so the unit of `src_t` isn't known.
@@ -434,7 +454,8 @@ which screen of a foldable it is.
   pixels. An Android emulator's are its AVD's (`hw.lcd.*`, `hw.displayRegion.0.1.*`), an iPhone Duo's its two framebuffers'.
 - **A stock take (`video.backend`) names no picture.** The platform's recorder fits whichever screen shows into the size it
   began with, so the picture's shape doesn't say which one it is. `device.displays` is there all the same.
-- While a recording runs, `video.pictures` is absent. Take the sizes from the init segments.
+- While a recording runs, `video.pictures` is absent, unless its transcode is off: then it has every closed segment's
+  picture, and `display` only by `device.displays`. Without it take the sizes from the init segments.
 
 ## The sound
 
