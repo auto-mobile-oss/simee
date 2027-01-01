@@ -133,6 +133,8 @@ node --test 'player/test/*.test.mjs'           # needs no package and no build
 node --test 'player/test/built/*.test.mjs'     # after a build
 export CHROME_BIN=$(scripts/chrome-fetch.sh)   # the pinned Chrome
 node --test 'player/test/browser/*.test.mjs'   # the player in it, on the committed recordings; after a build
+node player/pack.mjs                           # the npm tarball, in player/package; publishes nothing
+node --test 'player/test/consumer/*.test.mjs'  # that tarball in pages outside the repository; needs npm's registry
 node player/test/browser/measure.mjs <folder>  # how fast it is on one recording
 (cd player/js && npm run example)               # the dashboard with the shadcn parts; after a build; PARTS_UI=radix for Radix
 (cd player && SIMEE_UPDATE_GOLDEN=1 cargo test -p simee-player-core-web --test corpus)   # writes player/test/corpus.json anew
@@ -160,7 +162,8 @@ the_players_bundle` writes it again).
 npm packages come from registry.npmjs.org alone, at exact versions with their hashes in `player/js/package-lock.json`, and
 none runs an install script: `player/js/.npmrc` turns them off and `player/test/packages.test.mjs` checks all of it. To
 bump one, edit `player/js/package.json` and run `npm install --package-lock-only --ignore-scripts` there; a new one also
-goes in `ALLOWED` in `player/test/packages.mjs`. The package is `"private": true`, so npm refuses to publish it.
+goes in `ALLOWED` in `player/test/packages.mjs`. `player/js/package.json` is `"private": true`, so npm refuses to publish that folder: `player/pack.mjs` writes the
+manifest of the tarball that a release publishes ([release-packages.md](release-packages.md#web-player)).
 
 `player/registry` holds the player's visible parts for a dashboard with React and shadcn: source in shadcn's registry
 format, which the dashboard copies and then owns. `node player/registry/build.mjs <folder>` writes

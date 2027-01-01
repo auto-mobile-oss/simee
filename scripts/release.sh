@@ -44,6 +44,12 @@ sed -i.bak -e "s/^const Version = \"$old\"$/const Version = \"$new\"/" clients/g
 sed -i.bak -e "s/^version = \"$old\"$/version = \"$new\"/" clients/python/pyproject.toml
 sed -i.bak -e "/^name = \"simee\"$/{n;s/^version = \"$old\"$/version = \"$new\"/;}" clients/python/uv.lock
 rm clients/python/src/simee/install.py.bak clients/go/*.go.bak clients/python/pyproject.toml.bak clients/python/uv.lock.bak
+# The web player: its wasm modules and its npm package, whose lock file repeats the version twice.
+sed -i.bak -e "s/^version = \"$old\"$/version = \"$new\"/" player/Cargo.toml
+sed -i.bak -e "1,/^}/s/^  \"version\": \"$old\",$/  \"version\": \"$new\",/" player/js/package.json
+sed -i.bak -e "1,10s/\"version\": \"$old\",$/\"version\": \"$new\",/" player/js/package-lock.json
+sed -i.bak -e "s/^export const VERSION = \"$old\";$/export const VERSION = \"$new\";/" player/js/src/modules.ts
+rm player/Cargo.toml.bak player/js/package.json.bak player/js/package-lock.json.bak player/js/src/modules.ts.bak
 cargo update --workspace --offline
 # The desktop, website and player workspaces depend on the crates by path: resolving each records their
 # new version.

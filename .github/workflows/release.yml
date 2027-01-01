@@ -909,18 +909,68 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The web player's npm package (player/, #6293), packed and played in pages of somebody else's from the tarball, in dry runs
+  # too. What `player-npm` publishes is this file.
+  player:
+    needs: version
+    if: needs.version.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with: {cache: "false"}
+      - run: rustup target add wasm32-unknown-unknown
+      - id: bindgen
+        run: |
+          version=$(python3 -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("player/Cargo.lock","rb"))["package"] if p["name"]=="wasm-bindgen"))')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: wasm-bindgen@${{ steps.bindgen.outputs.version }}
+      - run: npm ci --ignore-scripts
+        working-directory: player/js
+      - run: player/build.sh
+      - id: pack
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          tarball=$(node player/pack.mjs "$RUNNER_TEMP/player")
+          said=$(tar -xzOf "$tarball" package/package.json | python3 -c 'import json, sys; print(json.load(sys.stdin)["version"])')
+          [ "$said" = "$VERSION" ] || { echo "::error::the player's package is $said, not $VERSION"; exit 1; }
+          echo "tarball=$tarball" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/chrome
+      - name: The tarball plays in a React page and in one without a bundler
+        env:
+          PLAYER_TARBALL: ${{ steps.pack.outputs.tarball }}
+        run: node --test --test-reporter=spec 'player/test/consumer/*.test.mjs'
+      - name: Say what will happen to it
+        env:
+          PUBLISH_NPM: ${{ vars.PUBLISH_NPM }}
+        run: |
+          [ "$PUBLISH_NPM" = true ] || echo "::notice::the web player isn't published: npm isn't set up yet (docs/release-packages.md, Web player)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-player
+          path: ${{ steps.pack.outputs.tarball }}
+          if-no-files-found: error
+          retention-days: 7
+
   # crates.io trusted publishing (OIDC): each crate's trusted publisher on crates.io is
   # repository auto-mobile-oss/simee, workflow release.yml, environment crates-io.
   # Nothing goes out before every job that builds or tries a part of the release has passed: a published version can't be taken
   # back. When one fails, "Re-run failed jobs" repeats it and goes on from here (docs/release-packages.md "When a job fails").
   publish:
-    needs: [version, build, launch, install, package, desktop, desktop-windows, desktop-launch, image, clients]
-    # With `reuse` those jobs, all but `clients`, were skipped here: they passed in the dry run, on the same source tree.
+    needs: [version, build, launch, install, package, desktop, desktop-windows, desktop-launch, image, clients, player]
+    # With `reuse` those jobs, all but `clients` and `player`, were skipped here: they passed in the dry run, on the same source tree.
     if: >-
       ${{ !cancelled() && needs.version.result == 'success' && needs.version.outputs.mode == 'release'
       && (needs.version.outputs.reuse != '' || (needs.build.result == 'success' && needs.launch.result == 'success'
       && needs.install.result == 'success' && needs.package.result == 'success' && needs.desktop.result == 'success'
       && needs.desktop-windows.result == 'success' && needs.desktop-launch.result == 'success' && needs.image.result == 'success'))
+      && needs.player.result == 'success'
       && (needs.clients.result == 'success' || contains(needs.version.outputs.version, '-')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -1123,3 +1173,40 @@ jobs:
           done
           echo "::error::$tag is there, but go get doesn't find it"
           exit 1
+
+  # npm trusted publishing (OIDC, no token; npm adds the provenance itself): the package's trusted publisher on npm is repository
+  # auto-mobile-oss/simee, workflow release.yml, environment npm. Until that is set up and the repository variable PUBLISH_NPM is
+  # `true`, it is skipped, and `player` says so (docs/release-packages.md "Web player"). No other job needs it: it can be rerun alone.
+  player-npm:
+    needs: [version, player, github-release]
+    if: ${{ !cancelled() && vars.PUBLISH_NPM == 'true' && needs.version.outputs.mode == 'release' && needs.player.result == 'success' && needs.github-release.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-player
+          path: dist
+      - env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          npm --version
+          tarballs=(dist/*.tgz)
+          [ "${#tarballs[@]}" = 1 ] || { echo "::error::not one tarball: ${tarballs[*]}"; exit 1; }
+          name=$(tar -xzOf "${tarballs[0]}" package/package.json | python3 -c 'import json, sys; print(json.load(sys.stdin)["name"])')
+          # A rerun after an upload that went through.
+          if [ "$(npm view "$name@$VERSION" version 2>/dev/null)" = "$VERSION" ]; then
+            echo "$name@$VERSION is on npm already"
+            exit 0
+          fi
+          tag=latest
+          [[ "$VERSION" != *-* ]] || tag=next
+          npm publish "./${tarballs[0]}" --access public --tag "$tag"
+          echo "published [$name@$VERSION](https://www.npmjs.com/package/$name/v/$VERSION)" >> "$GITHUB_STEP_SUMMARY"

@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Writes THIRD_PARTY_LICENSES.txt: the notices of everything a simee program links or carries.
 
-    licenses.py OUT --target TRIPLE [--manifest Cargo.toml] [--package NAME]... [--features LIST]
+    licenses.py OUT --target TRIPLE [--manifest Cargo.toml] [--package NAME]... [--features LIST] [--crates-only]
 
 The crates are the ones `cargo tree` says this build links for TRIPLE with these features: give it what the build was given.
 Each crate's own license and notice files are copied, C code it carries included, and equal texts are written once. A crate that
 ships none gets the standard text its manifest names, with its authors. A crate with neither stops this with its name: no
-release goes out without its notice. Rust's standard library brings its own list, from the toolchain.
+release goes out without its notice. Rust's standard library brings its own list, from the toolchain. `--crates-only` leaves
+THIRD_PARTY_NOTICES.md out, for a package that neither carries nor downloads what it names.
 """
 
 import argparse
@@ -166,6 +167,7 @@ def main():
     parser.add_argument("--manifest", default=str(ROOT / "Cargo.toml"))
     parser.add_argument("--package", action="append", default=[])
     parser.add_argument("--features", default="")
+    parser.add_argument("--crates-only", action="store_true")
     options = parser.parse_args()
 
     crates = linked(options)
@@ -195,7 +197,7 @@ def main():
         out.append(f"  {crate['name']} {crate['version']}  ({crate['license'] or 'see its text'})  {link}")
     for text, users in by_text.values():
         out += ["", rule, *(f"  {u}" for u in users), rule, "", text]
-    for path in (ROOT / "THIRD_PARTY_NOTICES.md", *extra(options)):
+    for path in () if options.crates_only else (ROOT / "THIRD_PARTY_NOTICES.md", *extra(options)):
         out += ["", rule, f"  {path.relative_to(ROOT).as_posix()} in simee's repository", rule, "", text_of(path)]
     out += ["", rule, "  Rust's standard library", rule, "", rust_library(), ""]
     pathlib.Path(options.out).write_text("\n".join(out), encoding="utf-8", newline="\n")

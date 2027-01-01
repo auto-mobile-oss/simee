@@ -41,7 +41,7 @@ json.dump({"packages": [crate("plain", "MIT"), crate("twin", "MIT"), crate("bare
                         crate("ours", "Apache-2.0", None), crate("unused", "MIT")]}, open(f"{work}/metadata", "w"))
 PY
 printf 'ours v1.0.0 (/x)\nplain v1.0.0\ntwin v1.0.0\nplain v1.0.0 (*)\nbare v1.0.0\nvendored v1.0.0\n' >"$work/tree"
-run() { FAKE_DIR=$work PATH="$work/bin:$PATH" python3 "$here/licenses.py" "$work/out" --target t-1 --package simee --features a,b 2>"$work/err"; }
+run() { FAKE_DIR=$work PATH="$work/bin:$PATH" python3 "$here/licenses.py" "$work/out" --target t-1 --package simee --features a,b "$@" 2>"$work/err"; }
 stops() { ! run >/dev/null; }
 count() { grep -c -- "$1" "$work/out"; }
 
@@ -56,6 +56,9 @@ check "a crate the build doesn't link is left out" "$(is [ "$(count unused)" = 0
 check "so are simee's own" "$(is [ "$(count '^  ours')" = 0 ])"
 check "Rust's own list is there as text" "$(is grep -qx 'a & b' "$work/out")"
 check "without the page's style" "$(is [ "$(count hidden)" = 0 ])"
+check "and what emu downloads" "$(is grep -q 'THIRD_PARTY_NOTICES.md in simee' "$work/out")"
+run --crates-only >/dev/null
+check "but not with --crates-only, which keeps the crates" "$(is [ "$(count 'THIRD_PARTY_NOTICES.md in simee')$(count 'Copyright Upstream')" = 01 ])"
 
 sed -i.bak 's/"name": "bare", "version": "1.0.0", "license": "MIT"/"name": "bare", "version": "1.0.0", "license": "MIT AND Odd-1.0"/' "$work/metadata"
 rm -f "$work/out"

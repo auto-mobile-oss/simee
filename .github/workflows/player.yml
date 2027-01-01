@@ -3,7 +3,7 @@ name: Web player
 # The web player for recordings (player/, #6293): its Rust linted, tested and built to wasm, its JavaScript type-checked
 # and compiled, and the size of what a page downloads against player/size.json. Its npm packages come from
 # registry.npmjs.org at the exact versions and hashes of player/js/package-lock.json, and none runs an install script
-# (player/test/packages.test.mjs checks both before anything is installed). Nothing is published and there is no secret.
+# (player/test/packages.test.mjs checks both before anything is installed). Nothing is published here (release.yml does that) and there is no secret.
 #
 # A pull request runs it when it changes the player. A push to main also runs it for the workspace crates the player
 # builds (`scripts/ci-scope.py check` finds one missing here), like website.yml: Rune's checkout and an optimized build
@@ -30,6 +30,7 @@ on:
       - ".cargo/config.toml"
       - "scripts/chrome-fetch.sh"
       - "scripts/ci/apt-install.sh"
+      - "scripts/release/licenses.py"
       - "Cargo.toml"
       - "rust-toolchain.toml"
   pull_request:
@@ -41,6 +42,7 @@ on:
       - ".cargo/config.toml"
       - "scripts/chrome-fetch.sh"
       - "scripts/ci/apt-install.sh"
+      - "scripts/release/licenses.py"
   workflow_dispatch:
 
 concurrency:
@@ -116,6 +118,10 @@ jobs:
         timeout-minutes: 5
       - name: The player in Chrome, on the committed recordings
         run: node --test --test-reporter=spec 'player/test/browser/*.test.mjs'
+        timeout-minutes: 10
+      # Packed as it would be published, and installed in pages outside this repository that have no Rust (player/consumer).
+      - name: The packed tarball in a React page, and in one without a bundler
+        run: node --test --test-reporter=spec 'player/test/consumer/*.test.mjs'
         timeout-minutes: 10
       - name: The 3D module in Chrome, a foldable shut, half open and open, and a lost device
         run: SCENE_CHECKS=$(player/build.sh --checks | tail -n 1) node --test 'player/scene-web/tests/browser/*.test.mjs'
