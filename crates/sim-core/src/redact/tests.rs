@@ -705,3 +705,85 @@ fn a_client_rows_text_is_redacted_as_it_is_shown() {
     let id = redact_client_text("id", "to\u{1}ken=tok-8");
     assert!(id.starts_with("[redacted:") && id == redact_client_text("parent", "to\u{1}ken=tok-8"), "{id}");
 }
+
+#[test]
+fn a_shown_client_row_hides_what_shows_on_one_line() {
+    let row = json!({
+        "kind": "call", "id": "a", "title": "tap", "body": "two\nlines \u{1f469}\u{200d}\u{1f4bb}",
+        "args": {"pass\u{200b}word": "hunter2", "list": ["pass\u{0}word=hunter2", "password:\nhunter2"], "n": 5},
+        "data": {"to\u{202e}ken=hunter2": 1},
+    });
+    let out = redact_shown_client_row(&row);
+    assert!(!out.to_string().contains("hunter2"), "{out}");
+    assert_eq!((&out["body"], &out["title"], &out["id"], &out["args"]["n"]), (&row["body"], &row["title"], &row["id"], &row["args"]["n"]));
+    assert_eq!(redact_shown_client_row(&out), out);
+    // It hides what the reader of the file hides, and the same `id` has the same mark.
+    let row = json!({
+        "id": "token=hunter2", "error": "401 for https://a:hunter2@h.test", "result": r#"{"api_key":"hunter2"}"#,
+        "data": {"path": "/Users/hunter2/x", "input_tokens": 512, "has_password": true, "passcode": 1234},
+    });
+    let (out, file) = (redact_shown_client_row(&row), redact_client_row(&row));
+    assert!(!out.to_string().contains("hunter2") && !out.to_string().contains("1234"), "{out}");
+    assert_eq!((&out["id"], &out["error"], &out["result"]), (&file["id"], &file["error"], &file["result"]));
+    assert_eq!((&out["data"]["input_tokens"], &out["data"]["has_password"]), (&json!(512), &json!(true)));
+}
+
+/// The same rule as the file's reader, on texts put together from what names, holds and ends a secret.
+#[test]
+fn a_shown_client_row_hides_what_the_files_reader_hides() {
+    const PARTS: [&str; 30] = [
+        "password",
+        "=",
+        ":",
+        " ",
+        "\n",
+        "\"",
+        "'",
+        "hunter2",
+        "token",
+        "Bearer",
+        "Cookie",
+        "{",
+        "}",
+        ",",
+        "\\",
+        "https://a:",
+        "@h",
+        "\t",
+        "Authorization",
+        "&",
+        ";",
+        "null",
+        "5",
+        "return",
+        "/Users/",
+        "\r",
+        "[",
+        "]",
+        "-----BEGIN PRIVATE KEY-----",
+        "==",
+    ];
+    let mut seed = 1_u64;
+    let mut below = |n: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) as usize % n
+    };
+    let has = |row: &Value| row.to_string().contains("hunter2");
+    let mut hidden = 0;
+    for _ in 0..3000 {
+        let mut text: String = (0..1 + below(7)).map(|_| PARTS[below(PARTS.len())]).collect();
+        text.insert_str(0, ["", "/Users/", "hunter2"][below(3)]);
+        for row in [
+            json!({"body": text}),
+            json!({"args": {"x": [text]}}),
+            json!({"data": {text.clone(): "v"}}),
+            json!({"data": {text.clone(): "hunter2"}}),
+        ] {
+            if has(&row) && !has(&redact_client_row(&row)) {
+                hidden += 1;
+                assert!(!has(&redact_shown_client_row(&row)), "{row}");
+            }
+        }
+    }
+    assert!(hidden > 200, "{hidden}");
+}

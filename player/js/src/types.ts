@@ -133,19 +133,23 @@ export interface PlayerEvents {
   ready: { durationNs: Ns; displays: Display[]; rows: number };
   /** At most once an animation frame. */
   timeupdate: { tNs: Ns; playing: boolean };
-  select: { track: Track; row: number; tNs: Ns } | null;
+  /**
+   * The row that was chosen, by a click, a key or `select()`, and again when it has another number in a recording that was
+   * read again; null when it no longer is chosen, or is gone.
+   */
+  select: SelectedRow | null;
   viewchange: { view: View; reason?: FlatReason };
   /** The 3D view was drawn from another place than before: at most once an animation frame. */
   camerachange: { mode: "auto" | "free" | "script"; camera: Camera };
   error: { code: ErrorCode; message: string };
 }
 
-/** A lane of the timeline, or a list of rows it doesn't draw (`state`, a client's). `video` is there when the recording has one. */
+/** A lane of the timeline, or a list of rows it doesn't draw (`state`). `video` is there when the recording has one. */
 export interface LaneInfo {
   name: Track | "video";
   label: string;
-  /** What the client that wrote the lane chose: `#rrggbb`. */
-  color?: string;
+  /** `#rrggbb`, when the client that wrote the lane chose one. Null: the theme's. */
+  color: string | null;
   /** Its rows; for `video` how many parts it has. */
   count: number;
   /** Where it is drawn, in CSS pixels from the timeline's top; null when it isn't. */
@@ -155,6 +159,40 @@ export interface LaneInfo {
 /** A stretch of the video in which one screen was recorded; `display` is null where the recording doesn't say which. */
 export interface VideoPart { t0: Ns; t1: Ns; display: Display | null; width: number; height: number }
 
+/**
+ * A row that a client wrote (`record_track_append`), with what its `end` said, and the secrets in it masked. Its texts are
+ * the client's: show them as text, through `visible`.
+ */
+export interface ClientRow {
+  /** When it was written; `SelectedRow.tNs` is when it was. */
+  t: Ns;
+  /** `text`, `log`, `point`, `span`, `call`, or one of a newer simee. */
+  kind: string;
+  id?: string;
+  /** The `id` of the span or call that it is in. */
+  parent?: string;
+  /** How long it took, which may go past the recording's end. */
+  d?: Ns;
+  /** It has no end yet, or never got one. */
+  open?: boolean;
+  title?: string;
+  role?: string;
+  level?: string;
+  source?: string;
+  body?: string;
+  /** False: it failed. */
+  ok?: boolean;
+  args?: unknown;
+  result?: unknown;
+  error?: string;
+  data?: unknown;
+  /** When the client says it was, where `t` had to be another time. */
+  at?: Ns;
+  /** JSON pointers to the values that the client marked secret, which were never written. */
+  redacted?: string[];
+  [other: string]: unknown;
+}
+
 export interface SelectedRow {
   track: Track;
   row: number;
@@ -163,8 +201,12 @@ export interface SelectedRow {
   tNs: Ns;
   endNs: Ns | null;
   summary: string;
+  /** What the row says it is: a client's `text` or `call`, an event's type; null when it doesn't. */
+  kind: string | null;
   /** The row as its file has it. It is the recorded app's text: show it as text, through `visible`. */
   json: Record<string, unknown>;
+  /** The same row, when a client wrote it. */
+  client: ClientRow | null;
 }
 
 /**
@@ -216,6 +258,7 @@ export interface PlayerState {
   /** The part of the recording that the timeline shows. */
   span: { t0: Ns; t1: Ns; whole: boolean };
   range: { t0: Ns; t1: Ns; loop: boolean } | null;
+  /** The chosen row. While the recording grows it may get an end or another number, or be gone. */
   selected: SelectedRow | null;
   sound: SoundState;
   muted: boolean;
@@ -294,13 +337,14 @@ export interface Player {
   setLoop(loop: boolean): void;
   /** The lanes not to draw. */
   hideLanes(names: string[]): void;
+  /** Chooses a row by its number, from 0 on; a number that no row has changes nothing. */
   select(row: { track: Track; row: number } | null): void;
   /** A track's last row at or before a time; null before its first, and for a track that the recording doesn't have. */
   rowAt(track: Track, tNs: Ns): number | null;
   getState(): PlayerState;
   /** Calls `f` after each change of `getState()`. */
   subscribe(f: () => void): () => void;
-  /** Calls `f` in every frame in which the time or the device moved, and once at once. */
+  /** Calls `f` in every frame in which the time or the device moved or rows were read, and once at once. */
   onTick(f: (t: Tick) => void): () => void;
   onHover(f: (h: Hover | null) => void): () => void;
   /** Gives the player a key pressed in the page's own controls; whether it used it. */

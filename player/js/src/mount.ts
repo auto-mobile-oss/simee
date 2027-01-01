@@ -21,6 +21,12 @@ function said(s: PlayerState): string {
   if (s.error) return s.error.message;
   if (s.status === "loading") return "Loading the recording…";
   if (s.buffering) return "Waiting for the video…";
+  // Choosing a row stops playing; what is wrong with the sound matters again once it goes on.
+  if (s.selected && !s.playing) {
+    const { track, row, count, summary } = s.selected;
+    const label = s.lanes.find((l) => l.name === track)?.label ?? track;
+    return summary ? `${label}: ${summary}` : `${label}: ${row + 1} of ${count}`;
+  }
   const flat = s.flat ? `Flat view. ${s.flat.message}` : "";
   return s.sound.message && !s.muted ? `${flat} No sound: ${s.sound.message}`.trim() : flat;
 }
