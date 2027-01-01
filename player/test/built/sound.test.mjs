@@ -89,6 +89,34 @@ test("a recording without sound says so and makes no audio clock; one whose soun
   assert.match(lost.getState().sound.message, /seg-000000\.pcm/);
 });
 
+test("the sound of a recording that is another one now is looked for anew", async (t) => {
+  speakers(t);
+  const own = files("audio-pcm");
+  let lost = false;
+  const { p } = await player(t, "audio-pcm", { own, answer: (file) => (lost && file.endsWith(".m4s") ? ((lost = false), new Response(null, { status: 404 })) : undefined) });
+  await p.seek(0);
+  const given = [];
+  const real = core.Video.sound;
+  t.mock.method(core.Video, "sound", (r) => (given.push(real.call(core.Video, r)), given.at(-1)));
+  own["manifest.json"] = encoded({ ...manifest(own), label: "again" });
+  lost = true;
+  await p.seek(p.getState().durationNs).catch(() => {});
+  await until(() => given.length > 0);
+  await sleep(50);
+  assert.notEqual(given.at(-1).__wbg_ptr, 0, "it is in use, and not freed for the old one");
+});
+
+test("volume and mute can be set on a player that is closed or has failed", async (t) => {
+  speakers(t);
+  const { p } = await player(t, "webm");
+  p.play();
+  await until(() => p.getState().tNs > 0);
+  p.dispose();
+  p.setVolume(0.5);
+  p.setMuted(true);
+  p.setMuted(false);
+});
+
 test("the sound of a running recording goes on as its list grows", async (t) => {
   const all = speakers(t);
   // The wait before a live recording is read again.
@@ -101,9 +129,9 @@ test("the sound of a running recording goes on as its list grows", async (t) => 
   const { p } = await player(t, "audio-pcm", { own });
   await p.seek(1.2e9);
   p.play();
-  await until(() => all.played.length === 1);
+  await until(() => all.heard().length === 1);
   own["audio/index.jsonl"] = list;
-  await until(() => all.played.length === 3);
+  await until(() => all.heard().length === 2);
   const [[, end], [second]] = all.heard();
   assert.equal(second - end > 0, true, "with the gap between them");
   assert.deepEqual([p.getState().sound.status, p.getState().error], ["ready", null]);

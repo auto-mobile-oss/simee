@@ -106,9 +106,13 @@ export class Speakers {
   allowed = true;
   /** Every buffer given to the clock: when it starts, from where in it, how long it plays, and when it was stopped. */
   played = [];
+  /** Those that haven't ended. */
+  sounding = new Set();
   contexts = [];
   decoders = [];
   packet = 0.02;
+  /** The decoder gives nothing, and its queue grows. */
+  slow = false;
   /** A packet that closes the decoder. */
   breaks = () => false;
 
@@ -136,6 +140,7 @@ export class Speakers {
         all.contexts.push(this);
       }
       get currentTime() {
+        for (const s of all.sounding) if (s.entry.to <= all.now && all.sounding.delete(s)) queueMicrotask(() => s.onended?.());
         return all.now;
       }
       get outputLatency() {
@@ -161,7 +166,7 @@ export class Speakers {
       }
       createBuffer(channels, length, sampleRate) {
         const data = Array.from({ length: channels }, () => new Float32Array(length));
-        return { duration: length / sampleRate, length, sampleRate, getChannelData: (c) => data[c] };
+        return { duration: length / sampleRate, length, sampleRate, numberOfChannels: channels, getChannelData: (c) => data[c] };
       }
       createBufferSource() {
         const source = {
@@ -170,6 +175,7 @@ export class Speakers {
             if (when < all.now) throw new Error(`late by ${all.now - when}`);
             this.entry = { from: when, offset, to: when + this.buffer.duration - offset, buffer: this.buffer };
             all.played.push(this.entry);
+            all.sounding.add(this);
           },
           stop(at) {
             this.entry.to = Math.min(this.entry.to, at);
@@ -192,6 +198,7 @@ export class Speakers {
       }
       decode(chunk) {
         if (this.state !== "configured") throw new Error(`decode while ${this.state}`);
+        if (all.slow) return void this.decodeQueueSize++;
         queueMicrotask(() => {
           if (this.state !== "configured") return;
           // As Chrome does: the first packet's time, and from there on the samples.
@@ -207,6 +214,7 @@ export class Speakers {
         });
       }
       async flush() {}
+      decodeQueueSize = 0;
       close() {
         this.state = "closed";
       }

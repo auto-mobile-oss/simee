@@ -18,8 +18,12 @@ class Index {
   /** Half a second is missing before this packet. */
   gapAt = Infinity;
   freed = false;
-  constructor({ packets = 500, pcm = null, codec = "opus", delayNs = 0 } = {}) {
-    Object.assign(this, { packets, pcm, codec: pcm ? "pcm-s16" : codec, delayNs });
+  /** Before this nothing is found, as where the first sound is many Clusters in. */
+  foundFrom = 0;
+  /** A file's times are whole milliseconds, and these are a little off. */
+  time = (n) => (n * 20 + (n >= this.gapAt ? 500 : 0) + (n % 3 === 1 ? 1 : 0)) * 1e6;
+  constructor({ packets = 500, pcm = null, codec = "opus", delayNs = 0, ...o } = {}) {
+    Object.assign(this, { packets, pcm, codec: pcm ? "pcm-s16" : codec, delayNs, ...o });
   }
   get form() {
     return this.pcm ? "segments" : "webm";
@@ -38,14 +42,16 @@ class Index {
   }
   #at(n) {
     if (this.pcm) return this.pcm[n] && Float64Array.of(n, 0, this.pcm[n][0] * 1e9, 1, 0, this.pcm[n][1] * 8000 * 4, 0);
-    // A file's times are whole milliseconds, and these are a little off.
-    const gap = n >= this.gapAt ? 500 : 0;
-    return n < this.packets ? Float64Array.of(0, n, (n * 20 + gap + (n % 3 === 1 ? 1 : 0)) * 1e6, 1, n, 1, 0) : undefined;
+    return n < this.packets ? Float64Array.of(0, n, this.time(n), 1, n, 1, 0) : undefined;
   }
   frameAt(t) {
-    const count = this.pcm?.length ?? this.packets;
-    let n = 0;
-    while (n + 1 < count && this.#at(n + 1)[2] <= t) n++;
+    if (t < this.foundFrom) return undefined;
+    let [n, end] = [0, this.pcm?.length ?? this.packets];
+    while (n + 1 < end) {
+      const mid = (n + end) >> 1;
+      if (this.#at(mid)[2] <= t) n = mid;
+      else end = mid;
+    }
     return this.#at(n);
   }
   next(chunk, index) {
@@ -72,9 +78,9 @@ function open(t, index = new Index(), { muted = false, read = () => {} } = {}) {
   const stopped = [];
   const reads = [];
   const files = {
-    async read(file, start, end) {
+    async read(file, start, end, signal) {
       reads.push(file);
-      await read(file);
+      await read(file, signal);
       return { bytes: new Uint8Array((end ?? 200_000) - start), total: 1e6 };
     },
   };
@@ -119,6 +125,49 @@ test("packets after a gap are heard at their own time, and stereo is decoded wit
   assert.equal(all.speakers.decoders[0].config.description, undefined);
 });
 
+test("gaps and overlaps of less than a packet don't add up", async (t) => {
+  // After every second 100 ms are missing, or 10 ms too many were recorded.
+  for (const ms of [100, -10]) {
+    const all = open(t, new Index({ packets: 2000, time: (n) => (n * 20 + Math.floor(n / 50) * ms) * 1e6 }));
+    await all.play(8);
+    const { played } = all.speakers;
+    // The first ones may have come too late to be played.
+    const spread = (skipped) => {
+      const off = played.slice(5).map((p, n) => p.from - all.index.time(n + 5 + skipped) / 1e9);
+      return Math.max(...off) - Math.min(...off);
+    };
+    const best = Math.min(...[0, 1, 2, 3, 4].map(spread));
+    assert.ok(played.length > 300 && best < 0.01, `${ms}: ${best}`);
+    all.sound.dispose();
+  }
+});
+
+test("a file that says that all its sound is at one time takes little memory, and leaves the page its turn", async (t) => {
+  const all = open(t, new Index({ packets: 100_000, time: (n) => (n ? 1e9 : 0) }));
+  const held = () => [...all.speakers.sounding].reduce((sum, { buffer }) => sum + buffer.length * 8 + 4096, 0);
+  let [most, longest] = [0, 0];
+  for (let i = 0; i < 20; i++) {
+    const before = performance.now();
+    await all.play(0.02);
+    [most, longest] = [Math.max(most, held()), Math.max(longest, performance.now() - before)];
+  }
+  assert.ok(most < 12 << 20, `${most >> 20} MiB`);
+  assert.ok(longest < 500, `${longest} ms`);
+  all.sound.dispose();
+  // Files of ten minutes, all at once.
+  const pcm = open(t, new Index({ pcm: Array.from({ length: 50 }, () => [0, 600]) }), { read: () => {} });
+  await pcm.play(0.5);
+  const bytes = [...pcm.speakers.sounding].reduce((sum, { buffer }) => sum + buffer.length * 8, 0);
+  assert.ok(bytes < 12 << 20, `${bytes >> 20} MiB`);
+});
+
+test("no more packets are given to a decoder than it can take", async (t) => {
+  const all = open(t);
+  all.speakers.slow = true;
+  await all.play(0.4);
+  assert.ok(all.speakers.decoders[0].decodeQueueSize <= 66, `${all.speakers.decoders[0].decodeQueueSize}`);
+});
+
 test("sound that was recorded late is played earlier", async (t) => {
   // One file from second 2 to 3, which the recorder heard 0.5 s late.
   const { speakers, play } = open(t, new Index({ pcm: [[2, 1]], delayNs: 5e8 }));
@@ -154,6 +203,7 @@ test("the playhead goes with a clock that is faster or slower than the wall's, w
     await all.play(8, { drift });
     assert.equal(all.speakers.heard().length, 1);
     assert.ok(Math.abs(all.tNs / 1e9 - all.speakers.now) < 0.03, `${drift}: ${all.tNs / 1e9} and ${all.speakers.now}`);
+    all.sound.dispose();
   }
 });
 
@@ -170,6 +220,21 @@ test("a jump, forward or back, begins anew at the playhead", async (t) => {
     assert.ok(all.speakers.heard().at(-1)[0] - clock < 0.1);
     assert.equal(all.speakers.heard().length, 1);
   }
+});
+
+test("animation frames that come seldom don't break the sound, and the playhead goes with it", async (t) => {
+  const all = open(t);
+  await all.play(1);
+  for (let i = 0; i < 4; i++) {
+    all.speakers.now += 0.6;
+    all.tNs += all.sound.pace(all.tNs, 600, 250) * 1e6;
+    all.sound.follow(all.tNs, true);
+    await settle();
+  }
+  assert.deepEqual([all.speakers.decoders.length, all.speakers.heard().length], [1, 1]);
+  assert.ok(Math.abs(all.tNs / 1e9 - all.speakers.now) < 0.05);
+  all.sound.follow(all.tNs, false);
+  assert.equal(all.sound.pace(all.tNs, 600, 250), 250, "without sound it leaps no further");
 });
 
 test("an audio device that stands still doesn't hold the picture, or begin in every frame", async (t) => {
@@ -211,6 +276,61 @@ test("a browser that refuses is said, the picture goes on, and the next click br
   document.dispatchEvent(new Event("pointerup"));
   await all.play(0.3);
   assert.deepEqual([all.states.at(-1), all.speakers.heard().length], ["ready", 1]);
+});
+
+test("an audio clock that the system stops comes back with a click", async (t) => {
+  const all = open(t);
+  await all.play(0.5);
+  all.speakers.allowed = false;
+  await all.speakers.contexts[0].suspend();
+  await all.play(0.2);
+  all.speakers.allowed = true;
+  const { length } = all.speakers.played;
+  await new Promise((done) => setTimeout(done, 550));
+  document.dispatchEvent(new Event("pointerup"));
+  await all.play(0.3);
+  assert.equal(all.speakers.contexts[0].state, "running");
+  assert.ok(all.speakers.played.length > length);
+});
+
+test("the audio clock stands still whenever nothing was heard for a while", async (t) => {
+  const real = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (f, ms, ...a) => real(f, ms === 3000 ? 60 : ms, ...a));
+  const all = open(t);
+  await all.play(0.3);
+  for (let i = 0; i < 2; i++) {
+    await all.play(0.02, { plays: false });
+    await new Promise((done) => setTimeout(done, 200));
+    assert.equal(all.speakers.contexts[0].state, "suspended", `${i}`);
+    // As when it is unmuted during a pause.
+    all.sound.arm();
+    await settle();
+    assert.equal(all.speakers.contexts[0].state, "running");
+  }
+});
+
+test("the players of a page share one audio clock, which goes on while one of them is heard and closes with the last", async (t) => {
+  const real = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (f, ms, ...a) => real(f, ms === 3000 ? 60 : ms, ...a));
+  const one = open(t);
+  const two = open(t);
+  // `open` made stand-ins for each: the page has the second's.
+  await two.play(0.2);
+  one.speakers.now = two.speakers.now;
+  one.sound.follow(0, true);
+  await settle();
+  assert.deepEqual([one.speakers.contexts.length, two.speakers.contexts.length], [0, 1]);
+  one.sound.follow(0, false);
+  for (let i = 0; i < 10; i++) {
+    await two.play(0.02);
+    await new Promise((done) => setTimeout(done, 20));
+  }
+  assert.equal(two.speakers.contexts[0].state, "running");
+  two.sound.dispose();
+  assert.notEqual(two.speakers.contexts[0].state, "closed");
+  one.sound.dispose();
+  assert.equal(two.speakers.contexts[0].state, "closed");
+  one.sound.volume = 0.5;
 });
 
 test("a damaged packet is a short gap, and nothing but those is a failure that playing again retries", async (t) => {
@@ -264,6 +384,44 @@ test("a recording that grows is heard on from where its sound ended", async (t) 
   await new Promise((done) => setTimeout(done, 550));
   await all.play(0.2);
   assert.ok(all.reads.at(-1).startsWith("seg"));
+});
+
+test("a running recording that had no sound yet is heard once it has", async (t) => {
+  const all = open(t, new Index({ pcm: [] }));
+  await all.play(1);
+  all.index.pcm = [[0, 1], [1, 1], [2, 1]];
+  all.sound.offer(new Index({ pcm: [] }));
+  await settle();
+  await all.play(0.5);
+  assert.ok(Math.abs(all.speakers.heard()[0]?.[0] - 1) < 0.1, JSON.stringify(all.speakers.heard()));
+});
+
+test("sound that begins far into a recording is heard when the playhead gets there", async (t) => {
+  const all = open(t, new Index({ pcm: [[1, 1]], foundFrom: 9e8 }));
+  await all.play(1.5);
+  const [[from, to]] = all.speakers.heard();
+  assert.ok(Math.abs(from - 1) < 0.03 && Math.abs(to - 2) < 0.03, `${from} ${to}`);
+});
+
+test("a file that was written anew is read anew, and a start that hangs holds no later one", async (t) => {
+  const all = open(t);
+  await all.play(0.3);
+  const other = new Index();
+  all.sound.offer(other, true);
+  assert.deepEqual([all.index.freed, other.freed], [true, false]);
+  await new Promise((done) => setTimeout(done, 550));
+  await all.play(0.3);
+  assert.ok(other.opened);
+  all.sound.dispose();
+
+  let hangs = true;
+  const hung = open(t, new Index(), { read: (_, signal) => hangs && new Promise((_, fail) => signal?.addEventListener("abort", () => fail(new Error("gone")))) });
+  await hung.play(0.3);
+  hangs = false;
+  await hung.play(0.02, { plays: false });
+  await new Promise((done) => setTimeout(done, 550));
+  await hung.play(0.3);
+  assert.equal(hung.speakers.heard().length, 1);
 });
 
 test("a core module that stopped is told, and closing at any moment leaves nothing", async (t) => {

@@ -38,14 +38,23 @@ const SLEW = 0.05;
 const SLEW_NS = 4e7;
 /** Times in a file are rounded: packets nearer than this to the end of the one before follow it without a gap. */
 const JOIN_S = 0.004;
-/** The longest packet of Opus is 120 ms: with more than this between two, there is a gap. */
-const GAP_NS = 1.3e8;
+/** What is given to the audio clock and not heard yet takes at most about this much, counted with what a node takes. */
+const MOST_HELD = 8 << 20;
+const NODE_BYTES = 4096;
+/** Packets that wait for the decoder. */
+const MOST_QUEUED = 64;
+/** The page gets its turn after this long. */
+const BUSY_MS = 8;
+/** Sound that is this late is left out. */
+const LATE_NS = 5e8;
 /** How long sound takes to come and go, against clicks. */
 const FADE_S = 0.008;
 /** The audio clock is stopped after this long without sound. */
 const IDLE_MS = 3000;
 /** A browser that lets the page play does so sooner than this. */
 const BLOCKED_MS = 400;
+/** An audio device that was let go may take longer to come back. */
+const AGAIN_MS = 2000;
 /** A sound that had to begin anew twice within this is left out for as long. */
 const RESTART_MS = 500;
 /** Decoders lost one after another, without any sound between them, until the sound is given up. */
@@ -67,13 +76,25 @@ interface Run {
   end: number;
   over: AbortController;
   decoder: AudioDecoder | null;
+  /** When the packets that the decoder has are, in the file. */
+  times: Ns[];
+  /** How much earlier than its frames' times it is played. */
+  delayNs: Ns;
+  /** Bytes of the buffers in `sources`. */
+  held: number;
 }
+
+/**
+ * The page's one audio clock, for all its players: a browser may refuse to open many. It stands still while none of
+ * them wants to be heard, and is closed with the last one that had it.
+ */
+const page = { context: null as AudioContext | null, holders: new Set<Sound>(), busy: new Set<Sound>() };
 
 export class Sound {
   readonly #o: SoundOptions;
   #index: SoundIndex | null = null;
-  /** Its start is read; asked for once somebody listens. */
-  #opening: Promise<void> | null = null;
+  /** Its start is read, which is asked for once somebody listens. */
+  #opened = false;
   #context: AudioContext | null = null;
   #volume: GainNode | null = null;
   #run: Run | null = null;
@@ -99,24 +120,24 @@ export class Sound {
     document.addEventListener("visibilitychange", () => (document.hidden ? this.#end() : o.wake()), { signal });
     // Once the browser refused, whatever the viewer does next may be what it waits for.
     for (const type of ["pointerup", "keydown"]) {
-      document.addEventListener(type, () => this.#state.status === "blocked" && this.#resume(true), { signal, capture: true });
+      document.addEventListener(type, () => this.#asked > 0 && this.#wanted && this.#resume(true), { signal, capture: true });
     }
   }
 
   /**
-   * Takes where the sound is, now or once more; undefined for none. Of the same file as before it reads what is new. The
-   * index is freed here.
+   * Takes where the sound is, now or once more; undefined for none. Of the same file as before it reads what is new,
+   * unless that was written `anew`. The index is freed here.
    */
-  offer(index: SoundIndex | undefined) {
+  offer(index: SoundIndex | undefined, anew = false) {
     if (this.#disposed) return index?.free();
-    if (index && index.form === this.#index?.form && this.#state.status !== "failed") {
+    if (!anew && index && index.form === this.#index?.form && this.#state.status !== "failed") {
       index.free();
-      void this.#opening?.then(() => this.#fetch(JSON.parse(this.#index!.needMore()) as Need[])).then(() => this.#notify(), () => {});
+      if (this.#opened) void this.#fetch(JSON.parse(this.#index.needMore()) as Need[]).then(() => this.#notify(), () => {});
       return;
     }
     this.#end();
     this.#index?.free();
-    [this.#index, this.#opening] = [index ?? null, null];
+    [this.#index, this.#opened] = [index ?? null, false];
     this.#tell(index ? "ready" : "none");
     this.#o.wake();
   }
@@ -136,13 +157,16 @@ export class Sound {
 
   set volume(volume: number) {
     this.#level = volume;
-    if (this.#volume) this.#volume.gain.setTargetAtTime(volume, this.#context!.currentTime, FADE_S);
+    if (this.#context) this.#volume!.gain.setTargetAtTime(volume, this.#context.currentTime, FADE_S);
   }
 
-  /** How long the playhead goes for `ms` of the wall's clock, so that it stays with what is heard. */
-  pace(tNs: Ns, ms: number): number {
+  /**
+   * How long the playhead goes for `ms` of the wall's clock, so that it stays with what is heard; at most `leap` when
+   * nothing is. Sound goes on while the page is busy, as far as it was given ahead.
+   */
+  pace(tNs: Ns, ms: number, leap = Infinity): number {
     const apart = this.#apart(tNs + ms * 1e6);
-    if (apart === null || Math.abs(apart) > APART_NS) return ms;
+    if (apart === null || Math.abs(apart) > APART_NS || ms * 1e6 > AHEAD_NS) return Math.min(leap, ms);
     return ms * (1 + SLEW * Math.max(-1, Math.min(1, apart / SLEW_NS)));
   }
 
@@ -160,6 +184,7 @@ export class Sound {
     }
     clearTimeout(this.#idle);
     this.#idle = undefined;
+    page.busy.add(this);
     const apart = this.#apart(tNs);
     if (apart !== null && Math.abs(apart) <= APART_NS) return this.#notify();
     this.#end();
@@ -178,7 +203,12 @@ export class Sound {
     this.#stop.abort();
     clearTimeout(this.#idle);
     this.#notify();
-    void this.#context?.close().catch(() => {});
+    this.#volume?.disconnect();
+    page.busy.delete(this);
+    if (page.holders.delete(this) && page.holders.size === 0) {
+      void page.context?.close().catch(() => {});
+      page.context = null;
+    }
     this.#context = null;
     try {
       this.#index?.free();
@@ -218,6 +248,7 @@ export class Sound {
       return this.#failed(e);
     }
     const context = this.#context;
+    page.busy.add(this);
     if (context.state === "running") return;
     const now = performance.now();
     this.#asked ||= now;
@@ -226,28 +257,29 @@ export class Sound {
       // It stays open while the browser refuses.
       void context.resume().catch(() => {}).finally(() => (this.#resuming = false));
     }
-    if (!this.#allowed && now - this.#asked > BLOCKED_MS) this.#tell("blocked", "the browser plays sound once the page was clicked");
+    if (this.#asked > 0 && now - this.#asked > (this.#allowed ? AGAIN_MS : BLOCKED_MS)) this.#tell("blocked", "the browser plays sound once the page was clicked");
   }
 
   #open(): AudioContext {
-    const context = new AudioContext({ sampleRate: RATE, latencyHint: "interactive" });
+    const context = (page.context ??= new AudioContext({ sampleRate: RATE, latencyHint: "interactive" }));
+    page.holders.add(this);
     this.#volume = context.createGain();
     this.#volume.gain.value = this.#level;
     this.#volume.connect(context.destination);
     context.addEventListener("statechange", () => {
-      if (this.#disposed || context.state !== "running") return;
-      this.#allowed = true;
       this.#asked = 0;
+      if (context.state !== "running") return this.#o.wake();
+      this.#allowed = true;
       if (this.#state.status === "blocked") this.#tell("ready");
       this.#o.wake();
-    });
+    }, { signal: this.#stop.signal });
     return context;
   }
 
   /** How much later than `tNs` what is heard now is; null when nothing plays. */
   #apart(tNs: Ns): number | null {
     const run = this.#run;
-    return run && run.tNs + (this.#heardAt() - run.at) * 1e9 - tNs;
+    return run && this.#reached(run) - tNs;
   }
 
   /** What leaves the speakers now was at the audio clock then. */
@@ -262,7 +294,7 @@ export class Sound {
     const gain = this.#context!.createGain();
     gain.connect(this.#volume!);
     gain.gain.value = 0;
-    const run: Run = { tNs, at: this.#heardAt(), gain, sources: new Set(), end: -1, over: new AbortController(), decoder: null };
+    const run: Run = { tNs, at: this.#heardAt(), gain, sources: new Set(), end: -1, over: new AbortController(), decoder: null, times: [], delayNs: 0, held: 0 };
     this.#run = run;
     this.#feed(run).catch((e: unknown) => {
       if (this.#run === run) this.#failed(e);
@@ -286,55 +318,53 @@ export class Sound {
   }
 
   #rest() {
-    this.#idle ??= setTimeout(() => void this.#context?.suspend().catch(() => {}), IDLE_MS);
+    this.#idle ??= setTimeout(() => {
+      this.#idle = undefined;
+      page.busy.delete(this);
+      if (page.busy.size === 0) void this.#context?.suspend().catch(() => {});
+    }, IDLE_MS);
+  }
+
+  /** What the playhead has come to, by the sound. */
+  #reached(run: Run): Ns {
+    return run.tNs + (this.#heardAt() - run.at) * 1e9;
   }
 
   /** Decodes from the run's start on, and stays ahead of what is heard until the run is over. */
   async #feed(run: Run): Promise<void> {
     const { signal } = run.over;
-    await (this.#opening ??= this.#read().catch((e: unknown) => {
-      this.#opening = null;
-      throw e;
-    }));
-    if (signal.aborted) return;
-    // How much earlier the sound is played than its frames' times say is the same for all of it.
-    const some = await this.#found((i) => i.frameAt(run.tNs), signal);
-    if (!some) return;
-    const { delayNs } = this.#config(some.config);
-    let r = await this.#found((i) => i.frameAt(Math.max(0, run.tNs + delayNs - PREROLL_NS)), signal);
-    let last = r;
+    await this.#read(signal);
+    let r: Frame | null = null;
+    let last: Frame | null = null;
     let configured = -1;
-    let before: Ns | null = null;
     let broken = 0;
-    let flushed = false;
+    let flushed = true;
+    let rested = performance.now();
     while (!signal.aborted) {
+      r ??= (last && (await this.#after(last, signal))) || (await this.#here(run, last));
       if (!r) {
-        // The end; one that is still being recorded goes on.
+        // The end, for now: a recording may still be made, and after a long silence nothing is found from before it.
         if (run.decoder?.state === "configured" && !flushed) await run.decoder.flush().catch(() => {});
         flushed = true;
         await this.#change();
-        if (last && !signal.aborted) r = await this.#after(last, signal);
         continue;
       }
-      if (r.tNs - delayNs - AHEAD_NS > run.tNs + (this.#heardAt() - run.at) * 1e9) {
-        await this.#change();
-        continue;
+      if (performance.now() - rested > BUSY_MS) {
+        await new Promise((done) => setTimeout(done));
+        rested = performance.now();
       }
+      await this.#room(run, r.tNs);
+      if (signal.aborted) return;
+      // What came too late isn't worth decoding.
+      if (r.tNs - run.delayNs < this.#reached(run) - LATE_NS) r = (await this.#here(run, r)) ?? r;
+      if (signal.aborted) return;
       const config = this.#config(r.config);
       const file = this.#index!.file(r.chunk)!;
       if (config.codec !== PCM) {
-        if (before !== null && r.tNs - before > GAP_NS && run.decoder?.state === "configured") {
-          // Chrome counts the samples since the first packet, and would have the sound after a gap follow at once.
-          await run.decoder.flush().catch(() => {});
-          if (signal.aborted) return;
-          if (run.decoder.state === "configured") run.decoder.close();
-          configured = -1;
-        }
-        before = r.tNs;
         if (run.decoder?.state !== "configured") {
           if (configured >= 0 && ++broken > MOST_BROKEN) throw new PlayerError("decode", "the sound is damaged");
           configured = -1;
-          run.decoder = this.#decoder(run, delayNs, () => (broken = 0));
+          run.decoder = this.#decoder(run, () => (broken = 0));
         }
         if (configured !== r.config) {
           await this.#supported(r.config, config);
@@ -345,26 +375,56 @@ export class Sound {
         const { bytes } = await this.#o.files.read(file, r.offset, r.offset + r.length, signal);
         if (signal.aborted) return;
         // A damaged packet closes the decoder, now or later.
-        if (run.decoder.state === "configured") run.decoder.decode(new EncodedAudioChunk({ type: "key", timestamp: Math.round(r.tNs / 1000), data: bytes as BufferSource }));
+        if (run.decoder.state === "configured") {
+          run.times.push(r.tNs);
+          run.decoder.decode(new EncodedAudioChunk({ type: "key", timestamp: Math.round(r.tNs / 1000), data: bytes as BufferSource }));
+        }
+        flushed = false;
       } else {
         const { bytes } = await this.#o.files.read(file, 0, null, signal);
-        if (signal.aborted) return;
-        this.#place(run, this.#pcm(bytes.subarray(0, r.length), config), r.tNs - delayNs);
+        // A second at a time: a file may have many minutes.
+        const second = config.sampleRate * config.channels * 2;
+        const gone = Math.floor((this.#reached(run) - (r.tNs - run.delayNs)) / 1e9);
+        for (let n = Math.max(0, gone); n * second < r.length; n++) {
+          await this.#room(run, r.tNs + n * 1e9);
+          if (signal.aborted) return;
+          this.#place(run, this.#pcm(bytes.subarray(n * second, Math.min((n + 1) * second, r.length)), config), r.tNs + n * 1e9);
+        }
       }
-      flushed = false;
-      last = r;
-      r = await this.#after(r, signal);
+      [last, r] = [r, null];
     }
   }
 
-  #decoder(run: Run, delayNs: Ns, heard: () => void): AudioDecoder {
+  /** The frame to begin with where the sound is now, when it comes after `last`. */
+  async #here(run: Run, last: Frame | null): Promise<Frame | null> {
+    const { signal } = run.over;
+    const now = this.#reached(run);
+    const some = await this.#found((i) => i.frameAt(Math.max(0, now)), signal);
+    if (!some) return null;
+    // How much earlier the sound is played than its frames' times say is the same for all of it.
+    run.delayNs = this.#config(some.config).delayNs;
+    const r = await this.#found((i) => i.frameAt(Math.max(0, now + run.delayNs - PREROLL_NS)), signal);
+    return r && (!last || r.chunk > last.chunk || (r.chunk === last.chunk && r.index > last.index)) ? r : null;
+  }
+
+  /** Waits until a frame's time is near, and what was given before doesn't take up too much, whatever times a file says. */
+  async #room(run: Run, tNs: Ns): Promise<void> {
+    while (!run.over.signal.aborted && (tNs - run.delayNs - AHEAD_NS > this.#reached(run) || run.held > MOST_HELD
+      || (run.decoder?.decodeQueueSize ?? 0) > MOST_QUEUED)) await this.#change();
+  }
+
+  #decoder(run: Run, heard: () => void): AudioDecoder {
+    // Each packet comes out as one piece. Chrome gives it the time of the first one and the samples since, which
+    // knows of no gap between two packets and no overlap.
+    const times: Ns[] = (run.times = []);
     return new AudioDecoder({
       output: (data) => {
+        const tNs = times.shift() ?? data.timestamp * 1000;
         if (this.#run === run && data.numberOfFrames > 0) {
           heard();
           const buffer = this.#context!.createBuffer(data.numberOfChannels, data.numberOfFrames, data.sampleRate);
           for (let c = 0; c < data.numberOfChannels; c++) data.copyTo(buffer.getChannelData(c), { planeIndex: c, format: "f32-planar" });
-          this.#place(run, buffer, data.timestamp * 1000 - delayNs);
+          this.#place(run, buffer, tNs);
         }
         data.close();
       },
@@ -386,16 +446,17 @@ export class Sound {
     return buffer;
   }
 
-  /** Has the audio clock play a buffer when the playhead is at `tNs`, or what is left of it. */
+  /** Has the audio clock play a frame's buffer at the frame's time, or what is left of it. */
   #place(run: Run, buffer: AudioBuffer, tNs: Ns) {
     const context = this.#context!;
-    let when = run.at + (tNs - run.tNs) / 1e9;
+    let when = run.at + (tNs - run.delayNs - run.tNs) / 1e9;
     if (Math.abs(when - run.end) < JOIN_S) when = run.end;
     // On a sample of the clock: between two the browser would blend neighbors, and each seam would be heard.
     else when = Math.round(when * RATE) / RATE;
     run.end = when + buffer.duration;
     const from = Math.max(when, context.currentTime + 0.005, run.at);
-    if (from >= run.end) return;
+    // The last of a packet isn't worth a start: by the next one the clock may have gone on.
+    if (from >= run.end || (from > when && run.end - from < 0.005)) return;
     if (run.sources.size === 0) {
       run.gain.gain.cancelScheduledValues(from);
       run.gain.gain.setValueAtTime(0, from);
@@ -404,7 +465,10 @@ export class Sound {
     const source = context.createBufferSource();
     source.buffer = buffer;
     source.connect(run.gain);
+    const bytes = buffer.length * buffer.numberOfChannels * 4 + NODE_BYTES;
+    run.held += bytes;
     source.onended = () => {
+      run.held -= bytes;
       run.sources.delete(source);
       source.disconnect();
     };
@@ -415,11 +479,13 @@ export class Sound {
 
   // ----- finding frames, as `Video` does
 
-  async #read(): Promise<void> {
-    const index = this.#index!;
-    while (!index.open()) {
-      await this.#fetch(JSON.parse(index.need()) as Need[]);
-      if (this.#index !== index) throw gone();
+  /** Each run asks anew for what the last one didn't get. */
+  async #read(signal: AbortSignal): Promise<void> {
+    while (!this.#opened) {
+      const index = this.#index!;
+      if (index.open()) this.#opened = true;
+      else await this.#fetch(JSON.parse(index.need()) as Need[], signal);
+      if (signal.aborted) return;
     }
   }
 

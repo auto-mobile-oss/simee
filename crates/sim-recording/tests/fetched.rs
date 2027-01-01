@@ -246,7 +246,13 @@ fn a_list_of_sound_from_somebody_else_stays_within_the_limits() {
     let odd = "{\"seq\":0,\"t_ns\":9,\"samples\":1,\"rate\":0}\n[]\n{\"seq\":1,\"t_ns\":9,\"samples\":0}\n{\"seq\":2,\"t_ns\":7,\"samples\":2}\n{\"seq\":3,\"t_ns\":5,\"samples\":2}\n";
     assert_eq!(read(odd), Ok(vec![(7, 8), (7, 8)]), "times never go back");
     assert_eq!(read(&format!("{{\"seq\":0,\"t_ns\":0,\"samples\":{}}}\n", u64::MAX)).unwrap_err().kind(), "limit");
-    assert_eq!(read(&"{\"seq\":0,\"t_ns\":0,\"samples\":1}\n".repeat((1 << 18) + 1)).unwrap_err().kind(), "limit");
+    let lines = |n: u32, rate: fn(u32) -> u32| -> String {
+        (0..n).map(|seq| format!("{{\"seq\":{seq},\"t_ns\":{seq},\"samples\":1,\"rate\":{}}}\n", rate(seq))).collect()
+    };
+    assert_eq!(read(&lines((1 << 18) + 1, |_| 48_000)).unwrap_err().kind(), "limit");
+    assert_eq!(read(&lines(16, |n| 8_000 + n)).unwrap().len(), 16);
+    assert_eq!(read(&lines(17, |n| 8_000 + n)).unwrap_err().kind(), "limit", "each rate is looked for among the others");
+    assert_eq!(read(&"{\"seq\":0,\"t_ns\":0,\"samples\":1}\n".repeat(2)).unwrap_err().kind(), "format", "one file twice");
     let mut none = m.clone();
     none.audio = None;
     assert!(Demux::sound(&none).unwrap().is_none());

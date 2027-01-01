@@ -302,9 +302,9 @@ class Engine implements Player {
   }
 
   /** Its failure is told in the state, and never stops the picture. */
-  #offerSound() {
+  #offerSound(anew = false) {
     try {
-      this.#sound.offer(this.#core!.Video.sound(this.#recording!));
+      this.#sound.offer(this.#core!.Video.sound(this.#recording!), anew);
     } catch (e) {
       if (stops(e)) this.#fail(e);
       else this.#set({ sound: { status: "failed", message: asPlayerError(e, "format").message } });
@@ -388,7 +388,7 @@ class Engine implements Player {
         if (!(await this.#update())) throw cause;
         await this.#readRows();
         if (this.#disposed) return true;
-        this.#offerSound();
+        this.#offerSound(true);
         await this.#openVideo();
         return true;
       } catch (e) {
@@ -524,7 +524,7 @@ class Engine implements Player {
       // Slowly up, at once down: the display's own time between frames, which moving to another display changes.
       if (passed > 2) this.#between = Math.min(this.#between * 1.02, passed);
       // The clock waits for bytes, but not for a slow decoder.
-      if (this.#waiting === null) r.advance(Math.min(LEAP_MS, this.#sound.pace(r.tNs, passed)) * 1e6);
+      if (this.#waiting === null) r.advance(this.#sound.pace(r.tNs, passed, LEAP_MS) * 1e6);
       const ticked = video?.tick(r.tNs, { rate: r.rate, now: performance.now(), gap: passed > 1.5 * this.#between });
       if (this.#disposed) return;
       if (ticked === "buffering") this.#waiting ??= now;

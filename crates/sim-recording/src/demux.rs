@@ -72,6 +72,8 @@ const MAX_SOUND_LINE: usize = 1 << 10;
 /// PCM is 16 bits a sample, two channels interleaved; its rate where a line says none, and those that sound has.
 const PCM_CHANNELS: u32 = 2;
 const PCM_FRAME_BYTES: u64 = 4;
+/// The different rates in a list. A device has two or three.
+const MAX_SOUND_RATES: usize = 16;
 const PCM_RATE: u32 = 48_000;
 const PCM_RATES: std::ops::RangeInclusive<u32> = 3_000..=384_000;
 /// What Opus decodes to, whatever was recorded.
@@ -487,7 +489,12 @@ impl Demux {
     /// `audio/index.jsonl`, a chunk of one frame for each line. A line that isn't one is skipped, as the torn last one of
     /// a take that is still written, and so is one at a rate that no sound has. What is new in a longer list is added.
     fn read_sound_list(&mut self, bytes: &[u8]) -> Result<()> {
-        let over = || Error::Limit(format!("{SOUND_LIST} has more than {MAX_SEGMENTS} segments or {} MiB", MAX_LIST_BYTES >> 20));
+        let over = || {
+            Error::Limit(format!(
+                "{SOUND_LIST} has more than {MAX_SEGMENTS} segments, {MAX_SOUND_RATES} rates or {} MiB",
+                MAX_LIST_BYTES >> 20
+            ))
+        };
         if bytes.len() > MAX_LIST_BYTES {
             return Err(over());
         }
@@ -495,6 +502,7 @@ impl Demux {
         let lines = text.lines().filter(|l| l.len() <= MAX_SOUND_LINE).filter_map(|l| serde_json::from_str::<SoundLine>(l).ok());
         let mut n = 0;
         let mut latest = 0;
+        let mut seqs = HashMap::new();
         for SoundLine { seq, t_ns, samples, rate } in lines {
             let rate = rate.unwrap_or(PCM_RATE);
             if samples == 0 || !PCM_RATES.contains(&rate) {
@@ -504,6 +512,10 @@ impl Demux {
             if len > MAX_CHUNK_BYTES {
                 return Err(Error::Limit(format!("{SOUND_LIST}: segment {seq} is larger than {} MiB", MAX_CHUNK_BYTES >> 20)));
             }
+            // Each is a file of its own, and one that is listed again would be read again.
+            if seqs.insert(seq, n).is_some() {
+                return Err(Error::Format(format!("{SOUND_LIST}: segment {seq} is listed twice")));
+            }
             latest = t_ns.min(untrusted::MAX_NS).max(latest);
             if let Some(chunk) = self.chunks.get(n) {
                 let had = chunk.video.as_ref().and_then(|f| f.first()).map(|f| (f.t_ns, f.len));
@@ -512,12 +524,14 @@ impl Demux {
                 }
             } else if n < MAX_SEGMENTS {
                 let has = |i: &Init| i.config.as_ref().is_some_and(|c| c.sample_rate == rate);
-                // Few: a device has two or three rates. A list that names more has them all the same.
                 let init = self.inits.iter().position(has).unwrap_or_else(|| {
                     let config = Config { codec: "pcm-s16".into(), sample_rate: rate, channels: PCM_CHANNELS, ..Config::default() };
                     self.inits.push(Init { file: String::new(), timescale: 0, config: Some(config) });
                     self.inits.len() - 1
                 });
+                if init >= MAX_SOUND_RATES {
+                    return Err(over());
+                }
                 let frame = Frame { t_ns: latest, keyframe: true, offset: 0, len };
                 self.chunks.push(Chunk { video: Some(vec![frame]), ..Chunk::new(Place::Pcm(seq), latest, init) });
             } else {
