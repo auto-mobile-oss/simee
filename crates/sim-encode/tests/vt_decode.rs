@@ -47,7 +47,10 @@ fn encode(args: &[&str]) -> Option<Vec<u8>> {
     let size = format!("{W}x{H}");
     let mut child = Command::new(ffmpeg)
         .args(["-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &size, "-r", "10", "-i", "pipe:0"])
+        // BT.709 limited range, what the decoder is told and every simee encoder writes.
+        .args(["-vf", "scale=out_color_matrix=bt709:out_range=tv"])
         .args(args)
+        .args(sim_core::color::Color::SCREEN.ffmpeg_output())
         .arg("pipe:1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -168,14 +171,14 @@ fn vp9_from_ffmpeg_decodes_every_frame_and_seeks_to_a_gop() {
     let support = simee_encode::vp9_support();
     eprintln!("VP9 on this host: {support:?}");
     if !simee_encode::vp9_available() {
-        assert!(simee_encode::Decoder::vp9(W, H).is_err(), "unavailable is an error, not a crash");
+        assert!(simee_encode::Decoder::vp9(W, H, Default::default()).is_err(), "unavailable is an error, not a crash");
         eprintln!("SKIP: VideoToolbox has no VP9 decoder here");
         return;
     }
     let Some(frames) = vp9_frames() else { return };
     // A VP9 keyframe: frame_marker, profile 0, show_existing_frame 0, frame_type 0.
     let key = |f: &[u8]| f[0] >> 6 == 0b10 && f[0] & 0b0000_1100 == 0;
-    plays_and_seeks(Decoder::vp9(W, H).expect("a VP9 decoder"), &frames, key);
+    plays_and_seeks(Decoder::vp9(W, H, Default::default()).expect("a VP9 decoder"), &frames, key);
 }
 
 #[test]
