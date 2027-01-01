@@ -44,9 +44,20 @@ struct Stub {
     at: usize,
     /// The branch with no offset.
     branch: Branch,
-    /// The guest instruction it leaves at, and why.
+    /// The guest instruction it leaves at, and how.
     index: usize,
-    reason: Reason,
+    way: Way,
+}
+
+/// How a stub goes on.
+#[derive(Clone, Copy)]
+enum Way {
+    /// Out of translated code, for this reason, at the instruction (or after it, for
+    /// [`Reason::Next`]).
+    Leave(Reason),
+    /// To the guest address, by a link or the jump cache, after the branch at the instruction
+    /// that was taken.
+    Go(u64),
 }
 
 #[derive(Clone, Copy)]
@@ -54,6 +65,18 @@ enum Branch {
     Cbnz(u32),
     Tbnz(u32, u32),
     Cbz(u32),
+    /// A guest conditional branch, as it is.
+    Cond(u8),
+    Compare {
+        sf: bool,
+        nonzero: bool,
+        rt: u32,
+    },
+    Test {
+        set: bool,
+        rt: u32,
+        bit: u32,
+    },
 }
 
 struct Generator {
@@ -164,25 +187,41 @@ impl Generator {
                 Branch::Cbnz(rt) => asm::compare_branch(true, true, rt, words),
                 Branch::Tbnz(rt, bit) => asm::test_branch(true, rt, bit, words),
                 Branch::Cbz(rt) => asm::compare_branch(true, false, rt, words),
+                Branch::Cond(cond) => asm::b_cond(cond, words),
+                Branch::Compare { sf, nonzero, rt } => asm::compare_branch(sf, nonzero, rt, words),
+                Branch::Test { set, rt, bit } => asm::test_branch(set, rt, bit, words),
             };
-            if matches!(stub.reason, Reason::Miss { .. }) {
+            if matches!(stub.way, Way::Leave(Reason::Miss { .. })) {
                 self.push(asm::str(T0, SP, area::DETAIL));
             }
-            // The head charged the whole block; `After` has run its instruction.
-            let ran = stub.index + usize::from(stub.reason == Reason::Next);
+            // The head charged the whole block; a way that is `Reason::Next` or a taken branch has
+            // run its instruction.
+            let ran = stub.index + usize::from(matches!(stub.way, Way::Leave(Reason::Next) | Way::Go(_)));
             if count > ran {
                 self.push(asm::ldr(T1, SP, area::BUDGET));
                 self.push(asm::add_imm(T1, T1, (count - ran) as u32, false));
                 self.push(asm::str(T1, SP, area::BUDGET));
             }
-            self.set_pc(self.pc.wrapping_add(4 * ran as u64));
-            self.leave(stub.reason);
+            match stub.way {
+                Way::Leave(reason) => {
+                    self.set_pc(self.pc.wrapping_add(4 * ran as u64));
+                    self.leave(reason);
+                }
+                Way::Go(target) => self.go(target),
+            }
         }
     }
 
     /// A branch to a stub that leaves at instruction `index`.
     fn check(&mut self, branch: Branch, index: usize, reason: Reason) {
-        self.stubs.push(Stub { at: self.code.len(), branch, index, reason });
+        self.stubs.push(Stub { at: self.code.len(), branch, index, way: Way::Leave(reason) });
+        self.push(0);
+    }
+
+    /// A branch, taken when the guest's is, to a stub that goes on at `target`. The block goes on
+    /// with what follows the guest's branch.
+    fn branches(&mut self, branch: Branch, index: usize, target: u64) {
+        self.stubs.push(Stub { at: self.code.len(), branch, index, way: Way::Go(target) });
         self.push(0);
     }
 
@@ -373,6 +412,20 @@ impl Generator {
                 self.go(pc.wrapping_add_signed(offset));
                 return Some(Emitted::Ended);
             }
+            // A branch forward is taken less often than not: the block goes on past it.
+            Args::CondBranch { cond, offset } if self.goes_on(offset) => {
+                self.branches(Branch::Cond(cond.0), index, pc.wrapping_add_signed(offset));
+            }
+            Args::CompareBranch { sf, rt, offset } if self.goes_on(offset) => {
+                let host = self.value(rt, T0);
+                let nonzero = insn.op == Op::Cbnz;
+                self.branches(Branch::Compare { sf, nonzero, rt: host }, index, pc.wrapping_add_signed(offset));
+            }
+            Args::TestBranch { rt, bit, offset } if self.goes_on(offset) => {
+                let host = self.value(rt, T0);
+                let set = insn.op == Op::Tbnz;
+                self.branches(Branch::Test { set, rt: host, bit: u32::from(bit) }, index, pc.wrapping_add_signed(offset));
+            }
             Args::CondBranch { cond, offset } => {
                 self.either(pc, offset, |words| asm::b_cond(cond.0, words));
                 return Some(Emitted::Ended);
@@ -547,6 +600,12 @@ impl Generator {
             _ => return None,
         }
         Some(Emitted::Next)
+    }
+
+    /// Whether the block goes on after a conditional branch by `offset` bytes: it does for one
+    /// forward (an error check, a skipped few instructions, a loop's exit).
+    fn goes_on(&self, offset: i64) -> bool {
+        offset > 4
     }
 
     fn link_register(&mut self, pc: u64) {

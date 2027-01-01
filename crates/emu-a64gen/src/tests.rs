@@ -133,6 +133,22 @@ fn a_block_ends_at_a_branch_or_before_what_it_cant_do() {
     assert!(super::block(0x1000, &[], MODE, 100, &gate_at_the_start()).is_none());
 }
 
+#[test]
+fn a_block_goes_on_past_a_branch_forward_and_ends_at_one_back() {
+    // cbz x0, +8; add x0, x0, #1; ret
+    let block = block(0x1000, &[0xb400_0040, 0x9100_0400, asm::RET], MODE, 100, &gate_at_the_start()).unwrap();
+    assert_eq!(block.instructions, 3);
+    // b.eq +8, tbnz x1, #3, +12, and a branch back
+    let forward = [0x5400_0040, 0x3718_0061, 0x9100_0400, 0x9100_0400];
+    assert_eq!(
+        super::block(0x1000, &[forward[0], forward[1], forward[2], forward[3], 0x54ff_ff81], MODE, 100, &gate_at_the_start())
+            .unwrap()
+            .instructions,
+        5
+    );
+    assert_eq!(super::block(0x1000, &[0x9100_0400, 0x54ff_ffc1, 0x9100_0400], MODE, 100, &gate_at_the_start()).unwrap().instructions, 2);
+}
+
 /// Words from a small generator: what is one instruction of a kind the generator takes.
 fn words(count: usize) -> impl Iterator<Item = u32> {
     let mut state = 0x9e37_79b9_7f4a_7c15u64;

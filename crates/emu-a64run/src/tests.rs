@@ -365,6 +365,44 @@ fn a_miss_is_filled_and_run_again_without_the_interpreter() {
     assert!(stats.misses >= 700 && stats.interpreted < 20, "{stats:?}");
 }
 
+/// A forward branch of a kind the blocks go on past, over `skip` words, that `random` makes.
+fn forward_branch(random: &mut Random, skip: u32) -> u32 {
+    let (imm, rt) = (skip + 1, random.below(31) as u32);
+    let nonzero = random.below(2) as u32;
+    match random.below(3) {
+        0 => 0x5400_0000 | (imm << 5) | random.below(15) as u32,
+        1 => ((random.below(2) as u32) << 31) | 0x3400_0000 | (nonzero << 24) | (imm << 5) | rt,
+        _ => {
+            let bit = random.below(64) as u32;
+            ((bit >> 5) << 31) | 0x3600_0000 | (nonzero << 24) | ((bit & 31) << 19) | (imm << 5) | rt
+        }
+    }
+}
+
+/// Blocks that go on past a branch forward leave by it with the registers, the flags and the
+/// count of instructions the interpreter has, taken or not.
+#[test]
+fn forward_branches_are_what_the_interpreter_does() {
+    let mut translator = Translator::new().unwrap();
+    let mut random = Random(0xb7);
+    for case in 0..3000 {
+        let mut program = Vec::new();
+        while program.len() < 24 {
+            if random.below(3) == 0 {
+                let skip = random.below(5) as u32 + 1;
+                program.push(forward_branch(&mut random, skip));
+                program.extend((0..skip).map(|_| data_processing(&mut random)));
+            } else {
+                program.push(data_processing(&mut random));
+            }
+        }
+        program.push(HVC);
+        let cpu = cpu(&mut random);
+        compare(&program, cpu, &mut translator, &format!("case {case}"));
+    }
+    assert!(translator.stats().translated > 10_000 && translator.stats().interpreted < 4000, "{:?}", translator.stats());
+}
+
 /// What `SVC` and `ERET` do with the flags, the mask, the stacks and the syndrome registers, at
 /// the levels the runtime takes them at, with `SPAN` and the PAN bit both ways.
 #[test]
