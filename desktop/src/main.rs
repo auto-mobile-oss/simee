@@ -101,6 +101,7 @@ mod events;
 mod failures_pane;
 mod health;
 mod highlights;
+mod host_app;
 mod host_look;
 mod host_terms;
 mod hud;
@@ -480,6 +481,8 @@ pub struct State {
     pub dark: bool,
     /// The device's actions menu, its rename field and its confirmations ([`device_menu`]).
     pub device_menu: device_menu::DeviceMenu,
+    /// Opening a device's app in Host App and sending it to a device ([`host_app`], #6472).
+    pub host_app: host_app::HostApp,
     /// The command palette (⌘⇧P) and a destructive tool's pending question ([`palette`]).
     pub palette: palette::Palette,
     /// The Tools pane's Customize popover and a section drag in progress ([`registry`]).
@@ -937,6 +940,10 @@ impl State {
 
     /// A device's name for status lines (its UDID or AVD name when it's no longer listed).
     fn device_name(&self, udid: &str) -> String {
+        // The one job key that is no device.
+        if udid == jobs::HOST_APP {
+            return "Host App".into();
+        }
         self.devices.iter().find(|d| d.udid == udid).map_or_else(|| udid.to_owned(), list::display_name)
     }
 }
@@ -1032,6 +1039,7 @@ fn init() -> State {
         sidebar: sidebar::Live::default(),
         dark: true,
         device_menu: device_menu::DeviceMenu::default(),
+        host_app: host_app::HostApp::default(),
         palette: palette::Palette::default(),
         tool_ui: registry::Ui::default(),
         layout: layouts::Layout::default(),
@@ -2037,6 +2045,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         s.rescan();
         changed = true;
     }
+    // After the jobs: what a finished one left replaces its plain line.
+    changed |= host_app::poll(s, tx);
     changed |= lower_memory::poll(s);
     if let Some(scan) = s.scan.scanner.as_ref().and_then(scan::Scanner::take) {
         changed |= s.apply_scan(scan);
@@ -2759,6 +2769,7 @@ scene_sets![
     failures_pane::SCENES,
     health::SCENES,
     highlights::SCENES,
+    host_app::SCENES,
     host_look::PANE_SCENES,
     host_look::SCENES,
     hud::SCENES,
