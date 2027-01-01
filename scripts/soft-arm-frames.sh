@@ -78,6 +78,8 @@ measure() {
   sh_ 120 "dumpsys gfxinfo $pkg reset" >/dev/null
   snap before
   from=$(now_ms)
+  local gpu_from=0
+  [ -z "${EMU_LOG:-}" ] || gpu_from=$(grep -ac 'emu: gpu: .* submissions' "$EMU_LOG")
   local hostperf='' guestperf='' simp=''
   if [ "$v" = "${FRAMES_PROFILE:-default}" ] && [ -z "$profiled" ] && [ "${FRAMES_PROFILE:-}" != off ]; then
     profiled=1
@@ -108,6 +110,8 @@ measure() {
   fi
   say "$v MS swipes-$((swipes * 2)) $(($(now_ms) - from))"
   snap after
+  # emu's own counts of graphics submissions and pings, 30 s at a time (-verbose), those reported while the swipes ran.
+  [ -z "${EMU_LOG:-}" ] || grep -a 'emu: gpu: .* submissions' "$EMU_LOG" | tail -n +$((gpu_from + 1)) | sed "s/^/$v GPU /" | tee -a "$result"
   sh_ 300 "dumpsys gfxinfo $pkg framestats" >"$out/framestats-$v.txt"
   sh_ 60 "ps -A -T -o PID,TID,NAME" >"$out/ps-$v.txt" 2>&1
   python3 -I "$py" stages "$out/framestats-$v.txt" | sed "s/^/$v /" | tee -a "$result"

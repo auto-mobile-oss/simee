@@ -84,7 +84,7 @@ fi
 # SOFT_ARM_FRAMES=1: where a frame's time goes (scripts/soft-arm-frames.sh), with emu's threads.
 if [ "${SOFT_ARM_FRAMES:-0}" = 1 ] && grep -aq "$done_line" "$log"; then
   perf_stop perf
-  EMU_PID=$pid timeout "${SOFT_ARM_APPS_SECONDS:-7200}" scripts/soft-arm-frames.sh emulator-5580 "$dir" ||
+  EMU_LOG=$log EMU_PID=$pid timeout "${SOFT_ARM_APPS_SECONDS:-7200}" scripts/soft-arm-frames.sh emulator-5580 "$dir" ||
     echo "soft-arm-android: the frames run failed or timed out: status $?"
   kill -0 "$pid" 2>/dev/null || echo "soft-arm-android: emu exited during the frames run"
 fi
