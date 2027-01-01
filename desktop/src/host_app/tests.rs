@@ -491,6 +491,17 @@ fn a_long_step_stays_clear_of_cancel() {
     assert!(line.rect[0] + line.rect[2] <= cancel.rect[0], "{:?} {:?}", line.rect, cancel.rect);
 }
 
+/// A copy's progress counts bytes, which are read as sizes; other steps are counted.
+#[test]
+fn a_copy_is_counted_in_sizes() {
+    let at = |phase: &str, total| count(&Progress { phase: phase.into(), done: 1, total, message: String::new() });
+    assert_eq!(at("push", Some(3)), " (1 of 3)");
+    assert_eq!(at("waiting", None), "");
+    let (rt, _g) = window(opening_scene);
+    let line = words(&rt, "host-app-strip-text");
+    assert!(line.contains(&format!("{} of {}", human_bytes(12_000_000), human_bytes(41_000_000))), "{line}");
+}
+
 /// What is made on this computer, or waits for the rest, is no download and isn't called missing.
 #[test]
 fn what_is_made_here_is_not_counted_as_a_download() {

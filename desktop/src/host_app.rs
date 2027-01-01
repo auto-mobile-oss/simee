@@ -476,11 +476,21 @@ impl Running {
             return format!("{}: canceling…", self.what);
         }
         match self.step() {
-            Some(p) => {
-                format!("{}: {}{}", self.what, self.says(&p.message), p.total.map_or_else(String::new, |n| format!(" ({} of {n})", p.done)))
-            }
+            Some(p) => format!("{}: {}{}", self.what, self.says(&p.message), count(&p)),
             None => format!("{}…", self.what),
         }
+    }
+}
+
+/// " (2 of 5)" after a step's message, or " (12 MB of 40 MB)" in the phases that count bytes; empty
+/// for a step that counts nothing.
+fn count(p: &Progress) -> String {
+    match p.total {
+        None => String::new(),
+        Some(n) if matches!(p.phase.as_str(), "copy" | "copying" | "downloading" | "storing") => {
+            format!(" ({} of {})", human_bytes(p.done), human_bytes(n))
+        }
+        Some(n) => format!(" ({} of {n})", p.done),
     }
 }
 
@@ -1402,7 +1412,13 @@ fn getting_scene(s: &mut State) {
 
 fn opening_scene(s: &mut State) {
     ready_scene(s);
-    s.host_app.running = Some(demo_running("Opening Playground in Host App", 2, 5, "copying the app"));
+    s.host_app.running =
+        Some(demo_running("Opening Playground in Host App", 12_000_000, 41_000_000, "copying dev.simee.playground from pixel_9"));
+    if let Some(r) = &s.host_app.running
+        && let Some(p) = &mut *r.progress.lock().unwrap_or_else(PoisonError::into_inner)
+    {
+        p.phase = "copy".into();
+    }
 }
 
 fn failed_scene(s: &mut State) {
