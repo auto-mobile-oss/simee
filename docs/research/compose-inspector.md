@@ -27,7 +27,7 @@ In the breakpoint event the agent reads the caller's frame (`GetFrameLocation`, 
 method is the composable. It keeps `starts` and `skips` per method in a fixed table. On `stop` it
 resolves each method to class, name, signature, source file and first line (`GetMethodName`,
 `GetSourceFileName`, `GetLineNumberTable`) and writes a text report, which the host parses
-(`sim_core::compose_inspector`).
+(`sim_guest::compose_inspector`).
 
 - **Recompositions** of a composable are `starts - skips`: the times its body ran. The first
   composition counts too; a window that starts after the screen is up sees only recompositions.
@@ -205,10 +205,10 @@ to the agent (`start,<file>,Luo;,U,P`), it counted the release build correctly: 
 12/12/236 pattern, under names like `t00.d`.
 
 `ui_updates` does that from the build's mapping file (#743): `mapping` is the host path of its
-`mapping.txt`. `sim_core::r8` parses it (R8's format: class lines, member lines with residual
+`mapping.txt`. `sim_guest::r8` parses it (R8's format: class lines, member lines with residual
 `a:b:` and original `:c:d` line ranges, inlined frames sharing one residual range, `sourceFile`,
 `residualsignature` and `synthesized` metadata; other metadata, outlines included, is skipped)
-and `sim_core::compose_inspector` takes from it the composer class (`GapComposer`, else
+and `sim_guest::compose_inspector` takes from it the composer class (`GapComposer`, else
 `ComposerImpl`, else `LinkComposer`) with `startRestartGroup(int)` and `skipToGroupEnd()` under
 their minified names, which the agent's `start` gets. Each node is then retraced the way R8's
 `retrace` does: the method's first line through the residual ranges to the innermost source

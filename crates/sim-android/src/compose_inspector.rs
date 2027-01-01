@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime};
 
-use sim_core::compose_inspector::{self as report, Report, RuntimeNames};
+use sim_guest::compose_inspector::{self as report, Report, RuntimeNames};
 
 use crate::apps::{Adb, package_name, shell_quote};
 

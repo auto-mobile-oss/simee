@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sim_core::device::DeviceState;
-use sim_core::ios_notifications::{self as store, Delivered, PushRegistration};
 use sim_coresim::Device;
+use sim_ios_guest::ios_notifications::{self as store, Delivered, PushRegistration};
 
 use crate::params::app_param;
 
@@ -104,7 +104,7 @@ mod tests {
 
     #[test]
     fn a_devices_store_is_read_whole_and_newest_first() {
-        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-core/testdata/ios-notifications/data");
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-ios-guest/testdata/ios-notifications/data");
         let all = read(&data).expect("a recorded store");
         assert!(all.len() > 3 && all.is_sorted_by(|a, b| a.posted_ms >= b.posted_ms), "{all:?}");
         let e = read(&data.join("nowhere")).expect_err("no store");
@@ -113,7 +113,7 @@ mod tests {
 
     #[test]
     fn a_push_registration_is_the_apps_own() {
-        let testdata = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-core/testdata");
+        let testdata = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-ios-guest/testdata");
         let recorded = testdata.join("ios-notifications/data").join(store::FOLDER);
         let index = std::fs::read(recorded.join(store::INDEX)).expect("an index");
         let apps = store::apps(&index).expect("apps");

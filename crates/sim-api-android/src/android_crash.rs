@@ -1,19 +1,19 @@
 //! `crash_reports` on Android: the crashes the device's DropBoxManager kept (an app's Java crash,
 //! ANR and native crash, a system app's, an old image's native tombstone), read with one guest
-//! shell loop of `dumpsys dropbox --print` ([`sim_core::dropbox`]) and answered in iOS's shape: a
+//! shell loop of `dumpsys dropbox --print` ([`sim_guest::dropbox`]) and answered in iOS's shape: a
 //! list of strings, newest first, each a report whose first line says when, what and where. Under it
 //! come the `Stand-in:` headers of what the app had used by then that the device only stands in for
 //! ([`crate::android_stand_ins`], #5473). With `wait_ms`, once DropBox has the crashes of the device's
-//! crash log ([`sim_core::crash_drain`], #4283).
+//! crash log ([`sim_guest::crash_drain`], #4283).
 
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sim_android::Android;
-use sim_core::app_state::{Clock, HostClock, Poll};
-use sim_core::crash_drain;
-use sim_core::failure_feed::{GUEST_COMMAND, Guest};
 use sim_core::stand_ins::StandIn;
+use sim_guest::app_state::{Clock, HostClock, Poll};
+use sim_guest::crash_drain;
+use sim_guest::failure_feed::{GUEST_COMMAND, Guest};
 
 use crate::params::str_param;
 
@@ -61,7 +61,7 @@ fn drained(
     let read = || {
         let (entries, cut) = entries(adb, app, DUMP)?;
         // An older entry can name an earlier process with the same pid, and an ANR isn't the crash.
-        let crash = |e: &&sim_core::dropbox::Entry| e.time.as_str() >= since.as_str() && e.kind != sim_core::dropbox::Kind::Anr;
+        let crash = |e: &&sim_guest::dropbox::Entry| e.time.as_str() >= since.as_str() && e.kind != sim_guest::dropbox::Kind::Anr;
         let pids = entries.iter().filter(crash).filter_map(|e| e.pid).collect();
         Ok(((entries, cut), pids))
     };
@@ -114,7 +114,7 @@ fn reports(
 
 /// [`listing`] with `details` (#5874): each report as `failures_watch` answers it, its text included,
 /// as no host file has it. The note is an entry too, of kind `incomplete`.
-fn detailed(entries: &mut [sim_core::dropbox::Entry], cut: &[&str], limits: sim_android::procs::ExecLimits) -> Value {
+fn detailed(entries: &mut [sim_guest::dropbox::Entry], cut: &[&str], limits: sim_android::procs::ExecLimits) -> Value {
     entries.sort_by(|a, b| b.time.cmp(&a.time));
     let note = (!cut.is_empty()).then(|| {
         json!({"at": null, "kind": "incomplete", "tag": null, "process": null, "pid": null, "package": null, "summary": incomplete(cut, limits)})
@@ -124,7 +124,7 @@ fn detailed(entries: &mut [sim_core::dropbox::Entry], cut: &[&str], limits: sim_
 
 /// Puts each of `stand_ins` that an entry's app had used by the time it crashed above the entry's
 /// text, as one more of its `Key: value` headers.
-fn repeat(entries: &mut [sim_core::dropbox::Entry], stand_ins: &[StandIn]) {
+fn repeat(entries: &mut [sim_guest::dropbox::Entry], stand_ins: &[StandIn]) {
     for e in entries {
         let used = stand_ins.iter().filter(|s| e.is_of(&s.app) && s.is_before(&e.time));
         let headers: String = used.map(|s| s.header() + "\n").collect();
@@ -134,7 +134,7 @@ fn repeat(entries: &mut [sim_core::dropbox::Entry], stand_ins: &[StandIn]) {
 
 /// The list `reports` answers: `entries` newest first across tags, as one dump of every tag would
 /// sort them, after the note when some `cut` tag's dump reached `limits`' cap.
-fn listing(mut entries: Vec<sim_core::dropbox::Entry>, cut: &[&str], limits: sim_android::procs::ExecLimits) -> Value {
+fn listing(mut entries: Vec<sim_guest::dropbox::Entry>, cut: &[&str], limits: sim_android::procs::ExecLimits) -> Value {
     entries.sort_by(|a, b| b.time.cmp(&a.time));
     let note = (!cut.is_empty()).then(|| Value::String(incomplete(cut, limits)));
     let reports = entries.into_iter().map(|e| Value::String(e.report()));
@@ -142,8 +142,8 @@ fn listing(mut entries: Vec<sim_core::dropbox::Entry>, cut: &[&str], limits: sim
 }
 
 /// The entries of one tag's dump `out`, `app`'s alone when given.
-fn parsed(out: &str, app: Option<&str>) -> Vec<sim_core::dropbox::Entry> {
-    sim_core::dropbox::parse(out).into_iter().filter(|e| app.is_none_or(|a| e.is_of(a))).collect()
+fn parsed(out: &str, app: Option<&str>) -> Vec<sim_guest::dropbox::Entry> {
+    sim_guest::dropbox::parse(out).into_iter().filter(|e| app.is_none_or(|a| e.is_of(a))).collect()
 }
 
 /// Every crash entry DropBox holds (`app`'s alone when given), in no order, and the tags whose
@@ -152,7 +152,7 @@ pub fn entries(
     adb: &sim_android::apps::Adb,
     app: Option<&str>,
     limits: sim_android::procs::ExecLimits,
-) -> Result<(Vec<sim_core::dropbox::Entry>, Vec<&'static str>), String> {
+) -> Result<(Vec<sim_guest::dropbox::Entry>, Vec<&'static str>), String> {
     entries_and_guest(adb, app, limits, false).map(|(entries, cut, _)| (entries, cut))
 }
 
@@ -163,12 +163,12 @@ fn entries_and_guest(
     app: Option<&str>,
     limits: sim_android::procs::ExecLimits,
     guest: bool,
-) -> Result<(Vec<sim_core::dropbox::Entry>, Vec<&'static str>, Guest), String> {
+) -> Result<(Vec<sim_guest::dropbox::Entry>, Vec<&'static str>, Guest), String> {
     let mut said = Guest::default();
     let mut cut = Vec::new();
     let mut entries = Vec::new();
-    for (i, tag) in sim_core::dropbox::TAGS.iter().enumerate() {
-        let ran = if guest && i + 1 == sim_core::dropbox::TAGS.len() {
+    for (i, tag) in sim_guest::dropbox::TAGS.iter().enumerate() {
+        let ran = if guest && i + 1 == sim_guest::dropbox::TAGS.len() {
             let script = format!("{GUEST_COMMAND}; exec dumpsys dropbox --print \"$1\"");
             let mut ran = adb.exec("sh", &["-c", script.as_str(), "sh", tag].map(str::to_owned), &[], limits)?;
             let (line, dump) = ran.stdout.split_once('\n').unwrap_or((&ran.stdout, ""));
@@ -209,8 +209,8 @@ fn watched_app(p: &Value) -> Result<Option<&str>, String> {
 }
 
 /// `failures_watch`'s cursor and how long it may wait, as [`watch`] reads them.
-fn feed_request(p: &Value) -> Result<(Option<sim_core::failure_feed::Cursor>, Duration), String> {
-    let cursor = str_param(p, "cursor").map(sim_core::failure_feed::Cursor::parse).transpose()?;
+fn feed_request(p: &Value) -> Result<(Option<sim_guest::failure_feed::Cursor>, Duration), String> {
+    let cursor = str_param(p, "cursor").map(sim_guest::failure_feed::Cursor::parse).transpose()?;
     let wait = match p.get("wait_ms") {
         None | Some(Value::Null) => Duration::ZERO,
         Some(v) => Duration::from_millis(v.as_u64().ok_or_else(|| format!("`wait_ms` must be a whole number of milliseconds, not {v}"))?),
@@ -227,7 +227,7 @@ pub fn failures_watch_request(p: &Value) -> Result<(), String> {
 }
 
 fn watch(adb: &sim_android::apps::Adb, app: Option<&str>, p: &Value, poll: Duration) -> Result<Value, String> {
-    use sim_core::failure_feed::page;
+    use sim_guest::failure_feed::page;
     let (cursor, wait) = feed_request(p)?;
     let deadline = Instant::now() + wait;
     let mut from = cursor;
@@ -262,8 +262,8 @@ fn watch(adb: &sim_android::apps::Adb, app: Option<&str>, p: &Value, poll: Durat
 }
 
 /// One failure as the feed answers it.
-fn failure(e: &sim_core::dropbox::Entry) -> Value {
-    use sim_core::dropbox::Kind;
+fn failure(e: &sim_guest::dropbox::Entry) -> Value {
+    use sim_guest::dropbox::Kind;
     let kind = match e.kind {
         Kind::Crash => "crash",
         Kind::Anr => "anr",
@@ -347,9 +347,9 @@ mod tests {
         // One dumpsys per crash tag, each its own adb call (and its own cap).
         let asked = rig.guest_calls();
         let dumps: Vec<&String> = asked.iter().filter(|c| c.starts_with("dumpsys ")).collect();
-        let want: Vec<String> = sim_core::dropbox::TAGS.iter().map(|t| format!("dumpsys dropbox --print {t}")).collect();
+        let want: Vec<String> = sim_guest::dropbox::TAGS.iter().map(|t| format!("dumpsys dropbox --print {t}")).collect();
         assert_eq!(dumps, want.iter().collect::<Vec<_>>(), "{asked:?}");
-        assert_eq!(rig.adb_calls().len(), sim_core::dropbox::TAGS.len(), "{:?}", rig.adb_calls());
+        assert_eq!(rig.adb_calls().len(), sim_guest::dropbox::TAGS.len(), "{:?}", rig.adb_calls());
     }
 
     /// A clock that moves only when a wait sleeps, calling the function it holds each time.
@@ -501,7 +501,7 @@ mod tests {
         assert!(header.starts_with("Stand-in: Google Play services: ") && header.ends_with("(2026-11-29 10:15:40.000)"), "{header}");
         assert_eq!(told(list[1]).len(), 1, "one line however often it asked, and none for what came after the crash");
         // The report still reads back as its entry.
-        let back = sim_core::dropbox::Entry::from_report(list[1]).expect("entry");
+        let back = sim_guest::dropbox::Entry::from_report(list[1]).expect("entry");
         assert_eq!((back.package.as_deref(), back.pid), (Some("com.example.app"), Some(4321)));
         // No crash: the log isn't read.
         let empty = GuestRig::new("crash-standins-none");
@@ -568,7 +568,7 @@ mod tests {
         let first = watch(&rig.adb(SERIAL), None, &json!({}), none).expect("first");
         assert_eq!(first["cursor"], "f3|5a1c-01|2026-11-29 10:16:00|system_app_crash:1");
         // One adb call a tag: the boot id and the clock come with the last one's dump.
-        assert_eq!(rig.adb_calls().len(), sim_core::dropbox::TAGS.len(), "{:?}", rig.adb_calls());
+        assert_eq!(rig.adb_calls().len(), sim_guest::dropbox::TAGS.len(), "{:?}", rig.adb_calls());
         booted(&rig, "5a1c-02", "2026-11-29 10:31:00");
         let got = watch(&rig.adb(SERIAL), None, &json!({"cursor": first["cursor"], "wait_ms": 60000}), none).expect("rebooted");
         assert_eq!(got, json!({"cursor": "f3|5a1c-02|2026-11-29 10:16:00|system_app_crash:1", "failures": [], "rebooted": true}));

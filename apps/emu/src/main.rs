@@ -676,7 +676,7 @@ fn real_main() -> Result<ExitCode> {
 
 /// The settings the project pins for this kind of host, put on a boot's options ([`pins`]) and said.
 fn pin(env: &emu_avd::Env, name: &str, opts: &mut args::Opts) -> Result<()> {
-    let from = pins::look_from(std::env::var(sim_core::android_pins::LOOKUP_VAR).ok().as_deref());
+    let from = pins::look_from(std::env::var(sim_apk::android_pins::LOOKUP_VAR).ok().as_deref());
     let Some(pinned) = pins::find(opts, from.as_deref()).map_err(anyhow::Error::msg)? else { return Ok(()) };
     let form_factor = opts.load(env, name)?.profile().kind.form_factor;
     let used = pins::apply(opts, &pinned, form_factor, |var| std::env::var(var).ok());

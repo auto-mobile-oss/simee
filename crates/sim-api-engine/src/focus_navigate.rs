@@ -1,6 +1,6 @@
 //! `focus_navigate` (#2522): moves D-pad focus to an element of a focus-driven screen, on Android
 //! and Apple TV, as AutoMobile's `focusNavigate` does. The walk itself (which direction to press
-//! after each read) is `sim_core::focus_walk`; this runs it on a device. Two backends (#2428):
+//! after each read) is `sim_ui::focus_walk`; this runs it on a device. Two backends (#2428):
 //!
 //! - Native reads the device's UI reader, as `observe` does, and presses with `button`'s native
 //!   path: simee's own input on Android, the Siri Remote's arrows on Apple TV.
@@ -14,12 +14,12 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sim_a11y::wire::ObserveFrame;
-use sim_core::focus_nav::Direction;
-use sim_core::focus_walk::{
-    DEFAULT_MAX_STEPS, DEFAULT_SETTLE_MS, Escape, MAX_SETTLE_MS, MAX_STEPS_LIMIT, Options, Status, Step, Until, Walk,
-};
 use sim_core::form_factor::FormFactor;
 use sim_core::platform::Platform;
+use sim_ui::focus_nav::Direction;
+use sim_ui::focus_walk::{
+    DEFAULT_MAX_STEPS, DEFAULT_SETTLE_MS, Escape, MAX_SETTLE_MS, MAX_STEPS_LIMIT, Options, Status, Step, Until, Walk,
+};
 
 use crate::observe::{Automation, Reader};
 use crate::params::{opt_bool, opt_u64, str_param};

@@ -17,9 +17,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sim_android::{Android, Device};
-use sim_core::device_system::ClockRequest;
 use sim_core::park_emu::{self, ANDROID_DIR, MIN_STEP_MS, Record};
 use sim_core::platform::Platform;
+use sim_guest::device_system::ClockRequest;
 
 use crate::params::opt_bool;
 use crate::park::{BOARD, Flight, Prior, ms};

@@ -11,8 +11,8 @@ use serde_json::json;
 use sim_android::Android;
 use sim_android::logcat::LogcatHandle;
 use sim_core::a11y::wire::ObserveFrame;
-use sim_core::input_nodes::{live_touch_node, parse_touch_nodes};
 use sim_plan::touches::{Done, Touches};
+use sim_ui::input_nodes::{live_touch_node, parse_touch_nodes};
 
 use crate::android_fault::Shell;
 

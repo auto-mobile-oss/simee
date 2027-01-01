@@ -27,7 +27,7 @@ jobs=(linux linux-host linux-lint linux-tls-off linux-coverage ondevice-android 
 # 1. The table: name, then the paths a pull request changed.
 table=(
   "docs only|docs/build.md"
-  "a sim-core source|crates/sim-core/src/accessibility.rs"
+  "a sim-core source|crates/sim-core/src/device.rs"
   "the desktop|desktop/src/main.rs"
   "an on-device module|ondevice/MAP.md ondevice/NOTICE"
   "host_app's tests|apps/simee/tests/e2e_host_app.rs"

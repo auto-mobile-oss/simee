@@ -3,7 +3,7 @@ use sim_android::wear::End;
 use sim_core::form_factor::FormFactor;
 use sim_core::link::{LinkKind, Role};
 use sim_core::platform::Platform;
-use sim_core::wear::PairingProgress;
+use sim_guest::wear::PairingProgress;
 
 use super::*;
 use crate::links::records::fake::FakeRecords;
@@ -48,7 +48,7 @@ fn a_pair_is_bridged_paired_and_saved_on_both_devices() {
         assert_eq!(copy.len(), 1, "{dev} keeps the pair");
         assert_eq!(copy[0].params.phone_port, Some(49152));
         assert_eq!(copy[0].params.node.as_deref(), Some("wear-node"));
-        assert_eq!(copy[0].params.companion.as_deref(), Some(sim_core::wear::PIXEL_COMPANION));
+        assert_eq!(copy[0].params.companion.as_deref(), Some(sim_guest::wear::PIXEL_COMPANION));
         assert_eq!(copy[0].rev, 1);
     }
     let all = listed(&mut h);
@@ -216,7 +216,7 @@ fn unlinking_running_devices_takes_the_bridge_down_and_removes_both_copies() {
     assert_eq!(unlinked, [json!(r.id)]);
     assert_eq!(teardown, [json!({"id": r.id})]);
     assert!(
-        h.wear_calls.last().expect("a value").starts_with(&format!("unbridge pixel wear 49152 {} []", sim_core::wear::PIXEL_COMPANION))
+        h.wear_calls.last().expect("a value").starts_with(&format!("unbridge pixel wear 49152 {} []", sim_guest::wear::PIXEL_COMPANION))
     );
     assert!(h.files.is_empty() && h.forwards.is_empty() && h.reverses.is_empty());
     assert!(listed(&mut h).is_empty());
@@ -256,7 +256,7 @@ fn unlinking_with_a_stopped_phone_leaves_a_tombstone_its_boot_applies() {
     h.dev_mut("pixel").running = true;
     let said = reconcile_all(&mut h);
     assert_eq!(said, [format!("took down pixel's half of the removed link {}", r.id)]);
-    assert!(h.wear_calls.iter().any(|c| c.starts_with(&format!("unbridge pixel - 49152 {}", sim_core::wear::PIXEL_COMPANION))));
+    assert!(h.wear_calls.iter().any(|c| c.starts_with(&format!("unbridge pixel - 49152 {}", sim_guest::wear::PIXEL_COMPANION))));
     assert!(h.copy(Platform::Android, "pixel").is_empty(), "the tombstone is dropped");
     assert!(reconcile_all(&mut h).is_empty());
 }
@@ -383,7 +383,7 @@ fn a_phone_that_cannot_serve_says_why_and_the_companion_path_says_what_it_lacks(
     rooted(&mut h, "pixel");
     h.direct_facts.insert(
         "pixel".into(),
-        sim_core::wear_direct::Facts { play_store: false, gms: true, root: false, sqlite: true, wearable_module: true },
+        sim_guest::wear_direct::Facts { play_store: false, gms: true, root: false, sqlite: true, wearable_module: true },
     );
     let e = pair(&mut h, "pixel", "wear").expect_err("no root, no Play Store");
     assert!(e.contains("no Google Play Store") && e.contains("without a companion: pixel gives no root"), "{e}");
@@ -449,7 +449,7 @@ fn unlinking_the_last_account_free_pair_takes_the_serving_away_and_not_before() 
     assert_eq!(h.wear_calls.last().map(String::as_str), Some("remove pixel"));
     assert!(h.serving.is_empty() && listed(&mut h).is_empty());
     // No companion's data to clear: the unbridge names the older companion, which has none to clear.
-    assert!(h.wear_calls.iter().any(|c| c.starts_with("unbridge") && c.contains(sim_core::wear::LEGACY_COMPANION)));
+    assert!(h.wear_calls.iter().any(|c| c.starts_with("unbridge") && c.contains(sim_guest::wear::LEGACY_COMPANION)));
 }
 
 #[test]
@@ -482,8 +482,8 @@ fn an_account_free_pairs_status_has_no_companion_check_and_is_rebuilt_after_a_re
     assert_eq!(h.wear_calls.iter().filter(|c| c.starts_with("prepare")).count(), 1, "no re-root on a rebuild");
 }
 
-fn play_phone(companion_installed: bool, debug_boot: Result<(), String>) -> sim_core::wear_direct::PlayFacts {
-    sim_core::wear_direct::PlayFacts { companion_installed, gms: true, wearable_module: true, serving: false, debug_boot }
+fn play_phone(companion_installed: bool, debug_boot: Result<(), String>) -> sim_guest::wear_direct::PlayFacts {
+    sim_guest::wear_direct::PlayFacts { companion_installed, gms: true, wearable_module: true, serving: false, debug_boot }
 }
 
 #[test]

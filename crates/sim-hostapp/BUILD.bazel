@@ -8,6 +8,7 @@ simee_library(
     crate_name = "sim_hostapp",
     deps = [
         "//crates/emu-hostart:simee-emu-hostart",
+        "//crates/sim-apk:simee-apk",
         "//crates/sim-apple-tooling:simee-apple-tooling",
         "//crates/sim-core:simee-core",
     ],

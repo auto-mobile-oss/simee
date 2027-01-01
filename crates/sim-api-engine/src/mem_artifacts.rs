@@ -9,17 +9,17 @@
 //!   report as the tool printed it ([`keep_report`]); iOS `mem_leaks {save}` also keeps the
 //!   `.memgraph` of `leaks --outputGraph`; Android's `mem_heap` always keeps its hprof.
 //! - Together they take at most [`budget`] bytes (`SIMEE_MEM_ARTIFACTS_GB`, 4 by default): adding
-//!   one evicts the oldest ([`enforce`], with `sim_core::mem_artifacts::evict`).
+//!   one evicts the oldest ([`enforce`], with `sim_guest::mem_artifacts::evict`).
 
 use std::io::Read;
 use std::path::Path;
 
 use base64::Engine as _;
 use serde_json::{Value, json};
-use sim_core::mem_artifacts::{self as ma, Filter};
 use sim_core::perf::record::{Manifest, Records};
 use sim_core::perf::store::{Store, wall_ms};
 use sim_core::platform::Platform;
+use sim_guest::mem_artifacts::{self as ma, Filter};
 
 use crate::params::{err, need_str, opt_bool, str_param};
 

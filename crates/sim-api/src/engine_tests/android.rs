@@ -742,7 +742,7 @@ fn every_declared_android_method_says_which_backend_ran(shard: usize) {
                     | "push_file"
                     | "pull_file"
                     | "wake_and_unlock"
-                    // `app_list.rs` runs its native path on a fake agent, and `sim_core::app_list` reads stock's text.
+                    // `app_list.rs` runs its native path on a fake agent, and `sim_guest::app_list` reads stock's text.
                     | "apps"
                     | "observe"
                     | "act"
@@ -1727,13 +1727,13 @@ fn install_runs_by_either_backend() {
 
 /// An APK of `com.example.app` that runs from API 35, with one arm64 library aligned for 4 KB pages.
 fn checked_apk(cert: Option<&[u8]>) -> Vec<u8> {
-    use sim_core::axml::testing::Value::{Int, Text};
+    use sim_apk::axml::testing::Value::{Int, Text};
     let manifest: &[(&str, &[_])] = &[
         ("manifest", &[("package", Text("com.example.app")), ("android:versionCode", Int(1))]),
         ("uses-sdk", &[("android:minSdkVersion", Int(35))]),
     ];
-    let library = sim_core::apk_check::testing::elf(&[4096]);
-    sim_core::apk_check::testing::apk(manifest, &[("lib/arm64-v8a/liba.so", &library, true)], cert)
+    let library = sim_apk::apk_check::testing::elf(&[4096]);
+    sim_apk::apk_check::testing::apk(manifest, &[("lib/arm64-v8a/liba.so", &library, true)], cert)
 }
 
 /// `apk_check` (#5474) on the files alone and against a device: its properties, and the installed
@@ -1764,7 +1764,7 @@ fn apk_check_reads_the_files_and_the_device_when_named() {
 
     // An older x86 device that has the app with another key.
     std::fs::write(tools.join("apk-check.facts"), "abis=x86\napi=30\npage=4096\n").expect("facts");
-    std::fs::write(tools.join("base.apk"), sim_core::apk_sign::testing::signed_apk(b"another")).expect("installed");
+    std::fs::write(tools.join("base.apk"), sim_apk::apk_sign::testing::signed_apk(b"another")).expect("installed");
     let out = run(&mut s, "apk_check", json!({"path": apk})).expect("device");
     assert_eq!(codes(&out), ["no_matching_abi", "min_sdk_too_high", "installed_signer_mismatch"], "{out}");
     let failure = crate::failure::of("apk_check", &json!({}), &out).expect("it can't be installed");
@@ -1830,7 +1830,7 @@ fn install_checks_the_signer_and_recovers_only_when_told() {
         "Packages:\n  Package [com.example.app] (a1b2c3d):\n    versionCode=1\n    User 0: ceDataInode=7 installed=true hidden=false\n",
     )
     .expect("dumpsys");
-    std::fs::write(tools.join("base.apk"), sim_core::apk_sign::testing::signed_apk(b"cert")).expect("apk");
+    std::fs::write(tools.join("base.apk"), sim_apk::apk_sign::testing::signed_apk(b"cert")).expect("apk");
     let info = run(&mut s, "app_info", json!({"bundle_id": "com.example.app", "backend": "stock"})).expect("info");
     let mine = info["signing"]["certificates"][0]["sha256"].clone();
     let other = "00".repeat(32);
@@ -2067,7 +2067,7 @@ fn app_info_reads_dumpsys_and_the_signing_block() {
         "Activity Resolver Table:\n  Non-Data Actions:\n      android.intent.action.MAIN:\n        8e1f2a3 com.example.app/.MainActivity filter 5a6b7c8\n          Action: \"android.intent.action.MAIN\"\n          Category: \"android.intent.category.LAUNCHER\"\n\nPackages:\n  Package [com.example.app] (a1b2c3d):\n    versionCode=42 minSdk=24 targetSdk=34\n    versionName=1.4.2\n    flags=[ DEBUGGABLE HAS_CODE ]\n    lastUpdateTime=2026-12-02 11:30:00\n",
     )
     .expect("dumpsys");
-    std::fs::write(tools.join("base.apk"), sim_core::apk_sign::testing::signed_apk(b"cert")).expect("apk");
+    std::fs::write(tools.join("base.apk"), sim_apk::apk_sign::testing::signed_apk(b"cert")).expect("apk");
     let out = run(&mut s, "app_info", json!({"bundle_id": "com.example.app"})).expect("auto");
     assert_eq!(out["backend_used"], "stock", "{out}");
     assert!(out["fallback_reason"].is_string(), "auto tried native first: {out}");
@@ -2091,7 +2091,7 @@ fn app_info_reads_dumpsys_and_the_signing_block() {
     std::fs::remove_file(tools.join("apk-cut")).expect("whole again");
 
     // An APK signed with v1 alone (#2675): its PKCS#7 file names the signer.
-    use sim_core::apk_sign::testing::{fake_cert, v1_apk};
+    use sim_apk::apk_sign::testing::{fake_cert, v1_apk};
     let (ca, leaf) = (fake_cert(1, "ca"), fake_cert(9, "leaf"));
     std::fs::write(tools.join("base.apk"), v1_apk(&[ca, leaf], 1)).expect("v1 apk");
     let out = run(&mut s, "app_info", json!({"bundle_id": "com.example.app", "backend": "stock"})).expect("v1");
@@ -3467,8 +3467,8 @@ fn tap_and_swipe_wait_retry_and_answer_alerts_through_the_dispatcher() {
 fn an_apps_display_is_tapped_and_shot_by_either_path() {
     const PROBE: &str = "virtual:dev.simee.dispprobe:Second screen";
     let (mut s, root, adb, emulator, agent) = agent_session("appdisplay");
-    adb.put("dumpsys.display", include_bytes!("../../../sim-core/testdata/display-inventory/app-displays/api36-logical-displays.txt"));
-    let listed = include_bytes!("../../../sim-core/testdata/display-inventory/app-displays/api36-surfaceflinger-displays.txt");
+    adb.put("dumpsys.display", include_bytes!("../../../sim-guest/testdata/display-inventory/app-displays/api36-logical-displays.txt"));
+    let listed = include_bytes!("../../../sim-guest/testdata/display-inventory/app-displays/api36-surfaceflinger-displays.txt");
     adb.put("dumpsys.sf-displays", listed);
     let last = || agent.requests.lock().expect("requests").last().cloned().expect("a request");
 

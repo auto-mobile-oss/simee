@@ -220,7 +220,7 @@ pub struct Settings {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DevtoolsPrefs {
-    pub dock: sim_core::devtools::Dock,
+    pub dock: sim_ui::devtools::Dock,
     pub size: f32,
     pub panel: String,
 }

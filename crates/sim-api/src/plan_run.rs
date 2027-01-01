@@ -19,17 +19,17 @@
 //! - The step port is the dispatcher ([`Dispatch`]), so the lease gate applies to a step as to any
 //!   call. `plan_run` carries `owner` into every step.
 //! - A step that names an element (`tapOn`, `waitFor`, a swipe's container, `highlight`) is resolved
-//!   against a fresh `observe` by `sim_core::selector`'s resolver, AutoMobile's rules (#4459, #4456):
+//!   against a fresh `observe` by `sim_ui::selector`'s resolver, AutoMobile's rules (#4459, #4456):
 //!   exact text first, then case-insensitive contains, `match: regex`, ranked candidates, a tap on
 //!   the clickable owner, nodes off screen skipped. `exact: true` brings back the old lookup of
 //!   every selector: the first node whose own text or id equals it, case-sensitively, with no
 //!   ranking and no promotion.
 //!
-//! - A swipe or scroll with `lookFor` (#4461) is `sim_core::selector::scroll_search`: swipes across
+//! - A swipe or scroll with `lookFor` (#4461) is `sim_ui::selector::scroll_search`: swipes across
 //!   the scroll container until the element shows, the same way on both platforms. The search reads
 //!   this run's clock for `maxTime` and its cancel flag between swipes, as a `waitFor` does.
 //! - A `tapOn` with `preTapStability` (#4561, Android) reads the element again until two reads agree on
-//!   its bounds before it taps: `sim_core::selector::stable_tap`, under this run's cancel and clock.
+//!   its bounds before it taps: `sim_ui::selector::stable_tap`, under this run's cancel and clock.
 //!
 //! Limits, until their issues: a step naming a plan `device` label has no port (a plan runs on the
 //! one device the call names).
@@ -44,11 +44,11 @@ use serde_json::{Map, Value, json};
 use sim_core::a11y::wire::ObserveFrame;
 use sim_core::perf::store::Store;
 use sim_core::platform::Platform;
-use sim_core::selector as lookup;
-use sim_core::selector::scroll_search::{self, Direction, Ended, Limits, Move, Surface};
-use sim_core::selector::{Intent, Query, stable_tap};
 use sim_plan::plan::run::{Capture, Clock, Outcome, PortError, Ports, RunOptions, RunRecord, Searched, StepPort, StepStatus, run};
 use sim_plan::plan::{DeviceFacts, MappedStep, Plan, PlanPlatform, Resolve, Step, Target};
+use sim_ui::selector as lookup;
+use sim_ui::selector::scroll_search::{self, Direction, Ended, Limits, Move, Surface};
+use sim_ui::selector::{Intent, Query, stable_tap};
 
 use crate::act_around::Found;
 use crate::by_selector::{self, Goal, SWIPE_TRAVEL, pick};
@@ -300,7 +300,7 @@ pub(crate) struct Request {
 /// - `system_alerts`: around every acting step, the call's mode, else the device's policy.
 pub(crate) fn around_of(p: &Value) -> Result<Map<String, Value>, String> {
     let mut around = Map::new();
-    if let Some(wait) = sim_core::act_settle::Options::embedded_settings(p.get("wait_settled"))? {
+    if let Some(wait) = sim_ui::act_settle::Options::embedded_settings(p.get("wait_settled"))? {
         around.insert("wait_settled".into(), wait);
     }
     match p.get("retry_if_no_change") {
@@ -311,8 +311,8 @@ pub(crate) fn around_of(p: &Value) -> Result<Map<String, Value>, String> {
         Some(other) => return Err(format!("`retry_if_no_change` is true or false, not {other}")),
     }
     if let Some(v) = p.get("system_alerts").filter(|v| !v.is_null()) {
-        let mode = v.as_str().ok_or_else(|| format!("`system_alerts` is one of {}, not {v}", sim_core::alert_policy::Mode::CHOICES))?;
-        sim_core::alert_policy::Mode::parse(mode)?;
+        let mode = v.as_str().ok_or_else(|| format!("`system_alerts` is one of {}, not {v}", sim_ui::alert_policy::Mode::CHOICES))?;
+        sim_ui::alert_policy::Mode::parse(mode)?;
         around.insert("system_alerts".into(), v.clone());
     }
     Ok(around)
@@ -958,11 +958,11 @@ impl Port<'_> {
         if !matches!(self.dispatch.platform(), Some(PlanPlatform::Android | PlanPlatform::Ios)) {
             return;
         }
-        let asked = self.around.get("wait_settled").map(|w| sim_core::act_settle::Options::parse(Some(w), false));
+        let asked = self.around.get("wait_settled").map(|w| sim_ui::act_settle::Options::parse(Some(w), false));
         let Some(Ok(Some(mut options))) = asked else { return };
-        if options == sim_core::act_settle::Options::embedded() {
+        if options == sim_ui::act_settle::Options::embedded() {
             // The default is a tap's. A fling or a cold start takes longer to come to rest.
-            options.timeout_ms = sim_core::act_settle::DEFAULT_TIMEOUT_MS;
+            options.timeout_ms = sim_ui::act_settle::DEFAULT_TIMEOUT_MS;
         }
         let read = |port: &mut Self| {
             let bound = Duration::from_millis(STILL_READ_MS);
@@ -980,7 +980,7 @@ impl Port<'_> {
             }
         }
         let port = std::cell::RefCell::new(self);
-        sim_core::act_settle::wait(
+        sim_ui::act_settle::wait(
             options,
             || {
                 read(&mut port.borrow_mut()).map_err(|e| match e {
@@ -1247,7 +1247,7 @@ impl StepPort for Port<'_> {
 
 impl Port<'_> {
     /// A tap's `preTapStability` (#4561): reads the element again until two reads agree on its
-    /// bounds (`sim_core::selector::stable_tap`), then fills `x` and `y` from the last frame. Each
+    /// bounds (`sim_ui::selector::stable_tap`), then fills `x` and `y` from the last frame. Each
     /// read is under this run's cancel; a cancel sends nothing, and says so.
     fn stable_point(
         &mut self,

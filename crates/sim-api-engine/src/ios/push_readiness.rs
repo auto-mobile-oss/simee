@@ -1,14 +1,14 @@
-//! `push_readiness` on a simulator (#5631): what `sim_core::push_readiness` judges, read from the
+//! `push_readiness` on a simulator (#5631): what `sim_guest::push_readiness` judges, read from the
 //! host: its chip, macOS and Xcode, the installed bundle's entitlements, and what the device keeps of
 //! the app's notification settings and its registration for pushes. Nothing is changed and nothing is sent.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-use sim_core::ios_notification_settings::Authorization;
-use sim_core::ios_notifications::PushRegistration;
-use sim_core::push_readiness::{self as push, Host};
 use sim_coresim::Device;
+use sim_guest::push_readiness::{self as push, Host};
+use sim_ios_guest::ios_notification_settings::Authorization;
+use sim_ios_guest::ios_notifications::PushRegistration;
 
 use super::{Session, app_container_stock, booted_with_simctl};
 use crate::params::need_str;
@@ -99,7 +99,7 @@ fn entitlements(app: &Path) -> Result<Value, String> {
     let info = crate::app_info::info_plist(&bytes)?;
     let exe = info["CFBundleExecutable"].as_str().ok_or_else(|| format!("{}: Info.plist names no executable", app.display()))?;
     let (mut file, _) = crate::app_info::open_executable(app, exe)?;
-    let sig = sim_core::codesign::read_from(&mut file).ok_or_else(|| format!("{}: `{exe}` isn't a 64-bit Mach-O", app.display()))?;
+    let sig = sim_apk::codesign::read_from(&mut file).ok_or_else(|| format!("{}: `{exe}` isn't a 64-bit Mach-O", app.display()))?;
     match sig.entitlements_xml.as_deref() {
         None => Ok(json!({})),
         Some(xml) => sim_core::plist::xml_to_json(xml).ok_or_else(|| "its entitlements aren't a property list".to_owned()),

@@ -1,6 +1,6 @@
 //! `haptics` on Android (#2954): records the vibrations apps ask for and reads them back. The
 //! vibrator service keeps each vibration (an emulator's vibrator HAL accepts every effect, so the
-//! framework records it as a phone would), and `dumpsys` prints them ([`sim_core::haptics`]).
+//! framework records it as a phone would), and `dumpsys` prints them ([`sim_guest::haptics`]).
 //!
 //! `start` reads the guest's clock (`date`) and keeps it as the recording's mark in the AVD's
 //! simee state (`haptics.json`); `read` answers the vibrations since the mark; `stop` answers them
@@ -11,8 +11,8 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use sim_android::{Android, Device};
-use sim_core::haptics::{self, Mark};
 use sim_core::platform::Platform;
+use sim_guest::haptics::{self, Mark};
 
 use crate::android_fault::Shell;
 use crate::params::{need_str, str_param};
@@ -279,7 +279,7 @@ mod tests {
     fn api_30_reads_a_guest_in_french_to_the_millisecond() {
         let d = dir("french");
         let record = d.join(RECORD_FILE);
-        let (dump, rest) = include_str!("../../sim-core/testdata/dumpsys-vibrator-api30-fr.txt").split_once("--proto\n").expect("dumps");
+        let (dump, rest) = include_str!("../../sim-guest/testdata/dumpsys-vibrator-api30-fr.txt").split_once("--proto\n").expect("dumps");
         let times = rest.lines().next().expect("times");
         let start = "2026-12-25T09:27:20.000-0600";
         let g = Guest { times, ..Guest::new(start, "2026-12-25T09:40:00.000-0600", dump) };

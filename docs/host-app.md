@@ -402,7 +402,7 @@ Where this differs from a phone or an emulator:
 | `outside` | another app, a dialog, a share sheet, the on-screen keyboard, the network, a broadcast nothing here receives or answers, one the system keeps |
 
 `from` is the app's own line that asked, when there is one. An entry has `harmless`, with the reason, when it is on
-the reviewed list (`sim_core::host_app`): someone read what the framework does with the answer, and it can't
+the reviewed list (`sim_apk::host_app`): someone read what the framework does with the answer, and it can't
 change what the app does or shows. `exact` is true only when every entry is on that list. **`exact: false` means
 the screen may differ from a device's; `exact: true` doesn't promise that it won't**: the limits below hold either way.
 

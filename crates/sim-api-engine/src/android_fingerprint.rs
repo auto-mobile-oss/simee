@@ -1,4 +1,4 @@
-//! `biometric {action: "enroll"}` on Android (#2473): `sim_core::fingerprint_enroll`'s plan over
+//! `biometric {action: "enroll"}` on Android (#2473): `sim_guest::fingerprint_enroll`'s plan over
 //! adb and the console. Settings is opened and tapped (`input tap`) over adb and read through
 //! simee's UI server (#2114, #5160: the one `observe` runs, or one started for each read; else a
 //! `uiautomator dump`), the sensor touched with the console's `finger touch <id>` and `finger remove` (simee's
@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use sim_a11y::A11yNode;
 use sim_android::apps::Adb;
 use sim_android::{Android, Device};
-use sim_core::fingerprint_enroll::{self, COUNT_COMMAND, Enroll, Pin, Plan, START_COMMAND};
+use sim_guest::fingerprint_enroll::{self, COUNT_COMMAND, Enroll, Pin, Plan, START_COMMAND};
 
 use crate::params::{opt_u64, str_param};
 
@@ -93,7 +93,7 @@ pub fn status(android: &Android, d: &Device) -> Result<Value, String> {
 /// again. With none enrolled the lock isn't touched.
 pub fn unenroll(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {
     let pin = str_param(p, "pin").ok_or("give `pin`, the screen lock's PIN: the fingerprints go when the lock is cleared and set again")?;
-    sim_core::wake_unlock::Pin::parse(pin)?;
+    sim_guest::wake_unlock::Pin::parse(pin)?;
     let adb = d.adb(android)?;
     unenroll_over(&adb, pin, |lock| crate::android_screen_lock::call(android, d, &lock).map(drop), std::thread::sleep)
 }

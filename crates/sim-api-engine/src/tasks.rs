@@ -4,14 +4,14 @@
 //! Shell). Native reads `tasks` through simee's guest agent (`sim_android::settings_agent`, the
 //! app_process server, from API 30), which asks the activity service for the same dump with no
 //! shell; `window_mode`'s native path isn't built, so `backend::DECLARED` says missing and `auto`
-//! runs stock. The parsing and the commands are `sim_core::tasks`'s and `sim_core::window_mode`'s;
+//! runs stock. The parsing and the commands are `sim_guest::tasks`'s and `sim_guest::window_mode`'s;
 //! this runs them, reading the dump back after each command until the task shows the mode.
 
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use sim_core::tasks::Tasks;
-use sim_core::window_mode::{self, FREEFORM_SETTINGS, Mode, Request, Target};
+use sim_guest::tasks::Tasks;
+use sim_guest::window_mode::{self, FREEFORM_SETTINGS, Mode, Request, Target};
 
 use crate::android_ime::{Agent, DeviceAgent};
 use crate::params::{app_param, str_param};
@@ -33,8 +33,8 @@ pub fn native_agent<'a>(d: &sim_android::Device, android: &'a sim_android::Andro
 
 /// `tasks`' native path: the agent's dump of the activity service, parsed as stock's is.
 pub fn tasks_native(agent: &impl Agent) -> Result<Value, String> {
-    let reply = agent.request(&sim_core::tasks::agent_request()).map_err(|e| format!("tasks: {e}"))?;
-    Ok(sim_core::tasks::from_agent(&reply)?.to_json())
+    let reply = agent.request(&sim_guest::tasks::agent_request()).map_err(|e| format!("tasks: {e}"))?;
+    Ok(sim_guest::tasks::from_agent(&reply)?.to_json())
 }
 
 /// How long each command gets to show in the dump, and how often the dump is read.
@@ -74,7 +74,7 @@ pub fn tasks_stock(adb: &sim_android::apps::Adb) -> Result<Value, String> {
 }
 
 fn read(adb: &sim_android::apps::Adb) -> Result<Tasks, String> {
-    Ok(sim_core::tasks::parse(&adb.activities_dump()?))
+    Ok(sim_guest::tasks::parse(&adb.activities_dump()?))
 }
 
 /// `window_mode`'s parameters, checked before anything reaches the device.
@@ -96,7 +96,7 @@ pub fn window_mode_stock(adb: &sim_android::apps::Adb, req: &Request, api: Optio
     let mut out = json!({"task": id, "package": task.package(), "mode": req.mode.as_str(), "previous_mode": previous});
     if window_mode::reached(req, task) {
         out["windowing_mode"] = json!(task.mode);
-        out["bounds"] = json!(task.bounds.map(sim_core::tasks::Bounds::to_json));
+        out["bounds"] = json!(task.bounds.map(sim_guest::tasks::Bounds::to_json));
         out["changed"] = json!(false);
         out["attempts"] = json!([]);
         return Ok(out);
@@ -107,7 +107,7 @@ pub fn window_mode_stock(adb: &sim_android::apps::Adb, req: &Request, api: Optio
     if req.mode == Mode::Freeform {
         for key in FREEFORM_SETTINGS {
             let args = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-            let was = sim_core::settings_provider::parse_get(&adb.settings(&args(&["get", "global", key]))?);
+            let was = sim_guest::settings_provider::parse_get(&adb.settings(&args(&["get", "global", key]))?);
             if was.as_deref() != Some("1") {
                 adb.settings(&args(&["put", "global", key, "1"]))?;
                 changed_settings.insert(key.to_owned(), json!(was));
@@ -170,7 +170,7 @@ pub fn window_mode_stock(adb: &sim_android::apps::Adb, req: &Request, api: Optio
         ));
     };
     out["windowing_mode"] = json!(task.mode);
-    out["bounds"] = json!(task.bounds.map(sim_core::tasks::Bounds::to_json));
+    out["bounds"] = json!(task.bounds.map(sim_guest::tasks::Bounds::to_json));
     out["changed"] = json!(true);
     out["method"] = json!(method);
     out["attempts"] = json!(attempts);
@@ -183,7 +183,7 @@ pub fn window_mode_stock(adb: &sim_android::apps::Adb, req: &Request, api: Optio
 }
 
 /// The task `id` once it reads as `req` asks, within [`SETTLE`]; `None` if it never does.
-fn settled(adb: &sim_android::apps::Adb, id: u32, req: &Request) -> Result<Option<sim_core::tasks::Task>, String> {
+fn settled(adb: &sim_android::apps::Adb, id: u32, req: &Request) -> Result<Option<sim_guest::tasks::Task>, String> {
     let start = Instant::now();
     loop {
         if let Some(task) = read(adb)?.tasks.into_iter().find(|t| t.id == id)

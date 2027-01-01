@@ -14,8 +14,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use sim_core::wear::COMPANION_PORT;
-use sim_core::wear_direct::{self as direct, PlayFacts};
+use sim_guest::wear::COMPANION_PORT;
+use sim_guest::wear_direct::{self as direct, PlayFacts};
 
 use crate::apps::Adb;
 use crate::wear_direct::{Pace, Prepared, Tools, prepare_as};
@@ -56,7 +56,7 @@ pub fn serving(phone: &Adb, pace: Pace) -> bool {
     if listens() {
         return true;
     }
-    let _ = phone.shell(sim_core::wear::STATUS_COMMAND, phone.deadlines.query);
+    let _ = phone.shell(sim_guest::wear::STATUS_COMMAND, phone.deadlines.query);
     let deadline = std::time::Instant::now() + pace.wait;
     while std::time::Instant::now() < deadline {
         std::thread::sleep(pace.poll);
@@ -70,7 +70,7 @@ pub fn serving(phone: &Adb, pace: Pace) -> bool {
 /// What a Play phone has for the account-free setup. `companion` is the package of the watch's
 /// companion app; `sysdir` the phone's system image, whose userdebug sibling a debug boot needs.
 pub fn play_facts(phone: &Adb, companion: &str, sysdir: Option<&Path>, pace: Pace) -> Result<PlayFacts, String> {
-    let gms = phone.package_version(sim_core::wear::GMS_PACKAGE)?.installed();
+    let gms = phone.package_version(sim_guest::wear::GMS_PACKAGE)?.installed();
     let module = phone
         .run(&["shell", direct::MODULE_COMMAND], phone.deadlines.query)
         .is_ok_and(|(_, text)| text.trim().parse::<u32>().is_ok_and(|n| n > 0));
@@ -151,7 +151,7 @@ pub fn sqlite_for(sysdir: &Path, state: &Path) -> Result<PathBuf, String> {
 
 /// [`Reboots`] for a running AVD: the console's `kill`, then emu again on the same console port,
 /// so its adb serial stays the same, with the flags the phone was started with
-/// ([`sim_core::relaunch::carried_flags`] of its command line, #1265): a phone started with
+/// ([`sim_guest::relaunch::carried_flags`] of its command line, #1265): a phone started with
 /// `-memory`, `-cores` or `-gpu`, by simee, the stock emulator or by hand, comes back with them.
 /// Before the first stop, [`Reboots::refusal`] runs that command line through emu's own parser
 /// ([`Device::check_launch`]): a phone emu wouldn't start again is left running.
@@ -163,15 +163,15 @@ pub struct AvdReboots<'a> {
     /// What each boot adds to simee's own launch flags.
     pub flags: Vec<String>,
     /// Where [`AvdReboots::flags`] were read (`None`: nowhere, so none are carried).
-    pub source: Option<sim_core::relaunch::Source>,
+    pub source: Option<sim_guest::relaunch::Source>,
 }
 
 impl<'a> AvdReboots<'a> {
     pub fn new(android: &'a Android, device: &Device) -> Result<AvdReboots<'a>, String> {
         let running = device.running()?;
         let line = android.instance_command_line(running);
-        let flags = line.as_ref().map(|(argv, _)| sim_core::relaunch::carried_flags(argv)).unwrap_or_default();
-        let flags = sim_core::relaunch::with_project_file(flags, android.pinned_in(running).as_deref());
+        let flags = line.as_ref().map(|(argv, _)| sim_guest::relaunch::carried_flags(argv)).unwrap_or_default();
+        let flags = sim_guest::relaunch::with_project_file(flags, android.pinned_in(running).as_deref());
         let source = line.map(|(_, source)| source);
         Ok(AvdReboots { android, avd: device.info.udid.clone(), port: running.console_port, timeout: BOOT_WAIT, flags, source })
     }
@@ -185,7 +185,7 @@ impl<'a> AvdReboots<'a> {
 
 impl Reboots for AvdReboots<'_> {
     fn refusal(&self) -> Option<String> {
-        if sim_core::relaunch::read_only(&self.flags) {
+        if sim_guest::relaunch::read_only(&self.flags) {
             return Some(format!(
                 "{} runs with -read-only, which keeps every disk write in memory: what its debug boot sets up would be gone at \
                  the next boot. Start it without -read-only and link again",
@@ -195,8 +195,8 @@ impl Reboots for AvdReboots<'_> {
         // The debug boot's own command line, as `reboot` will run it: the normal boot after it
         // has the same words but `-debug-boot`, a switch.
         let checked = self.android.device(&self.avd).and_then(|d| d.check_launch(Some(self.port), &self.boot_flags(true)));
-        let source = self.source.unwrap_or(sim_core::relaunch::Source::Advertised);
-        checked.err().map(|why| sim_core::relaunch::unparsed(&self.avd, &self.flags, source, &why))
+        let source = self.source.unwrap_or(sim_guest::relaunch::Source::Advertised);
+        checked.err().map(|why| sim_guest::relaunch::unparsed(&self.avd, &self.flags, source, &why))
     }
 
     fn reboot(&mut self, debug: bool) -> Result<Adb, String> {
@@ -289,7 +289,7 @@ mod tests {
 
     fn reboots_with<'a>(android: &'a Android, line: &str) -> AvdReboots<'a> {
         let argv: Vec<String> = line.split_whitespace().map(String::from).collect();
-        let flags = sim_core::relaunch::carried_flags(&argv);
+        let flags = sim_guest::relaunch::carried_flags(&argv);
         AvdReboots { android, avd: "pixel".into(), port: 5556, timeout: BOOT_WAIT, flags, source: None }
     }
 
@@ -309,7 +309,7 @@ mod tests {
         // No such AVD here: the check fails before any reboot, and says why.
         let android = Android::new(emu_avd::Env { sdk_root: None, avd_home: std::env::temp_dir().join("wd-refuse-none") });
         let mut r = reboots_with(&android, "emu -avd pixel -cores 2");
-        r.source = Some(sim_core::relaunch::Source::ProcessTable);
+        r.source = Some(sim_guest::relaunch::Source::ProcessTable);
         let why = r.refusal().expect("refused");
         assert!(why.starts_with("emu would not start pixel again") && why.contains("-cores 2"), "{why}");
         assert!(why.contains("process table") && why.contains("left running"), "{why}");
@@ -394,11 +394,11 @@ mod tests {
     fn play_facts_read_the_companion_play_services_and_the_debug_image() {
         let rig = AdbRig::new("play-facts");
         let phone = rig.adb(PHONE);
-        let f = play_facts(&phone, sim_core::wear::PIXEL_COMPANION, None, FAST).expect("facts");
+        let f = play_facts(&phone, sim_guest::wear::PIXEL_COMPANION, None, FAST).expect("facts");
         assert!(!f.companion_installed && f.gms && f.wearable_module && !f.serving);
         assert!(f.debug_boot.is_err(), "no image to debug-boot from");
         assert_eq!(direct::play_preflight("Pixel", &f).len(), 1);
-        rig.fake.wear(&format!("pkg.{}", sim_core::wear::PIXEL_COMPANION), PHONE, "    versionCode=1 minSdk=26\n");
-        assert!(play_facts(&phone, sim_core::wear::PIXEL_COMPANION, None, FAST).expect("facts").companion_installed);
+        rig.fake.wear(&format!("pkg.{}", sim_guest::wear::PIXEL_COMPANION), PHONE, "    versionCode=1 minSdk=26\n");
+        assert!(play_facts(&phone, sim_guest::wear::PIXEL_COMPANION, None, FAST).expect("facts").companion_installed);
     }
 }

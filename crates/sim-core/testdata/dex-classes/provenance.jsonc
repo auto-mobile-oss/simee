@@ -1,6 +1,0 @@
-{
-  "provenance": "synthetic",
-  "summary": "fixture.dex: JUnit 4 classes that run plainly, under Parameterized, and under Robolectric named directly, by a base class, by a subclass of its runner and through AndroidJUnit4",
-  "source": "issue #4486",
-  "reason": "authored for sim-core's dex_classes tests: src/Tests.java, compiled with javac 21 --release 17 against empty stand-ins of the four library types it names, then D8 (build-tools 37.0.0) --release --min-api 35 over the classes of package t only"
-}

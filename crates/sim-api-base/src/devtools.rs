@@ -1,16 +1,16 @@
 //! `devtools` (#3862, part of #3842): a panel of the desktop's DevTools host, as the JSON its
 //! `snapshot` gives. The host is a debug-build feature of the desktop window (a different process
 //! from this server), so it publishes its panels to `<state dir>/devtools/host.json`
-//! (`sim_core::devtools_store`) and this reads them back. A machine with no host running, which
+//! (`sim_ui::devtools_store`) and this reads them back. A machine with no host running, which
 //! includes every release build of the desktop, gets an error that says so and how to start one.
 //!
 //! No device and no stock tool is involved: there is one path, so `backend` doesn't apply.
 
 use serde_json::{Value, json};
-use sim_core::devtools::{self, Level, PANELS};
-use sim_core::devtools_elements;
-use sim_core::devtools_store::{self, ConsoleQuery};
 use sim_core::highlight_store::now_ms;
+use sim_ui::devtools::{self, Level, PANELS};
+use sim_ui::devtools_elements;
+use sim_ui::devtools_store::{self, ConsoleQuery};
 
 use crate::params::{opt_bool, opt_u64, str_param};
 
@@ -78,7 +78,7 @@ fn query(p: &Value) -> Result<ConsoleQuery, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sim_core::devtools::Ring;
+    use sim_ui::devtools::Ring;
 
     fn dir(name: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("simee-devtools-api-{name}-{}", std::process::id()));
@@ -117,7 +117,7 @@ mod tests {
     #[test]
     fn returns_the_actions_ring_and_the_gate() {
         let d = dir("actions");
-        let mut log = sim_core::devtools_actions::ActionLog::default();
+        let mut log = sim_ui::devtools_actions::ActionLog::default();
         log.record(1, "Select(\"A1\")", 120, Some(true), false);
         log.record(2, "Refresh", 80, Some(false), false);
         log.set_gate(true, &["Boot(\"B2\")".to_owned()], 0);
@@ -134,7 +134,7 @@ mod tests {
 
     #[test]
     fn answers_elements_and_the_selected_elements_styles() {
-        use sim_core::devtools_elements::{Node, Paint, Tree};
+        use sim_ui::devtools_elements::{Node, Paint, Tree};
         let d = dir("elements");
         let node = Node {
             index: 0,

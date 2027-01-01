@@ -1,7 +1,7 @@
 //! The Events pane's live source (#3442): a device's SDK events from `sdk_events`, beside the
 //! recording's rows.
 //!
-//! - **Rows** come from `sim_core::sdk_channel::view`: a feed of the answers' events in cursor
+//! - **Rows** come from `sim_ui::sdk_channel::view`: a feed of the answers' events in cursor
 //!   order, a gap row where the log dropped some, and the kind, bundle and text filters. A thread
 //!   long-polls `sdk_events` from the feed's cursor while the pane shows; the window only reads
 //!   what it left ([`LiveSource::poll`]).
@@ -17,9 +17,9 @@ use rune::tok::{self, Theme, radius, type_};
 use rune::{El, GrowthSpec, ScrollSpec, TextEdit, Tx, Waker, col, row, text};
 use serde_json::{Value, json};
 use sim_api::Session;
-use sim_core::sdk_channel::feed::KINDS;
-use sim_core::sdk_channel::view::{Entry, Feed, Filter, Row, export};
 use sim_recording::timeline::lanes::Tone;
+use sim_ui::sdk_channel::feed::KINDS;
+use sim_ui::sdk_channel::view::{Entry, Feed, Filter, Row, export};
 
 use super::{ROW_H, memo_hash};
 use crate::State;
@@ -411,14 +411,14 @@ pub fn list_el(s: &State, t: Theme) -> El {
     ))
 }
 
-/// A feed of the golden events of `crates/sim-core/testdata/sdk`, a gap among them (the scenes').
+/// A feed of the golden events of `crates/sim-ui/testdata/sdk`, a gap among them (the scenes').
 pub fn fixture_feed() -> Feed {
     let lines = [
-        ("handled_exception", include_str!("../../../crates/sim-core/testdata/sdk/event-handled-exception.json")),
-        ("notification_action", include_str!("../../../crates/sim-core/testdata/sdk/event-notification-action.json")),
-        ("crash", include_str!("../../../crates/sim-core/testdata/sdk/event-crash.json")),
-        ("anr", include_str!("../../../crates/sim-core/testdata/sdk/event-anr.json")),
-        ("navigation", include_str!("../../../crates/sim-core/testdata/sdk/event-navigation.json")),
+        ("handled_exception", include_str!("../../../crates/sim-ui/testdata/sdk/event-handled-exception.json")),
+        ("notification_action", include_str!("../../../crates/sim-ui/testdata/sdk/event-notification-action.json")),
+        ("crash", include_str!("../../../crates/sim-ui/testdata/sdk/event-crash.json")),
+        ("anr", include_str!("../../../crates/sim-ui/testdata/sdk/event-anr.json")),
+        ("navigation", include_str!("../../../crates/sim-ui/testdata/sdk/event-navigation.json")),
     ];
     let page = |from: usize, to: usize, dropped: u64| {
         let events: Vec<Value> = (from..to)

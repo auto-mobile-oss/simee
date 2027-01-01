@@ -146,7 +146,7 @@ Request kinds (#2482) are exactly the in-app-only rows: `capabilities`, `screen_
 `car.action`, `accessibility.focus`, `accessibility.magic_tap`, and `keystore.reset`.
 `sim-core` validates kinds and payload shapes before anything is sent.
 
-`sim_core::sdk_channel` (#3322) is that validation. Every payload is an object, and these string
+`sim_ui::sdk_channel` (#3322) is that validation. Every payload is an object, and these string
 fields are required: `trigger` (`trigger`), `observation.action` and `car.action` (`action`),
 `webview.snapshot` (`webview`), `webview.action` (`webview`, `action`), `accessibility.focus` (`id`)
 and `keystore.reset` (`scope`). An app-defined capability id (1-128 of `a-z`, `0-9`, `.`, `_`, `-`) is
@@ -160,7 +160,7 @@ them.
 `sdk_capabilities {device, bundle_id}` answers the capability document from the newest connection's
 `hello` (or its latest `capabilities` message) and the ids in it. `sdk_request {device, bundle_id,
 kind, payload?, timeout_ms?, process?}` checks, before any `req` is sent
-(`sim_core::sdk_channel::capability`):
+(`sim_ui::sdk_channel::capability`):
 
 1. the kind and payload (`invalid_payload`, naming the field);
 2. that the app declares the capability the kind needs (`capability_missing`, listing what it does
@@ -216,7 +216,7 @@ The MCP resource `simee://devices/{device}/sdk-events/{bundle_id}` reads the fir
 
 | Part | Owner |
 | --- | --- |
-| The channel's wire types | `sim-core` (a `sdk_channel` module, #2479), with golden JSON lines in `crates/sim-core/testdata/sdk/` that the Kotlin and Swift tests read, so the three implementations can't drift |
+| The channel's wire types | `sim-core` (a `sdk_channel` module, #2479), with golden JSON lines in `crates/sim-ui/testdata/sdk/` that the Kotlin and Swift tests read, so the three implementations can't drift |
 | The connection protocol and event log | `sim-core` (`sdk_channel::conn`, a state machine with `now` passed in, and `sdk_channel::ring`, #3323); the socket thread is `sim-api`'s `sdk_host.rs` |
 | The event JSON inside `batch` | AutoMobile's `protocol/SdkEvent.kt` and `Events/SdkEvent.swift`, unchanged; `sim-core` decodes them and keeps unknown types raw |
 | `ios/sdk-wire` | stays AutoMobile's. Its in-app-only models (capabilities, observation, WebView, CarPlay, triggers) move into `ondevice/ios` with the iOS SDK's port; `SdkRoute` and `SdkSimulatorPort` don't, since the new SDK serves no routes |
@@ -227,7 +227,7 @@ The MCP resource `simee://devices/{device}/sdk-events/{bundle_id}` reads the fir
 
 - **#2479 (Android).** Native is emu's NAT redirect of `10.0.2.2:41000` to `<avd>/simee/sdk.sock`;
   stock is an `adb reverse` port the SDK dials. CtrlProxy's relay is not a path, so #2479 no longer
-  needs #2457. It also writes and removes the channel file, and adds `sim_core::sdk_channel` with the
+  needs #2457. It also writes and removes the channel file, and adds `sim_ui::sdk_channel` with the
   golden lines.
 - **#2480 (iOS).** simee listens on an ephemeral loopback port named in the channel file, not on
   `sdk-port-contract.json`'s ports; physical devices are a follow-up.

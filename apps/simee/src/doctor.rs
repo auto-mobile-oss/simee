@@ -31,7 +31,7 @@ pub fn params(platform: Option<&str>, recommend: bool, project: Option<&std::pat
 /// Adds the project file (`simee.toml` or `.simee/android.toml`) found from `dir`, for its pinned settings (#6174): a server doesn't
 /// run in the caller's directory.
 pub fn set_project(params: &mut Value, dir: Option<&std::path::Path>) {
-    if let Some(file) = dir.and_then(sim_core::android_project::find_up) {
+    if let Some(file) = dir.and_then(sim_apk::android_project::find_up) {
         params["project_file"] = json!(file);
     }
 }

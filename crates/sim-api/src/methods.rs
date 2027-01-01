@@ -944,7 +944,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          data (Android: `pm clear`; iOS: the app stopped and its data container emptied, its layout kept), puts back each \
          settings row that changed and deletes each added since (Android: through simee's settings agent where it runs, else \
          adb's `settings`, and dark mode, Do Not Disturb, airplane mode, Wi-Fi, Bluetooth and mobile data also through the service \
-         that acts on them; iOS: through the setter each has), and on Android removes each file those folders gained since, with its media store row (#5585): whoever added it, so also one put there by hand after the capture. The AutoMobile driver (`sim_core::device_baseline::AUTOMOBILE_DRIVER`: the Android CtrlProxy APK, the \
+         that acts on them; iOS: through the setter each has), and on Android removes each file those folders gained since, with its media store row (#5585): whoever added it, so also one put there by hand after the capture. The AutoMobile driver (`sim_guest::device_baseline::AUTOMOBILE_DRIVER`: the Android CtrlProxy APK, the \
          iOS host app and its XCTest runners) is left alone unless keep_driver is false, and keep lists more apps left alone: \
          never uninstalled or cleared, and on Android the settings rows they changed since the capture stay as they are (their \
          entries added to enabled_accessibility_services, enabled_input_methods and the other component lists, a \
@@ -953,7 +953,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          doesn't stop the rest: it is listed in failed. Returns clean (no failure and no baseline app gone), uninstalled, \
          cleared, files_removed (paths; null when none were compared: the baseline holds no file names, as one captured by simee 0.7 or older, or the files can't be listed now), missing (baseline apps gone, which a reset can't reinstall), settings_put, settings_deleted, ignored \
          (system-managed Android rows that changed on their own, left alone and not counted against clean: \
-         `sim_core::device_baseline::ANDROID_SYSTEM_MANAGED`), kept (installed apps left alone), kept_rows (changed rows left \
+         `sim_guest::device_baseline::ANDROID_SYSTEM_MANAGED`), kept (installed apps left alone), kept_rows (changed rows left \
          as a kept app's), failed and read_ms, apps_ms, settings_ms, files_ms, reset_ms. `status` returns the plan (at_baseline, plan) without changing anything; \
          `forget` drops the record, and so do `delete` and `erase`. Every changed row is restored, not only those a session changed: a restore \
          scoped to the session's own changes is the mutation journal's (`journal_revert`). A file there at the capture stays as the session left it (changed, or gone); renamed or moved it counts as a new one and is removed, except into or out of the trash. Empty folders stay. App group containers, the keychain and other files outside the apps aren't \
@@ -7401,7 +7401,7 @@ fn install_missing_image(s: &mut Session, image: &str, confirm: bool, accept_lic
     if s.android.backend().runtimes().iter().any(|r| r.identifier == image) {
         return Ok(None);
     }
-    let spec = sim_core::android_image::resolve_spec(image, sim_core::form_factor::host_abi())?;
+    let spec = sim_apk::android_image::resolve_spec(image, sim_core::form_factor::host_abi())?;
     let params = json!({"items": ["system-image"], "api": spec.api, "tag": spec.tag, "abi": spec.abi, "confirm": confirm, "accept_android_sdk_license": accept_license});
     let r = dispatch(s, "tooling_install", &params)?;
     let item = &r["results"][0];
@@ -7883,8 +7883,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                     let hw = crate::android::create_hw(p)?;
                     let (image, picked) = match str_param(p, "system_image") {
                         // A bare API level (`36`) is the default tag on this host's ABI (#2374).
-                        Some(image) if sim_core::android_image::is_bare_api(image) => {
-                            (sim_core::android_image::resolve_spec(image, sim_core::form_factor::host_abi())?.package(), false)
+                        Some(image) if sim_apk::android_image::is_bare_api(image) => {
+                            (sim_apk::android_image::resolve_spec(image, sim_core::form_factor::host_abi())?.package(), false)
                         }
                         Some(image) => (image.to_owned(), false),
                         None => {
@@ -8217,7 +8217,7 @@ fn around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     }
     // Given as a part of the screen (#4785, #5468): sent as the same call in pixels.
     if matches!(method, "tap" | "swipe" | "pinch" | "multi_touch" | "drag_path" | "drag_and_drop")
-        && let Some(max) = sim_core::coordinate_space::scale(p)?
+        && let Some(max) = sim_ui::coordinate_space::scale(p)?
     {
         if crate::by_selector::only_elements(method, p) {
             return Err(format!("`coordinate_space` says what `{method}`'s coordinates are; an element has none"));
@@ -8232,7 +8232,7 @@ fn around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         let screen = routed(s, "screen", &asked)?;
         let side = |k: &str| screen[k].as_f64().ok_or_else(|| format!("`screen` gave no {k}, which `coordinate_space` needs"));
         let screen = sim_core::geometry::Size { width: side("width")?, height: side("height")? };
-        return routed_around(s, method, &sim_core::coordinate_space::to_pixels(p, max, screen)?);
+        return routed_around(s, method, &sim_ui::coordinate_space::to_pixels(p, max, screen)?);
     }
     // The tray (#2471): read by this session's `observe`, acted on by its gestures. A simulator whose store of them can't be read is asked for the rows it draws.
     if method == "notification" || method == "notifications" {

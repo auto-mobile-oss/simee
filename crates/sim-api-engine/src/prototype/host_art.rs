@@ -19,7 +19,7 @@ use std::thread::JoinHandle;
 
 use emu_hostart::app;
 use sim_android::host::Native;
-use sim_core::host_app::{self, StoodIn};
+use sim_apk::host_app::{self, StoodIn};
 
 use super::*;
 use crate::host_app::Staying;

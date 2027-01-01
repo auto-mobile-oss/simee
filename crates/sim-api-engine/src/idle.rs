@@ -1,8 +1,8 @@
 //! `wait_idle` (#114; Android #2448): the options both platforms read, and Android's two paths.
-//! The quiet-window wait is `sim_core::idle::wait_idle` on both; only what it watches differs.
+//! The quiet-window wait is `sim_guest::idle::wait_idle` on both; only what it watches differs.
 //!
 //! Android has no frame callback to wake on, so each path reads a frame counter on a short poll
-//! ([`sim_core::idle::Counted`]). **Native**: emu's count of the frames the guest posted (its
+//! ([`sim_guest::idle::Counted`]). **Native**: emu's count of the frames the guest posted (its
 //! console's bare `frames`, over one console session held for the wait): every window on screen,
 //! System UI's and the launcher's included, and nothing runs in the guest. **Stock**: the app's
 //! own `Total frames rendered` from `dumpsys gfxinfo` (the foreground app, or `bundle_id`), cut
@@ -10,11 +10,11 @@
 //! transition drawn by another process (the launcher's, System UI's) is not seen. An app with no
 //! report yet (just launched, not drawn) is waited for, not a failure, and without a `bundle_id`
 //! a different app coming to the front is activity: the wait follows it
-//! ([`sim_core::idle::StockCount`], #2622).
+//! ([`sim_guest::idle::StockCount`], #2622).
 //!
 //! Frames only a system bar drew are not the screen changing (#3938): when a native wait hasn't
 //! ended `LOOK_AFTER` in, a thread asks the guest every `LOOK_EVERY` which windows drew
-//! ([`sim_core::idle_layers`]), and the wait ends once the bars alone did, naming them in
+//! ([`sim_guest::idle_layers`]), and the wait ends once the bars alone did, naming them in
 //! `ignored`. A wait that times out names what was drawing.
 //!
 //! `criterion: jank` (#4477) swaps what counts as still: not "no frames for `quiet_ms`" but
@@ -33,8 +33,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sim_android::apps::Adb;
-use sim_core::idle::{COUNTED, Counted, FirstFrame, HostClock, Still, StockCount};
-use sim_core::idle_layers::{self, Layers};
+use sim_guest::idle::{COUNTED, Counted, FirstFrame, HostClock, Still, StockCount};
+use sim_guest::idle_layers::{self, Layers};
 
 use crate::android_ime::DeviceAgent;
 use crate::params::{opt_bool, opt_u64, str_param};
@@ -98,7 +98,7 @@ pub const JANK_HOLD: Duration = Duration::from_millis(60);
 /// A setup step's failure, as the wait running out when the step began with the budget nearly
 /// spent or used all of it: a clear error, not adb's "timed out after 1ms".
 fn setup_error(e: String, begun: Instant, timeout: Duration, step: &str) -> String {
-    if timeout.saturating_sub(begun.elapsed()) < sim_core::idle::MIN_READ {
+    if timeout.saturating_sub(begun.elapsed()) < sim_guest::idle::MIN_READ {
         format!("{step} used the whole timeout_ms ({} ms) before the wait began ({e})", timeout.as_millis())
     } else {
         e
@@ -108,12 +108,12 @@ fn setup_error(e: String, begun: Instant, timeout: Duration, step: &str) -> Stri
 /// A frame report read's failure, told apart (#4653, #4679): an adb timeout (of the command, or of
 /// adbd taking it, as on a guest busy starting an app) of a read given `left`,
 /// which is all the wait had (under the adb query deadline), is a read cut short
-/// ([`sim_core::idle::ReadError::CutShort`]; `wait_calm` says from the time it had whether it hung
+/// ([`sim_guest::idle::ReadError::CutShort`]; `wait_calm` says from the time it had whether it hung
 /// or the wait ran out); anything else, a hang past the query deadline and a real adb failure
 /// included, is reported as adb said it.
-fn read_error(e: String, left: Duration, query: Duration) -> sim_core::idle::ReadError {
+fn read_error(e: String, left: Duration, query: Duration) -> sim_guest::idle::ReadError {
     let timed_out = sim_android::mem::timed_out(&e) || e.contains(sim_android::adb::native::OPEN_TIMED_OUT);
-    if timed_out && left <= query { sim_core::idle::ReadError::CutShort } else { sim_core::idle::ReadError::Failed(e) }
+    if timed_out && left <= query { sim_guest::idle::ReadError::CutShort } else { sim_guest::idle::ReadError::Failed(e) }
 }
 
 /// What `criterion: jank` asks of a guest, each question given at most `limit` (and never more than
@@ -219,14 +219,14 @@ fn jank_setup(picked: &mut JankPicked, guest: &impl JankGuest, p: &Value, timeou
 }
 
 /// Reads `package`'s report every [`JANK_POLL`] until it has been calm for `hold`.
-fn jank_poll(guest: &impl JankGuest, package: &str, hold: Duration, timeout: Duration) -> Result<sim_core::idle::Calm, String> {
+fn jank_poll(guest: &impl JankGuest, package: &str, hold: Duration, timeout: Duration) -> Result<sim_guest::idle::Calm, String> {
     let mut criterion = sim_core::frames::JankCriterion::default();
     // Each read gets what is left of the wait, so a hung guest can't overrun `timeout_ms`.
     let read = |left: Duration| match guest.stats(package, left) {
         Ok(stats) => Ok(stats.map(|s| criterion.calm(&s))),
         Err(e) => Err(read_error(e, left, guest.query())),
     };
-    sim_core::idle::wait_calm(read, canceled, &mut HostClock, JANK_POLL, hold, timeout)
+    sim_guest::idle::wait_calm(read, canceled, &mut HostClock, JANK_POLL, hold, timeout)
 }
 
 /// Android's `wait_idle {criterion: jank}`: zeroes the app's gfxinfo stats, then reads them every
@@ -320,7 +320,7 @@ pub fn answer(still: &Still) -> Value {
 }
 
 /// How long a native wait goes on before it asks which windows draw: above an ordinary transition,
-/// and [`sim_core::idle::FIRST_FRAME_CAP`], so an input's first frame is never taken for a bar's.
+/// and [`sim_guest::idle::FIRST_FRAME_CAP`], so an input's first frame is never taken for a bar's.
 const LOOK_AFTER: Duration = Duration::from_millis(600);
 
 /// How long between two looks (each runs about 100 ms of `dumpsys` in the guest).
@@ -416,7 +416,7 @@ fn wait_past_bars(
         Ok(n)
     };
     let stop = || canceled().or_else(|| shared.bars().is_some().then(|| BARS.to_owned()));
-    let ended = sim_core::idle::wait_idle_after(&mut Counted::new(counted, stop, HostClock, every), quiet, timeout, COUNTED, input);
+    let ended = sim_guest::idle::wait_idle_after(&mut Counted::new(counted, stop, HostClock, every), quiet, timeout, COUNTED, input);
     drop(over);
     match ended {
         Ok(still) => Ok((still, Vec::new())),
@@ -520,7 +520,7 @@ pub fn android_wait(picked: Picked<'_>, look: &Look, stamp: Value, p: &Value, in
         return Ok(v);
     }
     let mut probe = Counted::new(read, canceled, HostClock, picked.every);
-    let still = sim_core::idle::wait_idle_after(&mut probe, quiet, timeout, COUNTED, input).map_err(|e| {
+    let still = sim_guest::idle::wait_idle_after(&mut probe, quiet, timeout, COUNTED, input).map_err(|e| {
         match (&picked.bundle_id, &picked.missing) {
             (Some(package), Some(missing)) if missing.get() && e.contains("kept changing") => {
                 format!("{} has no frame report after {} ms: it isn't running or hasn't drawn yet", package.borrow(), timeout.as_millis())
@@ -548,7 +548,7 @@ mod tests {
         let ms = Duration::from_millis;
         let slow = "the guest socket @simee-settings through adb's port 5: Resource temporarily unavailable (os error 35)";
         let cut = dump_error(slow.into(), ms(92), ms(92));
-        assert_eq!(read_error(cut, ms(92), ms(10_000)), sim_core::idle::ReadError::CutShort);
+        assert_eq!(read_error(cut, ms(92), ms(10_000)), sim_guest::idle::ReadError::CutShort);
         assert_eq!(dump_error("dumpsys gfxinfo: x".into(), ms(5), ms(92)), "dumpsys gfxinfo: x");
         let never = format!("{}no d8", sim_android::settings_agent::START_FAILED);
         assert_eq!(dump_error(never.clone(), ms(900), ms(92)), never, "it never ran");
@@ -556,7 +556,7 @@ mod tests {
 
     #[test]
     fn a_read_that_ran_out_of_the_waits_time_is_told_from_an_adb_failure() {
-        use sim_core::idle::ReadError::{CutShort, Failed};
+        use sim_guest::idle::ReadError::{CutShort, Failed};
         let ms = Duration::from_millis;
         let timeout = |t: &str| format!("`adb -s emulator-5590 shell dumpsys gfxinfo com.x` timed out after {t}ms; stopped it");
         for left in [1, 59, 92, 120, 139, 3000] {

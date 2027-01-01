@@ -1,6 +1,6 @@
 //! The connections a host makes for a prototype: an HTTP call, a server-sent event stream and a
 //! WebSocket, each to an address checked by the strict egress policy
-//! (`sim_core::local_network::egress`). A name is resolved once, every address it gives must be
+//! (`sim_guest::local_network::egress`). A name is resolved once, every address it gives must be
 //! allowed, and the connection goes to one of those: a name that answers differently later reaches
 //! nothing. Each runs on a thread of its own and ends soon after its stop flag is set.
 
@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use sim_core::local_network::egress::{Strict, check_url};
+use sim_guest::local_network::egress::{Strict, check_url};
 use sim_netshape::replay::{Stream, public_tls};
 use sim_prototype::host::http::{self, Body, Head};
 use sim_prototype::host::{

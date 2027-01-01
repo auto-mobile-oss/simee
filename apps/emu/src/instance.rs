@@ -17,8 +17,8 @@ use emu_avd::pick::{self, AngleImage, default_egl, own_angle_fault, pipe_gles, t
 use emu_avd::{Avd, BootConfig};
 use emu_vmm::layout::slots;
 use emu_vmm::{DiskMode, DiskPatch, DiskSpec};
+use sim_apk::host_class::HostClass;
 use sim_core::guest_flags;
-use sim_core::host_class::HostClass;
 use sim_core::platform::{AndroidOs, SubPlatform};
 
 use crate::args::Opts;

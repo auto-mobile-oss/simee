@@ -166,10 +166,10 @@ impl Adb {
         args: &[String],
         env: &[(String, String)],
         limits: ExecLimits,
-        root: Option<sim_core::root_access::Access>,
+        root: Option<sim_guest::root_access::Access>,
     ) -> Result<Executed, String> {
         let wrap = |line: String| match root {
-            Some(access) => sim_core::root_access::wrap(access, &line),
+            Some(access) => sim_guest::root_access::wrap(access, &line),
             None => line,
         };
         let line = wrap(exec_line(program, args, env)?);

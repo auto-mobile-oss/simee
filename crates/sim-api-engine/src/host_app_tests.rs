@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use emu_sdk::hostart::Pinned;
-use sim_core::host_art::LINUX_X86_64;
+use sim_apk::host_art::LINUX_X86_64;
 use sim_core::script::write_script;
 
 use super::*;
@@ -150,7 +150,7 @@ fn an_app_is_online_only_without_the_sandbox() {
 fn answer(root: &Path, script: &str, p: Value) -> Value {
     let h = host(root, script);
     let req = Request::parse(&p).expect("parses");
-    let framework = sim_core::host_art::Framework {
+    let framework = sim_apk::host_art::Framework {
         boot_jars: vec![],
         native_lib: "/ll/lib.so".into(),
         icu_data: "/ll/icu.dat".into(),

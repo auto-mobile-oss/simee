@@ -1,5 +1,5 @@
 //! `sdk-channel`: the SDK channel's host end (#3323): `sim_api::sdk_host::SdkHost` over real Unix
-//! sockets, and `sim_core::sdk_channel::conn`'s state machine driven directly with its stores held
+//! sockets, and `sim_ui::sdk_channel::conn`'s state machine driven directly with its stores held
 //! back, which a socket can't do (the host stores each batch as soon as the machine asks).
 //!
 //! Over sockets, two fake SDK clients (slots) of two bundles act one at a time: `Connect` (its
@@ -36,8 +36,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sim_api::sdk_host::{Outcome, SdkHost};
 use sim_core::net::UnixStream;
-use sim_core::sdk_channel::conn::{Action, Armed, Conn};
-use sim_core::sdk_channel::{AckResult, Known, RequestKind};
+use sim_ui::sdk_channel::conn::{Action, Armed, Conn};
+use sim_ui::sdk_channel::{AckResult, Known, RequestKind};
 use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, World};
 
 const BUG: &str = "store-resent-twice";

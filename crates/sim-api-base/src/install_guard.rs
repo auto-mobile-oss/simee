@@ -2,14 +2,14 @@
 //! `uninstallApp` have them. `signing_sha256`: the installed copy must have exactly these signing
 //! certificates before it is replaced or removed. `allow_destructive_recovery`: an install the
 //! device refuses because the installed copy is newer or signed with another key uninstalls it, with
-//! its data, and runs once more. The rules are `sim_core::android_install`'s.
+//! its data, and runs once more. The rules are `sim_guest::android_install`'s.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use sim_android::apps::Adb;
-use sim_core::android_install as rules;
-use sim_core::intent::User;
+use sim_guest::android_install as rules;
+use sim_guest::intent::User;
 
 use crate::params::{opt_bool, str_param, strings};
 
@@ -44,9 +44,9 @@ pub fn package_of(file: Option<&PathBuf>, set: bool) -> Result<String, String> {
     let file = file.ok_or("no file to read a package name from")?;
     let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let name = if set {
-        sim_core::install_identity::apk_set_base(&bytes).and_then(|base| sim_core::install_identity::apk_package(&base))
+        sim_apk::install_identity::apk_set_base(&bytes).and_then(|base| sim_apk::install_identity::apk_package(&base))
     } else {
-        sim_core::install_identity::apk_package(&bytes)
+        sim_apk::install_identity::apk_package(&bytes)
     };
     let name = name.ok_or_else(|| format!("{}: no package name in its base APK's AndroidManifest.xml", file.display()))?;
     sim_android::apps::package_name(&name)?;
@@ -59,9 +59,9 @@ pub fn installed_signers(adb: &Adb, package: &str) -> Result<Vec<String>, String
     if let Some(why) = sources.signing_error {
         return Err(format!("the installed `{package}`'s signing certificates can't be read ({why}), so it is left as it is"));
     }
-    let mut signing = sources.signing_block.as_deref().map(sim_core::apk_sign::signers).unwrap_or_default();
+    let mut signing = sources.signing_block.as_deref().map(sim_apk::apk_sign::signers).unwrap_or_default();
     if signing.certificates.is_empty() {
-        signing = sim_core::apk_sign::v1_signers(&sources.v1_signatures);
+        signing = sim_apk::apk_sign::v1_signers(&sources.v1_signatures);
     }
     Ok(signing.certificates)
 }

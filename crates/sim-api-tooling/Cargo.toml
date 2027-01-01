@@ -23,6 +23,7 @@ testing = []
 serde.workspace = true
 serde_json.workspace = true
 sim-core.workspace = true
+sim-apk.workspace = true
 # The methods call the table through the seam (#3380); the argument helpers and call progress are there.
 sim-api-core.workspace = true
 # The iOS half of the inventory, setup and cleanup.

@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sim_core::device::DeviceState;
-use sim_core::device_resources::{self as res, Launchd, Parts, Request, Resource, State};
 use sim_core::platform::Platform;
 use sim_coresim::Device;
+use sim_guest::device_resources::{self as res, Launchd, Parts, Request, Resource, State};
 
 use super::{DeviceLaunchctl, Launchctl, Profile, Session, apply_recorded, launchctl_refused, simctl_for};
 use crate::params::err;

@@ -1,11 +1,11 @@
-//! `apps` with details (#4770, `sim_core::app_list`): asked for with `type`, `search` or `backend`;
+//! `apps` with details (#4770, `sim_guest::app_list`): asked for with `type`, `search` or `backend`;
 //! without them `apps` answers the ids alone, as it always has. Android: simee's guest
 //! agent (native, from API 30), or `pm`, `cmd package` and `dumpsys package` in one shell (stock,
 //! which has no names). iOS: CoreSimulator's records (native) or `simctl listapps`' (stock), each
 //! bundle's `Info.plist` read on the host.
 
 use serde_json::Value;
-use sim_core::app_list::{self as list, App, Kind, Query};
+use sim_guest::app_list::{self as list, App, Kind, Query};
 
 use crate::android_ime::Agent;
 use crate::params::{opt_bool, str_param};

@@ -1,6 +1,6 @@
 //! `car_prepare {device, dir, abi?, locales?, density?}` (#3354): the host half of getting Android
 //! Auto onto a phone. The user supplies a directory of the app's APK splits (nothing is
-//! downloaded); the plan picks the ones this phone needs (`sim_core::apk_splits::select`), checks
+//! downloaded); the plan picks the ones this phone needs (`sim_apk::apk_splits::select`), checks
 //! their signer against the copy installed (a stub's key must sign the update, or Android refuses
 //! it) and installs them together. Each step is idempotent and answers `applied` or `already-done`,
 //! so a second run changes nothing. The steps that need the phone's screen (developer mode, the
@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use sim_android::dhu::ANDROID_AUTO;
 use sim_android::{Android, Device};
-use sim_core::apk_sign::{self, Signing};
-use sim_core::apk_splits;
+use sim_apk::apk_sign::{self, Signing};
+use sim_apk::apk_splits;
 
 use crate::params::{need_str, str_param, strings};
 
@@ -93,7 +93,7 @@ pub fn plan(phone: &impl Phone, req: &Request) -> Result<Value, String> {
     let files: Vec<PathBuf> = selection.files.iter().map(|f| req.dir.join(f)).collect();
     let base = &files[0];
     let bytes = std::fs::read(base).map_err(|e| format!("{}: {e}", base.display()))?;
-    let version = sim_core::install_identity::apk_version_name(&bytes)
+    let version = sim_apk::install_identity::apk_version_name(&bytes)
         .ok_or_else(|| format!("{} has no readable versionName: is it Android Auto's base APK?", base.display()))?;
     drop(bytes);
     if apk_splits::is_stub(&version) {
@@ -186,7 +186,7 @@ impl Phone for OnDevice<'_> {
     }
 
     fn install(&self, files: &[PathBuf]) -> Result<Value, String> {
-        let options = sim_core::android_install::Options::default();
+        let options = sim_guest::android_install::Options::default();
         let (android, d) = (self.android, self.d);
         crate::backend::run(
             "car_prepare",
@@ -225,11 +225,11 @@ pub fn call(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {
 #[cfg(any(test, feature = "testing"))]
 pub mod testing {
     use super::*;
-    use sim_core::apk_sign::testing::signed_apk;
+    use sim_apk::apk_sign::testing::signed_apk;
 
     /// An APK whose manifest says `version`, signed by `key`: the block goes before the directory.
     pub fn signed_with_version(version: &str, key: &[u8]) -> Vec<u8> {
-        let mut apk = sim_core::install_identity::testing::apk(ANDROID_AUTO, version);
+        let mut apk = sim_apk::install_identity::testing::apk(ANDROID_AUTO, version);
         let at = apk.len() - 22;
         let cd = u32::from_le_bytes(apk[at + 16..at + 20].try_into().expect("offset")) as usize;
         let block = block_of(key);

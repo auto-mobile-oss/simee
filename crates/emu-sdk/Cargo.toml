@@ -24,6 +24,7 @@ serde_json.workspace = true
 sha1.workspace = true
 sha2.workspace = true
 sim-core.workspace = true
+sim-apk.workspace = true
 # `tooling_apply::space_needed`: the disk-space estimate a stage checks.
 sim-apple-tooling.workspace = true
 thiserror.workspace = true

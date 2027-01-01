@@ -6,7 +6,7 @@
 //!   Back and performs the action by clicking the keyboard's own action key, which sends the app the
 //!   field's action id (#4739); with no such key on screen (Gboard after a hardware key), with
 //!   the emulator's Enter key; iOS presses keys through simee's HID path.
-//! - Stock is Android's `adb shell dumpsys input_method` (`sim_core::soft_keyboard`) with `input
+//! - Stock is Android's `adb shell dumpsys input_method` (`sim_ui::soft_keyboard`) with `input
 //!   keyevent` Back and Enter. iOS has none: `simctl` can neither read nor drive the keyboard, so
 //!   `backend: stock` there is refused as `unsupported`.
 //!
@@ -16,7 +16,7 @@
 //!
 //! Each path looks first (one read) and refuses there, before anything is sent, so `auto` can
 //! still run stock: an `ime_action` with no keyboard shown or whose return key is another action
-//! (`sim_core::soft_keyboard::check`), and on Android's native path one whose keyboard doesn't
+//! (`sim_ui::soft_keyboard::check`), and on Android's native path one whose keyboard doesn't
 //! name its return key or whose frame has no focused node (stock's `imeOptions` still tell). A
 //! hide waits up to [`HIDE_WITHIN`] for the keyboard to go, and fails saying so when it doesn't.
 
@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use sim_a11y::act::{Act, Acted, Global};
 use sim_a11y::keyboard::Keyboard;
 use sim_core::platform::Platform;
-use sim_core::soft_keyboard::{self as soft, Editor, HIDE_WITHIN, ImeAction, POLL};
+use sim_ui::soft_keyboard::{self as soft, Editor, HIDE_WITHIN, ImeAction, POLL};
 
 #[cfg(any(test, feature = "testing"))]
 thread_local! {

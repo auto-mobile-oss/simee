@@ -1,6 +1,6 @@
 //! What `tasks` and `window_mode` run over adb (#2483): `dumpsys activity activities`, and one
 //! shell command at a time whose own refusal (`am` often exits 0 on failure) counts as failure.
-//! The parsing and the commands are `sim_core::tasks`'s and `sim_core::window_mode`'s.
+//! The parsing and the commands are `sim_guest::tasks`'s and `sim_guest::window_mode`'s.
 
 use crate::apps::Adb;
 
@@ -14,7 +14,7 @@ impl Adb {
     /// exit, or `Error:` output on a zero exit).
     pub fn window_command(&self, command: &str) -> Result<String, String> {
         let out = self.shell(command, self.deadlines.start)?;
-        match sim_core::window_mode::refusal(&out) {
+        match sim_guest::window_mode::refusal(&out) {
             Some(why) => Err(format!("`{command}` failed: {why}")),
             None => Ok(out),
         }

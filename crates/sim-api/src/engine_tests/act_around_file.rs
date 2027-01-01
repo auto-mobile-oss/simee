@@ -7,12 +7,12 @@ mod of_source {
     pub(super) use crate::session::Session;
     pub(super) use serde_json::{Map, Value, json};
     pub(super) use sim_api_engine::act_around::*;
-    pub(super) use sim_core::act_retry::{self, Clock, TapIo};
-    pub(super) use sim_core::act_settle::{self, Options};
-    pub(super) use sim_core::alert_policy::{self, Mode, Phase, Policy};
     pub(super) use sim_core::backend::Requested;
     pub(super) use sim_core::frame_stamp::{Stamp, stale_message};
     pub(super) use sim_core::platform::Platform;
+    pub(super) use sim_ui::act_retry::{self, Clock, TapIo};
+    pub(super) use sim_ui::act_settle::{self, Options};
+    pub(super) use sim_ui::alert_policy::{self, Mode, Phase, Policy};
     pub(super) use std::time::{Duration, Instant};
 }
 use of_source::*;
@@ -23,8 +23,8 @@ use std::time::Instant;
 use crate::observe::{Reader, Stream, code, coded};
 use serde_json::{Value, json};
 use sim_a11y::act::{Act, Acted};
-use sim_core::act_retry::Clock;
-use sim_core::act_settle;
+use sim_ui::act_retry::Clock;
+use sim_ui::act_settle;
 
 const PIXEL: Target = Target { platform: Platform::Android, udid: "pixel" };
 const IPHONE: Target = Target { platform: Platform::Ios, udid: "00000000-0000-0000-0000-00000000000F" };

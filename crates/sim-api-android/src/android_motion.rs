@@ -1,7 +1,7 @@
 //! `pointer` on Android, a mouse hover, and `stylus` with a `tilt` (#4785): what no emulated input
 //! device sends, injected as shell by simee's guest agent (`native/SimeeSettings.java`'s `motion`,
 //! API 30+). One path: Android's `input` command has neither. The requests are
-//! `sim_core::motion_inject`'s.
+//! `sim_guest::motion_inject`'s.
 
 use serde_json::Value;
 use sim_android::{Android, Device};
@@ -16,7 +16,7 @@ pub fn hover_request(p: &Value) -> Result<Value, String> {
     if r.action != PointerAction::Move || r.drag_to.is_some() {
         return Err("Android's `pointer` only moves (a mouse hover, no button held): click with `tap`, drag with `swipe`".into());
     }
-    Ok(sim_core::motion_inject::hover(r.at.x, r.at.y))
+    Ok(sim_guest::motion_inject::hover(r.at.x, r.at.y))
 }
 
 /// Sends `request` for `method`, its points checked against the screen first.

@@ -2872,6 +2872,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "simee-a11y",
+ "simee-apk",
  "simee-body",
  "simee-bundle",
  "simee-core",
@@ -2879,6 +2880,7 @@ dependencies = [
  "simee-emu-avd",
  "simee-emu-hvf",
  "simee-emu-proto",
+ "simee-guest",
  "simee-host",
  "simee-hostclock",
  "simee-seqlock",
@@ -2906,6 +2908,7 @@ dependencies = [
  "simee-api-record",
  "simee-api-stream",
  "simee-api-tooling",
+ "simee-apk",
  "simee-apple-tooling",
  "simee-audio",
  "simee-body",
@@ -2920,15 +2923,18 @@ dependencies = [
  "simee-emu-sdk",
  "simee-emu-sparse",
  "simee-encode",
+ "simee-guest",
  "simee-host",
  "simee-hostapp",
  "simee-hostclock",
+ "simee-ios-guest",
  "simee-netshape",
  "simee-plan",
  "simee-prefs-links",
  "simee-prototype",
  "simee-recording",
  "simee-trace",
+ "simee-ui",
  "simee-winpipe",
  "tungstenite",
 ]
@@ -2942,9 +2948,12 @@ dependencies = [
  "simee-android",
  "simee-api-base",
  "simee-api-core",
+ "simee-apk",
  "simee-core",
  "simee-emu-avd",
  "simee-emu-proto",
+ "simee-guest",
+ "simee-ios-guest",
  "simee-trace",
  "tungstenite",
 ]
@@ -2960,6 +2969,7 @@ dependencies = [
  "simee-a11y",
  "simee-android",
  "simee-api-core",
+ "simee-apk",
  "simee-apple-tooling",
  "simee-audio",
  "simee-camera",
@@ -2968,9 +2978,11 @@ dependencies = [
  "simee-debug",
  "simee-emu-avd",
  "simee-emu-hostart",
+ "simee-guest",
  "simee-host",
  "simee-hostclock",
  "simee-trace",
+ "simee-ui",
  "unicode-normalization",
 ]
 
@@ -3020,6 +3032,7 @@ dependencies = [
  "simee-api-record",
  "simee-api-stream",
  "simee-api-tooling",
+ "simee-apk",
  "simee-apple-tooling",
  "simee-audio",
  "simee-body",
@@ -3034,15 +3047,18 @@ dependencies = [
  "simee-emu-sdk",
  "simee-emu-sparse",
  "simee-encode",
+ "simee-guest",
  "simee-host",
  "simee-hostapp",
  "simee-hostclock",
+ "simee-ios-guest",
  "simee-netshape",
  "simee-plan",
  "simee-prefs-links",
  "simee-prototype",
  "simee-recording",
  "simee-trace",
+ "simee-ui",
  "simee-winpipe",
  "tungstenite",
 ]
@@ -3091,6 +3107,7 @@ dependencies = [
  "serde",
  "serde_json",
  "simee-api-core",
+ "simee-apk",
  "simee-apple-tooling",
  "simee-core",
  "simee-coresim",
@@ -3100,6 +3117,22 @@ dependencies = [
  "simee-emu-whpx",
  "simee-prefs-links",
  "simee-recording",
+]
+
+[[package]]
+name = "simee-apk"
+version = "0.7.1"
+dependencies = [
+ "flate2",
+ "libm",
+ "png 0.18.1",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "simee-core",
+ "toml_edit",
 ]
 
 [[package]]
@@ -3118,6 +3151,7 @@ dependencies = [
  "sha2",
  "simee-core",
  "simee-emu-sparse",
+ "simee-guest",
  "toml_edit",
 ]
 
@@ -3193,7 +3227,6 @@ dependencies = [
  "serde",
  "serde-saphyr",
  "serde_json",
- "sha1",
  "sha2",
  "simee-a11y",
  "simee-emu-proto",
@@ -3249,11 +3282,13 @@ dependencies = [
  "simee-emu-avd",
  "simee-emu-proto",
  "simee-encode",
+ "simee-guest",
  "simee-hostclock",
  "simee-netshape",
  "simee-plan",
  "simee-recording",
  "simee-scene",
+ "simee-ui",
  "windows-sys 0.61.2",
  "winresource",
 ]
@@ -3272,6 +3307,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "simee-apk",
  "simee-bundle",
  "simee-core",
  "simee-emu-ext4",
@@ -3324,6 +3360,7 @@ dependencies = [
  "rustix",
  "serde_json",
  "sha2",
+ "simee-apk",
  "simee-core",
  "simee-emu-avd",
  "simee-emu-elfload",
@@ -3372,6 +3409,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2",
+ "simee-apk",
  "simee-apple-tooling",
  "simee-core",
  "simee-emu-sparse",
@@ -3417,6 +3455,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-guest"
+version = "0.7.1"
+dependencies = [
+ "base64 0.23.1",
+ "regex",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "sha2",
+ "simee-a11y",
+ "simee-apk",
+ "simee-core",
+ "simee-ios-guest",
+ "toml_edit",
+]
+
+[[package]]
 name = "simee-host"
 version = "0.7.1"
 dependencies = [
@@ -3433,6 +3488,7 @@ dependencies = [
  "rustix",
  "serde_json",
  "sha2",
+ "simee-apk",
  "simee-apple-tooling",
  "simee-core",
  "simee-coresim",
@@ -3446,6 +3502,18 @@ version = "0.7.1"
 dependencies = [
  "libc",
  "rustix",
+]
+
+[[package]]
+name = "simee-ios-guest"
+version = "0.7.1"
+dependencies = [
+ "base64 0.23.1",
+ "flate2",
+ "regex",
+ "serde",
+ "serde_json",
+ "simee-core",
 ]
 
 [[package]]
@@ -3477,6 +3545,8 @@ dependencies = [
  "serde_json",
  "simee-a11y",
  "simee-core",
+ "simee-guest",
+ "simee-ui",
 ]
 
 [[package]]
@@ -3497,6 +3567,7 @@ dependencies = [
  "simee-api-core",
  "simee-core",
  "simee-coresim",
+ "simee-guest",
  "simee-netshape",
 ]
 
@@ -3558,6 +3629,19 @@ version = "0.7.1"
 dependencies = [
  "roxmltree",
  "serde",
+]
+
+[[package]]
+name = "simee-ui"
+version = "0.7.1"
+dependencies = [
+ "base64 0.23.1",
+ "regex",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "simee-a11y",
+ "simee-core",
 ]
 
 [[package]]

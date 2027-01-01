@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use sim_core::host_class::HostClass;
+use sim_apk::host_class::HostClass;
 
 use crate::Avd;
 use crate::gpu::{self, Backend, GpuChoice, System};

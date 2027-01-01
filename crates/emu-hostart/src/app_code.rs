@@ -12,9 +12,9 @@ use std::process::Command;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
-use sim_core::host_app::Step;
-use sim_core::host_art;
-use sim_core::host_test::Ending;
+use sim_apk::host_app::Step;
+use sim_apk::host_art;
+use sim_apk::host_test::Ending;
 
 use crate::app::{self, BASE, Host, Limits, More};
 use crate::image::{self, Made, Store};
@@ -25,7 +25,7 @@ const FILES: [&str; 2] = ["base.odex", "base.vdex"];
 /// How long the recording gets, which takes about 6 s.
 const TIMEOUT: Duration = Duration::from_secs(120);
 
-/// The store at `dir`, for code of the instruction set `isa` (`sim_core::host_art::Build::isa`).
+/// The store at `dir`, for code of the instruction set `isa` (`sim_apk::host_art::Build::isa`).
 pub fn store(dir: impl Into<PathBuf>, isa: &'static str) -> Result<Store> {
     Store::of(dir, isa, &FILES)
 }

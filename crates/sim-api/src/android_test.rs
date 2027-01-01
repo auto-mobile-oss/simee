@@ -2,7 +2,7 @@
 //! running devices at once, answered with one report in `host_test`'s shape.
 //!
 //! The suite is listed once, on the first device, and each device then takes the next class from
-//! [`sim_core::instrument::Queue`] when it is free, so a slow class holds one device and not the run.
+//! [`sim_apk::instrument::Queue`] when it is free, so a slow class holds one device and not the run.
 //! Each class is an `am instrument` of its own. One whose process died gives the test it was in an
 //! error with the device's crash log, and the rest of its tests go back to the queue; so does one
 //! that says nothing for `test_timeout_s`, whose app is stopped. A device that goes away gives its
@@ -22,8 +22,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use sim_android::apps::{Adb, shell_quote};
 use sim_android::logcat::LogcatStream;
-use sim_core::host_test::{self, Ending, Run};
-use sim_core::instrument::{Declared, End, Item, Name, Output, Queue, Reader};
+use sim_apk::host_test::{self, Ending, Run};
+use sim_apk::instrument::{Declared, End, Item, Name, Output, Queue, Reader};
 use sim_core::platform::Platform;
 
 use crate::methods::Session;
@@ -89,7 +89,7 @@ impl Request {
         }
         let at = |e: String| format!("{}: {e}", test.display());
         let bytes = std::fs::read(&test).map_err(|e| at(e.to_string()))?;
-        let manifest = sim_core::apk_zip::Archive::read(&bytes).and_then(|a| a.get("AndroidManifest.xml", 4 << 20)).map_err(at)?;
+        let manifest = sim_apk::apk_zip::Archive::read(&bytes).and_then(|a| a.get("AndroidManifest.xml", 4 << 20)).map_err(at)?;
         let declared = Declared::of(&manifest).map_err(at)?;
         Ok(Request { devices, app, test, filter, limit, declared })
     }

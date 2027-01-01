@@ -1,5 +1,5 @@
 //! `apk_check` (#5474): the files `install` would take, read on the host and compared with each
-//! other and, when a device is named, with that device. The checks are `sim_core::apk_check`'s; this is
+//! other and, when a device is named, with that device. The checks are `sim_apk::apk_check`'s; this is
 //! the method around them, its reads of the device over the adb `install` uses, and what a refused
 //! `install` adds to its error ([`beside`]).
 
@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use sim_android::apps::Adb;
-use sim_core::apk_check::{self as core, Apk, DeviceFacts, Report};
+use sim_apk::apk_check::{self as core, Apk, DeviceFacts, Report};
 
 /// The files the call names, each an `.apk`.
 pub fn files(p: &Value) -> Result<Vec<PathBuf>, String> {
@@ -91,7 +91,7 @@ fn answer(apks: &[Apk], facts: Option<&DeviceFacts>, report: &Report) -> Value {
 /// refuses. Unchanged when the package manager refused nothing (no `INSTALL_…` code: no device, a
 /// timeout), when nothing matches, and when the check itself can't run.
 pub fn beside(error: String, files: &[PathBuf], adb: impl FnOnce() -> Result<Adb, String>) -> String {
-    if sim_core::android_install::failure_code(&error).is_none() {
+    if sim_guest::android_install::failure_code(&error).is_none() {
         return error;
     }
     let Ok(apks) = files.iter().map(|f| read(f)).collect::<Result<Vec<_>, _>>() else { return error };

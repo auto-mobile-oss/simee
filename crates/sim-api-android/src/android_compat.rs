@@ -3,7 +3,7 @@
 //! compat` through the `adb` binary, native runs `cmd activity compat`, the command `am compat` runs through
 //! simee's adb client. `target_sdk:N` expands to every change a target bump to N turns on, so a
 //! test previews "this app targeting N" without rebuilding it. The commands and the reading of
-//! their output are `sim_core::compat`'s.
+//! their output are `sim_guest::compat`'s.
 //!
 //! Each override should become a mutation-journal entry of kind `compat:<package>:<change>`,
 //! reverted on release (#2462, waiting on the journal): `journal_override` is where that
@@ -12,8 +12,8 @@
 use serde_json::{Value, json};
 use sim_android::compat::Transport;
 use sim_android::{Android, Device, apps::Adb};
-use sim_core::compat::{self as compat, Action, Change, Selector, Tool};
 use sim_core::fault::Argv;
+use sim_guest::compat::{self as compat, Action, Change, Selector, Tool};
 
 use crate::params::{need_str, str_param};
 

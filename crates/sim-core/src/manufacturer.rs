@@ -1,5 +1,5 @@
 //! What `manufacturer_profile` composes (#2484): for each phone maker, the keyboard an app sees typing
-//! ([`crate::ctrlproxy`]'s profiles), what its battery manager does to an app ([`crate::kill_profile`]) and
+//! (`sim_guest::ctrlproxy`'s profiles), what its battery manager does to an app ([`crate::kill_profile`]) and
 //! the display's cutout and navigation bar ([`crate::display_profile::PERSONAS`]), each with how well it is
 //! known. AutoMobile's catalog (`OemPersonas.ts`): it imitates what an app observes, not the firmware.
 

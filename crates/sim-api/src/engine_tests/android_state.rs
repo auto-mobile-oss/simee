@@ -7,7 +7,8 @@ mod of_source {
     pub(super) use sim_android::state::{DemoStatusBar, Radio};
     pub(super) use sim_android::{Android, Device};
     pub(super) use sim_api_engine::android_state::*;
-    pub(super) use sim_core::{debug, input_check};
+    pub(super) use sim_core::debug;
+    pub(super) use sim_guest::input_check;
 }
 
 use serde_json::{Value, json};

@@ -1,14 +1,14 @@
 //! `screenshot_compare {baseline}` (#4772): the live screen, or one element of it, against a named
-//! screenshot recorded earlier on the same kind of screen ([`sim_core::visual_baseline`]). `mode`
+//! screenshot recorded earlier on the same kind of screen ([`sim_ui::visual_baseline`]). `mode`
 //! says whether to compare, record, or record only what is missing, as AutoMobile's
 //! `compareScreenshot` does.
 
 use serde_json::{Value, json};
 use sim_a11y::Bounds;
 use sim_a11y::wire::ObserveFrame;
-use sim_core::diff::pixels;
 use sim_core::frame::{Frame, encode_png};
-use sim_core::visual_baseline::{self as visual, MAX_TEXT_CHANGES, Meta, Profile, Store};
+use sim_ui::diff::pixels;
+use sim_ui::visual_baseline::{self as visual, MAX_TEXT_CHANGES, Meta, Profile, Store};
 
 use super::{Capture, ShotOptions, Source, answer, decode_capped, rect, system_masks};
 use crate::params::{need_str, str_param};

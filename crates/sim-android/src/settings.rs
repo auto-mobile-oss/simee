@@ -1,8 +1,8 @@
 //! Android's settings provider over adb (#2444): `settings [--user <id>] get|put|delete|list`,
 //! the stock path of `sim-api`'s `settings` method. The arguments and the reading of the output
-//! are `sim_core::settings_provider`'s.
+//! are `sim_guest::settings_provider`'s.
 
-use sim_core::settings_provider as provider;
+use sim_guest::settings_provider as provider;
 
 use crate::apps::Adb;
 

@@ -1,5 +1,5 @@
 //! An app's lifecycle on Android (#2442), `crate::app_state`'s [`Lifecycle`] over adb. A read is
-//! one `adb shell` (`sim_core::app_state::android_command`: `pidof`, the process's freezer state
+//! one `adb shell` (`sim_guest::app_state::android_command`: `pidof`, the process's freezer state
 //! and the resumed activity); Home is `input keyevent 3`; a kill of a backgrounded app `am kill`;
 //! a crash a signal to the app's process, checked to be still the app's in the same shell (as
 //! root where the shell user may not signal it),
@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use sim_android::Android;
 use sim_android::apps::Adb;
-use sim_core::app_state::{self as app, Clock, CrashSignal};
 use sim_core::platform::Platform;
+use sim_guest::app_state::{self as app, Clock, CrashSignal};
 
 use crate::app_state::{Lifecycle, Read, Request};
 use crate::params::need_str;
@@ -100,7 +100,7 @@ impl Lifecycle for Guest<'_> {
             // `Reused` too: `run-as` is user 0's app, which can't see a secondary user's process.
             app::Signaled::Reused | app::Signaled::NotPermitted(_) | app::Signaled::Failed(_) => {}
         }
-        let root = sim_core::root_access::wrap(sim_core::root_access::Access::Su, &line);
+        let root = sim_guest::root_access::wrap(sim_guest::root_access::Access::Su, &line);
         let (ok, out) = self.adb.shell_output(&root, self.adb.deadlines.query)?;
         match app::android_signal_outcome(ok, &out) {
             app::Signaled::Sent => Ok(()),
@@ -125,10 +125,10 @@ impl Lifecycle for Guest<'_> {
     /// Each crash tag's DropBox dump (not the ANRs', whose stacks can be megabytes), one `adb
     /// shell` each over this path's transport, for the entry of `pid`.
     fn report_of(&mut self, pid: i32) -> Result<Option<String>, String> {
-        for tag in sim_core::dropbox::TAGS.iter().filter(|t| !t.ends_with("_anr")) {
+        for tag in sim_guest::dropbox::TAGS.iter().filter(|t| !t.ends_with("_anr")) {
             let (_, out) = self.adb.shell_output(&format!("dumpsys dropbox --print {tag}"), self.adb.deadlines.query)?;
             let reports: Vec<String> =
-                sim_core::dropbox::parse(&out).into_iter().filter(|e| e.is_of(self.package)).map(|e| e.report()).collect();
+                sim_guest::dropbox::parse(&out).into_iter().filter(|e| e.is_of(self.package)).map(|e| e.report()).collect();
             if let Some(r) = app::android_report_of(&reports, pid) {
                 return Ok(Some(r.clone()));
             }

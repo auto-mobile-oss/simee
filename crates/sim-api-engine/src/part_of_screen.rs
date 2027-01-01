@@ -1,6 +1,6 @@
 //! Reading part of the screen (#4778): `screenshot`'s `crop` (a rectangle or one element, with
 //! `padding`) and `observe`'s `scope` (one subtree, one region, an outline), AutoMobile's
-//! `snapshotOf`, `observe.crop` and `observe.scope`; and `observe`'s `suggest` (#4785). The picture's geometry is `sim_core::crop`, the
+//! `snapshotOf`, `observe.crop` and `observe.scope`; and `observe`'s `suggest` (#4785). The picture's geometry is `sim_ui::crop`, the
 //! tree's cuts `sim_a11y::scope`; here the parameters are read and the element is looked up.
 
 use std::time::Instant;
@@ -8,9 +8,9 @@ use std::time::Instant;
 use serde_json::{Map, Value, json};
 use sim_a11y::Bounds;
 use sim_a11y::scope::{self, Focus, Region, Scope};
-use sim_core::crop::{self, MAX_PADDING};
 use sim_core::frame::Frame;
-use sim_core::selector::suggest;
+use sim_ui::crop::{self, MAX_PADDING};
+use sim_ui::selector::suggest;
 
 use crate::Session;
 use crate::by_selector::{self, Goal, Io, Live, Target};
@@ -135,7 +135,7 @@ fn cut(
     element: Option<Value>,
 ) -> Result<Value, String> {
     let at = crop::cut(part, padding, screen, (frame.width, frame.height))?;
-    let shaped = crate::params::shaped_result(&sim_core::visual_baseline::crop(&frame, at.pixels)?, shape, p)?;
+    let shaped = crate::params::shaped_result(&sim_ui::visual_baseline::crop(&frame, at.pixels)?, shape, p)?;
     // The cut image goes in; what the call said about its path stays.
     if let (Value::Object(shot), Value::Object(shaped)) = (&mut shot, shaped) {
         shot.extend(shaped);

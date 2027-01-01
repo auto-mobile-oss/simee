@@ -6,8 +6,8 @@
 //! compiler or an Xcode is named with how to get it: those are the person's to install.
 
 use serde_json::{Value, json};
+use sim_apk::host_app_ios as ios;
 use sim_core::apple_runtime::Runtime as AppleRuntime;
-use sim_core::host_app_ios as ios;
 use sim_hostapp::native::Toolchain;
 
 use super::{Build, Compiler, FindSandbox, Found, Host, PathBuf, Sandbox, app, opengl, ready};

@@ -1,6 +1,0 @@
-{
-  "provenance": "synthetic",
-  "summary": "A 1.9 KB dex of the Java sources under src/: the two dalvik.annotation.optimization annotations, android.graphics.Fixture (two @CriticalNative methods, one @FastNative, one plain, and a nested class with a @CriticalNative method) and other.Thing (one @CriticalNative method)",
-  "source": "issue #4486",
-  "reason": "authored to test sim_core::dex_critical, which points chosen classes' @CriticalNative methods at an existing @FastNative annotation set; built with `javac --release 17 -d classes $(find src -name '*.java')` then `d8 --release --min-api 26 --output out classes/dalvik/annotation/optimization/*.class classes/android/graphics/*.class classes/other/*.class` (R8 9.6.3), out/classes.dex is fixture.dex",
-}

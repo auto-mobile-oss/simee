@@ -11,6 +11,7 @@ simee_library(
         "//crates/sim-android:simee-android",
         "//crates/sim-api-core:simee-api-core",
         "//crates/sim-core:simee-core",
+        "//crates/sim-guest:simee-guest",
         "//crates/sim-netshape:simee-netshape",
     ],
     dev_deps = [

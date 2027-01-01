@@ -1,4 +1,4 @@
-//! `device_diagnose` (#6422) and the losses it tells of: what [`sim_core::device_diagnose`] needs, read from the
+//! `device_diagnose` (#6422) and the losses it tells of: what [`sim_guest::device_diagnose`] needs, read from the
 //! device, its runtime and the host, and the simulators simee booted that went away without being asked to
 //! ([`sim_core::sim_runs`]), each an incident. Nothing here changes a device.
 
@@ -11,11 +11,11 @@ use sim_core::boot_watch::{Seen, Stage};
 use sim_core::broker::incident::{Detection, Open, RecoveryPolicy, RuntimeThen};
 use sim_core::broker::incident_store::IncidentDir;
 use sim_core::device::DeviceState;
-use sim_core::device_diagnose as core;
 use sim_core::device_lease_store::now_ms;
 use sim_core::device_stuck::bounded;
 use sim_core::sim_runs::{DIR, Run, Runs};
 use sim_coresim::Device;
+use sim_guest::device_diagnose as core;
 
 use super::{DeviceLog, LogSource, Session};
 use crate::params::err;
@@ -154,7 +154,7 @@ fn crashes(d: &Device) -> Result<Vec<core::Crash>, String> {
     let read = move || {
         sim_coresim::autoreleasepool(|| {
             let last = format!("{}s", core::WINDOW_S);
-            DeviceLog(&device.into_device()).show(&last, Some(sim_core::crash_drain::IOS_PREDICATE))
+            DeviceLog(&device.into_device()).show(&last, Some(sim_guest::crash_drain::IOS_PREDICATE))
         })
     };
     let lines = bounded(LOG, read).unwrap_or_else(|| Err(format!("its log didn't answer in {} s", LOG.as_secs())))?;

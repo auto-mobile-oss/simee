@@ -1,6 +1,6 @@
 //! `build_app` (#4784): builds a project's app with its own build tool and answers the artifact, for
 //! `install`. Xcode builds a scheme for a simulator, Gradle assembles a module's variant, Bazel builds
-//! one target; `sim_core::build_app` holds the command lines and reads what they left.
+//! one target; `sim_apk::build_app` holds the command lines and reads what they left.
 //!
 //! The build runs in a process group of its own with a deadline, and a canceled call ends it. One build
 //! of a project runs at a time. A build that fails answers normally with `built: false`, its first
@@ -13,10 +13,10 @@ use std::time::Duration;
 
 use emu_hostart::launch::{self, Leftovers};
 use serde_json::{Value, json};
+use sim_apk::build_app::{self as core, Target, Tool, Xcodebuild};
+use sim_apk::host_test::Ending;
+use sim_apk::{bazel_test, gradle_test};
 use sim_apple_tooling::xcode_host;
-use sim_core::build_app::{self as core, Target, Tool, Xcodebuild};
-use sim_core::host_test::Ending;
-use sim_core::{bazel_test, gradle_test};
 
 use crate::params::{opt_u64, str_param};
 

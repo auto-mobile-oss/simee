@@ -212,13 +212,13 @@ fn a_variable_that_decides_a_row_is_named_on_it() {
     assert_eq!(row(&r, "gpu").overridden_by, None);
 }
 
-fn pins(pins: sim_core::android_pins::Pins) -> Option<Pinned> {
+fn pins(pins: sim_apk::android_pins::Pins) -> Option<Pinned> {
     Some(Pinned { file: "/p/simee.toml".into(), pins })
 }
 
 #[test]
 fn a_pin_that_differs_from_the_pick_says_whether_the_pick_is_better() {
-    use sim_core::android_pins::Pins;
+    use sim_apk::android_pins::Pins;
     let mine =
         Pins { gpu: Some("swiftshader".into()), memory_mb: Some(4096), cores: Some(4), accel: Some("auto".into()), ..Pins::default() };
     let r = recommend(&Facts { pinned: pins(mine), ..host(HostClass::LinuxX86_64) });
@@ -240,7 +240,7 @@ fn a_pin_that_differs_from_the_pick_says_whether_the_pick_is_better() {
 
 #[test]
 fn a_pin_this_host_cannot_have_fails_its_row() {
-    use sim_core::android_pins::Pins;
+    use sim_apk::android_pins::Pins;
     let mine = Pins {
         accel: Some("on".into()),
         gpu: Some("lavapipe".into()),
@@ -297,7 +297,7 @@ fn every_row_says_where_it_comes_from_and_no_reason_has_a_measurement_in_it() {
 /// Both renderers are installed, so a pin to the one simee wouldn't pick boots, and the pinned driver is that renderer's.
 #[test]
 fn a_pin_to_the_other_installed_renderer_boots() {
-    use sim_core::android_pins::Pins;
+    use sim_apk::android_pins::Pins;
     let google = Renderer { source: Source::Prebuilt, drivers: Drivers { own_lavapipe: false, swiftshader: true }, missing: None };
     let mine = Pins { renderer_source: Some("prebuilt".into()), gpu: Some("lavapipe".into()), ..Pins::default() };
     // simee's lavapipe lacks a library here, and Google's renderer doesn't need it.
@@ -317,7 +317,7 @@ fn a_pin_to_the_other_installed_renderer_boots() {
 
 #[test]
 fn a_pin_to_simees_own_cpu_fails_where_that_cannot_run() {
-    let off = sim_core::android_pins::Pins { accel: Some("off".into()), ..Default::default() };
+    let off = sim_apk::android_pins::Pins { accel: Some("off".into()), ..Default::default() };
     let runs = Facts { pinned: pins(off), ..host(HostClass::LinuxX86_64) };
     assert_eq!(row(&recommend(&runs), "accel").status, Level::Ok);
     let s = row(&recommend(&Facts { own_cpu: Some(Err("this host's CPU lacks SSE4_1".into())), ..runs }), "accel");

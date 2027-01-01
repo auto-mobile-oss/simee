@@ -248,7 +248,7 @@ mod tests {
 
     #[test]
     fn sim_cores_gpu_modes_are_these_modes() {
-        assert_eq!(sim_core::android_hw::GPU_MODES, MODES);
+        assert_eq!(sim_apk::android_hw::GPU_MODES, MODES);
     }
 
     #[test]

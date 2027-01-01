@@ -8,7 +8,8 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 use sim_core::fault::{self, Argv, Kind};
 use sim_core::kill_profile::{self as core, Act, Profile};
-use sim_core::{android_settings, app_ops, foreground};
+use sim_core::{android_settings, foreground};
+use sim_guest::app_ops;
 
 use crate::android_fault::{Plan, Shell, apply, read_record, read_state, record_lock, run, write_record};
 

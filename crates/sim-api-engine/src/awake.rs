@@ -1,5 +1,5 @@
 //! `screen_awake` and `appearance`'s `follow_host` (#2463), and what a lease's end puts back. A
-//! change made under a lease records the value it replaced (`sim_core::awake::Ledger`: the first
+//! change made under a lease records the value it replaced (`sim_guest::awake::Ledger`: the first
 //! one wins); when the lease ends (`release`, `force`, its connection closing, its ttl) the
 //! device gets those values back. `follow_host` sets the host's light or dark now and, under a
 //! lease, keeps following the host until the lease ends. A thread of this process (the
@@ -22,8 +22,8 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use sim_core::awake::{Ended, Ledger, Setting};
 use sim_core::platform::Platform;
+use sim_guest::awake::{Ended, Ledger, Setting};
 
 use crate::params::{opt_bool, str_param};
 use crate::session::Session;
@@ -234,7 +234,7 @@ pub fn host_appearance() -> Result<&'static str, String> {
         .args(["read", "-g", "AppleInterfaceStyle"])
         .output()
         .map_err(|e| format!("couldn't run `defaults` to read the host's appearance: {e}"))?;
-    sim_core::awake::host_style(&String::from_utf8_lossy(&out.stdout), &String::from_utf8_lossy(&out.stderr), out.status.success())
+    sim_guest::awake::host_style(&String::from_utf8_lossy(&out.stdout), &String::from_utf8_lossy(&out.stderr), out.status.success())
 }
 
 /// The host's appearance: read on macOS only.
@@ -328,7 +328,7 @@ fn restore(s: &mut Session, target: Option<&Target>, key: &str, e: Ended) -> Val
     if *platform == Platform::Android && !android_back.is_empty() {
         let android = s.android.backend().clone();
         let done = android.device(id).and_then(|d| d.adb(&android)).and_then(|adb| {
-            crate::android_system::screen_awake(&adb, &crate::android_system::Awake::Off(android_back), sim_core::awake::STAY_ON_ALL)
+            crate::android_system::screen_awake(&adb, &crate::android_system::Awake::Off(android_back), sim_guest::awake::STAY_ON_ALL)
         });
         if let Err(err) = done {
             errors.push(format!("screen_awake: {err}"));

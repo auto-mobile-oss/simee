@@ -1,5 +1,5 @@
 //! The thread that hands the panels' snapshots to the API: it writes
-//! `<state dir>/devtools/host.json` (`sim_core::devtools_store`) a moment after the ring changes
+//! `<state dir>/devtools/host.json` (`sim_ui::devtools_store`) a moment after the ring changes
 //! and every few seconds besides, so the file says the host is alive. It is the window's neither
 //! thread nor waker: a busy log costs a file write a second, a quiet one a write every five.
 
@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
-use sim_core::devtools_store;
+use sim_ui::devtools_store;
 
 /// How long the thread waits for a change before it writes anyway.
 const HEARTBEAT: Duration = Duration::from_secs(5);
@@ -35,10 +35,10 @@ pub fn dirty() {
 fn snapshots() -> Vec<(&'static str, serde_json::Value)> {
     let mut out = vec![
         ("console", devtools_store::console_snapshot(&super::ring())),
-        ("actions", super::actions::log().snapshot(sim_core::devtools_actions::MAX_ENTRIES)),
+        ("actions", super::actions::log().snapshot(sim_ui::devtools_actions::MAX_ENTRIES)),
     ];
     if let Some(tree) = super::lock(&super::state::PUBLISHED).clone() {
-        out.push(("state", serde_json::json!({"panel": "state", "version": sim_core::devtools::SNAPSHOT_VERSION, "tree": tree})));
+        out.push(("state", serde_json::json!({"panel": "state", "version": sim_ui::devtools::SNAPSHOT_VERSION, "tree": tree})));
     }
     if let Some(snapshot) = super::lock(&super::elements::PUBLISHED).clone() {
         out.push(("elements", snapshot));

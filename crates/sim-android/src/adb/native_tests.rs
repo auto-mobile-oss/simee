@@ -682,7 +682,7 @@ fn a_session_streams_through_the_client() {
     let adbd = FakeAdbd::start(Opts::default());
     let adb = adbd.client();
     let file = apk(&dir, "a.apk", b"PK\x03\x04 an apk").to_string_lossy().into_owned();
-    let options = sim_core::android_install::Options { downgrade: true, ..Default::default() };
+    let options = sim_guest::android_install::Options { downgrade: true, ..Default::default() };
     assert_eq!(crate::install::install_session(&adb, &[file], &options, LIMIT), Ok(()));
     assert_eq!(adbd.state().services, ["exec:cmd package install -r -d -S 11"]);
     assert_eq!(adbd.state().installed.len(), 1);
@@ -978,10 +978,10 @@ fn commands_and_guest_sockets_offer_small_payloads_and_files_large_ones() {
 #[test]
 fn a_connection_dropped_after_the_agent_took_the_request_is_retried_only_when_repeatable() {
     use crate::settings_agent::exchange;
-    let read = sim_core::app_ops::Command::DumpNotification.agent_request();
-    let post = sim_core::app_ops::Command::Post { tag: "t".into(), title: None, text: "x".into(), picture: None }.agent_request();
+    let read = sim_guest::app_ops::Command::DumpNotification.agent_request();
+    let post = sim_guest::app_ops::Command::Post { tag: "t".into(), title: None, text: "x".into(), picture: None }.agent_request();
     for (request, repeatable) in [(read, true), (post, false)] {
-        assert_eq!(sim_core::settings_provider::agent_repeatable(&request), repeatable, "{request}");
+        assert_eq!(sim_guest::settings_provider::agent_repeatable(&request), repeatable, "{request}");
         let adbd = FakeAdbd::start(Opts { drop_first_abstract: true, ..Opts::default() });
         let adb = crate::apps::Adb { native: Some(adbd.client()), ..crate::apps::Adb::bound(PathBuf::new(), "emulator-test".into()) };
         let line = format!("{request}\n");

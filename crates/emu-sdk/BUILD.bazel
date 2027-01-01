@@ -9,6 +9,7 @@ simee_library(
     crate_features = ["testing"],
     deps = [
         "//crates/emu-sparse:simee-emu-sparse",
+        "//crates/sim-apk:simee-apk",
         "//crates/sim-apple-tooling:simee-apple-tooling",
         "//crates/sim-core:simee-core",
     ],

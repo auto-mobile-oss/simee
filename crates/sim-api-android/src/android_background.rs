@@ -1,7 +1,7 @@
 //! `jobs` and `alarms` on Android (#2513): the work an app has scheduled, listed from `dumpsys
 //! jobscheduler` and `dumpsys alarm`, WorkManager's work by worker class from its diagnostics in the
 //! log, and one job run now with `cmd jobscheduler run`. The dumps'
-//! parsing and the run's refusals (`cmd` exits 0 either way) are `sim_core::background_work`. The
+//! parsing and the run's refusals (`cmd` exits 0 either way) are `sim_guest::background_work`. The
 //! stock path (adb) is the only one: the native path, the app_process server's `JobScheduler` and
 //! `AlarmManager` reads, doesn't exist yet. AOSP has no shell command that fires a pending alarm,
 //! so `alarms` only lists.
@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sim_android::{Android, Device};
-use sim_core::background_work as work;
 use sim_core::platform::Platform;
+use sim_guest::background_work as work;
 
 use crate::params::opt_bool;
 
@@ -44,7 +44,7 @@ pub enum Named<'a> {
 /// The package a call names (`bundle_id`, or `package` as `app_info` takes it), checked.
 fn package(p: &Value) -> Result<Option<&str>, String> {
     let name = ["bundle_id", "package"].iter().find_map(|k| p.get(k).and_then(Value::as_str));
-    name.map(sim_core::background_work::package_arg).transpose()
+    name.map(sim_guest::background_work::package_arg).transpose()
 }
 
 pub fn parse_jobs(p: &Value) -> Result<Jobs<'_>, String> {

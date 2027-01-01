@@ -1,7 +1,7 @@
 //! `sdk_events` (#3337): the SDK channel's event log as a cursor feed, a long poll like `prefs_watch`.
 //!
-//! It reads the per-bundle logs of the device's [`SdkHost`] (`sdk_host.rs`; `sim_core::sdk_channel::ring`)
-//! and merges them with `sim_core::sdk_channel::feed`: the events after `cursor`, oldest first, of
+//! It reads the per-bundle logs of the device's [`SdkHost`] (`sdk_host.rs`; `sim_ui::sdk_channel::ring`)
+//! and merges them with `sim_ui::sdk_channel::feed`: the events after `cursor`, oldest first, of
 //! `kinds`, with the next cursor and the `dropped` count. A device with no channel connected (no
 //! endpoint yet, #2479 and #2480, or no app) waits out `wait_ms`, then answers no events with
 //! `connected: false`; that isn't an error. The channel is the SDK's own, so `backend: stock`
@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sim_core::platform::Platform;
-use sim_core::sdk_channel::feed::{self, Cursor, MAX_PAGE};
+use sim_ui::sdk_channel::feed::{self, Cursor, MAX_PAGE};
 
 use crate::sdk_host::SdkHost;
 

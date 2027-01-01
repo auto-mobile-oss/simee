@@ -3871,14 +3871,14 @@ impl FakeSettingsAgent {
             String::from_utf8_lossy(&out.stdout).trim().to_owned()
         };
         let epoch_s: i64 = date("+%s").parse().expect("epoch");
-        let offset = sim_core::device_system::parse_utc_offset(&date("+%z"));
+        let offset = sim_guest::device_system::parse_utc_offset(&date("+%z"));
         json!({"ok": true, "epoch_ms": epoch_s * 1000, "time_zone": null, "utc_offset_s": offset})
     }
 
     /// A settings `get` as `settings get <ns> '<key>'` on the guest: its line, or null for `null`.
     fn guest_get(req: &serde_json::Value, adb: &std::path::Path) -> serde_json::Value {
         let (ns, key) = (req["ns"].as_str().unwrap_or_default(), req["key"].as_str().unwrap_or_default());
-        let line = format!("settings get {ns} {}", sim_core::intent::quote(key));
+        let line = format!("settings get {ns} {}", sim_guest::intent::quote(key));
         let out = std::process::Command::new(adb).args(["-s", "agent", "shell", &line]).output().expect("fake adb");
         let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
         serde_json::json!({"ok": true, "value": if text == "null" { None } else { Some(text) }})
@@ -3901,12 +3901,12 @@ impl FakeSettingsAgent {
         let Some(adb) = adb else {
             return json!({"ok": false, "code": "failed", "error": format!("{label}: no guest (shell_through)")});
         };
-        let quoted = |words: &[&str]| words.iter().map(|w| sim_core::intent::quote(w)).collect::<Vec<_>>().join(" ");
+        let quoted = |words: &[&str]| words.iter().map(|w| sim_guest::intent::quote(w)).collect::<Vec<_>>().join(" ");
         let line = match (call, service, args.as_slice()) {
             ("shell", "appops", [verb, rest @ ..]) => format!("appops {verb} {}", quoted(rest)),
             ("shell", "notification", [verb, rest @ ..]) => format!("cmd notification {verb} {}", quoted(rest)),
             ("shell", "package", [verb, ..]) if verb.starts_with("query-") || *verb == "resolve-activity" => {
-                sim_core::intent_query::line(&args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>())
+                sim_guest::intent_query::line(&args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>())
             }
             ("shell", "package", [verb, rest @ ..]) => format!("pm {verb} {}", quoted(rest)),
             ("shell", "alarm", ["set-time", ms]) => format!("cmd alarm set-time {ms}"),

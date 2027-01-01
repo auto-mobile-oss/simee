@@ -10,8 +10,8 @@
 
 use serde_json::{Map, Value, json};
 use sim_core::a11y::wire::{Node, ObserveFrame};
-use sim_core::selector::still::Still;
-use sim_core::selector::{self as lookup, Intent, Resolved};
+use sim_ui::selector::still::Still;
+use sim_ui::selector::{self as lookup, Intent, Resolved};
 
 use crate::by_selector::{Io, SHOWN, Target, describe, has_focus, parsed, texts_on_screen};
 use crate::params::{opt_u64, str_param};

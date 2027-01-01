@@ -1,6 +1,6 @@
 //! `seed` on Android (#2512): made-up contacts, calendar events, calls and received messages in the
 //! device's own providers, tagged by namespace so `reset` removes only what `seed` put there. The plan
-//! and its requests are `sim_core::content_seed`'s.
+//! and its requests are `sim_guest::content_seed`'s.
 //!
 //! Two backends (#2428) for the provider calls: stock is the guest's `content` command over adb, native
 //! simee's guest agent (API 30+), which also carries text with a `:`. Both write a message and a contact's
@@ -10,9 +10,9 @@ use std::cell::OnceCell;
 
 use serde_json::{Value, json};
 use sim_android::{Android, Device};
-use sim_core::content_provider::{self as cp, Request};
-use sim_core::content_seed::{self as seed, Kind, Plan};
-use sim_core::intent::quote;
+use sim_guest::content_provider::{self as cp, Request};
+use sim_guest::content_seed::{self as seed, Kind, Plan};
+use sim_guest::intent::quote;
 
 use crate::android_content::{Agent, Guest};
 

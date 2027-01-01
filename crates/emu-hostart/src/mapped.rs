@@ -1,5 +1,5 @@
 //! Jars ART starts from without reading them whole (#4718): their dex files stored and aligned, so the
-//! runtime maps them from the file instead of copying them into memory, and a [`sim_core::vdex`] beside
+//! runtime maps them from the file instead of copying them into memory, and a [`sim_apk::vdex`] beside
 //! a jar this host just made, so it doesn't check every byte again at each start.
 
 use std::io::{Cursor, Read, Seek, Write};
@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime};
 
 use sha2::{Digest, Sha256};
+use sim_apk::vdex::{self, Dex};
 use sim_core::spans::span;
-use sim_core::vdex::{self, Dex};
 
 use crate::{Error, Result, lock};
 
@@ -341,8 +341,7 @@ fn pick(from: &Path, parts: &[String], to: &Path, canceled: &dyn Fn() -> bool) -
         }
         let mut file = std::fs::File::open(&path).map_err(Error::io(&path))?;
         let size = file.metadata().map_err(Error::io(&path))?.len();
-        let manifest =
-            sim_core::apk_check::read(name, &mut file, size).and_then(|a| a.manifest).map_err(|e| bad(format!("{name}: {e}")))?;
+        let manifest = sim_apk::apk_check::read(name, &mut file, size).and_then(|a| a.manifest).map_err(|e| bad(format!("{name}: {e}")))?;
         let id = (manifest.package, manifest.version_code);
         match &app {
             Some(first) if *first != id => {
@@ -364,7 +363,7 @@ fn pick(from: &Path, parts: &[String], to: &Path, canceled: &dyn Fn() -> bool) -
         return Err(bad("no base APK, only splits".into()));
     }
     let splits: Vec<&str> = found.iter().filter_map(|(_, s)| s.as_deref()).collect();
-    let fit = sim_core::apk_splits::fitting(&splits, crate::app::ABI, "en", sim_core::host_app::DPI);
+    let fit = sim_apk::apk_splits::fitting(&splits, crate::app::ABI, "en", sim_apk::host_app::DPI);
     for (path, split) in &found {
         if split.as_deref().is_none_or(|s| fit.contains(&s)) {
             let name = split.as_ref().map_or("base.apk".to_owned(), |s| format!("split_{s}.apk"));
@@ -499,7 +498,7 @@ pub fn signers(app: &Path) -> Result<Vec<Vec<u8>>> {
     let base = apks(app)?.into_iter().next().ok_or_else(|| Error::Setup(format!("{}: no APK in it", app.display())))?;
     if let Ok(entry) = open(&base)?.by_name(SIGNING) {
         let mut block = Vec::new();
-        entry.take(sim_core::apk_sign::MAX_BLOCK).read_to_end(&mut block).map_err(Error::io(&base))?;
+        entry.take(sim_apk::apk_sign::MAX_BLOCK).read_to_end(&mut block).map_err(Error::io(&base))?;
         return Ok(certificates(&block));
     }
     signers_in(&base)
@@ -509,11 +508,11 @@ pub fn signers(app: &Path) -> Result<Vec<Vec<u8>>> {
 pub fn signers_in(apk: &Path) -> Result<Vec<Vec<u8>>> {
     let mut file = std::fs::File::open(apk).map_err(Error::io(apk))?;
     let size = file.metadata().map_err(Error::io(apk))?.len();
-    Ok(sim_core::apk_splits::signing_block(&mut file, size).map(|b| certificates(&b)).unwrap_or_default())
+    Ok(sim_apk::apk_splits::signing_block(&mut file, size).map(|b| certificates(&b)).unwrap_or_default())
 }
 
 fn certificates(block: &[u8]) -> Vec<Vec<u8>> {
-    let found = sim_core::apk_sign::signer_certificates(block);
+    let found = sim_apk::apk_sign::signer_certificates(block);
     found.map(|(_, all)| all.into_iter().map(<[u8]>::to_vec).collect()).unwrap_or_default()
 }
 
@@ -522,7 +521,7 @@ fn rewrite(apk: &Path, bytes: &[u8], part: &Path) -> Result<()> {
     let bad = |e: zip::result::ZipError| Error::Setup(format!("{}: {e}", apk.display()));
     let mut from = zip::ZipArchive::new(Cursor::new(bytes)).map_err(bad)?;
     let mut to = zip::ZipWriter::new(std::io::BufWriter::new(std::fs::File::create(part).map_err(Error::io(part))?));
-    if let Some(block) = sim_core::apk_splits::signing_block(&mut Cursor::new(bytes), bytes.len() as u64) {
+    if let Some(block) = sim_apk::apk_splits::signing_block(&mut Cursor::new(bytes), bytes.len() as u64) {
         to.start_file(SIGNING, stored()).map_err(bad)?;
         to.write_all(&block).map_err(Error::io(part))?;
     }
@@ -789,10 +788,10 @@ mod tests {
 
     /// A part of `com.example.app`, version 7.
     fn part(split: Option<&str>, files: &[(&str, &[u8], bool)]) -> Vec<u8> {
-        use sim_core::axml::testing::Value::{Int, Text};
+        use sim_apk::axml::testing::Value::{Int, Text};
         let mut attrs = vec![("package", Text("com.example.app")), ("android:versionCode", Int(7))];
         attrs.extend(split.map(|s| ("split", Text(s))));
-        sim_core::apk_check::testing::apk(&[("manifest", &attrs), ("application", &[])], files, None)
+        sim_apk::apk_check::testing::apk(&[("manifest", &attrs), ("application", &[])], files, None)
     }
 
     #[test]
@@ -837,7 +836,7 @@ mod tests {
         refused(&[("a.apk", &base), ("b.apk", &base)], "two parts are the base APK");
         refused(&[("a.apk", &base), ("b.apk", b"no zip")], "b.apk");
         refused(&[("a.apk", &base), ("b.apk", &part(Some("../x"), &[]))], "a split's name");
-        let other = sim_core::install_identity::testing::apk("com.other", "1");
+        let other = sim_apk::install_identity::testing::apk("com.other", "1");
         refused(&[("a.apk", &base), ("b.apk", &other)], "com.other");
         std::fs::create_dir(dir.join("none")).expect("a directory");
         assert!(app(&dir.join("none"), &kept, &|| false).expect_err("empty").to_string().contains("no APK"));
@@ -865,10 +864,10 @@ mod tests {
     #[test]
     fn a_copy_says_who_signed_its_apk() {
         let dir = sim_core::scratch::Scratch::new("hostart-mapped-signers");
-        let cert = sim_core::apk_sign::testing::fake_cert(7, "someone");
-        let plain = sim_core::apk_sign::testing::zip(&[("AndroidManifest.xml", b"m", false), ("classes.dex", &dex(1, 4096), true)]);
+        let cert = sim_apk::apk_sign::testing::fake_cert(7, "someone");
+        let plain = sim_apk::apk_sign::testing::zip(&[("AndroidManifest.xml", b"m", false), ("classes.dex", &dex(1, 4096), true)]);
         let from = dir.join("a.apk");
-        std::fs::write(&from, sim_core::apk_sign::testing::signed(&plain, 0x7109_871a, &cert)).expect("written");
+        std::fs::write(&from, sim_apk::apk_sign::testing::signed(&plain, 0x7109_871a, &cert)).expect("written");
         let copy = app(&from, &dir.join("copies"), &|| false).expect("a copy");
         assert_ne!(copy, from);
         assert_eq!((signers(&copy).expect("read"), signers(&from).expect("read")), (vec![cert.clone()], vec![cert]));
@@ -882,7 +881,7 @@ mod tests {
         let apk = dir.join("a.apk");
         let of = |libraries: &[&str]| {
             let files: Vec<(&str, &[u8], bool)> = libraries.iter().map(|n| (*n, &b"x"[..], false)).collect();
-            std::fs::write(&apk, sim_core::apk_sign::testing::zip(&files)).expect("written");
+            std::fs::write(&apk, sim_apk::apk_sign::testing::zip(&files)).expect("written");
             for_arm64(&apk).map_err(|e| e.to_string())
         };
         assert_eq!(of(&["AndroidManifest.xml"]), Ok(()));

@@ -7,9 +7,9 @@ mod of_source {
     pub(super) use serde_json::{Value, json};
     pub(super) use sim_android::{Android, Device};
     pub(super) use sim_api_engine::android_park::*;
-    pub(super) use sim_core::device_system::ClockRequest;
     pub(super) use sim_core::park_emu::{self, ANDROID_DIR, MIN_STEP_MS, Record};
     pub(super) use sim_core::platform::Platform;
+    pub(super) use sim_guest::device_system::ClockRequest;
     pub(super) use std::path::PathBuf;
     pub(super) use std::time::{Duration, Instant};
 }

@@ -9,9 +9,9 @@ mod of_source {
     pub(super) use crate::session::Session;
     pub(super) use serde_json::{Value, json};
     pub(super) use sim_api_engine::db::*;
-    pub(super) use sim_core::core_data;
     pub(super) use sim_core::db_stamp::{self, DbStamp};
     pub(super) use sim_core::platform::Platform;
+    pub(super) use sim_ios_guest::core_data;
     pub(super) use std::io::Read;
     pub(super) use std::path::{Component, Path, PathBuf};
     pub(super) use std::process::{Command, Stdio};

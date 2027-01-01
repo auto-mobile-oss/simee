@@ -1,6 +1,6 @@
 //! `act`'s text edits on iOS (#2434): `set_text`, `append_text` and `clear_text` on one node,
 //! addressed as observe addresses it, with the value read back. The steps and their checks are
-//! `sim_core::node_text`'s; this module runs them against an [`Editor`]: the device's observe
+//! `sim_ui::node_text`'s; this module runs them against an [`Editor`]: the device's observe
 //! reader for the reads, its HID input for the tap, the key chords and the typing (`ios/text.rs`
 //! on macOS). Built and tested on every host with a fake editor.
 //!
@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 use sim_core::hid::KeyEvent;
-use sim_core::node_text::{self as nt, Edit, Expected, Field, Step};
+use sim_ui::node_text::{self as nt, Edit, Expected, Field, Step};
 
 use crate::observe::{code, coded};
 use crate::params::need_str;

@@ -1,0 +1,43 @@
+[package]
+name = "simee-apk"
+description = "Android and iOS app packages and running them on the host: APK signing, manifests, dex and the host_test and host_app plans."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["ios", "android", "simulator", "emulator", "automation"]
+categories = ["development-tools::testing", "simulation"]
+include = ["/Cargo.toml", "/LICENSE", "/src", "/testdata"]
+
+[lib]
+doctest = false
+
+[features]
+# Test seams for the crates above.
+testing = ["sim-core/testing"]
+
+[dependencies]
+sim-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# `dex_critical`: a dex file's SHA-1 signature.
+sha1.workspace = true
+sha2.workspace = true
+png.workspace = true
+# `app_icon`: the same drawing on every host.
+libm.workspace = true
+# `junit_xml`.
+roxmltree.workspace = true
+# `android_pins` and `android_project`.
+toml_edit.workspace = true
+# APK entries are deflated.
+flate2.workspace = true
+
+[dev-dependencies]
+sim-core = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true

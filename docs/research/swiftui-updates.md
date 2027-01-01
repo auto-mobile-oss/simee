@@ -367,7 +367,7 @@ What was learned:
 - xctrace's Core Animation instruments were not needed: the same signposts arrive with no
   recording, export or default-set limit.
 
-How it is built: `sim_core::uikit_updates` sums one process's signposts that ended inside the
+How it is built: `sim_ios_guest::uikit_updates` sums one process's signposts that ended inside the
 window, and `ui_uikit.rs` attaches the stream before the window and reads it until 250 ms after.
 Both backends run the same `log` with the same predicate. Native spawns it through CoreSimulator.
 Stock runs `xcrun simctl spawn <udid> log stream` and stops it with SIGINT, which `simctl` passes

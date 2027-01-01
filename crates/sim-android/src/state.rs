@@ -84,7 +84,7 @@ fn radio(r: Radio) -> String {
 /// `time` as demo mode's clock (`HHMM`): `9:41`, `09:41`, `0941`, or an ISO 8601 date and time
 /// (its time of day). None when it holds no time of day.
 pub fn demo_clock(time: &str) -> Option<String> {
-    sim_core::input_check::time_of_day(time).map(|(h, m)| format!("{h:02}{m:02}"))
+    sim_guest::input_check::time_of_day(time).map(|(h, m)| format!("{h:02}{m:02}"))
 }
 
 /// A shell's output as an error when a command in it said it failed (`am` prints an exception,

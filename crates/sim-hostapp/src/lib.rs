@@ -2,7 +2,7 @@
 //! silicon Mac, on the installed iOS runtime's own libraries, with no simulator booted.
 //!
 //! A run is four processes in one group: the launcher, which serves the GPU, the runtime's shader compiler, and the app, each in
-//! a sandbox of its own. There is no way to run one without. [`sim_core::host_app_ios`] holds what is pure: the iOS versions this
+//! a sandbox of its own. There is no way to run one without. [`sim_apk::host_app_ios`] holds what is pure: the iOS versions this
 //! was walked on, the checks of an app, the profiles and the results.
 //!
 //! - [`native`]: the launcher and the libraries put into the app and the compiler, built on this Mac by the user's Xcode.

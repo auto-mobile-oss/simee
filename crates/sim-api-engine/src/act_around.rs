@@ -4,7 +4,7 @@
 //! - `wait_settled` (#4465, `act` and `tap`; AutoMobile settles after taps, not swipes): after the
 //!   gesture, read the device's UI reader (`observe`, or `uiautomator dump` where the reader can't
 //!   run, or when `backend: stock`) until the tree holds still for two reads, 150 ms apart, up to
-//!   2.5 s: `sim_core::act_settle::wait`, AutoMobile's `SettleObserve`. The result says
+//!   2.5 s: `sim_ui::act_settle::wait`, AutoMobile's `SettleObserve`. The result says
 //!   `settle {settled, waited_ms, polls, via, ...}`. A direct call asks with `wait_settled: true` (or
 //!   an object: `timeout_ms`, `poll_ms`, `stable_reads`, `lead_ms`, `tick_extension_ms`); `false` is
 //!   no wait. After an `act` through the reader, the reader itself holds the answer until the action's
@@ -16,7 +16,7 @@
 //! - `retry_if_no_change` (#4465, #4639, `tap` only): read the tree before the tap (`plan_run` hands it the
 //!   frame the target was found in instead, #4649: [`Found`]), and judge on one
 //!   read 300 ms after it (1.5 s to answer) whether the screen changed; when it didn't, tap once more
-//!   after 100 ms, and never when that read failed or ran out (`sim_core::act_retry`, AutoMobile's
+//!   after 100 ms, and never when that read failed or ran out (`sim_ui::act_retry`, AutoMobile's
 //!   `androidGhostTapRetry.ts`). With `wait_settled`, that read is the wait's first, and the wait runs
 //!   after the last tap sent; when that read failed or ran out the wait reads on its own, inside
 //!   its timeout (#4657). The result says `retry {judged, retried, error?}`. A node action is never
@@ -26,7 +26,7 @@
 //!   [`METHODS`] takes it: `type`, `key`, `button` and the drags and pinches too (#4785). The policy
 //!   answers an alert showing before the gesture (so it reaches the app) and one the gesture raised
 //!   (after the wait), 3 at most each time, through `system_alert`'s own detection and press
-//!   (`sim_core::alert_policy`). The result says `system_alerts {mode, before, after}`.
+//!   (`sim_ui::alert_policy`). The result says `system_alerts {mode, before, after}`.
 //!
 //! - `frame` (#4470, `tap` and `swipe`): the `{epoch, seq}` of the observe frame the coordinates were
 //!   computed from. Right before the gesture the device's reader says whether the screen has changed
@@ -53,12 +53,12 @@
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
-use sim_core::act_retry::{self, Clock, TapIo};
-use sim_core::act_settle::{self, Options};
-use sim_core::alert_policy::{self, Mode, Phase, Policy};
 use sim_core::backend::Requested;
 use sim_core::frame_stamp::{Stamp, stale_message};
 use sim_core::platform::Platform;
+use sim_ui::act_retry::{self, Clock, TapIo};
+use sim_ui::act_settle::{self, Options};
+use sim_ui::alert_policy::{self, Mode, Phase, Policy};
 
 use crate::observe::{Automation, HELD, Reader, code, coded};
 use crate::params::str_param;
@@ -384,11 +384,11 @@ struct IosGateIo<'a> {
 }
 
 impl alert_policy::Io for IosGateIo<'_> {
-    fn read(&mut self) -> Result<Option<sim_core::system_alert::Alert>, String> {
+    fn read(&mut self) -> Result<Option<sim_ui::system_alert::Alert>, String> {
         crate::system_alert_ios::read(&mut *self.s.observe.ios, self.udid)
     }
 
-    fn press(&mut self, button: &sim_core::system_alert::Button) -> Result<(), String> {
+    fn press(&mut self, button: &sim_ui::system_alert::Button) -> Result<(), String> {
         crate::system_alert_ios::press(&mut self.s.ios, &mut *self.s.observe.ios, self.udid, button).map(drop)
     }
 
@@ -407,13 +407,13 @@ struct GateIo<'a> {
 }
 
 impl alert_policy::Io for GateIo<'_> {
-    fn read(&mut self) -> Result<Option<sim_core::system_alert::Alert>, String> {
+    fn read(&mut self) -> Result<Option<sim_ui::system_alert::Alert>, String> {
         let (alert, used) = crate::system_alert::read_alert(self.reader, Platform::Android, self.udid, self.backend)?;
         self.used = used;
         Ok(alert)
     }
 
-    fn press(&mut self, button: &sim_core::system_alert::Button) -> Result<(), String> {
+    fn press(&mut self, button: &sim_ui::system_alert::Button) -> Result<(), String> {
         crate::system_alert::press_button(self.reader, Platform::Android, self.udid, &self.used, button)
     }
 

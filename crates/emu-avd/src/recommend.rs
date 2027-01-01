@@ -7,9 +7,9 @@
 
 use serde::Serialize;
 use serde_json::{Value, json};
-use sim_core::android_pins::Pinned;
+use sim_apk::android_pins::Pinned;
+use sim_apk::host_class::HostClass;
 use sim_core::doctor::{Fix, Level};
-use sim_core::host_class::HostClass;
 use sim_core::support::Kvm;
 
 use crate::Avd;

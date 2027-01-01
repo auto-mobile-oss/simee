@@ -1,7 +1,7 @@
 //! CtrlProxy's APK on a device (#3324): installed with `adb install -r`, its accessibility service
 //! enabled in `enabled_accessibility_services` beside the services already there, read back as a
 //! status, and disabled and uninstalled again. The package, service and the readings of the dumps
-//! are `sim_core::ctrlproxy::android`; every step here is adb's, so it runs over simee's own adb
+//! are `sim_guest::ctrlproxy::android`; every step here is adb's, so it runs over simee's own adb
 //! client (native) or the `adb` binary (stock) the same way.
 //!
 //! The one thing that needs the binary on either path is the port forward that the status probe
@@ -12,8 +12,8 @@ use std::net::{Ipv4Addr, TcpListener};
 use std::path::Path;
 use std::time::Duration;
 
-use sim_core::ctrlproxy::DEFAULT_PORT;
-use sim_core::ctrlproxy::android::{self as pure, ENABLED_KEY, SERVICES_KEY, Status};
+use sim_guest::ctrlproxy::DEFAULT_PORT;
+use sim_guest::ctrlproxy::android::{self as pure, ENABLED_KEY, SERVICES_KEY, Status};
 
 use super::{Client, Timeouts};
 use crate::apps::Adb;

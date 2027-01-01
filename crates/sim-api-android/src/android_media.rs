@@ -4,7 +4,7 @@
 //! already there, the media provider is asked to scan it, and the media store is read until it
 //! holds the file, so photo pickers list it ([`place`], which `add_files` shares for documents in
 //! `/sdcard/Download` and `/sdcard/Documents`). The checks, names and commands are
-//! `sim_core::media`'s.
+//! `sim_guest::media`'s.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sim_android::{Android, Device, apps::Adb};
-use sim_core::media::{self, Media, android as cmd};
 use sim_core::platform::Platform;
+use sim_guest::media::{self, Media, android as cmd};
 
 use crate::android_fault::Shell;
 use crate::android_locale::{Clock, HostClock};

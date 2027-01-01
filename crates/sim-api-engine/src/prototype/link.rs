@@ -22,8 +22,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sim_android::ctrlproxy::{Client, Error as CtrlError, Reply};
-use sim_core::ctrlproxy::{Incoming, Request};
 use sim_core::prototype_agent as agent;
+use sim_guest::ctrlproxy::{Incoming, Request};
 use sim_prototype::revisions::Platform as ShownOn;
 
 /// How many unclaimed push events are kept; older ones are dropped first.

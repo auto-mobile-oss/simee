@@ -182,7 +182,7 @@ emu -provision 36                              # first host downloads, then writ
 - A caching HTTP mirror is the alternative: point `SDK_TEST_BASE_URL` at the farm's cache. Use the
   directory when hosts share a file system, the mirror when they only share a network.
 
-Not built yet (#3673): writing the project file's `simee.lock` (`sim_core::android_project` parses both and keys a CI
+Not built yet (#3673): writing the project file's `simee.lock` (`sim_apk::android_project` parses both and keys a CI
 cache on the lock), and the measured cache saving in docs/benchmarks.md. The project file can pin the settings of each
 kind of host in a farm ([host-settings.md](host-settings.md#pinning-settings-in-a-project)).
 

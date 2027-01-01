@@ -140,7 +140,7 @@ impl Pasteboard for Simctl<'_> {
 /// How `text` is entered on a device with `keyboards` (#4851): as keys and pastes by word where the
 /// US key map's keys type what they do on a US keyboard, else pasted whole but its control keys.
 pub(super) fn runs(keyboards: &[String], text: &str) -> Vec<Run> {
-    if sim_core::keyboard_layout::types_as_given(keyboards, text) { split_runs_by_word(text) } else { split_runs_pasted(text) }
+    if sim_guest::keyboard_layout::types_as_given(keyboards, text) { split_runs_by_word(text) } else { split_runs_pasted(text) }
 }
 
 /// Types `runs`: what the US key map types goes as key reports through `keys`, the rest is set on

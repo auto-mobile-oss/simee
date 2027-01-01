@@ -52,6 +52,10 @@ emu-proto.workspace = true
 sim-a11y.workspace = true
 sim-body.workspace = true
 sim-core.workspace = true
+sim-apk.workspace = true
+sim-guest.workspace = true
+sim-ios-guest.workspace = true
+sim-ui.workspace = true
 # Below this crate: argument parsing, call progress, the transport and the signal shutdown, and the
 # seam a method reaches the table through (`simee-api-core`, #3380).
 sim-api-core.workspace = true

@@ -760,7 +760,7 @@ fn a_core_data_store_reads_by_its_entities_names() {
     let dir = Dir::new("core-data");
     ios_tree(&dir.0);
     let db = dir.0.join("Containers/Data/Application/AAAA/Library/Application Support/Library.sqlite");
-    let model: String = sim_core::core_data::LIBRARY_MODEL.iter().map(|b| format!("{b:02x}")).collect();
+    let model: String = sim_ios_guest::core_data::LIBRARY_MODEL.iter().map(|b| format!("{b:02x}")).collect();
     sql(
         &db,
         &format!(

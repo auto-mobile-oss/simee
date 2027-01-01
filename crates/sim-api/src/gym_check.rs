@@ -1,6 +1,6 @@
 //! `gym_check` (#2563): a gym task's checks run against a device, read only. Each check kind reads
 //! the state it names through an existing read method (`db_query`, `prefs_read`, `containers`
-//! and `read`, `observe`, `foreground`, `logs`, `network_flows`), and `sim_core::gym::check` decides
+//! and `read`, `observe`, `foreground`, `logs`, `network_flows`), and `sim_ui::gym::check` decides
 //! the verdict and scores the set. Nothing here writes to a device, and a call that reads the same
 //! state twice reads it once: `observe`, `foreground`, `network_flows` and `containers` are read at
 //! most once per call, so the checks of one call agree with each other.
@@ -11,11 +11,11 @@
 use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
-use sim_core::gym::check::{
+use sim_core::platform::Platform;
+use sim_ui::gym::check::{
     CheckResult, Score, Verdict, eval_answer, eval_db, eval_file, eval_foreground, eval_log, eval_network, eval_observe, eval_prefs,
 };
-use sim_core::gym::task::{Check, MAX_CHECKS, Params, Task};
-use sim_core::platform::Platform;
+use sim_ui::gym::task::{Check, MAX_CHECKS, Params, Task};
 
 use crate::methods::Session;
 use crate::params::{opt_bool, opt_u64, str_param};

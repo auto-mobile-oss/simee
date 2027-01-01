@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use sim_android::dhu::{self, Command, Config, InputMode, Options, Resolution};
 use sim_android::{Android, Device};
-use sim_core::car_handshake::{self, Handshake};
+use sim_guest::car_handshake::{self, Handshake};
 
 use crate::android_fault::Shell;
 use crate::params::{opt_bool, shaped_png_result, shot_path_ready, shot_shape, str_param};

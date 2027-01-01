@@ -1,6 +1,6 @@
 use std::io::{Cursor, Write as _};
 
-use sim_core::host_art::{Framework, LINUX_X86_64};
+use sim_apk::host_art::{Framework, LINUX_X86_64};
 use sim_core::scratch::Scratch;
 use sim_core::script::write_script;
 

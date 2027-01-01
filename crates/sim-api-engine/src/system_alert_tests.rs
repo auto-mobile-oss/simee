@@ -216,7 +216,7 @@ fn recorded_native_and_stock_reads_of_one_prompt_agree() {
 
 #[test]
 fn a_chooser_s_app_is_tapped_on_the_native_path_and_its_button_clicked() {
-    let frame: Value = serde_json::from_str(include_str!("../../sim-core/testdata/observe-resolver-api36.json")).expect("json");
+    let frame: Value = serde_json::from_str(include_str!("../../sim-ui/testdata/observe-resolver-api36.json")).expect("json");
     let mut f = Fake::new(frame);
     let r = call(&mut f, json!({"device": "pixel", "press": "chrome", "backend": "native"})).expect("an app");
     assert_eq!(

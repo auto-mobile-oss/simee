@@ -12,10 +12,10 @@ use std::collections::VecDeque;
 
 use serde_json::{Map, Value, json};
 use sim_core::a11y::wire::{Node, ObserveFrame, Window};
-use sim_core::gesture_classify::{Gesture, Kind, Phase, Sample, Thresholds, classify};
-use sim_core::getevent::{Geometry, Reader};
-use sim_core::input_nodes::InputNode;
-use sim_core::selector::{self, Field};
+use sim_ui::gesture_classify::{Gesture, Kind, Phase, Sample, Thresholds, classify};
+use sim_ui::getevent::{Geometry, Reader};
+use sim_ui::input_nodes::InputNode;
+use sim_ui::selector::{self, Field};
 
 /// Two taps this close in time, first up to second down, are a double tap (`ViewConfiguration`).
 const DOUBLE_TAP_MS: u64 = 300;

@@ -6,8 +6,8 @@ mod of_source {
     pub(super) use crate::session::Session;
     pub(super) use serde_json::{Value, json};
     pub(super) use sim_api_engine::awake::*;
-    pub(super) use sim_core::awake::{Ended, Ledger, Setting};
     pub(super) use sim_core::platform::Platform;
+    pub(super) use sim_guest::awake::{Ended, Ledger, Setting};
     pub(super) use std::collections::BTreeMap;
     pub(super) use std::sync::atomic::{AtomicBool, Ordering};
     pub(super) use std::sync::{Mutex, MutexGuard};

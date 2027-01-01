@@ -2,7 +2,7 @@
 //! prompts, an app's own `UIAlertController`) read from the accessibility helper's frame, and its
 //! button pressed as `act click` presses a node (`ios::act_node`: the accessibility action, or a
 //! tap where the button is on top). Finding the alert and choosing the button are
-//! `sim_core::system_alert`'s. No stock path: `simctl` neither reads nor presses an alert.
+//! `sim_ui::system_alert`'s. No stock path: `simctl` neither reads nor presses an alert.
 //! `act_around.rs`'s policy answers alerts through [`read`] and [`press`].
 
 use std::time::{Duration, Instant};
@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use sim_a11y::wire::ObserveFrame;
 use sim_core::platform::Platform;
-use sim_core::system_alert::{self as alerts, Alert, Button, Press};
+use sim_ui::system_alert::{self as alerts, Alert, Button, Press};
 
 use crate::observe::{Automation, Reader, code, coded};
 

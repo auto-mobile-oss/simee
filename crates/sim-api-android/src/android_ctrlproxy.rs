@@ -1,7 +1,7 @@
 //! `ctrlproxy` on Android (#3324): CtrlProxy's APK (`scripts/ondevice-build.sh android`) installed,
 //! its accessibility service enabled beside the ones already there, read back and taken off again.
 //! The method row is the iOS runner's (#2458); Android's actions are install, enable, status and
-//! remove. The steps are `sim_android::ctrlproxy::setup`, the readings `sim_core::ctrlproxy::android`.
+//! remove. The steps are `sim_android::ctrlproxy::setup`, the readings `sim_guest::ctrlproxy::android`.
 //!
 //! Two paths (#2428), both adb's: native runs the shell and the install over simee's own adb client
 //! (a device simee's emu runs), stock through the `adb` binary. The status probe's port forward is the
@@ -12,8 +12,8 @@ use std::path::Path;
 use serde_json::{Value, json};
 use sim_android::ctrlproxy::setup::{self, Report};
 use sim_android::{Android, Device};
-use sim_core::ctrlproxy::android::{Action, State};
 use sim_core::platform::Platform;
+use sim_guest::ctrlproxy::android::{Action, State};
 
 use crate::params::{need_str, str_param};
 

@@ -11,18 +11,18 @@
 //! started by the first call that finds none and reused by every later one; [`Adb::settings_agent_stop`]
 //! stops it. Each call is one connection to `localabstract:simee-settings`: over simee's own adb
 //! client ([`crate::adb::native::NativeAdb::exchange`]) where the device has it, else through an
-//! `adb forward`. The wire is `sim_core::settings_provider`'s `agent_*`.
+//! `adb forward`. The wire is `sim_guest::settings_provider`'s `agent_*`.
 //!
 //! The same agent carries `intent` and `app_links`' native path (#2617): a typed intent sent
 //! through the binder calls `am` makes, and `DomainVerificationManager`, as shell, with no second
-//! process on the device ([`Adb::agent_request`]; the requests are `sim_core::intent`'s and
-//! `sim_core::app_links`'). And `content`'s (#2775): a provider's query, insert, update, delete and
+//! process on the device ([`Adb::agent_request`]; the requests are `sim_guest::intent`'s and
+//! `sim_guest::app_links`'). And `content`'s (#2775): a provider's query, insert, update, delete and
 //! call through its `IContentProvider`, as the `content` command makes them
-//! (`sim_core::content_provider`'s request). And `ime`'s (#2770): `IInputMethodManager`'s lists and
-//! the input_method service's shell command, as `ime` makes them (`sim_core::device_ime`'s request).
+//! (`sim_guest::content_provider`'s request). And `ime`'s (#2770): `IInputMethodManager`'s lists and
+//! the input_method service's shell command, as `ime` makes them (`sim_guest::device_ime`'s request).
 //! And `app_ops` and `notification_policy`'s (#2472): the appops, notification and package
 //! services' own shell commands and dumps, as `appops`, `cmd notification`, `pm` and `dumpsys` run
-//! them (`sim_core::app_ops::Command`'s request). And `system` and `clock`'s (#2661): `cmd
+//! them (`sim_guest::app_ops::Command`'s request). And `system` and `clock`'s (#2661): `cmd
 //! notification set_dnd` and `cmd alarm set-time` the same way, and `{"op": "clock"}`, the guest's
 //! wall clock and zone. And `notification_post`'s channel and action buttons (#2471), through
 //! `INotificationManager`. And `wait_idle`'s jank criterion (#4556): the activity service's dump for
@@ -35,7 +35,7 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use sim_core::settings_provider::{self as provider, AGENT_SOCKET, AgentError, Namespace, User};
+use sim_guest::settings_provider::{self as provider, AGENT_SOCKET, AgentError, Namespace, User};
 
 use crate::Android;
 use crate::adb::OpError;
@@ -440,9 +440,9 @@ impl Adb {
 
     /// Asks the launcher to pin a widget of `provider` (#3050) in a process of the app's own `uid`,
     /// from this version's dex, which a running agent has put on the device.
-    pub fn pin_widget(&self, provider: &sim_core::android_widgets::Component, uid: u32) -> Result<(), String> {
-        let script = sim_core::android_widgets::pin_script(provider, uid, &format!("{DEVICE_TMP}/{}", dex_name()), CLASS);
-        sim_core::android_widgets::pin_answer(&self.shell_output(&script, self.deadlines.start)?.1, provider)
+    pub fn pin_widget(&self, provider: &sim_guest::android_widgets::Component, uid: u32) -> Result<(), String> {
+        let script = sim_guest::android_widgets::pin_script(provider, uid, &format!("{DEVICE_TMP}/{}", dex_name()), CLASS);
+        sim_guest::android_widgets::pin_answer(&self.shell_output(&script, self.deadlines.start)?.1, provider)
     }
 
     /// Stops the settings agent if one runs: asks it to quit, kills it when it doesn't answer (only
@@ -509,7 +509,7 @@ mod tests {
     /// (#4183) while the test agent, which serves any verb, passed.
     #[test]
     fn the_agent_serves_every_service_command_the_host_sends() {
-        use sim_core::app_ops::Command;
+        use sim_guest::app_ops::Command;
         let commands = [
             Command::OpsGet { package: "p".into(), op: None },
             Command::OpsSet { package: "p".into(), op: "o".into(), mode: "allow".into() },
@@ -535,7 +535,7 @@ mod tests {
         let mut lines = vec![("activity", "get-current-user"), ("role", "get-role-holders"), ("package", "list"), ("package", "dump")];
         // `intent`'s dry run (#4966).
         lines.extend(["query-activities", "resolve-activity", "query-services", "query-receivers"].map(|verb| ("package", verb)));
-        lines.extend((0..=4).map(|n| ("package", sim_core::device_resources::enabled_verb(n))));
+        lines.extend((0..=4).map(|n| ("package", sim_guest::device_resources::enabled_verb(n))));
         for (service, verb) in lines {
             assert!(served.contains(&format!("case \"{service}\":")), "no case for {service}");
             assert!(served.contains(&format!("args[0].equals(\"{verb}\")")), "`{service} {verb}` isn't served");
@@ -545,8 +545,8 @@ mod tests {
     /// A post with a channel or buttons (#2471) is an op of its own, which the agent dispatches.
     #[test]
     fn the_agent_serves_a_post_with_a_channel() {
-        let look = sim_core::notifications::Look::parse(&json!({"channel": "a"})).expect("ok").expect("a look");
-        let post = sim_core::app_ops::Command::Notify { tag: "t".into(), title: None, text: "x".into(), picture: None, look };
+        let look = sim_guest::notifications::Look::parse(&json!({"channel": "a"})).expect("ok").expect("a look");
+        let post = sim_guest::app_ops::Command::Notify { tag: "t".into(), title: None, text: "x".into(), picture: None, look };
         let op = post.agent_request()["op"].as_str().expect("op").to_owned();
         assert!(SOURCE.contains(&format!("if (op.equals(\"{op}\"))")), "`{op}` isn't dispatched");
     }
@@ -652,7 +652,7 @@ mod tests {
     /// sent again after a drop, and its error doesn't say nothing ran, so stock won't run it either.
     #[test]
     fn a_dropped_connection_is_not_retried_for_a_request_that_must_run_once() {
-        let post = sim_core::app_ops::Command::Post { tag: "t".into(), title: None, text: "x".into(), picture: None };
+        let post = sim_guest::app_ops::Command::Post { tag: "t".into(), title: None, text: "x".into(), picture: None };
         let repeatable = provider::agent_repeatable(&post.agent_request());
         assert!(!repeatable, "a post is not repeatable");
         let (out, sent, starts, stops) = script_for(vec![Some(DROP), Some(FINE)], false, repeatable);

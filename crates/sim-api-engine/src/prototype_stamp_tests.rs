@@ -1,10 +1,10 @@
-//! `prototype_stamp` over the small template of `sim_core::apk_stamp::testing` and the committed test key.
+//! `prototype_stamp` over the small template of `sim_apk::apk_stamp::testing` and the committed test key.
 #![allow(clippy::unwrap_used)]
 
 use super::*;
-use sim_core::apk_stamp;
-use sim_core::apk_zip::Archive;
-use sim_core::axml_edit;
+use sim_apk::apk_stamp;
+use sim_apk::apk_zip::Archive;
+use sim_apk::axml_edit;
 use sim_core::scratch::Scratch;
 
 fn key() -> Result<AppKey, String> {

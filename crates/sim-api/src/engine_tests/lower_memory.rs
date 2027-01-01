@@ -93,7 +93,7 @@ fn with_kvm_nothing_is_asked_or_changed_and_a_choice_is_answered() {
 /// `accel = "off"` in the project file is simee's own CPU, with KVM or without (#6174).
 #[test]
 fn a_pinned_accel_off_is_a_host_without_kvm() {
-    use sim_core::host_class::HostClass;
+    use sim_apk::host_class::HostClass;
     let dir = sim_core::scratch::Scratch::new("lm-pinned");
     let file = dir.join("simee.toml");
     std::fs::write(&file, "[android.host.linux-x86_64]\naccel = \"off\"\n").expect("write");

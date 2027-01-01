@@ -33,7 +33,7 @@ The test library `tlib` (351 lines of C, plus a helper library and a C++ one wit
 It has 11 native tests (strings, varargs, `long double`, stdio, errno, threads, thread-locals, `setjmp`, `dl*`, system calls, C++
 exceptions) and a JNI part (`RegisterNatives`, by-name binding, a call back into Java, a thread attached to the VM, an exception
 thrown from native). Java's side is `simee.test.Tests`, run by the pinned host ART (`art-15.0.0-beta2`, the one `host_test`
-installs) with the boot classpath `sim_core::host_art::launch` uses on Linux x86-64.
+installs) with the boot classpath `sim_apk::host_art::launch` uses on Linux x86-64.
 
 ### A
 

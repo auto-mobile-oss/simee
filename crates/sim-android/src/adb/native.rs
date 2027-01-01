@@ -744,7 +744,7 @@ impl NativeAdb {
         let args: Vec<String> = ["install", "-r", "-S"].into_iter().map(String::from).chain([size.to_string()]).collect();
         if let Some(ran) = self.package_stream(&args, apk, limit)? {
             // The stream has no exit status: pm's `Success` is the outcome, as for the adb binary.
-            return Ok(Ran { ok: sim_core::android_install::succeeded(&ran.text), text: ran.text });
+            return Ok(Ran { ok: sim_guest::android_install::succeeded(&ran.text), text: ran.text });
         }
         let tmp = format!("/data/local/tmp/simee-install-{}-{}.apk", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
         // Best effort, and its failure never hides the operation's own result.

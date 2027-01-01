@@ -1,8 +1,8 @@
 //! Android's runtime (ART) on the host, no emulator and no KVM (#4486): the launcher behind
-//! `host_test`. It starts the pinned prebuilt `dalvikvm64` ([`sim_core::host_art`] builds the
+//! `host_test`. It starts the pinned prebuilt `dalvikvm64` ([`sim_apk::host_art`] builds the
 //! command line) over a JUnit runner ([`runner`]) and the tests' own dex, as a child with a
 //! recorded PID, a timeout that kills only that child and bounded output, and reads the runner's
-//! results ([`sim_core::host_test`]). Nothing here fetches: `emu-sdk` provisions the runtime and
+//! results ([`sim_apk::host_test`]). Nothing here fetches: `emu-sdk` provisions the runtime and
 //! `sim-api` joins the two.
 //!
 //! - [`support`]: this host's runtime (Linux x86_64 and Apple silicon Macs have one). Everything
@@ -11,7 +11,7 @@
 //! - [`runner`]: the checked-in `SimeeRunner.dex` and where it is written.
 //! - [`launch`]: one child process, its timeout and its bounded output.
 //! - [`framework`]: an API 36 system image's boot jars and layoutlib's natives as a
-//!   [`sim_core::host_art::Framework`], for tests that touch `android.*`.
+//!   [`sim_apk::host_art::Framework`], for tests that touch `android.*`.
 //! - [`app`]: `host_app`'s program: the checked-in `HostApp.dex` and the native library it needs, built here on first use.
 //! - `app_code`: the compiled code of an app of simee's own, from a recording like that (unix only).
 //! - `boot_profile`: makes one, from a recording of a run of simee's own sample screen (unix only).
@@ -80,6 +80,6 @@ impl Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// This host's runtime, or why it has none. The one platform gate.
-pub fn support() -> Result<&'static sim_core::host_art::Build> {
-    sim_core::host_art::build_for(std::env::consts::OS, std::env::consts::ARCH).map_err(Error::Unsupported)
+pub fn support() -> Result<&'static sim_apk::host_art::Build> {
+    sim_apk::host_art::build_for(std::env::consts::OS, std::env::consts::ARCH).map_err(Error::Unsupported)
 }

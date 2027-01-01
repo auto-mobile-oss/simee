@@ -134,7 +134,7 @@ pub(super) fn boot(s: &mut Session, p: &Value) -> Result<Value, String> {
     // One deadline for the connect, the boot call and the wait (#2380).
     let called = Instant::now();
     // `backend` is for the boot itself here, with or without `ready: "ui"`.
-    let wait_for = sim_core::boot_ready::Ready::parse(p.get("ready"))?;
+    let wait_for = sim_guest::boot_ready::Ready::parse(p.get("ready"))?;
     super::boot_connect(&super::Budget::new(called, super::boot_timeout(p)))?;
     crate::backend::run(
         "boot",
@@ -152,12 +152,12 @@ fn boot_by(
     s: &mut Session,
     p: &Value,
     d: &Device,
-    wait_for: sim_core::boot_ready::Ready,
+    wait_for: sim_guest::boot_ready::Ready,
     called: Instant,
     stock: bool,
 ) -> Result<Value, String> {
     use super::ready;
-    let ui = wait_for == sim_core::boot_ready::Ready::Ui;
+    let ui = wait_for == sim_guest::boot_ready::Ready::Ui;
     if ui {
         ready::supported(d)?;
     }

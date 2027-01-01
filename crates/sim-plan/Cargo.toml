@@ -18,6 +18,8 @@ doctest = false
 [dependencies]
 sim-a11y.workspace = true
 sim-core.workspace = true
+sim-guest.workspace = true
+sim-ui.workspace = true
 # `diff::spec`: cell and node patterns.
 regex.workspace = true
 serde.workspace = true

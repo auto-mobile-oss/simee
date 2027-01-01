@@ -8,7 +8,7 @@ use std::time::Duration;
 use emu_hostart::launch::{self, Leftovers};
 use emu_hostart::lock;
 use sha2::{Digest as _, Sha256};
-use sim_core::host_test::Ending;
+use sim_apk::host_test::Ending;
 
 use crate::{Error, Result};
 

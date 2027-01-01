@@ -3,7 +3,7 @@
 //! `ui_trace::result`). Source `inspector`: simee's own agent attached to the app's ART runtime
 //! (`sim_android::compose_inspector`, docs/research/compose-inspector.md). An app R8 minified is
 //! read through its `mapping.txt` (`mapping`): the agent hooks the runtime under the app's names
-//! and every node is retraced to its source name, file and line (`sim_core::r8`).
+//! and every node is retraced to its source name, file and line (`sim_guest::r8`).
 //!
 //! The result is built as JSON in the shared shape; the shared `sim_core::ui_updates` types and
 //! the method's row in `METHODS` come with the foundation the sources are being built against.
@@ -23,10 +23,10 @@ use serde_json::{Value, json};
 use sim_android::compose_inspector::Capture;
 use sim_android::compose_trace::Request;
 use sim_android::{Android, Device};
-use sim_core::compose_inspector::{self, Node};
 use sim_core::perf::store::{Store, wall_ms};
 use sim_core::platform::Platform;
-use sim_core::r8::Mapping;
+use sim_guest::compose_inspector::{self, Node};
+use sim_guest::r8::Mapping;
 use sim_trace::compose_trace::Summary;
 
 use crate::params::{need_str, str_param};
@@ -295,13 +295,13 @@ mod tests {
     use serde_json::{Value, json};
     use sim_android::compose_inspector::Capture;
     use sim_android::testing::{compose_guest, fake_emulator};
-    use sim_core::compose_inspector::{self, Report};
+    use sim_guest::compose_inspector::{self, Report};
 
     use super::*;
     use crate::android::Session;
 
-    const DEBUG_1_13: &str = include_str!("../../sim-core/testdata/compose-inspector-sample-debug-1.13.txt");
-    const RELEASE_R8: &str = include_str!("../../sim-core/testdata/compose-inspector-sample-release-r8.txt");
+    const DEBUG_1_13: &str = include_str!("../../sim-guest/testdata/compose-inspector-sample-debug-1.13.txt");
+    const RELEASE_R8: &str = include_str!("../../sim-guest/testdata/compose-inspector-sample-release-r8.txt");
 
     fn capture(report: Report) -> Capture {
         Capture {
@@ -431,7 +431,7 @@ mod tests {
         let minified = "simee-compose-inspector 1\nstatus ok\nruntime Luo;\nenv best_effort\nlambdas merged\nwindow_ns 2000000000\nevents 7\ncallback_ns 9000\ndropped 0\nlambda_unresolved 0\nnode fn 5 2 1 Lt00; n (Luo;I)V r8-map-id-c97dc44\nend\n";
         std::fs::write(tools.join("stop.txt"), minified).expect("stop");
         let mapping = root.join("mapping.txt");
-        std::fs::write(&mapping, include_str!("../../sim-core/testdata/compose-sample-release-mapping.txt")).expect("mapping");
+        std::fs::write(&mapping, include_str!("../../sim-guest/testdata/compose-sample-release-mapping.txt")).expect("mapping");
         let r =
             run(&mut s, json!({"app": "com.example.app", "duration_s": 0.01, "mapping": mapping.to_string_lossy()})).expect("ui_updates");
         assert_eq!(

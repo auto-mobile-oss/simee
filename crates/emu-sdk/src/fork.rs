@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::SystemTime;
 
-use sim_core::host_class::HostClass;
+use sim_apk::host_class::HostClass;
 
 use crate::renderer::{self, BACKEND};
 use crate::{Download, Error, Host, Result, Revision, Sdk, TempDir, io, replace_dir, stage};

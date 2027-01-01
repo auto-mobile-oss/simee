@@ -4,7 +4,7 @@
 //! `<simee state>/snapshots/<platform>/<device>/<name>`; `restore` puts the settings that differ
 //! back, imports the archives, and starts the app that was in front again. On a stock Android
 //! emulator the whole machine is saved instead, by the emulator itself (`kind` vm). What to write
-//! back is `sim_core::device_baseline`'s plan. Each platform supplies a [`Source`].
+//! back is `sim_guest::device_baseline`'s plan. Each platform supplies a [`Source`].
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use sim_core::device_baseline as baseline;
-use sim_core::device_snapshot::{AppEntry, Kind, MANIFEST_VERSION, Manifest, archive_path, check_name, vm_name};
+use sim_guest::device_baseline as baseline;
+use sim_guest::device_snapshot::{AppEntry, Kind, MANIFEST_VERSION, Manifest, archive_path, check_name, vm_name};
 
 use crate::device_reset::{Target, read_state};
 use crate::params::{opt_bool, str_param};

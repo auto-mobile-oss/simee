@@ -1,7 +1,7 @@
 //! `system_alert` (#3433): the system alert on top of the screen; here, of an Android device (an ANR or crash dialog, a
 //! runtime permission prompt, any `AlertDialog`), read from an observe frame, and with `press` the
-//! button `sim_core::system_alert::pick` chooses for `accept`, `deny` or a label. Detecting and
-//! picking are `sim_core::system_alert`'s; this is the method around them. Two backends (#2428):
+//! button `sim_ui::system_alert::pick` chooses for `accept`, `deny` or a label. Detecting and
+//! picking are `sim_ui::system_alert`'s; this is the method around them. Two backends (#2428):
 //!
 //! - Native reads the device's UI reader's frame and presses with `act click` on the button's node.
 //! - Stock reads `uiautomator dump` as an observe frame and taps the node's bounds with `input tap`.
@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use sim_a11y::act::Act;
 use sim_a11y::wire::ObserveFrame;
 use sim_core::platform::Platform;
-use sim_core::system_alert::{self as alerts, Alert, Button, Press};
+use sim_ui::system_alert::{self as alerts, Alert, Button, Press};
 
 use crate::observe::{Automation, Reader, code, coded};
 

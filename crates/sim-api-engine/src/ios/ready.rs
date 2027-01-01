@@ -1,7 +1,7 @@
 //! `ready: "ui"` of `boot` and `settle` on iOS (#2485): after the boot, wait until SpringBoard's
 //! screen can be read, by one of two paths (`backend`, #2428). Native reads the screen as
 //! `observe` does (the in-device accessibility helper, kept or started) until SpringBoard's tree
-//! holds a labeled button, or an app in front is read (`sim_core::boot_ready::springboard_readable`). Stock runs `xcrun
+//! holds a labeled button, or an app in front is read (`sim_guest::boot_ready::springboard_readable`). Stock runs `xcrun
 //! simctl bootstatus <udid> -b`, then takes `simctl io screenshot`s until one gives a PNG (it
 //! confirms a frame only). Each answers `ui_ready` and `ui_s`, seconds from the call's start. One
 //! deadline covers the call; a path that runs out of it answers `ui_ready: false` with `ui_error`
@@ -11,9 +11,9 @@
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use sim_core::boot_ready::{self, Miss, PollEnd};
-use sim_core::idle::HostClock;
 use sim_coresim::Device;
+use sim_guest::boot_ready::{self, Miss, PollEnd};
+use sim_guest::idle::HostClock;
 
 use crate::progress::call_canceled;
 use crate::settle::round;
@@ -60,7 +60,7 @@ pub(super) fn native(set: Option<String>, udid: &str, deadline: Instant, start: 
 fn native_with(
     deadline: Instant,
     start: Instant,
-    clock: &mut impl sim_core::idle::Clock,
+    clock: &mut impl sim_guest::idle::Clock,
     mut read: impl FnMut() -> Result<Result<(), String>, String>,
 ) -> Result<Value, String> {
     let mut read_once = false;
@@ -237,7 +237,7 @@ mod tests {
 
     struct Fake(Instant);
 
-    impl sim_core::idle::Clock for Fake {
+    impl sim_guest::idle::Clock for Fake {
         fn now(&self) -> Instant {
             self.0
         }

@@ -1,5 +1,5 @@
 //! `install {if_changed, reset_data}` (#3051) on the host: the build's identity read from its
-//! files, the device's side read, `sim_core::install_identity`'s verdict, the per-device record of
+//! files, the device's side read, `sim_apk::install_identity`'s verdict, the per-device record of
 //! what simee installed (Android) kept under the state directory with a file lock around each
 //! read-modify-write, and the app's data cleared on request (`pm clear`; iOS: its data container
 //! emptied, as `clear_container` empties one). `android.rs` and `ios.rs` call it around their
@@ -9,7 +9,7 @@ use std::io::{Read as _, Seek as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-use sim_core::install_identity::{self as identity, Installed, OnDevice, Record, Verdict};
+use sim_apk::install_identity::{self as identity, Installed, OnDevice, Record, Verdict};
 
 use crate::params::opt_bool;
 
@@ -402,7 +402,7 @@ pub fn test_apk(package: &str, extra: &[u8]) -> Vec<u8> {
     xml.extend(((8 + pool.len() + el.len()) as u32).to_le_bytes());
     xml.extend(pool);
     xml.extend(el);
-    sim_core::apk_sign::testing::zip(&[("AndroidManifest.xml", &xml, true), ("classes.dex", extra, false)])
+    sim_apk::apk_sign::testing::zip(&[("AndroidManifest.xml", &xml, true), ("classes.dex", extra, false)])
 }
 
 #[cfg(test)]

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
-use sim_core::app_state::{Clock, Poll, wait};
+use sim_guest::app_state::{Clock, Poll, wait};
 
 use crate::android_media::{HostFile, describe};
 

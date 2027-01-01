@@ -1,11 +1,11 @@
 //! `integrity` (#2514): what an Android device shows an app's root and emulator checks, and turning
-//! signs of root on and off for apps. The signals and scripts are `sim_core::integrity`'s; SELinux's
+//! signs of root on and off for apps. The signals and scripts are `sim_guest::integrity`'s; SELinux's
 //! mode is `fault`'s `selinux_permissive`, in the same record, so a fault reset puts it back too.
 
 use std::path::Path;
 
 use serde_json::{Value, json};
-use sim_core::integrity::{Overrides, Reading, Request, SIGNALS, apply_script, parse_reading, read_script};
+use sim_guest::integrity::{Overrides, Reading, Request, SIGNALS, apply_script, parse_reading, read_script};
 
 use crate::android_fault::{Plan, Shell, apply, read_record};
 

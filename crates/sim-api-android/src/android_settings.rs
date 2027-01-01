@@ -8,11 +8,11 @@
 
 use serde_json::{Value, json};
 use sim_android::{Android, Device};
-use sim_core::accessibility;
 use sim_core::android_settings::{self as settings, Argv, Display, FontSize, Night};
 use sim_core::device::{PrivacyAction, privacy_granted};
 use sim_core::fault::refusal;
 use sim_core::platform::Platform;
+use sim_guest::accessibility;
 
 use crate::android_fault::Shell;
 use crate::params::{need_str, opt_bool, str_param};
@@ -39,7 +39,7 @@ pub enum Plan {
     /// No size: the one in force, nothing set.
     ContentSizeRead,
     Display(Display),
-    Accessibility(sim_core::accessibility::Request),
+    Accessibility(sim_guest::accessibility::Request),
     AccessibilityReset,
 }
 
@@ -80,7 +80,7 @@ pub fn parse(method: &str, p: &Value) -> Result<Plan, String> {
             };
             Plan::Display(Display::new(dpi, str_param(p, "resolution"), opt_bool(p, "reset")?.unwrap_or(false))?)
         }
-        "accessibility" => Plan::Accessibility(sim_core::accessibility::Request::parse(p)?),
+        "accessibility" => Plan::Accessibility(sim_guest::accessibility::Request::parse(p)?),
         "accessibility_reset" => Plan::AccessibilityReset,
         other => return Err(format!("`{other}` isn't an Android settings method")),
     })
@@ -119,7 +119,7 @@ fn run(sh: &impl Shell, argv: &Argv, ran: &mut Vec<String>) -> Result<String, St
 /// The user the device is in front as: the driver's (10) on Android Automotive. 0 when it can't say.
 fn current_user(sh: &impl Shell) -> Result<u32, String> {
     let out = read(sh, &vec!["am".to_owned(), "get-current-user".to_owned()])?;
-    Ok(sim_core::android_users::parse_current(&out).unwrap_or(0))
+    Ok(sim_guest::android_users::parse_current(&out).unwrap_or(0))
 }
 
 /// Runs one command that reads; its output whatever it exited with (the parser decides).

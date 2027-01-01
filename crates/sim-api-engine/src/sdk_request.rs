@@ -1,5 +1,5 @@
 //! `sdk_request` and `sdk_capabilities` (#3338): what an app's SDK answers over the SDK channel
-//! (docs/design/sdk-channel.md), asked from the host. `sim_core::sdk_channel::capability` decides
+//! (docs/design/sdk-channel.md), asked from the host. `sim_ui::sdk_channel::capability` decides
 //! before anything is sent (kind, payload, capability, deadline); [`SdkHost`] sends the `req` to the
 //! app's newest connection and brings back its `res`.
 //!
@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sim_core::platform::Platform;
-use sim_core::sdk_channel::capability::{self, Planned};
+use sim_ui::sdk_channel::capability::{self, Planned};
 
 use crate::methods::Session;
 use crate::params::{need_str, str_param};

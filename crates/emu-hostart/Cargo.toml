@@ -22,6 +22,7 @@ emu-ext4.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 sim-core.workspace = true
+sim-apk.workspace = true
 sim-netshape.workspace = true
 thiserror.workspace = true
 zip.workspace = true
@@ -35,6 +36,7 @@ libc.workspace = true
 [dev-dependencies]
 # `scratch::Scratch`, the test directories.
 sim-core = { workspace = true, features = ["testing"] }
+sim-apk = { workspace = true, features = ["testing"] }
 
 [lints.rust]
 # `unsafe` is for `sandbox_linux.rs` alone (repo-rules.toml): Landlock, seccomp and `close_range` have no safe wrapper.

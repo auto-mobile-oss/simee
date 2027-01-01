@@ -2,7 +2,7 @@
 //! (`ensureTap` or `retryIfNoChange` on the step, or `retry_if_no_change` on the call) the runner
 //! judges the pair, not one tap of it, and sends the whole pair again when nothing changed.
 //! `tap`'s own retry sends one tap, so neither call carries the key; this module is
-//! `sim_core::act_retry` over the run's reads, clock and cancel:
+//! `sim_ui::act_retry` over the run's reads, clock and cancel:
 //!
 //! - Before the pair: the fingerprint of the frame the first tap's element was found in (#4649), or one
 //!   read when the lookup left none: what the pair is judged against.
@@ -15,8 +15,8 @@
 //!   both taps sent again at the points they went to, the same gap between them and nothing else. A failed first tap, a failed second tap, a failed or cut read, and a cancel are
 //!   never retried.
 
-use sim_core::act_retry::{self, TapIo};
-use sim_core::act_settle::Options;
+use sim_ui::act_retry::{self, TapIo};
+use sim_ui::act_settle::Options;
 
 use super::*;
 

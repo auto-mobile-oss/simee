@@ -1,6 +1,6 @@
 //! The Actions panel (#3849): a ring of every action the window dispatched (`Action`, the queue
 //! `poll` drains), with when it ran, how long it took and whether it changed anything the State
-//! panel shows, and Pause and Step over that queue. The rules are `sim_core::devtools_actions`;
+//! panel shows, and Pause and Step over that queue. The rules are `sim_ui::devtools_actions`;
 //! this is the hook in `poll`'s loop ([`take`], [`before`], [`after`]) and the view.
 //!
 //! - **Always on, small**: the ring keeps each action's name, summary and duration from launch,
@@ -20,7 +20,7 @@ use std::time::Instant;
 use rune::tok::{Theme, type_};
 use rune::{El, ScrollSpec, col, row, text};
 use serde_json::Value;
-use sim_core::devtools_actions::{self, ActionEntry, ActionLog, Gate};
+use sim_ui::devtools_actions::{self, ActionEntry, ActionLog, Gate};
 
 use super::{OPEN, chip, lock, now_ms};
 use crate::{Action, State};

@@ -217,7 +217,7 @@ pub(super) fn push(s: &mut Session, p: &Value) -> Result<Value, String> {
 }
 
 fn push_failed(d: &Device, bundle: &str, e: &str) -> String {
-    sim_core::ios_error_text::push_failed(bundle, e, || super::is_installed(d, bundle))
+    sim_ios_guest::ios_error_text::push_failed(bundle, e, || super::is_installed(d, bundle))
 }
 
 fn push_native(d: &Device, bundle: &str, payload: &str) -> Result<(), String> {

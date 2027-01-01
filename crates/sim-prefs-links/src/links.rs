@@ -1031,7 +1031,7 @@ mod tests {
         fn wear_observe(&mut self, phone: &Dev, watch: &Dev, port: u16, direct: bool) -> Result<wear::WearSeen, String> {
             self.rec.wear_observe(phone, watch, port, direct)
         }
-        fn wear_direct_facts(&mut self, dev: &Dev) -> Result<sim_core::wear_direct::Facts, String> {
+        fn wear_direct_facts(&mut self, dev: &Dev) -> Result<sim_guest::wear_direct::Facts, String> {
             self.rec.wear_direct_facts(dev)
         }
         fn wear_direct_prepare(&mut self, phone: &Dev) -> Result<sim_android::wear_direct::Prepared, String> {
@@ -1043,7 +1043,7 @@ mod tests {
         fn wear_direct_remove(&mut self, phone: &Dev) -> Result<sim_android::wear_direct::Removed, String> {
             self.rec.wear_direct_remove(phone)
         }
-        fn wear_play_facts(&mut self, phone: &Dev, watch: &Dev) -> Result<sim_core::wear_direct::PlayFacts, String> {
+        fn wear_play_facts(&mut self, phone: &Dev, watch: &Dev) -> Result<sim_guest::wear_direct::PlayFacts, String> {
             self.rec.wear_play_facts(phone, watch)
         }
         fn wear_play_prepare(&mut self, phone: &Dev) -> Result<sim_android::wear_debug::PlayPrepared, String> {

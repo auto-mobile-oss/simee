@@ -1,11 +1,11 @@
 //! What `users`, `getprop` and `exec {root: true}` run over adb (#2474): `pm list users`,
 //! `am get-current-user`, the bare `getprop`, and the probe for root. `pm` and `am` exit 0 when
-//! they fail, so every parse looks at the text. Parsing is `sim_core::android_users`,
-//! `sim_core::getprop` and `sim_core::root_access`.
+//! they fail, so every parse looks at the text. Parsing is `sim_guest::android_users`,
+//! `sim_guest::getprop` and `sim_guest::root_access`.
 
 use std::collections::BTreeMap;
 
-use sim_core::root_access::{self, Access};
+use sim_guest::root_access::{self, Access};
 
 use crate::apps::Adb;
 use crate::files::Allow;
@@ -13,19 +13,19 @@ use crate::files::Allow;
 impl Adb {
     /// Every user and the current one (`None` when `am` couldn't say, as on a release with no
     /// `get-current-user`).
-    pub fn users(&self) -> Result<(Vec<sim_core::android_users::User>, Option<u32>), String> {
+    pub fn users(&self) -> Result<(Vec<sim_guest::android_users::User>, Option<u32>), String> {
         let (_, out) = self.shell_output("pm list users", self.deadlines.query)?;
-        let users = sim_core::android_users::parse_list(&out)?;
+        let users = sim_guest::android_users::parse_list(&out)?;
         let current = self
             .shell_output("am get-current-user", self.deadlines.query)
             .ok()
-            .and_then(|(_, o)| sim_core::android_users::parse_current(&o));
+            .and_then(|(_, o)| sim_guest::android_users::parse_current(&o));
         Ok((users, current))
     }
 
     /// All the device's system properties, from one `getprop`.
     pub fn properties(&self) -> Result<BTreeMap<String, String>, String> {
-        let props = sim_core::getprop::parse(&self.shell("getprop", self.deadlines.query)?);
+        let props = sim_guest::getprop::parse(&self.shell("getprop", self.deadlines.query)?);
         if props.is_empty() {
             return Err("`getprop` listed no properties".to_owned());
         }
@@ -50,7 +50,7 @@ impl Adb {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use sim_core::root_access::Access;
+    use sim_guest::root_access::Access;
 
     use crate::testing::AdbRig;
 

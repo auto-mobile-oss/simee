@@ -1,5 +1,5 @@
 //! `ui_updates {source: "uikit"}` on iOS (#741): a running app's UIKit update cycles over a
-//! window, from UIKit's and Core Animation's own signposts (`sim_core::uikit_updates`). No library
+//! window, from UIKit's and Core Animation's own signposts (`sim_ios_guest::uikit_updates`). No library
 //! in the app and no relaunch: any running app, a UIKit screen or a SwiftUI one hosted in UIKit.
 //!
 //! One `log stream --signpost --style ndjson` in the device, for the app's process, is attached
@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sim_core::signpost::StreamClock;
-use sim_core::uikit_updates::{self, Summary};
+use sim_ios_guest::uikit_updates::{self, Summary};
 
 use crate::ui_trace::{Attached, LogStream, StreamTimes};
 

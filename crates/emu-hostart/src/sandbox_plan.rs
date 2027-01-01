@@ -25,7 +25,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use sim_core::host_test::Ending;
+use sim_apk::host_test::Ending;
 
 use crate::app::OPENGL;
 use crate::launch::{self, Leftovers};

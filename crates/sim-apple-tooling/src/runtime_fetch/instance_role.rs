@@ -111,7 +111,7 @@ fn read(body: &str) -> Result<Temporary, String> {
     };
     let expires = Some(expires)
         .filter(|e| e.ends_with('Z'))
-        .and_then(|e| sim_core::route::iso8601_s(&e))
+        .and_then(|e| sim_guest::route::iso8601_s(&e))
         .and_then(|s| Duration::try_from_secs_f64(s).ok())
         .and_then(|s| UNIX_EPOCH.checked_add(s))
         .ok_or_else(bad)?;

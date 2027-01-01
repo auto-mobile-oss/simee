@@ -122,7 +122,7 @@ pub const ADB_FORWARD: &str = "adb-forward";
 
 /// The mechanism of a link whose members share a Bluetooth medium: each member's emu bridges its
 /// `bluetooth` port to one netsimd for the link (the link's id is the netsim group;
-/// `sim_core::netsim`), so the members discover and bond with each other through rootcanal, as
+/// `crate::netsim`), so the members discover and bond with each other through rootcanal, as
 /// stock emulators on one host do. A member joins at boot: a running member reboots to join.
 pub const BT_NETSIM: &str = "bt-netsim";
 

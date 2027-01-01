@@ -6,7 +6,7 @@
 //! native path finds the app's bundle container on the host by its metadata (a system app's bundle
 //! in the runtime root by its `Info.plist`), its stock path asks
 //! `xcrun simctl get_app_container`; both then read the same bundle ([`ios_bundle`]). The
-//! parsing is `sim_core::app_info`'s, `apk_sign`'s and `codesign`'s. The iOS half is called only
+//! parsing is `sim_apk::app_info`'s, `apk_sign`'s and `codesign`'s. The iOS half is called only
 //! on macOS (`ios.rs`) but builds and is tested everywhere.
 
 use std::path::{Path, PathBuf};
@@ -28,15 +28,15 @@ pub fn package(p: &Value) -> Result<&str, String> {
 /// or [`sim_android::Device::adb_stock`]).
 pub fn android(adb: &sim_android::apps::Adb, package: &str) -> Result<Value, String> {
     let sources = adb.app_sources(package)?;
-    let pkg = sim_core::app_info::parse_dumpsys_package(&sources.dumpsys, package)
+    let pkg = sim_apk::app_info::parse_dumpsys_package(&sources.dumpsys, package)
         .ok_or_else(|| format!("`dumpsys package {package}` has no section for it"))?;
-    let mut signing = sources.signing_block.as_deref().map(sim_core::apk_sign::signers).unwrap_or_default();
+    let mut signing = sources.signing_block.as_deref().map(sim_apk::apk_sign::signers).unwrap_or_default();
     if signing.scheme.is_none() {
-        signing = sim_core::apk_sign::v1_signers(&sources.v1_signatures);
+        signing = sim_apk::apk_sign::v1_signers(&sources.v1_signatures);
     }
     // Which user is current matters only where there are several (a car, a work profile).
     let user = if pkg.users.len() > 1 { adb.users().ok().and_then(|(_, current)| current) } else { None };
-    let mut v = sim_core::app_info::android_json(&pkg, Some(&signing), user);
+    let mut v = sim_apk::app_info::android_json(&pkg, Some(&signing), user);
     v["apk"] = json!(sources.base_apk);
     // As iOS's: UTC, where the device can say what its local time was (#4207).
     let local = [&pkg.first_install_time, &pkg.last_update_time].map(|t| t.as_deref().unwrap_or_default());
@@ -119,13 +119,13 @@ pub fn ios_bundle(app: &Path, bundle_id: &str) -> Result<Value, String> {
         .map(str::to_owned)
         .or_else(|| Some(app.file_stem()?.to_string_lossy().into_owned()))
         .ok_or("no executable name")?;
-    let sig = open_executable(app, &exe).ok().and_then(|(mut file, _)| sim_core::codesign::read_from(&mut file));
+    let sig = open_executable(app, &exe).ok().and_then(|(mut file, _)| sim_apk::codesign::read_from(&mut file));
     let installed = std::fs::metadata(app)
         .and_then(|m| m.modified())
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as u64);
-    let mut v = sim_core::app_info::ios_json(&info, sig.as_ref(), installed);
+    let mut v = sim_apk::app_info::ios_json(&info, sig.as_ref(), installed);
     v["bundle_id"] = json!(bundle_id);
     Ok(v)
 }
@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn a_bundle_on_the_host_answers_with_its_plist_and_signature() {
-        use sim_core::codesign::testing::{code_directory, entitlements, macho, superblob};
+        use sim_apk::codesign::testing::{code_directory, entitlements, macho, superblob};
         let ent = r#"<?xml version="1.0"?><plist version="1.0"><dict><key>get-task-allow</key><true/></dict></plist>"#;
         let exe = macho(&superblob(&[(0, code_directory("com.example.demo", None, 2)), (5, entitlements(ent))]), None);
         let (data, app_dir) = bundle("host", &info(), &exe);
@@ -239,7 +239,7 @@ mod tests {
     #[cfg(unix)] // elsewhere the file would fill the disk
     #[test]
     fn an_executable_over_512_mib_answers_with_its_signature() {
-        use sim_core::codesign::testing::{code_directory, macho, superblob};
+        use sim_apk::codesign::testing::{code_directory, macho, superblob};
         use std::io::{Seek as _, Write as _};
         let blob = superblob(&[(0, code_directory("com.example.demo", None, 2))]);
         let mut exe = macho(&blob, None);
@@ -275,7 +275,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_hostile_executable_name_is_not_read() {
-        use sim_core::codesign::testing::{code_directory, macho, superblob};
+        use sim_apk::codesign::testing::{code_directory, macho, superblob};
         let exe = macho(&superblob(&[(0, code_directory("com.example.demo", None, 2))]), None);
         let (data, app) = bundle("hostile", &info(), &exe);
         assert!(open_executable(&app, "Demo").is_ok());

@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
-use sim_core::failure_group::normalize_line;
+use sim_guest::failure_group::normalize_line;
 
 pub const LIMIT: usize = 100;
 pub const LIMIT_MAX: usize = 500;

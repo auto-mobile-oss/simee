@@ -242,7 +242,7 @@ pub fn labeled_controls<E: Elem>(root: &E) -> Vec<Option<usize>> {
 
 /// The node a press on node `at` of the tree at `root` goes to instead, and why: `None` when the
 /// node does something itself or nothing around it does. `at` and the answer are pre-order numbers.
-/// An owner has a box, as the resolver's does (`sim_core::selector`): a press lands on a box, so
+/// An owner has a box, as the resolver's does (`sim_ui::selector`): a press lands on a box, so
 /// an ancestor without one is passed over and `act` and `tapOn` pick the same control.
 pub fn press_owner<E: Elem>(root: &E, at: usize) -> Option<(usize, Why)> {
     owner_in(&flatten(root), at)

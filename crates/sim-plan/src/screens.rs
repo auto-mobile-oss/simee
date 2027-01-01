@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sim_core::a11y::wire::{Node, ObserveFrame};
-use sim_core::diff::tree::ident;
+use sim_ui::diff::tree::ident;
 
 /// The file that holds [`Screens`] in a recording's folder.
 pub const FILE: &str = "screens.json";

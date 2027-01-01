@@ -1,6 +1,6 @@
 //! `prototype_stamp` (#4050): a prototype spec as an app of its own. This half is Android's: a signed APK for `install`,
 //! made on the host from a template app with no Android SDK, JDK or Gradle. `sim_prototype::stamp`
-//! decides what the app is, `sim_core::apk_stamp` writes it and `apk_signer` signs it with simee's own
+//! decides what the app is, `sim_apk::apk_stamp` writes it and `apk_signer` signs it with simee's own
 //! key (`emu_avd::app_key`).
 
 use std::path::{Path, PathBuf};
@@ -8,10 +8,10 @@ use std::time::Instant;
 
 use emu_avd::app_key::AppKey;
 use serde_json::{Value, json};
-use sim_core::apk_signer::{self, Signer};
-use sim_core::apk_stamp::{Stamp, Template};
-use sim_core::apk_zip::MAX_APK;
-use sim_core::app_icon::{self, Image, Layers};
+use sim_apk::apk_signer::{self, Signer};
+use sim_apk::apk_stamp::{Stamp, Template};
+use sim_apk::apk_zip::MAX_APK;
+use sim_apk::app_icon::{self, Image, Layers};
 use sim_core::desktop_fetch::sha256_hex;
 use sim_core::prototype_template::{self, Kind};
 use sim_core::spans::span;

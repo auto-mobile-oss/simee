@@ -358,7 +358,7 @@ pub fn path(from: Option<Point>, to: Point, screen: Size) -> Vec<(f64, f64)> {
 
 /// A call's reports, each with the wait before it: moves `from` a known point, else homing,
 /// [`SETTLE`] for the Dock, then the moves from [`homed`] ([`path`]). The caller sends them
-/// against deadlines (`sim_core::gesture::pace`), so a busy host doesn't stretch the call.
+/// against deadlines (`crate::gesture::pace`), so a busy host doesn't stretch the call.
 pub fn plan(from: Option<Point>, to: Point, screen: Size) -> Vec<(Duration, (f64, f64))> {
     let homing = if from.is_some() { Vec::new() } else { home() };
     let moves = path(Some(from.unwrap_or_else(|| homed(screen))), to, screen);

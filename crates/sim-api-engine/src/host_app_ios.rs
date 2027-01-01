@@ -11,9 +11,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sim_android::host::Native;
+use sim_apk::host_app::{Step, StoodIn};
+use sim_apk::host_app_ios as pure;
 use sim_core::apple_runtime::Runtime;
-use sim_core::host_app::{Step, StoodIn};
-use sim_core::host_app_ios as pure;
 use sim_core::platform::Platform;
 use sim_core::spans::span;
 use sim_hostapp::run::{self, App, Outcome};
@@ -62,7 +62,7 @@ impl Request {
         }
         let sandbox = opt_bool(p, "sandbox")?.unwrap_or(true);
         let network = opt_bool(p, "network")?.unwrap_or(!sandbox);
-        let dns = sim_core::host_app::dns(&p["dns"])?;
+        let dns = sim_apk::host_app::dns(&p["dns"])?;
         if dns.is_some() && !network {
             return Err("`dns` needs a network: `network: true`, or `sandbox: false` without `network: false`".into());
         }

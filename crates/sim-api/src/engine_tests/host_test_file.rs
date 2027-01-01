@@ -9,10 +9,10 @@ mod of_source {
     pub(super) use emu_sdk::hostart::{self as provision, Pinned};
     pub(super) use serde_json::{Value, json};
     pub(super) use sim_api_engine::host_test::*;
-    pub(super) use sim_core::host_art::{self, ApiProfile, Build, Framework};
-    pub(super) use sim_core::host_test::{self, Ending, Run, Status, Test};
+    pub(super) use sim_apk::host_art::{self, ApiProfile, Build, Framework};
+    pub(super) use sim_apk::host_test::{self, Ending, Run, Status, Test};
+    pub(super) use sim_apk::{bazel_test, gradle_test, junit_xml};
     pub(super) use sim_core::platform::Platform;
-    pub(super) use sim_core::{bazel_test, gradle_test, junit_xml};
     pub(super) use std::path::{Path, PathBuf};
     pub(super) use std::time::Duration;
 }

@@ -1,5 +1,5 @@
 //! `host_test` (#4486): an Android module's JUnit tests run with no emulator and no KVM, and the
-//! answer in the shape of an instrumentation run (`sim_core::host_test`).
+//! answer in the shape of an instrumentation run (`sim_apk::host_test`).
 //!
 //! Two paths behind one method (`backend: auto|native|stock`, `backend.rs`):
 //!
@@ -13,7 +13,7 @@
 //!   both have simee's own Android 16 build (#5102, #5706).
 //! - **stock**: the project's own build tool (`project`, `module`). A module with a Bazel package runs
 //!   its `:tests` target (#4692) on a plain JVM, Robolectric included, and answers from the records its
-//!   runner writes (`sim_core::bazel_test`). Any other, or a call that names a Gradle `task`, runs its
+//!   runner writes (`sim_apk::bazel_test`). Any other, or a call that names a Gradle `task`, runs its
 //!   Gradle unit test task, whose JUnit XML reports are read into the same records.
 //!
 //! `auto` runs native when the host and runtime allow it, and stock otherwise when `project` and
@@ -31,10 +31,10 @@ use emu_hostart::run::{self, Job};
 use emu_hostart::{launch, runtime::Runtime};
 use emu_sdk::hostart::{self as provision, Pinned};
 use serde_json::{Value, json};
-use sim_core::host_art::{self, ApiProfile, Build, Framework};
-use sim_core::host_test::{self, Ending, Run, Status, Test};
+use sim_apk::host_art::{self, ApiProfile, Build, Framework};
+use sim_apk::host_test::{self, Ending, Run, Status, Test};
+use sim_apk::{bazel_test, gradle_test, junit_xml};
 use sim_core::platform::Platform;
-use sim_core::{bazel_test, gradle_test, junit_xml};
 
 use crate::params::{opt_bool, opt_u64, str_param};
 pub use crate::work_dir::WorkDir;

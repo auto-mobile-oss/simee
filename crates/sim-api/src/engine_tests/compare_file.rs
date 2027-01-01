@@ -10,9 +10,9 @@ mod of_source {
     pub(super) use sim_a11y::Bounds;
     pub(super) use sim_a11y::wire::{ObserveFrame, Window};
     pub(super) use sim_api_engine::compare::*;
-    pub(super) use sim_core::diff::pixels::{self, Class, DEFAULT_DELTA_E, DEFAULT_GAP, DEFAULT_THRESHOLD, MAX_GAP, Metric};
-    pub(super) use sim_core::diff::screen;
     pub(super) use sim_core::frame::{Frame, decode_png, png_size};
+    pub(super) use sim_ui::diff::pixels::{self, Class, DEFAULT_DELTA_E, DEFAULT_GAP, DEFAULT_THRESHOLD, MAX_GAP, Metric};
+    pub(super) use sim_ui::diff::screen;
 }
 use of_source::*;
 use sim_api_engine::compare::testing::*;

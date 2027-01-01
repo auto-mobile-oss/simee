@@ -22,11 +22,11 @@
 use serde_json::{Map, Value, json};
 use sim_core::a11y::Bounds;
 use sim_core::a11y::wire::{Node, ObserveFrame};
-use sim_core::ios_cover_sheet::{self, CoverSheet};
-use sim_core::ios_notifications::{self, Listed};
-use sim_core::notification_feed::Cursor;
-use sim_core::notification_tray::{self as tray, Item, TrayRow, Wanted};
 use sim_core::platform::Platform;
+use sim_ios_guest::ios_cover_sheet::{self, CoverSheet};
+use sim_ios_guest::ios_notifications::{self, Listed};
+use sim_ios_guest::notification_feed::Cursor;
+use sim_ios_guest::notification_tray::{self as tray, Item, TrayRow, Wanted};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::by_selector::{Io, parsed};

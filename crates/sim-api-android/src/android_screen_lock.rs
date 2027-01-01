@@ -2,12 +2,12 @@
 //! `locksettings set-pin|set-password|clear`. Native runs it over simee's own adb client (no
 //! `adb` binary or server; the credential crosses a socket, never a host command line); stock
 //! runs it through the `adb` binary (its words reach `adb shell` single-quoted,
-//! `sim_core::intent::quote`'s rule, in the bridge's `exec`). Both run the same words through
+//! `sim_guest::intent::quote`'s rule, in the bridge's `exec`). Both run the same words through
 //! [`apply`]; the `LockSettings` binder calls are not built.
 //!
 //! The credential is a secret: it is never logged, echoed in an error, a `commands` record or
 //! `help`, and the credential `locksettings` echoes back (`Pin set to '1234'`) is never passed
-//! on. `locksettings` exits 0 when it fails, so its output is read (`sim_core::screen_lock`).
+//! on. `locksettings` exits 0 when it fails, so its output is read (`sim_guest::screen_lock`).
 //!
 //! The credential a call set is remembered in this process's memory (#3614), per device serial,
 //! so `wake_and_unlock` and a later `screen_lock` can leave out `pin` / `old`. It is never written
@@ -20,8 +20,8 @@ use std::sync::Mutex;
 use serde_json::{Value, json};
 use sim_android::{Android, Device};
 use sim_core::platform::Platform;
-use sim_core::screen_lock::{Lock, Request};
-use sim_core::wake_unlock::Pin;
+use sim_guest::screen_lock::{Lock, Request};
+use sim_guest::wake_unlock::Pin;
 
 use crate::android_fault::Shell;
 use crate::params::{opt_bool, str_param};

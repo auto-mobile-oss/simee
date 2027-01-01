@@ -883,7 +883,7 @@ fn session_open_records_a_baseline_on_a_device_that_has_none() {
         assert_eq!(t.resets("capture"), 1, "a device with a baseline keeps it");
         // One without the names of the files in shared storage says so.
         close(&mut t, &dir, &json!({"session": second["session"]}), 3_000).expect("closes");
-        let old = sim_core::device_baseline::Baseline { platform: "android".into(), device: "a".into(), ..Default::default() };
+        let old = sim_guest::device_baseline::Baseline { platform: "android".into(), device: "a".into(), ..Default::default() };
         std::fs::write(dir.join("baselines/android/a.json"), json!(old).to_string()).expect("record");
         let third = t.open(&dir, &p).expect("opens again");
         let baseline = &third["receipt"]["acquisition"]["reset_baseline"];

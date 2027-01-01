@@ -1,5 +1,5 @@
 //! `share_sheet` (#4100): the open share sheet's targets, one of them chosen by label or package, or
-//! the sheet closed. `sim_core::share_sheet` reads the sheet from an observe frame; this is the method
+//! the sheet closed. `sim_ui::share_sheet` reads the sheet from an observe frame; this is the method
 //! around it, over the same seam `by_selector` uses: the screen by `observe`, and `tap`, `swipe`,
 //! `global_action` and `act` sent as the calls they are.
 //!
@@ -15,7 +15,7 @@
 use serde_json::{Map, Value, json};
 use sim_core::a11y::wire::ObserveFrame;
 use sim_core::platform::Platform;
-use sim_core::share_sheet::{By, ShareTarget, Sheet, activity_choices, detect_sheet, without_repeats};
+use sim_ui::share_sheet::{By, ShareTarget, Sheet, activity_choices, detect_sheet, without_repeats};
 
 use crate::by_selector::{Io, SHOWN, parsed};
 use crate::observe::{code, coded};

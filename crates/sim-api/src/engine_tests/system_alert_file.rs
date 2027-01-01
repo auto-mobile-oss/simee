@@ -8,7 +8,7 @@ mod of_source {
     pub(super) use sim_a11y::wire::ObserveFrame;
     pub(super) use sim_api_engine::system_alert::*;
     pub(super) use sim_core::platform::Platform;
-    pub(super) use sim_core::system_alert::{self as alerts, Alert, Button, Press};
+    pub(super) use sim_ui::system_alert::{self as alerts, Alert, Button, Press};
 }
 mod of_file {
     #![allow(unused_imports)]

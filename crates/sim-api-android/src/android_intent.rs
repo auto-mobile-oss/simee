@@ -5,16 +5,16 @@
 //! Native (#2617) is simee's guest agent (`sim_android::settings_agent`, the one `settings` uses):
 //! the intent as typed fields, sent through the binder calls `am` makes (from API 30), and
 //! `DomainVerificationManager` for get and set (from API 31). Both answer the same shape; the
-//! request, the command lines and the reading of each path's answer are `sim_core::intent`'s and
-//! `sim_core::app_links`'.
+//! request, the command lines and the reading of each path's answer are `sim_guest::intent`'s and
+//! `sim_guest::app_links`'.
 
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use sim_android::{Android, Device, apps::Adb};
-use sim_core::app_links::{self, Call, Request};
-use sim_core::intent::{Intent, agent_outcome, parse_output};
-use sim_core::intent_query;
+use sim_guest::app_links::{self, Call, Request};
+use sim_guest::intent::{Intent, agent_outcome, parse_output};
+use sim_guest::intent_query;
 
 /// `intent`'s native check: the request reads, the device has adb, and this host can supply the
 /// agent. Touches no device.
@@ -32,8 +32,8 @@ pub fn intent_native_check(d: &Device, android: &Android, p: &Value) -> Result<(
 /// native broadcast would answer the enqueue status (0) before any receiver runs, where `am
 /// broadcast` waits and reports the receivers' code. Refused there, so `auto` runs stock and says
 /// why. An unknown level is let through: the agent's own reply still says what it got.
-pub fn broadcast_result_native(kind: sim_core::intent::Kind, api: Option<u32>) -> Result<(), String> {
-    if kind == sim_core::intent::Kind::Broadcast && api.is_some_and(|a| a >= 34) {
+pub fn broadcast_result_native(kind: sim_guest::intent::Kind, api: Option<u32>) -> Result<(), String> {
+    if kind == sim_guest::intent::Kind::Broadcast && api.is_some_and(|a| a >= 34) {
         return Err("a broadcast's receivers' result can't be read natively from API 34 (the system drops it for a \
                     caller with no app): stock `am broadcast` waits for them"
             .into());
@@ -49,7 +49,7 @@ fn intent_limit(adb: &Adb, intent: &Intent) -> Duration {
 /// An error for a broadcast to a package that isn't installed or a receiver that doesn't exist, which
 /// Android answers as it does any other (#5133).
 fn reaches_somebody(adb: &Adb, intent: &Intent) -> Result<(), String> {
-    if intent.kind != sim_core::intent::Kind::Broadcast {
+    if intent.kind != sim_guest::intent::Kind::Broadcast {
         return Ok(());
     }
     match (&intent.component, &intent.package) {
@@ -161,7 +161,7 @@ pub fn links(adb: &Adb, api: Option<u32>, call: &Call) -> Result<Value, String> 
 #[cfg(test)]
 mod broadcast_api_tests {
     use super::broadcast_result_native;
-    use sim_core::intent::Kind;
+    use sim_guest::intent::Kind;
 
     #[test]
     fn a_broadcast_is_stock_only_from_api_34() {

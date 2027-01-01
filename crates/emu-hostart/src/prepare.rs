@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use sim_core::host_test::Ending;
+use sim_apk::host_test::Ending;
 
 use crate::{Error, Result, launch};
 

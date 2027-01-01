@@ -1072,7 +1072,7 @@ fn a_class_named_secure_text_field_is_secure_in_the_read_and_in_the_check() {
 }
 
 /// Every way a node is secure that either rule has known: the automation type, the private trait and a
-/// class named `SecureTextField` (`sim-core`'s `node_text` field check has the same table in its tests).
+/// class named `SecureTextField` (`sim-ui`'s `node_text` field check has the same table in its tests).
 const SECURE_NODES: [(Option<i64>, u64, Option<&str>); 8] = [
     (Some(kind::SECURE_TEXT_FIELD), 0, None),
     (Some(kind::SECURE_TEXT_FIELD), 0, Some("UITextField")),

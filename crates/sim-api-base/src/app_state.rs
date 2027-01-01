@@ -2,12 +2,12 @@
 //! `background_app` and `crash_app`, each a [`Request`] run over a platform's [`Lifecycle`]
 //! (Android's in `android_app_state.rs`, iOS's in `ios/app_state.rs`). What the calls do in
 //! order, and what they answer, is here once; the states, the polling policy and the signals are
-//! `sim_core::app_state`'s.
+//! `sim_guest::app_state`'s.
 
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use sim_core::app_state::{self as app, Clock, CrashSignal, Poll, State, Want};
+use sim_guest::app_state::{self as app, Clock, CrashSignal, Poll, State, Want};
 
 use crate::params::{need_str, opt_bool};
 
