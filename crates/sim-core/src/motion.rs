@@ -69,7 +69,7 @@ impl Picture {
                 cells[r * COLUMNS + c] = (sum / n.max(1)) as u8;
             }
         }
-        let bright = cells.chunks_exact(COLUMNS).map(|r| r.iter().map(|c| u16::from(*c)).sum()).collect();
+        let bright = cells.as_chunks::<COLUMNS>().0.iter().map(|r| r.iter().map(|c| u16::from(*c)).sum()).collect();
         Some(Picture { t_ms, cells, bright })
     }
 
