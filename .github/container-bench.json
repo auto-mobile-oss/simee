@@ -1,12 +1,20 @@
 {
   "runners": [
-    {"name": "arm-a", "os": "ubuntu-24.04-arm", "order": "new new:-prop,service.sf.prime_shader_cache=0"},
-    {"name": "arm-b", "os": "ubuntu-24.04-arm", "order": "new:-prop,service.sf.prime_shader_cache=0 new"}
+    {
+      "name": "arm-a",
+      "os": "ubuntu-24.04-arm",
+      "order": "new new:-prop,debug.sf.prime_shader_cache.clipped_dimmed_image_layers=0,-prop,debug.sf.prime_shader_cache.clipped_layers=0,-prop,debug.sf.prime_shader_cache.edge_extension_shader=0,-prop,debug.sf.prime_shader_cache.hole_punch=0,-prop,debug.sf.prime_shader_cache.image_dimmed_layers=0,-prop,debug.sf.prime_shader_cache.image_layers=0,-prop,debug.sf.prime_shader_cache.pip_image_layers=0,-prop,debug.sf.prime_shader_cache.shadow_layers=0,-prop,debug.sf.prime_shader_cache.solid_dimmed_layers=0,-prop,debug.sf.prime_shader_cache.solid_layers=0,-prop,debug.sf.prime_shader_cache.transparent_image_dimmed_layers=0"
+    },
+    {
+      "name": "arm-b",
+      "os": "ubuntu-24.04-arm",
+      "order": "new:-prop,debug.sf.prime_shader_cache.clipped_dimmed_image_layers=0,-prop,debug.sf.prime_shader_cache.clipped_layers=0,-prop,debug.sf.prime_shader_cache.edge_extension_shader=0,-prop,debug.sf.prime_shader_cache.hole_punch=0,-prop,debug.sf.prime_shader_cache.image_dimmed_layers=0,-prop,debug.sf.prime_shader_cache.image_layers=0,-prop,debug.sf.prime_shader_cache.pip_image_layers=0,-prop,debug.sf.prime_shader_cache.shadow_layers=0,-prop,debug.sf.prime_shader_cache.solid_dimmed_layers=0,-prop,debug.sf.prime_shader_cache.solid_layers=0,-prop,debug.sf.prime_shader_cache.transparent_image_dimmed_layers=0 new"
+    }
   ],
   "base": "",
   "new_args": "",
   "base_args": "",
   "boots": "3",
-  "apps": "1",
-  "note": "SurfaceFlinger shader cache priming off against on"
+  "apps": "0",
+  "note": "every shader priming group off"
 }
