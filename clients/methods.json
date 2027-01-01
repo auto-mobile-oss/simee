@@ -24633,6 +24633,10 @@
               "android"
             ],
             "type": "string"
+          },
+          "set": {
+            "description": "iOS only",
+            "type": "string"
           }
         },
         "required": [
@@ -24732,7 +24736,7 @@
         },
         "type": "object"
       },
-      "parameters": "app, device?, dry_run?",
+      "parameters": "app, device?, dry_run?; iOS: set?",
       "platforms": [
         "Android",
         "iOS"

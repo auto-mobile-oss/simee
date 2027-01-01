@@ -2880,6 +2880,7 @@ type HostAppPushParams struct {
 	DryRun *bool   `json:"dry_run,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
+	Set      *string `json:"set,omitzero"`
 	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
 	Extra map[string]any `json:"-"`
 }

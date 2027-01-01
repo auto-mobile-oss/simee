@@ -865,9 +865,9 @@ class Methods:
         params.update(extra)
         return self.call("build_app", {k: v for k, v in params.items() if v is not None})
 
-    def host_app_push(self, *, app: str, device: Optional[str] = None, dry_run: Optional[bool] = None, platform: Optional[Literal["ios", "android"]] = None, **extra: Any) -> _r.HostAppPushResult:
+    def host_app_push(self, *, app: str, device: Optional[str] = None, dry_run: Optional[bool] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> _r.HostAppPushResult:
         """Put an app on an emulator or simulator and open it (#6468, docs/host-app.md): from `host_app` to a whole device in one call. `app` is what `host_app` takes: an .apk or a directory of splits, or a .app built for the simulator. Boots `device` when it is off, installs the app unless that build is there, and opens it. What can be known with the device off (platform, OS version, CPU libraries) is checked before it boots. An app there with another signature is refused, never uninstalled. `dry_run` changes nothing and answers for `device`, or for every device of the app's platform: `devices: [{device, name, state, supported, reason?}]`. Not for physical devices yet. Long-running Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"app": app, "device": device, "dry_run": dry_run, "platform": platform}
+        params: Dict[str, Any] = {"app": app, "device": device, "dry_run": dry_run, "platform": platform, "set": set}
         params.update(extra)
         return self.call("host_app_push", {k: v for k, v in params.items() if v is not None})
 
@@ -2861,7 +2861,7 @@ METHOD_HASHES: Dict[str, int] = {
     "demo_list": 0xa69ad70598eea3d8,
     "demo_render": 0x3cbc03afb6538dc3,
     "build_app": 0x2845a08e8ba02a00,
-    "host_app_push": 0xc1da837a8673162a,
+    "host_app_push": 0x7bbe668823f7d509,
     "host_app_setup": 0x66b57691a60e84cf,
     "host_app": 0x6269b5ef1117ab9f,
     "android_test": 0xd56814cb357f3a6d,
