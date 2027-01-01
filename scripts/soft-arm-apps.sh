@@ -189,6 +189,7 @@ say "SEEN-COUNT fatal-signal $(grep -c 'Fatal signal' "$out/apps-logcat.txt")"
 say "SEEN-COUNT anr $(grep -cE ' am_anr |ANR in ' "$out/apps-logcat.txt")"
 say "SEEN-COUNT watchdog $(grep -c 'WATCHDOG KILLING' "$out/apps-logcat.txt")"
 say "SEEN-COUNT kernel $(grep -cE 'Oops|BUG: |Call trace|rcu.*stall|soft lockup|hung_task|blocked for more than' "$out/dmesg.txt")"
-grep -E 'FATAL EXCEPTION|Fatal signal|ANR in | am_anr | am_crash |WATCHDOG KILLING|>>> .* <<<' "$out/apps-logcat.txt" | cut -c1-300 | head -60 | sed 's/^/SEEN /' >>"$result"
-grep -aE '^[0-9]{4}-[0-9]{2}-[0-9]{2} ' "$out/dropbox.txt" | cut -c1-200 | sed 's/^/SEEN dropbox /' >>"$result"
+grep -E 'FATAL EXCEPTION|Fatal signal|ANR in | am_anr | am_crash |WATCHDOG KILLING|pid: [0-9]+, tid: .* >>> .* <<<' "$out/apps-logcat.txt" | cut -c1-300 | head -60 | sed 's/^/SEEN /' >>"$result"
+# Strict mode reports, storage trims and the boot's own entry are every boot's.
+grep -aE '^[0-9]{4}-[0-9]{2}-[0-9]{2} ' "$out/dropbox.txt" | grep -vE '_strictmode |storage_trim |SYSTEM_BOOT ' | cut -c1-200 | sed 's/^/SEEN dropbox /' >>"$result"
 phase end
