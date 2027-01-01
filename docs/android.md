@@ -1674,7 +1674,7 @@ of its own. `sensor` and `rotate` set the sensors a virtual machine has, `gsm` a
 AutoMobile's harness drives it on both architectures (`.github/workflows/container-launch.yml`, weekly): what fails there is
 the missing hardware, listed in `scripts/ci/x86-harness-expected.tsv`.
 **Not yet:** app firewall and data usage rules, and choosing it without being asked. Without KVM, a boot of a virtual machine prints one line saying what a container would do on this host, or the one step that would let it (`select::advice`). `-prop NAME=VALUE` sets `ro.*` and `androidboot.*` properties in init's arguments and any other name from an init script at `late-init`.
-On GitHub's arm64 runners it boots in 8 to 12 s and starts apps in 0.3 to 0.7 s: [research/arm64-speed/container.md](research/arm64-speed/container.md) (shared runners, so not in `docs/benchmarks.md`).
+What it costs on GitHub's arm64 runners, and what was tried against the boot: [research/arm64-speed/container.md](research/arm64-speed/container.md).
 
 **The screen** is on `display.sock`, as a virtual machine's is, for simee's window, `simee` and any other client. A
 program of simee's in the container (`crates/emu-container/native/SimeeScreen.java`) mirrors the main display and copies

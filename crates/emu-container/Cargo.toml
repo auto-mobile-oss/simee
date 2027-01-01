@@ -18,7 +18,7 @@ doctest = false
 [dependencies]
 emu-ext4.workspace = true
 emu-supervisor.workspace = true
-# Not named in the code: the zlib backend that `zip` leaves to its user.
+# The helper's `gunzip` of the image's layer (`helper.rs`), on the workspace's zlib-rs backend.
 flate2.workspace = true
 rustix.workspace = true
 serde.workspace = true
