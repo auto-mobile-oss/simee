@@ -17,7 +17,7 @@ pub const ENV: &str = "EMU_ARM_TRIMS";
 pub enum Trim {
     /// SurfaceFlinger doesn't start `bootanim`: its frames cost the guest's graphics stack the whole time the system server starts.
     BootAnimation,
-    /// The guest's animation scales are 0 once it has booted, unless somebody chose them: a scroll's frames are about a third shorter
+    /// The guest's animation scales are 0 once it has booted: a scroll's frames are about a third shorter
     /// to show (docs/research/arm64-speed/frames.md). Not in [`DEFAULT`]: apps that wait for an animation see none.
     Animations,
 }
@@ -45,14 +45,14 @@ impl Trim {
         }
     }
 
-    /// A shell line for the guest once it has booted (the settings have no property), if the trim needs one. A scale somebody chose (not unset, not the default 1.0) stays, and the line says the scales as they are.
+    /// A shell line for the guest once it has booted (the settings have no property), if the trim needs one. Three `settings` calls, no more:
+    /// each takes seconds on this CPU, and the host gives the line a limit.
     pub const fn guest_command(self) -> Option<&'static str> {
         match self {
             Trim::BootAnimation => None,
             Trim::Animations => Some(
-                "for s in window_animation_scale transition_animation_scale animator_duration_scale; do \
-                 v=$(settings get global $s); if [ \"$v\" = null ] || [ \"$v\" = 1.0 ]; then settings put global $s 0; fi; \
-                 echo \"$s $(settings get global $s)\"; done",
+                "settings put global window_animation_scale 0; settings put global transition_animation_scale 0; \
+                 settings put global animator_duration_scale 0",
             ),
         }
     }
@@ -139,11 +139,12 @@ mod tests {
     }
 
     #[test]
-    fn animations_are_asked_for_and_leave_a_chosen_scale() {
+    fn animations_are_asked_for_and_set_the_three_scales() {
         assert!(!DEFAULT.contains(&Trim::Animations));
         assert_eq!(parse(Some("default,animations")), Ok(vec![Trim::BootAnimation, Trim::Animations]));
         let command = Trim::Animations.guest_command().expect("a command");
-        assert!(command.contains("null") && command.contains("1.0") && command.contains("animator_duration_scale") && command.contains("put global"), "{command}");
+        assert_eq!(command.matches("put global").count(), 3, "{command}");
+        assert!(command.contains("animator_duration_scale 0"), "{command}");
         assert!(Trim::BootAnimation.guest_command().is_none());
     }
 }

@@ -11,7 +11,7 @@ use std::time::Duration;
 use sim_core::guest_flags::LocaleChange;
 
 /// How long the guest's shell has for the change.
-const LIMIT: Duration = Duration::from_secs(30);
+const LIMIT: Duration = Duration::from_secs(120);
 /// adbd may still be coming up when the guest reports its boot: tries, this far apart.
 const TRIES: u32 = 5;
 const BETWEEN: Duration = Duration::from_secs(2);

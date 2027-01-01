@@ -44,6 +44,13 @@ sh_ 900 "am wait-for-broadcast-idle" >/dev/null 2>&1
 sleep 60
 sh_ 60 "wm size; wm density; getprop ro.hardware.egl; getprop ro.hardware.vulkan; getprop debug.hwui.renderer; getprop ro.surface_flinger.max_frame_buffer_acquired_buffers; dumpsys display | grep -m3 -iE 'fps|mode'" | sed 's/^/GUEST /' | tee -a "$result"
 sh_ 60 "ps -A -T -o PID,TID,NAME" >"$out/ps.txt" 2>&1
+# emu's animations trim sets the scales a little after `boot completed`: wait for it (FRAMES_WAIT_TRIM=1).
+if [ "${FRAMES_WAIT_TRIM:-0}" = 1 ]; then
+  for _ in $(seq 60); do
+    [ "$(sh_ 60 "settings get global animator_duration_scale")" = 0 ] && break
+    sleep 10
+  done
+fi
 # What HWUI was set to: a variant starts from it, not from a blank.
 hwui=$(sh_ 60 "getprop debug.hwui.renderer")
 say "GUEST hwui-renderer-at-start '$hwui'"
