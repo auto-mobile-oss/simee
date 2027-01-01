@@ -327,6 +327,7 @@ fn apps() {
         return;
     }
     assert!(Command::new("ip").args(["link", "set", "lo", "up"]).status().expect("ip").success());
+    simee_emu_supervisor::hand_over().expect("the filter");
     let config = android_map("configuration_map", 2, 4, 4);
     let owners = android_map("uid_owner_map", 1, 4, 8);
     let stats = [android_map("stats_map_A", 1, 16, 32), android_map("stats_map_B", 1, 16, 32)];
