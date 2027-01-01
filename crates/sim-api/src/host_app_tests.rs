@@ -12,7 +12,7 @@ fn dir(tag: &str) -> sim_core::scratch::Scratch {
 
 /// A Linux host with the runtime, layoutlib and the framework in place, all fakes: `script` is what `dalvikvm64`
 /// does, with `$R` the results file and the program's arguments after `--main CLASS`.
-fn host(root: &Path, script: &str) -> Host {
+pub(super) fn host(root: &Path, script: &str) -> Host {
     let none = Pinned { url: "file:///none", size: 1, sha256: "0000000000000000000000000000000000000000000000000000000000000000" };
     let sdk = root.join("sdk");
     let art = sdk.join("simee/host-art").join(LINUX_X86_64.release);

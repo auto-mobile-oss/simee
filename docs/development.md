@@ -148,6 +148,15 @@ sets styles through the DOM's properties, never with a style element or attribut
 `stats()` counts a frame that was decoded too late (`late`) apart from one that was ready but for which the browser gave no
 animation frame (`missed`): the second is the machine's, not the player's.
 
+The player also plays the tar that `recording_export {format: "bundle"}` writes: `src` is its address and `bundle` is true, or
+`src` is a `File` that a person picked. Nothing guesses from the address: without `bundle` it is a folder's. A host needs byte
+ranges, or the tar is read whole, up to 512 MiB. Each file's header says only where the next one is; the reader jumps over the
+segments of the video and the sound with the sizes in their `index.jsonl`, and checks a segment's header when it reads it.
+Without a usable index it takes one small request for each segment up to the one that is shown. Only what simee's export writes is read: a tar packed again by another program may have links or extended headers, which are an error,
+and of two files with one name the first counts. The tests' bundle, `crates/sim-recording/testdata/bundles/`, is
+written by simee's own export, and a Rust test compares the two (`SIMEE_UPDATE_GOLDEN=1 cargo test -p simee-api-record
+the_players_bundle` writes it again).
+
 npm packages come from registry.npmjs.org alone, at exact versions with their hashes in `player/js/package-lock.json`, and
 none runs an install script: `player/js/.npmrc` turns them off and `player/test/packages.test.mjs` checks all of it. To
 bump one, edit `player/js/package.json` and run `npm install --package-lock-only --ignore-scripts` there; a new one also
