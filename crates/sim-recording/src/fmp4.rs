@@ -718,6 +718,7 @@ mod tests {
 
     #[test]
     fn an_init_says_its_colors_and_an_old_one_is_read_with_them() {
+        use sim_core::color::Color;
         // VideoToolbox's from before #6476, 256 pixels square.
         let (sps, side) = (&[0x27, 0x42, 0xc0, 0x29, 0xab, 0x40, 0x80, 0x43, 0x20], 256);
         let init = Fmp4Muxer::new(side as u16, side as u16, TIMESCALE).init(sps, &PPS).unwrap();
