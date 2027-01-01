@@ -797,8 +797,8 @@ fn command(c: Command) -> impl Fn(&mut State) + 'static {
 }
 
 /// The stage in playback: what plays and that the live controls are off, the frame at the
-/// cursor, the transport, and the timeline with its `hidden` lanes left out.
-pub fn canvas(p: &PlaybackSession, hidden: &[sim_recording::timeline::Track], dark: bool, t: Theme) -> El {
+/// cursor, the transport, and the timeline without the lanes `prefs` hides.
+pub fn canvas(p: &PlaybackSession, prefs: &crate::registry::Prefs, dark: bool, t: Theme) -> El {
     let title = p.opened.as_ref().map_or_else(|| p.id.clone(), |o| o.title.clone());
     let banner = row()
         .key("playback-banner")
@@ -841,7 +841,7 @@ pub fn canvas(p: &PlaybackSession, hidden: &[sim_recording::timeline::Track], da
     }
     out = out.child(transport(p, t));
     match &p.timeline {
-        Some(tl) => out.child(crate::timeline::view(tl, &p.cursor, hidden, t, dark, crate::timeline::WINDOW)),
+        Some(tl) => out.child(crate::timeline::view(tl, &p.cursor, &prefs.hidden_lanes(&tl.data), t, dark, crate::timeline::WINDOW)),
         None => out,
     }
 }

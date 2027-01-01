@@ -1468,17 +1468,25 @@ fn said_at(v: &Value, i: usize) -> Vec<String> {
     texts.filter(|t| t.starts_with("SHAPING")).flat_map(str::lines).map(str::to_owned).collect()
 }
 
-/// The shaping fixture, packed with the server's port, and a run of it with `hosts` for its names.
-fn shaping(dir: &sim_core::scratch::Scratch, hosts: Value) -> impl Fn(&[&str], &[&str]) -> Value {
-    std::fs::write(dir.join("port"), keeping_echo().to_string()).expect("written");
+/// The shaping fixture, packed with where its server is.
+fn shaping_apk(dir: &sim_core::scratch::Scratch, port: u16, host: &str) -> PathBuf {
+    std::fs::write(dir.join("port"), port.to_string()).expect("written");
+    std::fs::write(dir.join("host"), host).expect("written");
     let apk = dir.join("app.apk");
     let files = [
         ("classes.dex", fixture().join("Broadcasts.dex")),
         ("assets/port", dir.join("port")),
+        ("assets/host", dir.join("host")),
         ("lib/arm64-v8a/libnetwork.so", fixture().join("libnetwork.so")),
         ("lib/x86_64/libnetwork.so", fixture().join("libnetwork.x86_64.so")),
     ];
     pack(&fixture().join("AndroidManifest.xml"), &files, &apk).expect("an APK");
+    apk
+}
+
+/// The shaping fixture, packed with the server's port, and a run of it with `hosts` for its names.
+fn shaping(dir: &sim_core::scratch::Scratch, hosts: Value) -> impl Fn(&[&str], &[&str]) -> Value {
+    let apk = shaping_apk(dir, keeping_echo(), "127.0.0.1");
     let dns = json!({"hosts": hosts}).to_string();
     move |more: &[&str], steps: &[&str]| {
         let mut simee = Command::new(env!("CARGO_BIN_EXE_simee"));
@@ -1552,11 +1560,161 @@ fn the_network_is_shaped() {
     assert_eq!(last_said(&v, 2, "host b.simee.invalid "), "UnknownHostException", "{v:#}");
     assert_eq!(last_said(&v, 2, "host 127.0.0.1 "), "ConnectException", "{v:#}");
 
+    // Three connections are refused, then the server answers. Datagrams are not connections.
+    let refused = r#"network fail={"kind":"refused","host":"127.0.0.1","limit":3}"#;
+    let v = run(&[], &[refused, "tap Ask", "tap Ask"]);
+    for line in ["ask java got a", "ask nio connected"] {
+        assert!(said_at(&v, 2).iter().any(|l| l == line), "{line}: {v:#}");
+    }
+    let first = said_at(&v, 1);
+    for line in ["ask java ConnectException", "ask nio ConnectException", "ask udp sent", "ask lib tcp errno 111; udp got lib; name 0"] {
+        assert!(first.iter().any(|l| l == line), "{line}: {first:#?}");
+    }
+    assert_eq!(v["steps"][1]["network"]["hits"], 3, "{v:#}");
+    assert_eq!(v["steps"][1]["network"]["fail"]["ended"], true, "{v:#}");
+
     // A step that is refused ends the run at it.
     let v = run(&[], &["tap State", "network loss_pct=200", "tap State"]);
     assert_eq!(v["status"], "step_failed", "{v:#}");
     assert!(v["error"].as_str().is_some_and(|e| e.contains("out of range")), "{v:#}");
     assert_eq!(v["steps"].as_array().map(Vec::len), Some(2), "{v:#}");
+}
+
+/// The same fixture and steps on an emulator under `network_shape {offline: true}` and back (#6177): what the app is told
+/// and how its connections end and fail have to be the same. `SIMEE_E2E_HOST_APP_EMULATOR` is the serial of a booted one,
+/// Android 16 as host_app's image is; without it this compares nothing. A Mac's test only: CI has no emulator here.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs host ART, a system image, the SDK's build tools, a JDK and a booted emulator"]
+fn offline_is_to_the_app_what_it_is_on_an_emulator() {
+    let Some(serial) = std::env::var("SIMEE_E2E_HOST_APP_EMULATOR").ok().filter(|s| !s.is_empty()) else {
+        return eprintln!("not run: SIMEE_E2E_HOST_APP_EMULATOR names no emulator");
+    };
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-emulator");
+    let port = keeping_echo();
+
+    // host_app, with the server on this computer as the phone's own address.
+    let apk = shaping_apk(&dir, port, "127.0.0.1");
+    let mut simee = Command::new(env!("CARGO_BIN_EXE_simee"));
+    simee.arg("host-app").arg(&apk).args(["--activity", "simee.fixture.broadcasts.Shaping", "--json", "--no-sandbox"]);
+    for step in ["tap Open", "network offline", "tap Rest", "tap Ask", "tap State", "network online", "tap State"] {
+        simee.args(["--step", step]);
+    }
+    let out = simee.output().expect("simee runs");
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
+    let ours = told(&said_at(&v, 6));
+
+    // The emulator, which reaches this computer at 10.0.2.2.
+    let adb = sdk_root().expect("an SDK").join("platform-tools/adb");
+    let adb = |args: &[&str]| {
+        let out = Command::new(&adb).args(["-s", &serial]).args(args).output().expect("adb runs");
+        assert!(out.status.success(), "adb {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let shape = |offline: bool| {
+        let params = json!({"device": serial, "offline": offline}).to_string();
+        let out = Command::new(env!("CARGO_BIN_EXE_simee"))
+            .args(["call", "--in-process", "network_shape", &params])
+            .output()
+            .expect("simee runs");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    // A phone whose user once turned Wi-Fi on in flight mode keeps it on in the next one (Android's `WifiStateApm`), and
+    // such a device stays online under `offline`. Turning it off in flight mode once is how that is undone.
+    adb(&["shell", "cmd connectivity airplane-mode enable; sleep 3; svc wifi disable; sleep 3"]);
+    shape(false);
+    adb(&["shell", "svc wifi enable; sleep 10"]);
+    let apk = signed(&dir, &shaping_apk(&dir, port, "10.0.2.2"));
+    adb(&["install", "-r", apk.to_str().expect("a path")]);
+    adb(&["shell", "am", "force-stop", "simee.fixture.broadcasts"]);
+    adb(&["shell", "am", "start", "-W", "-n", "simee.fixture.broadcasts/.Shaping"]);
+    // The screen's nodes, once one of them has `what`.
+    let shown = |what: &str| {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            adb(&["shell", "uiautomator", "dump", "/sdcard/simee-shaping.xml"]);
+            let tree = adb(&["shell", "cat", "/sdcard/simee-shaping.xml"]).replace("&#10;", "\n");
+            if tree.contains(what) {
+                return tree;
+            }
+            assert!(std::time::Instant::now() < until, "no {what:?} on the emulator: {tree}");
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    };
+    let tap = |button: &str| {
+        let tree = shown(&format!("text=\"{button}\""));
+        let node = tree.split("<node").find(|n| n.contains(&format!("text=\"{button}\""))).expect("the button");
+        let bounds = node.split("bounds=\"").nth(1).and_then(|b| b.split('"').next()).expect("bounds");
+        let n: Vec<u32> = bounds.split(['[', ',', ']']).filter_map(|p| p.parse().ok()).collect();
+        adb(&["shell", "input", "tap", &((n[0] + n[2]) / 2).to_string(), &((n[1] + n[3]) / 2).to_string()]);
+    };
+    shown("callback validated true");
+    tap("Open");
+    shown("held lib ");
+    shape(true);
+    shown("callback lost");
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    tap("Rest");
+    shown("rest lib ");
+    tap("Ask");
+    shown("ask lib ");
+    tap("State");
+    shown("state active false");
+    shape(false);
+    shown("state active false");
+    std::thread::sleep(std::time::Duration::from_secs(15));
+    tap("State");
+    let tree = shown("state active true");
+    let text = tree.split("text=\"").find(|t| t.starts_with("SHAPING")).and_then(|t| t.split('"').next()).expect("the lines");
+    let theirs = told(&text.lines().map(str::to_owned).collect::<Vec<_>>());
+    adb(&["shell", "rm", "/sdcard/simee-shaping.xml"]);
+    adb(&["uninstall", "simee.fixture.broadcasts"]);
+
+    println!("host_app: {ours:#?}\nthe emulator: {theirs:#?}");
+    assert_eq!(ours, theirs);
+}
+
+/// What of the fixture's lines the two are held to: each kind in its order, and of the callbacks a repeat once, as how
+/// often capabilities change is the network's affair.
+#[cfg(target_os = "macos")]
+fn told(lines: &[String]) -> Vec<(&'static str, Vec<String>)> {
+    ["callback ", "broadcast ", "state ", "held ", "rest ", "ask "]
+        .map(|kind| {
+            let mut of: Vec<String> = lines.iter().filter(|l| l.starts_with(kind)).cloned().collect();
+            of.dedup();
+            (kind, of)
+        })
+        .to_vec()
+}
+
+/// The APK signed with a key made for this run, which an emulator asks for.
+#[cfg(target_os = "macos")]
+fn signed(dir: &sim_core::scratch::Scratch, apk: &Path) -> PathBuf {
+    let tools = aapt2().expect("build tools").parent().expect("their folder").to_owned();
+    let run = |command: &mut Command| {
+        let out = command.output().unwrap_or_else(|e| panic!("{command:?}: {e}"));
+        assert!(out.status.success(), "{command:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    let (keys, aligned) = (dir.join("test.keystore"), dir.join("signed.apk"));
+    run(Command::new("keytool").arg("-genkeypair").arg("-keystore").arg(&keys).args([
+        "-storepass",
+        "android",
+        "-keypass",
+        "android",
+        "-alias",
+        "test",
+        "-keyalg",
+        "RSA",
+        "-keysize",
+        "2048",
+        "-validity",
+        "1",
+        "-dname",
+        "CN=test",
+    ]));
+    run(Command::new(tools.join("zipalign")).args(["-f", "-p", "4"]).arg(apk).arg(&aligned));
+    run(Command::new(tools.join("apksigner")).arg("sign").arg("--ks").arg(&keys).args(["--ks-pass", "pass:android"]).arg(&aligned));
+    aligned
 }
 
 /// The network goes and comes back between two steps (#6177), for Java, Kotlin and the app's own library, against a
@@ -1597,7 +1755,7 @@ fn the_network_goes_and_comes_back() {
         has(3, want);
     }
     // Every connection held open is over: a read sees the end of the stream.
-    for want in ["rest java -1", "rest nio -1", "rest lib end"] {
+    for want in ["rest java SocketException", "rest nio IOException", "rest lib errno 103"] {
         has(4, want);
     }
     has(5, "state active false, info null, validated null, flight 1, sticky gone true");

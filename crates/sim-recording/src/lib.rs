@@ -11,6 +11,7 @@ pub mod demux;
 pub mod fmp4;
 pub mod fmp4_read;
 pub mod mp4;
+mod order;
 pub mod playback;
 pub mod recording;
 pub mod rows;

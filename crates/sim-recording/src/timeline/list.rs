@@ -18,6 +18,7 @@
 use std::ops::Range;
 
 use super::Track;
+use super::client;
 use super::lanes::{self, Data, FLOW_ROWS, Glyph, Lane, PERF_METRICS, RULER_H, Tone, View};
 
 /// Sizes a painter picks, in points. The default is the desktop's.
@@ -51,6 +52,8 @@ impl Default for Theme {
 /// The narrowest attachment with its name in it, and the name's distance from both ends.
 const NAME_MIN: f32 = 44.0;
 const NAME_PAD: f32 = 6.0;
+/// The room a character of a number takes.
+const COUNT_CHAR: f32 = 7.0;
 
 /// What a shape stands for: the painter's key to its color and opacity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -59,13 +62,15 @@ pub enum Role {
     Ruler,
     /// A tick, down through the lanes.
     Tick,
-    /// A tick's time.
+    /// A tick's time, and what a client's lane says in words: how many spans are too deep for it, or what
+    /// can't be read.
     Label,
     /// The line between two lanes.
     Divider,
     /// The video lane's band, which pictures may fill.
     Video,
-    /// A dot in a lane, colored by the tone, or by the lane where that is [`Tone::Plain`].
+    /// A dot in a lane, colored by the tone, or by the lane where that is [`Tone::Plain`]: a client's may
+    /// have a color of its own ([`client::ClientLane::color`]).
     Dot(Track, Tone),
     /// A bar in a lane, colored the same way.
     Bar(Track, Tone),
@@ -191,7 +196,7 @@ impl List {
     pub fn draw_over(&mut self, view: &View, over: &Over, lanes: &[Lane], theme: &Theme) {
         let [w, h] = self.begin(view, lanes, theme);
         if let Some((a, b)) = over.range {
-            let (x0, x1) = (view.x_of(a).clamp(0.0, w), view.x_of(b).clamp(0.0, w));
+            let (x0, x1) = (view.x_of(a).max(0.0).min(w), view.x_of(b).max(0.0).min(w));
             if x1 > x0 {
                 self.rect([x0, 0.0, (x1 - x0).max(1.0), h], Role::Range);
             }
@@ -220,6 +225,31 @@ impl List {
             Track::Logs => self.logs(view, data, top, lane.h),
             Track::Perf => self.perf(view, data, top, lane.h),
             Track::Attachments => self.attachments(view, data, top, lane.h, theme),
+            Track::Client(_) => self.client(view, data, lane, top, theme),
+        }
+    }
+
+    fn client(&mut self, view: &View, data: &Data, lane: Lane, top: f32, theme: &Theme) {
+        let Some(track) = data.client(lane.track) else { return };
+        let (row_h, w) = (lane.h / f32::from(track.row_count()), view.columns() as f32);
+        let (deep, mut drawn): (Vec<Glyph>, Vec<Glyph>) =
+            client::glyphs(view, track).into_iter().partition(|g| Some(g.row) == track.deep_row());
+        for (i, g) in deep.iter().enumerate() {
+            let text = format!("+{}", g.count);
+            let (x, y) = (g.c0 as f32, top + f32::from(g.row) * row_h);
+            // Up to the next number.
+            let room = deep.get(i + 1).map_or(w, |next| next.c0 as f32) - x;
+            if room < COUNT_CHAR * (text.len() + 1) as f32 {
+                drawn.push(*g);
+                continue;
+            }
+            self.rect([x, y + row_h - 1.0, (g.c1 - g.c0 + 1) as f32, 1.0], Role::Bar(lane.track, g.tone));
+            self.shapes.push(Shape::Text { at: [x, y, room, row_h], text, role: Role::Label });
+        }
+        self.glyphs(&drawn, top, row_h, lane.track, theme);
+        if let (Some(row), Some(note)) = (track.note_row(), &track.note) {
+            let y = top + f32::from(row) * row_h;
+            self.shapes.push(Shape::Text { at: [2.0, y, (w - 2.0).max(0.0), row_h], text: note.clone(), role: Role::Label });
         }
     }
 

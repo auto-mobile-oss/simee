@@ -117,17 +117,21 @@ object WiFi {
         tell(a.to, constant("CALLBACK_LOST"), a.request, network)
       }
     } else {
-      for (a in asked.values) if (a.matches) available(a)
+      // A network that has just come up is there before it is validated, as on an emulator.
+      for (a in asked.values) if (a.matches) {
+        available(a, capabilities().apply { removeCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) })
+        tell(a.to, constant("CALLBACK_CAP_CHANGED"), a.request, network, capabilities())
+      }
       for ((operation, send) in synchronized(pending) { pending.filterKeys { it !in sent }.toList() }) sender.post(send).also { sent += operation }
     }
     announce(Intent(Intent.ACTION_AIRPLANE_MODE_CHANGED).putExtra("state", off))
     broadcasts.forEach(announce)
   }
 
-  private fun available(a: Asked) {
+  private fun available(a: Asked, capabilities: NetworkCapabilities = capabilities()) {
     a.unavailable?.let(Handler(Looper.getMainLooper())::removeCallbacks)
     a.told = true
-    tell(a.to, constant("CALLBACK_AVAILABLE"), a.request, network, capabilities(), link())
+    tell(a.to, constant("CALLBACK_AVAILABLE"), a.request, network, capabilities, link())
   }
 
   /** Trusts the certificates in [folder], a phone's own, which both who checks one for an app and the store it can list them of read. */
