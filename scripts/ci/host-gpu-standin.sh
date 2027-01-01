@@ -32,12 +32,12 @@ grep -q 'llvmpipe' "$out/loader.txt" || fail "the loader has no llvmpipe to stan
 # Without the opt-in the probe refuses a software device, and the boot runs the default driver with the reason.
 log=$out/refused.log
 EMU_HOST_GPU_ALLOW_SOFTWARE=0 "$emu" -avd "$avd" -gpu host -dry-run >"$log" 2>&1 || fail "-dry-run failed: $(tail -3 "$log")"
-grep -E 'Vulkan' "$log" | tee -a "$out/summary.txt"
+grep '^vulkan ' "$log" | tee -a "$out/summary.txt"
 grep -qiE 'vulkan.*(lavapipe|swiftshader) \(-gpu host: .*draws on the CPU' "$log" || fail "-gpu host took a software driver for a GPU: $(grep -i vulkan "$log")"
 
 export EMU_HOST_GPU_ALLOW_SOFTWARE=1
 # The boot the plan announces, asked of the probe alone: a minute, for a host whose boot takes hours.
-"$emu" -avd "$avd" -gpu host -dry-run 2>&1 | tee "$out/accepted.log" | grep -E 'Vulkan' | tee -a "$out/summary.txt"
+"$emu" -avd "$avd" -gpu host -dry-run 2>&1 | tee "$out/accepted.log" | grep '^vulkan ' | tee -a "$out/summary.txt"
 grep -qiE 'vulkan +host \(rendering on llvmpipe.*memory shared as OpaqueFd\)' "$out/accepted.log" || fail "the probe didn't draw on llvmpipe with opaque descriptors"
 [ -z "${HOST_GPU_PROBE_ONLY:-}" ] || exit 0
 log=$out/boot.log
