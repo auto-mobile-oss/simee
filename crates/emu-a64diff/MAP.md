@@ -14,6 +14,7 @@ form the host lacks is left out and named.
   misaligned ordered accesses and an SP base), `stack.rs` (SP as an operand), and in `mod.rs` `compare_all`, which runs every group on two executors.
 - `exec.rs`: `Executor`, the `State` and `Image` a case runs on, `Outcome` (done, a fault with its address, direction
   and kind, undefined, another exception), `Interpreter` as an executor, `compare` and what two runs may differ on.
+- `flow.rs`: random programs of branches of every kind among arithmetic, loads and stores (`Flow` executors run them for a number of steps), compared on two executors, and a failing program shrunk to what still differs.
 - `guest.rs`: the interpreter's memory and the translation table it walks, with a page-by-page form for faults.
 - `lib.rs` (what is public)
 - `rng.rs`: `A64DIFF_SEED`, `A64DIFF_ROUNDS` and the random numbers.

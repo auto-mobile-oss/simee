@@ -11,7 +11,7 @@ crates/sim-android/testdata/leakapp
 crates/sim-android/testdata/leakapp/jni
 crates/sim-android/testdata/leakapp/src/com/rl01/leak
 crates/sim-api/tests/fixtures/compare
-crates/sim-api/tests/fixtures/duo
+crates/sim-api-engine/tests/fixtures/duo
 crates/sim-api-base/tests/fixtures/memtools
 crates/sim-apple-tooling/testdata
 crates/sim-audio/fixtures

@@ -1169,7 +1169,16 @@ fn android_info(udid: &str, form_factor: FormFactor, image: &str, state: DeviceS
 /// A synthetic screen of `w` x `h` for headless scenes.
 fn gradient(s: &mut State, w: u32, h: u32) {
     s.offline_size = (w, h);
-    s.pixels.set(w, h, synthetic_rgba(w, h));
+    let rgba = media_screen(std::env::var_os("SIMEE_MEDIA_SCREENS").as_deref(), w, h).unwrap_or_else(|| synthetic_rgba(w, h));
+    s.pixels.set(w, h, rgba);
+}
+
+/// A media capture's real screen in place of the gradient: `<dir>/<w>x<h>.png` of the directory
+/// `SIMEE_MEDIA_SCREENS` names, at exactly that size and as the panel stores it.
+fn media_screen(dir: Option<&std::ffi::OsStr>, w: u32, h: u32) -> Option<Vec<u8>> {
+    let png = std::fs::read(std::path::Path::new(dir?).join(format!("{w}x{h}.png"))).ok()?;
+    let frame = sim_core::frame::decode_png(&png).ok()?;
+    (frame.width == w && frame.height == h).then_some(frame.rgba)
 }
 
 /// The synthetic screen's pixels: a gradient of `w` x `h`.

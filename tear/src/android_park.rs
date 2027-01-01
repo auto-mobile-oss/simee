@@ -1,4 +1,4 @@
-//! `android-park`: `sim_api`'s Android park and unpark (`crates/sim-api/src/android_park.rs`)
+//! `android-park`: `sim_api`'s Android park and unpark (`crates/sim-api-engine/src/android_park.rs`)
 //! against `sim_android::testing`'s fake emulator and fake adb, the way the module's own tests
 //! build them. The seam is `sim_api`'s `tear` feature (`tear_seams`): the park functions at a
 //! records directory of the model's own.

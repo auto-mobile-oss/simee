@@ -369,6 +369,8 @@ mod one_process {
     #[cfg(unix)]
     #[test]
     fn the_socket_reaches_the_front() {
+        // The test chooses its own state directory; `simee-api` is built for tests here (#2633).
+        sim_api::use_real_host();
         let farm = Farm::new("front-socket");
         let state = sim_api::private_state_dir("mcp-front").expect("a state directory");
         sim_api::use_state_dir(state.path().to_owned()).expect("the test's own state");
