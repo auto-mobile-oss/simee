@@ -1128,7 +1128,7 @@ fn mask_shown(value: &mut Value) {
     }
     match value {
         Value::Object(map) => {
-            // By the key as it was written: what it is shown as may not name a secret.
+            // By the key as it was written, like the file's reader.
             for (key, v) in map.iter_mut() {
                 if holds_secret(&one_line(key), v) { *v = REDACTED.into() } else { mask_shown(v) }
             }
