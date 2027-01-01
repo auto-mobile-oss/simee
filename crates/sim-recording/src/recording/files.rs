@@ -24,6 +24,11 @@
 //! whose sound couldn't be read (`audio_kept:`) is final as it is; a retry that gets the sound in puts
 //! another version in its place.
 //!
+//! A segment that a full disk or a crash cut short is no part of the recording: after the end a segment
+//! without a line in `video/index.jsonl`, which gets one once the segment is written, is never sealed and is
+//! in [`Listing::skipped`]. Where that index is missing or damaged it says nothing of a segment that it
+//! doesn't name: then one whose own boxes are whole is listed, as all that is left to go by.
+//!
 //! The manifest seals last. An edit after that (a label, an attachment) seals it again with a new
 //! `seq`; a later line for a path replaces the earlier one.
 //!
@@ -158,7 +163,8 @@ pub struct Listing {
     /// By path, the manifest last.
     pub files: Vec<Listed>,
     pub superseded: Vec<Superseded>,
-    /// What is there and never listed: links, and names another host couldn't have.
+    /// What is there and never listed: links, names another host couldn't have and, once the recording has
+    /// ended, segments of the video that were cut short.
     pub skipped: Vec<String>,
     /// Files, or with a `/` at the end directories, that this host couldn't read when it sealed the others.
     pub unreadable: Vec<String>,
@@ -289,6 +295,13 @@ impl Walk {
         walk.enter(dir, "", 0)?;
         walk.skipped.sort();
         Ok(walk)
+    }
+
+    /// Passes over `paths` too.
+    fn skip(&mut self, paths: Vec<String>) {
+        self.files.retain(|p, _| !paths.contains(p));
+        self.skipped.extend(paths);
+        self.skipped.sort();
     }
 
     /// Adds what is in `dir`, `prefix` below the recording. No link is followed.
@@ -701,7 +714,10 @@ impl RecordingStore {
         let journal = Journal::read(&dir)?;
         let bytes = fs::read(dir.join(MANIFEST))?;
         let m = Manifest::parse(&bytes)?;
-        let walk = Walk::of(&dir)?;
+        let mut walk = Walk::of(&dir)?;
+        if !m.state.is_live() {
+            walk.skip(cut_segments(&dir, &m, &walk, &journal)?);
+        }
         let mut files = Vec::new();
         // Whether every file is sealed, and there as its line says.
         let mut whole = describes_video(&m, &walk);
@@ -823,6 +839,86 @@ fn open_part(dir: &Path, path: &str, kind: Kind) -> io::Result<Option<(u64, Prom
     Ok(Some((bytes, if path == PERF { Promise::Provisional } else { Promise::Growing })))
 }
 
+/// The segments in `video/` that a full disk or a crash cut short, of a recording that has ended: those without
+/// a seal that the index doesn't name or, where it can't say, whose own boxes aren't whole.
+fn cut_segments(dir: &Path, m: &Manifest, walk: &Walk, journal: &Journal) -> io::Result<Vec<String>> {
+    let segment = |p: &str| {
+        let name = p.strip_prefix("video/").unwrap_or("");
+        (name.starts_with("seg-") && name.ends_with(".m4s")) || (name.starts_with("init") && name.ends_with(".mp4"))
+    };
+    let open: Vec<&String> = walk.files.keys().filter(|p| segment(p) && belongs(m, p) && !journal.sealed.contains_key(*p)).collect();
+    if open.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (named, says_all) = indexed_segments(dir)?;
+    let mut cut = Vec::new();
+    for path in open.into_iter().filter(|p| !named.contains(*p)) {
+        if says_all || !is_whole(dir, path)? {
+            cut.push(path.clone());
+        }
+    }
+    Ok(cut)
+}
+
+/// The files that `video/index.jsonl` names, and whether it names all that were written: not when it is
+/// missing or has a whole line that can't be read. A torn last line is how a crash leaves it.
+fn indexed_segments(dir: &Path) -> io::Result<(BTreeSet<String>, bool)> {
+    let mut text = Vec::new();
+    match open_own(dir, "video/index.jsonl").and_then(|mut f| f.read_to_end(&mut text)) {
+        Ok(_) => {}
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidInput) || is_unreadable(&e) => {
+            return Ok((BTreeSet::new(), false));
+        }
+        Err(e) => return Err(e),
+    }
+    // It is made after this one.
+    let (mut named, mut says_all) = (BTreeSet::from(["video/init.mp4".to_owned()]), true);
+    for line in text.split_inclusive(|&b| b == b'\n') {
+        let v: Value = serde_json::from_slice(line).unwrap_or_default();
+        match v["seq"].as_u64() {
+            Some(seq) => {
+                named.insert(format!("video/seg-{seq:06}.m4s"));
+                named.extend(v["init"].as_str().map(|init| format!("video/{init}")));
+            }
+            None => says_all &= !line.ends_with(b"\n"),
+        }
+    }
+    Ok((named, says_all))
+}
+
+/// Whether the boxes of the segment at `path` end where the file does, the last with what the file is for.
+/// One that can't be read isn't called cut: the seal says what is wrong with it.
+fn is_whole(dir: &Path, path: &str) -> io::Result<bool> {
+    let read = || -> io::Result<bool> {
+        let file = open_own(dir, path)?;
+        let len = file.metadata()?.len();
+        let (mut at, mut last) = (0, [0; 4]);
+        while at < len {
+            let (mut size, mut large) = ([0; 4], [0; 8]);
+            file.read_exact_at(&mut size, at)?;
+            file.read_exact_at(&mut last, at + 4)?;
+            let (size, least) = match u32::from_be_bytes(size) {
+                0 => (len - at, 8),
+                1 => {
+                    file.read_exact_at(&mut large, at + 8)?;
+                    (u64::from_be_bytes(large), 16)
+                }
+                size => (u64::from(size), 8),
+            };
+            if size < least || size > len - at {
+                return Ok(false);
+            }
+            at += size;
+        }
+        Ok(&last == if path.ends_with(".m4s") { b"mdat" } else { b"moov" })
+    };
+    match read() {
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidInput) || is_unreadable(&e) => Ok(true),
+        whole => whole,
+    }
+}
+
 /// Adds the lines of files that were read without the lock, but not of one taken back ([`withdraw`])
 /// since `seen` was read: whether there was none such.
 fn note_read(dir: &Path, seen: &Journal, mut sealed: Vec<Sealed>) -> io::Result<bool> {
@@ -871,7 +967,8 @@ fn settle_once(dir: &Path) -> io::Result<Option<Pass>> {
         reset(dir)?;
         journal = Journal::read(dir)?;
     }
-    let walk = Walk::of(dir)?;
+    let mut walk = Walk::of(dir)?;
+    walk.skip(cut_segments(dir, &m, &walk, &journal)?);
     let mut gone = Vec::new();
     if audio_is_superseded(&m) && journal.sealed.keys().any(|p| p.starts_with("audio/")) {
         gone.push(Note::Superseded { path: "audio/".into(), by: Some(WEBM.into()) });

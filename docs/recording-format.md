@@ -154,7 +154,12 @@ replaces one: not at the stop, not after a crash, and there is no way to ask for
   for the lines after it too: `init.mp4` until the first. An answer may have a line a moment before its segment: go on with
   the files you have.
 - **The screen** is in the manifest's `video.pictures`, by time. It is kept current while such a recording runs, and a
-  segment is sealed after the manifest has its picture.
+  segment is sealed after the manifest has its picture. When simee couldn't read the segments then, a picture comes with
+  a later segment or at the stop, or `video.pictures` is absent: take the final manifest at the end, and the sizes from
+  the init segments until then.
+- **A segment that a full disk or a crash cut short** has no line in the index and isn't listed. After the recording ends
+  `skipped` names it. The segments after it go on, and the first of them has an `init` line when the cut one changed the
+  init segment. Without a readable index, simee lists each segment whose own boxes are whole.
 - A take of the stock path (`backend: "stock"`) has no segments before it stops: all of them are sealed after it.
 - The sealed segments alone are served over HTTP while it records, without the index and the manifest. Their names give
   the order, `init-<seq>.mp4` holds from segment `<seq>` on, and a segment's `tfdt` is its start.
@@ -456,7 +461,8 @@ which screen of a foldable it is.
 - **A stock take (`video.backend`) names no picture.** The platform's recorder fits whichever screen shows into the size it
   began with, so the picture's shape doesn't say which one it is. `device.displays` is there all the same.
 - While a recording runs, `video.pictures` is absent, unless its transcode is off: then it has every closed segment's
-  picture, and `display` only by `device.displays`. Without it take the sizes from the init segments.
+  picture, and `display` only by `device.displays`. Without it take the sizes from the init segments. It can be completed
+  at the stop, so a copy goes by the final manifest.
 
 ## The sound
 

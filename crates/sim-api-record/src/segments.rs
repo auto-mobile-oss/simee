@@ -7,12 +7,13 @@
 //! cutting in memory, shared with the ring (#1049), whose saves [`write_saved`] writes: their
 //! `tfdt` stay on the ring's clock and `tfdt_base_ns` is the saved origin on it.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::Serialize;
+use sim_core::hostfs::FileExt;
 use sim_core::perf::{private_dir, private_file};
 use sim_encode::annexb::{self, NAL_PPS, NAL_SPS};
 use sim_encode::stream::AccessUnit;
@@ -87,9 +88,8 @@ pub(super) struct Cut {
     pub idr_t_ns: Vec<u64>,
     pub samples: u32,
     pub media: Vec<u8>,
-    /// The init segment this one needs, and whether it is new with this segment.
+    /// The init segment this one needs.
     pub init: Arc<[u8]>,
-    pub new_init: bool,
 }
 
 impl Cut {
@@ -220,7 +220,6 @@ fn mux_run(mux: &mut Muxing, samples: Vec<Pending>, end_ns: u64, out: &mut Vec<C
         }
         Err(e) => return Err(format!("segment {seq}: {e}")),
     };
-    let new_init = made.new_init.is_some();
     if let Some(bytes) = made.new_init {
         mux.init = Arc::from(bytes);
     }
@@ -233,7 +232,6 @@ fn mux_run(mux: &mut Muxing, samples: Vec<Pending>, end_ns: u64, out: &mut Vec<C
         samples: samples.len() as u32,
         media: made.media,
         init: mux.init.clone(),
-        new_init,
     });
     Ok(())
 }
@@ -242,7 +240,11 @@ fn mux_run(mux: &mut Muxing, samples: Vec<Pending>, end_ns: u64, out: &mut Vec<C
 pub(super) struct Segmenter {
     dir: PathBuf,
     cutter: Cutter,
-    index: File,
+    index: Index,
+    /// The init segment that the index has in force: a segment that needs another one brings it.
+    init: Arc<[u8]>,
+    /// The lines of segments that were written in a call that failed, until they are returned.
+    untold: Vec<IndexLine>,
     /// What has been written: segment bytes, and the end of the last sealed one.
     pub bytes: u64,
     pub sealed: u32,
@@ -260,8 +262,9 @@ impl Segmenter {
         private_dir(&dir).map_err(io("video directory"))?;
         let init = cutter.first_init();
         write_new(&dir.join("init.mp4"), &init).map_err(io("init.mp4"))?;
-        let index = private_file().append(true).create(true).open(dir.join("index.jsonl")).map_err(io("index.jsonl"))?;
-        Ok((Segmenter { dir, cutter, index, bytes: init.len() as u64, sealed: 0, end_ns: 0, closed: None }, size))
+        let index = Index::open(&dir).map_err(io("index.jsonl"))?;
+        let bytes = init.len() as u64;
+        Ok((Segmenter { dir, cutter, index, init, untold: Vec::new(), bytes, sealed: 0, end_ns: 0, closed: None }, size))
     }
 
     /// Keeps the checksum of each file it writes from here on, and of `init.mp4`, for [`Segmenter::take_closed`].
@@ -273,6 +276,11 @@ impl Segmenter {
     /// The files that were written whole since the last call, by their paths in the recording.
     pub fn take_closed(&mut self) -> Vec<Sealed> {
         self.closed.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    /// The lines of the segments that were written all the same by a call that failed.
+    pub fn take_untold(&mut self) -> Vec<IndexLine> {
+        std::mem::take(&mut self.untold)
     }
 
     /// Takes the next unit (at `t_ns`, never before the last one's). A keyframe that arrives once
@@ -302,11 +310,19 @@ impl Segmenter {
         self.cutter.last_t_ns()
     }
 
+    /// Writes each of `cuts`, also after one that couldn't be: a segment is a gap, and the next one that
+    /// needs its init segment brings it.
     fn write(&mut self, cuts: Vec<Cut>) -> Result<Vec<IndexLine>, String> {
-        let mut out = Vec::new();
+        let mut failed = None;
         for cut in cuts {
-            let line = cut.line(0, cut.new_init);
-            let bytes = write_cut(&self.dir, &mut self.index, &line, &cut.media, &cut.init)?;
+            let line = cut.line(0, cut.init != self.init);
+            let bytes = match write_cut(&self.dir, &mut self.index, &line, &cut.media, &cut.init) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    failed.get_or_insert(e);
+                    continue;
+                }
+            };
             if let Some(closed) = self.closed.as_mut() {
                 let init = line.init.as_ref().map(|name| Sealed::of_bytes(&format!("video/{name}"), &cut.init));
                 closed.extend(init);
@@ -315,9 +331,13 @@ impl Segmenter {
             self.sealed += 1;
             self.bytes += bytes;
             self.end_ns = line.end_ns;
-            out.push(line);
+            self.init = cut.init;
+            self.untold.push(line);
         }
-        Ok(out)
+        match failed {
+            Some(e) => Err(e),
+            None => Ok(self.take_untold()),
+        }
     }
 }
 
@@ -340,20 +360,54 @@ fn segment_file(seq: u32) -> String {
     format!("seg-{seq:06}.m4s")
 }
 
-/// Writes one segment's `media` (and `init`, when its line names a new one) into `video/`, then
-/// its index line; the bytes written.
-fn write_cut(dir: &Path, index: &mut File, line: &IndexLine, media: &[u8], init: &[u8]) -> Result<u64, String> {
-    let mut bytes = 0;
-    if let Some(name) = &line.init {
-        write_new(&dir.join(name), init).map_err(|e| format!("{name}: {e}"))?;
-        bytes += init.len() as u64;
+/// `video/index.jsonl` while it is written.
+struct Index {
+    file: File,
+    /// Where its whole lines end.
+    end: u64,
+}
+
+impl Index {
+    fn open(video: &Path) -> io::Result<Index> {
+        let file = private_file().write(true).create(true).truncate(false).open(video.join("index.jsonl"))?;
+        let end = file.metadata()?.len();
+        Ok(Index { file, end })
     }
-    let name = segment_file(line.seq);
-    write_new(&dir.join(&name), media).map_err(|e| format!("{name}: {e}"))?;
-    let mut text = serde_json::to_vec(line).map_err(|e| e.to_string())?;
-    text.push(b'\n');
-    index.write_all(&text).map_err(|e| format!("index.jsonl: {e}"))?;
-    Ok(bytes + media.len() as u64)
+
+    /// Adds `line`, or leaves the index as it was: behind a torn line the next one couldn't be read.
+    fn add(&mut self, line: &IndexLine) -> io::Result<()> {
+        let mut text = serde_json::to_vec(line)?;
+        text.push(b'\n');
+        // Also what a write that failed left when it couldn't be cut off then.
+        self.file.set_len(self.end)?;
+        put(&text, |bytes| self.file.write_all_at(bytes, self.end)).inspect_err(|_| {
+            let _ = self.file.set_len(self.end);
+        })?;
+        self.end += text.len() as u64;
+        Ok(())
+    }
+}
+
+/// Writes one segment's `media` (and `init`, when its line names a new one) into `video/`, then
+/// its index line; the bytes written. On an error nothing of the segment stays.
+fn write_cut(dir: &Path, index: &mut Index, line: &IndexLine, media: &[u8], init: &[u8]) -> Result<u64, String> {
+    let segment = segment_file(line.seq);
+    let files = line.init.as_deref().map(|name| (name, init)).into_iter().chain([(segment.as_str(), media)]);
+    let mut written = Vec::new();
+    let write = || {
+        for (name, bytes) in files {
+            write_new(&dir.join(name), bytes).map_err(|e| format!("{name}: {e}"))?;
+            written.push((dir.join(name), bytes.len() as u64));
+        }
+        index.add(line).map_err(|e| format!("index.jsonl: {e}"))
+    };
+    let result = write();
+    if result.is_err() {
+        for (path, _) in &written {
+            let _ = fs::remove_file(path);
+        }
+    }
+    result.map(|()| written.iter().map(|w| w.1).sum())
 }
 
 /// What [`write_saved`] wrote.
@@ -372,7 +426,7 @@ pub(super) fn write_saved(take_dir: &Path, segments: &[ring::Segment], base_ns: 
     let io = |what: &'static str| move |e: io::Error| format!("{what}: {e}");
     private_dir(&dir).map_err(io("video directory"))?;
     write_new(&dir.join("init.mp4"), &first.init).map_err(io("init.mp4"))?;
-    let mut index = private_file().append(true).create(true).open(dir.join("index.jsonl")).map_err(io("index.jsonl"))?;
+    let mut index = Index::open(&dir).map_err(io("index.jsonl"))?;
     let mut saved = Saved { bytes: first.init.len() as u64, end_ns: 0 };
     let mut init = first.init.clone();
     for (seq, s) in segments.iter().enumerate() {
@@ -393,7 +447,6 @@ pub(super) fn write_saved(take_dir: &Path, segments: &[ring::Segment], base_ns: 
         saved.bytes += write_cut(&dir, &mut index, &line, &s.media, &s.init)?;
         saved.end_ns = line.end_ns;
     }
-    index.flush().map_err(io("index.jsonl"))?;
     Ok(saved)
 }
 
@@ -401,22 +454,58 @@ pub(super) fn write_saved(take_dir: &Path, segments: &[ring::Segment], base_ns: 
 /// (#6295), from its segments and its device-state track. Left out when they can't be read: every reader of
 /// the segments, the transcode too, works it out again.
 pub(super) fn name_pictures(take_dir: &Path, m: &mut Manifest) {
-    let pictures = segment_pictures(take_dir, m).unwrap_or_default();
-    if let Some(v) = m.video.as_mut() {
-        v.pictures = pictures;
+    if !rename_pictures(take_dir, m)
+        && let Some(v) = m.video.as_mut()
+    {
+        v.pictures.clear();
     }
 }
 
-/// [`name_pictures`] of a recording that still runs. Only by the shapes of the device's screens: what its
-/// device-state track has said so far may not hold to the end.
-pub(super) fn name_pictures_so_far(take_dir: &Path, m: &mut Manifest) {
-    let track = m.tracks.device_state.take();
-    name_pictures(take_dir, m);
-    m.tracks.device_state = track;
+/// [`name_pictures`], but pictures that can't be read stay as they were: whether they were read.
+pub(super) fn rename_pictures(take_dir: &Path, m: &mut Manifest) -> bool {
+    let Ok(pictures) = segment_pictures(take_dir, m) else { return false };
+    if let Some(v) = m.video.as_mut() {
+        v.pictures = pictures;
+    }
+    true
 }
 
+/// [`rename_pictures`] of a recording that still runs. Only by the shapes of the device's screens: what its
+/// device-state track has said so far may not hold to the end.
+pub(super) fn name_pictures_so_far(take_dir: &Path, m: &mut Manifest) -> bool {
+    let track = m.tracks.device_state.take();
+    let read = rename_pictures(take_dir, m);
+    m.tracks.device_state = track;
+    read
+}
+
+/// Writes a file that isn't there yet, whole or not at all: a part would pass for a segment.
 fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut f = private_file().write(true).create_new(true).open(path)?;
-    f.write_all(bytes)?;
-    f.flush()
+    let wrote = put(bytes, |bytes| f.write_all(bytes)).and_then(|()| f.flush());
+    drop(f);
+    wrote.inspect_err(|_| {
+        let _ = fs::remove_file(path);
+    })
+}
+
+/// Has `write` write `bytes`; a test can have the disk fill up half way (`fill_disk_after`).
+fn put(bytes: &[u8], write: impl FnOnce(&[u8]) -> io::Result<()>) -> io::Result<()> {
+    #[cfg(test)]
+    if FULL_AFTER.with(|n| n.replace(n.get().and_then(|n| n.checked_sub(1)))) == Some(0) {
+        write(&bytes[..bytes.len() / 2])?;
+        return Err(io::ErrorKind::StorageFull.into());
+    }
+    write(bytes)
+}
+
+#[cfg(test)]
+thread_local! {
+    static FULL_AFTER: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// On this thread, `writes` more writes to `video/` succeed and the one after them is cut short.
+#[cfg(test)]
+pub(super) fn fill_disk_after(writes: u32) {
+    FULL_AFTER.with(|n| n.set(Some(writes)));
 }

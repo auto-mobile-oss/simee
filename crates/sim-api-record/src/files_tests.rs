@@ -14,6 +14,7 @@ use sim_encode::stream::{AccessUnit, Controls, Flow};
 use sim_recording::recording::files::Sealed;
 use sim_recording::recording::{Manifest, State, Video, VideoState};
 
+use super::segments::Segmenter;
 use super::stock::{Running, Screen};
 use super::tests::CountingMedia;
 use super::*;
@@ -330,10 +331,11 @@ fn a_listing_comes_in_pages_and_a_cursor_past_the_end_starts_over() {
 fn listing_thirty_minutes_takes_less_than_a_second() {
     let rig = Rig::new();
     let (id, dir) = rig.made(State::Recording);
+    let piece = [b"\0\0\0\x40mdat".as_slice(), &[0; 56]].concat();
     for (folder, ext) in [("video", "m4s"), ("audio", "pcm")] {
         fs::create_dir(dir.join(folder)).unwrap();
         for n in 0..900 {
-            fs::write(dir.join(format!("{folder}/seg-{n:06}.{ext}")), [0; 64]).unwrap();
+            fs::write(dir.join(format!("{folder}/seg-{n:06}.{ext}")), &piece).unwrap();
         }
     }
     let row = b"{\"t\":1,\"type\":\"tap\"}\n";
@@ -703,6 +705,8 @@ fn a_listed_segment_outlives_a_crash_a_lost_manifest_and_the_transcode_worker() 
         let answer = after.files(&id, 0);
         assert_eq!((&answer["state"], &answer["final"]), (&json!("partial"), &json!(true)), "{answer}");
         check_kept(&listed, &answer, &left);
+        let seconds = paths(&answer).into_iter().filter(|p| p.contains("000003")).count();
+        assert_eq!((seconds, &answer["skipped"]), (0, &json!(["video/seg-000003.m4s"])), "a part of a segment is none: {answer}");
         // Nothing queues it, and a worker that is started all the same finds nothing to do.
         let (_, m) = after.rec.read(&id).unwrap();
         assert!(m.transcode_off && !crate::transcode::is_pending(&m), "manifest lost: {lost}");
@@ -715,6 +719,95 @@ fn a_listed_segment_outlives_a_crash_a_lost_manifest_and_the_transcode_worker() 
             assert_eq!(screens, [Some("outer".to_owned()), Some("inner".to_owned())]);
         }
     }
+    rig.rec.stop_all();
+}
+
+/// What `video/index.jsonl` says, each line of it: the segment and the init segment it brings.
+fn index_of(dir: &Path) -> Vec<(u64, Option<String>)> {
+    let text = fs::read_to_string(dir.join("video/index.jsonl")).unwrap();
+    let lines = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap_or_else(|e| panic!("{e}: {text}")));
+    lines.map(|l| (l["seq"].as_u64().unwrap(), l["init"].as_str().map(str::to_owned))).collect()
+}
+
+#[test]
+fn a_segment_whose_write_fails_leaves_nothing_and_the_next_one_brings_its_init() {
+    // The second segment's two writes succeed, and one of the third's is cut short: its init segment, itself
+    // or its line in the index.
+    for (writes, what) in [(2, "init-000002.mp4"), (3, "seg-000002.m4s"), (4, "index.jsonl")] {
+        let root = Scratch::new("cut-segment");
+        let unit = |s, inner| (Arc::new(keyframe(s, inner)), s * 1_000_000_000);
+        let (seg, _) = Segmenter::create(root.path(), &unit(0, false).0).unwrap();
+        let mut seg = seg.sealing();
+        let mut push = |(unit, t)| seg.push(unit, t).map(|lines| lines.iter().map(|l| l.seq).collect::<Vec<_>>());
+        assert_eq!(push(unit(0, false)), Ok(vec![]));
+        assert_eq!(push(unit(1, false)), Ok(vec![]));
+        assert_eq!(push(unit(2, false)), Ok(vec![0]));
+        assert_eq!(push(unit(3, true)), Ok(vec![]));
+        segments::fill_disk_after(writes);
+        let failed = push(unit(4, true)).unwrap_err();
+        assert!(failed.starts_with(what), "{failed}");
+        assert_eq!(push(unit(5, true)), Ok(vec![1]), "the one before it is told of");
+        assert_eq!(push(unit(6, true)), Ok(vec![3]));
+        let lines = [(0, None), (1, None), (3, Some("init-000003.mp4".to_owned()))];
+        assert_eq!(index_of(root.path()), lines, "{what}");
+        let mut there: Vec<_> = fs::read_dir(root.path().join("video")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        there.sort();
+        let whole = ["index.jsonl", "init-000003.mp4", "init.mp4", "seg-000000.m4s", "seg-000001.m4s", "seg-000003.m4s"];
+        assert_eq!(there, whole, "{what}");
+        let mut closed: Vec<_> = seg.take_closed().into_iter().map(|s| s.path).collect();
+        closed.sort();
+        assert_eq!(closed, whole[1..].iter().map(|n| format!("video/{n}")).collect::<Vec<_>>(), "{what}");
+    }
+}
+
+#[test]
+fn a_take_that_could_not_write_a_segment_lists_the_others_with_the_right_screen() {
+    let (rig, units, id, dir) = fold_take("off");
+    for s in [1, 2] {
+        units.send(keyframe(s, false)).unwrap();
+    }
+    wait_until("one segment", || sealed_video(&rig.files(&id, 0)).contains_key("video/seg-000000.m4s"));
+    // The first segment of the inner screen can't be written, and a part that can't be removed is in its place.
+    fs::write(dir.join("video/seg-000002.m4s"), b"cut").unwrap();
+    for s in [3, 4] {
+        units.send(keyframe(s, true)).unwrap();
+    }
+    wait_until("the end", || rig.files(&id, 0)["final"] == true);
+    let answer = rig.files(&id, 0);
+    assert_eq!((&answer["state"], &answer["skipped"]), (&json!("partial"), &json!(["video/seg-000002.m4s"])), "{answer}");
+    let left = ["video/init-000003.mp4", "video/init.mp4", "video/seg-000000.m4s", "video/seg-000001.m4s", "video/seg-000003.m4s"];
+    let mut video: Vec<_> = paths(&answer).into_iter().filter(|p| p.starts_with("video/") && *p != "video/index.jsonl").collect();
+    video.sort_unstable();
+    assert_eq!(video, left);
+    assert_eq!(index_of(&dir), [(0, None), (1, None), (3, Some("init-000003.mp4".to_owned()))]);
+    let pictures = rig.rec.read(&id).unwrap().1.video.unwrap().pictures;
+    assert_eq!(pictures.iter().map(|p| (p.display.as_deref(), p.width)).collect::<Vec<_>>(), [(Some("outer"), 96), (Some("inner"), 192)]);
+}
+
+#[test]
+fn pictures_stay_when_the_segments_cannot_be_read_and_the_next_segment_completes_them() {
+    let (rig, units, id, dir) = fold_take("off");
+    let screens =
+        || -> Vec<Option<String>> { rig.rec.read(&id).unwrap().1.video.unwrap().pictures.into_iter().map(|p| p.display).collect() };
+    let (outer, inner) = (Some("outer".to_owned()), Some("inner".to_owned()));
+    for s in [1, 2] {
+        units.send(keyframe(s, false)).unwrap();
+    }
+    wait_until("the outer screen", || sealed_video(&rig.files(&id, 0)).contains_key("video/seg-000000.m4s"));
+    assert_eq!(screens(), std::slice::from_ref(&outer));
+    let (init, away) = (dir.join("video/init.mp4"), dir.join("away.mp4"));
+    fs::rename(&init, &away).unwrap();
+    for s in [3, 4] {
+        units.send(keyframe(s, true)).unwrap();
+    }
+    wait_until("the inner screen", || sealed_video(&rig.files(&id, 0)).contains_key("video/seg-000002.m4s"));
+    assert_eq!(screens(), std::slice::from_ref(&outer), "what was known is still true");
+    fs::rename(&away, &init).unwrap();
+    for s in [5, 6] {
+        units.send(keyframe(s, true)).unwrap();
+    }
+    wait_until("one more", || sealed_video(&rig.files(&id, 0)).contains_key("video/seg-000003.m4s"));
+    assert_eq!(screens(), [outer, inner]);
     rig.rec.stop_all();
 }
 
@@ -735,7 +828,7 @@ fn making_room_takes_no_segment_of_a_running_take() {
 fn left_with_video(rig: &Rig) -> String {
     let (id, dir) = rig.made(State::Recording);
     fs::create_dir(dir.join("video")).unwrap();
-    fs::write(dir.join("video/seg-000000.m4s"), b"segment").unwrap();
+    fs::write(dir.join("video/seg-000000.m4s"), b"\0\0\0\x0fmdatsegment").unwrap();
     rig.rec
         .store
         .update("pixel", &id, |m| m.video = Some(Video { state: VideoState::Segments, codec: "h264".into(), ..Video::default() }))

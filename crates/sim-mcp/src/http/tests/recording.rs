@@ -41,6 +41,7 @@ fn recorded(store: &RecordingStore, device: &str) -> (String, PathBuf) {
     std::fs::create_dir_all(dir.join("video")).expect("video");
     std::fs::create_dir_all(dir.join("attachments")).expect("attachments");
     std::fs::write(dir.join(VIDEO), b"0123456789").expect("segment");
+    std::fs::write(dir.join("video/index.jsonl"), b"{\"seq\":0}\n").expect("index");
     std::fs::write(dir.join("events.jsonl"), b"{\"t\":1,\"text\":\"hunter2\"}\n").expect("events");
     std::fs::write(dir.join("attachments/a b.html"), b"<script>1</script>").expect("attachment");
     settle(store, &made.manifest.device.id, &id);

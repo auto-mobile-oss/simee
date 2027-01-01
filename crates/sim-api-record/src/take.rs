@@ -25,7 +25,7 @@ use sim_recording::recording::{Audio, EventsTrack, NetworkTrack, PerfTrack, Reco
 
 use super::audio::{AudioSource, AudioTap};
 use super::logs::{self, LogSource, Tap};
-use super::segments::{IndexLine, Segmenter, name_pictures, name_pictures_so_far};
+use super::segments::{IndexLine, Segmenter, name_pictures, name_pictures_so_far, rename_pictures};
 use crate::transcode::Preset;
 
 /// How long the worker waits for a unit before looking at its stop flag and its clocks.
@@ -143,7 +143,8 @@ pub(super) struct Take {
     /// Set under the track locks when [`Take::finish`] closes the files: a line fed after it is dropped.
     finished: AtomicBool,
     worker: Mutex<Option<JoinHandle<()>>>,
-    /// One more than the device's screens when the manifest's pictures were last named; 0 before.
+    /// One more than the device's screens when the manifest's pictures were last named; 0 before, and
+    /// when they couldn't be read.
     pictured: AtomicUsize,
 }
 
@@ -787,8 +788,10 @@ impl Take {
             // may have changed, or the screens were read.
             if self.preset == Preset::Off {
                 let screens = m.device.displays.len() + 1;
-                if self.pictured.swap(screens, Ordering::Relaxed) != screens || lines.iter().any(|l| l.init.is_some()) {
-                    name_pictures_so_far(&self.dir, m);
+                let due = self.pictured.swap(screens, Ordering::Relaxed) != screens || lines.iter().any(|l| l.init.is_some());
+                if due && !name_pictures_so_far(&self.dir, m) {
+                    // What it had is still true of the earlier segments: once more with the next one.
+                    self.pictured.store(0, Ordering::Relaxed);
                 }
             }
         })?;
@@ -864,7 +867,14 @@ impl Take {
                     tail = Some(seg.end_ns);
                 }
                 Ok(_) => {}
-                Err(e) => result = Err(e),
+                Err(e) => {
+                    result = Err(e);
+                    let lines = seg.take_untold();
+                    if !lines.is_empty() {
+                        let _ = self.sealed(&mut seg, &lines);
+                        tail = Some(seg.end_ns);
+                    }
+                }
             }
         }
         // A final segment that didn't land (a full disk) ends the take `partial`, saying why.
@@ -960,7 +970,12 @@ impl Take {
             if !held.displays.is_empty() {
                 m.device.displays = held.displays;
             }
-            name_pictures(&self.dir, m);
+            // Pictures that were up to date stay when they can't be read again.
+            if self.pictured.load(Ordering::Relaxed) == 0 {
+                name_pictures(&self.dir, m);
+            } else {
+                rename_pictures(&self.dir, m);
+            }
             m.clock.snapshots = snapshots;
             crate::client_tracks::recount(&self.dir, m);
             if let Some((rate, _)) = audio.as_ref().and_then(|a| a.track) {
