@@ -3203,11 +3203,12 @@ type DeviceIncidentsParams struct {
 	Limit  *int    `json:"limit,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
+	Set      *string `json:"set,omitzero"`
 	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
 	Extra map[string]any `json:"-"`
 }
 
-// DeviceIncidents calls `device_incidents`: The devices this host lost, newest first (#2469): one incident for each emulator simee booted that went away without simee stopping it (a crash, an out-of-memory kill, a stop from outside simee), kept across restarts, the newest 50. Each has id, observed_at_ms, device, detection (watched_process_exit: the process that booted it saw it exit; discovery_miss: it was found gone by a later listing), process_exit {code, signal} when the exit was seen, output_tail (the end of its log), last_frame (a host PNG of the last thumbnail kept during that run, absent when none was) and session when a broker session held it. `shutdown` leaves none, and an emulator simee didn't boot isn't followed. Needs no device Platforms: Android, iOS.
+// DeviceIncidents calls `device_incidents`: The devices this host lost, newest first (#2469): one incident for each emulator or simulator simee booted that went away without simee stopping it (a crash, an out-of-memory kill, a stop from outside simee), kept across restarts, the newest 50. Each has id, observed_at_ms, device, detection (watched_process_exit: the process that booted it saw it exit; discovery_miss: it was found gone by a later listing), process_exit {code, signal} when the exit was seen, output_tail (the end of its log), last_frame (a host PNG of the last thumbnail kept during that run, absent when none was) and session when a broker session held it. `shutdown` leaves none, and a device simee didn't boot isn't followed. A simulator's has `runtime` {identifier, root, root_there}: whether its runtime's folder was still there (#6422). Needs no device Platforms: Android, iOS.
 func (c *Client) DeviceIncidents(ctx context.Context, params DeviceIncidentsParams) (result DeviceIncidentsResult, err error) {
 	err = c.do(ctx, "device_incidents", params, params.Extra, true, &result)
 	return result, err
@@ -5123,6 +5124,22 @@ type ResetKeychainParams struct {
 // ResetKeychain calls `reset_keychain`: Delete every keychain item Platforms: iOS.
 func (c *Client) ResetKeychain(ctx context.Context, params ResetKeychainParams) error {
 	return c.do(ctx, "reset_keychain", params, params.Extra, true, nil)
+}
+
+// DeviceDiagnoseParams is what Client.DeviceDiagnose takes.
+type DeviceDiagnoseParams struct {
+	Device string `json:"device"`
+	// One of "ios", "android".
+	Platform *string `json:"platform,omitzero"`
+	Set      *string `json:"set,omitzero"`
+	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
+	Extra map[string]any `json:"-"`
+}
+
+// DeviceDiagnose calls `device_diagnose`: Why this simulator is slow, hangs as it boots or went away (#6422): `status`, the worst of its findings (ok, warn or fail), and `findings`, each {id, status (ok|info|warn|fail), finding, evidence, fix}, as `doctor` gives a host's. It looks at the runtime (installed, usable, its image still mounted), daemons that keep crashing (`daemon_crash_loop`: 3 times or more in the last 5 minutes by the device's own log, with the rate and whether simee knows the problem on this runtime build; apps don't count, `failures_watch` has those), the boot (the stage it reached and what it waits for; over 3 minutes is a failure), the host's verdict (`host`) and whether the device went away by itself in the last day (`shut_itself_down`, from `device_incidents`). It only reads: a fix is a command or a method to call. Simulators only: an emulator's losses are in `device_incidents`, its host's checks in `doctor` Platforms: iOS.
+func (c *Client) DeviceDiagnose(ctx context.Context, params DeviceDiagnoseParams) (result DeviceDiagnoseResult, err error) {
+	err = c.do(ctx, "device_diagnose", params, params.Extra, true, &result)
+	return result, err
 }
 
 // KeychainItemsParams is what Client.KeychainItems takes.

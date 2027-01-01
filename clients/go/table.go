@@ -164,7 +164,7 @@ var methodHashes = [...]uint64{
 	0xd9dbd06176ac3338, // session_token
 	0x82ce4fd1adbc96a1, // session_status
 	0x2a5fe8c462866909, // session_watch
-	0xde5d2fcc3995a62f, // device_incidents
+	0xcd92463cf927c3c3, // device_incidents
 	0xa5d756f02b0288cb, // sessions
 	0xefb22a6e1cf02ea2, // a11y_tree
 	0x84278e2e3b50e93e, // a11y_element
@@ -248,6 +248,7 @@ var methodHashes = [...]uint64{
 	0x3580fd3b9e286213, // ca_debug
 	0x9f5f425f249a32f1, // ca_debug_state
 	0x30ec74125053969d, // reset_keychain
+	0x73f79d033c626b6f, // device_diagnose
 	0x38eb5c89dc9e936e, // keychain_items
 	0xf07612cd8c499aba, // memory_warning
 	0xe6f4c34ef1f59328, // notify

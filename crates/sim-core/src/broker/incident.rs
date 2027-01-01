@@ -99,6 +99,18 @@ pub struct Recovery {
     pub outcome: Option<RecoveryOutcome>,
 }
 
+/// A simulator's runtime as its loss was found (#6422).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeThen {
+    pub identifier: String,
+    /// The folder it had when the device booted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+    /// Whether that was still there: `false` when the runtime's image was unmounted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_there: Option<bool>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceIncident {
     pub id: String,
@@ -123,6 +135,8 @@ pub struct DeviceIncident {
     pub session: Option<SessionSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replacement_device: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<RuntimeThen>,
     pub recovery: Recovery,
 }
 
@@ -139,6 +153,7 @@ pub struct Open {
     pub last_frame: Option<String>,
     pub session: Option<SessionSnapshot>,
     pub policy: RecoveryPolicy,
+    pub runtime: Option<RuntimeThen>,
 }
 
 /// What recovery settled to, for the session and the device behind it.
@@ -191,6 +206,7 @@ impl Store {
             last_frame: non_empty(input.last_frame),
             session: input.session,
             replacement_device: None,
+            runtime: input.runtime,
             recovery: Recovery { policy: input.policy, attempts: Vec::new(), outcome: None },
         };
         self.next_id += 1;
@@ -341,6 +357,7 @@ mod tests {
             last_frame: None,
             session: None,
             policy: POLICY,
+            runtime: None,
         }
     }
 
