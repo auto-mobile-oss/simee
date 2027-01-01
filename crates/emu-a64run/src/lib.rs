@@ -153,6 +153,9 @@ pub struct Translator {
     /// The largest page or block the guest's tables have led a fetch to, in bits: a `TLBI` of an address drops the
     /// lookups of every address in its block.
     max_shift: u32,
+    /// The largest page or block a fill of the area's TLB was cut from since that was last emptied,
+    /// in bits: a `TLBI` of an address drops every slot in its block.
+    tlb_shift: u32,
     /// The regime each view's jump cache in the area was filled under.
     jump_regime: [u32; area::VIEWS as usize],
     ram: Vec<Ram>,
@@ -194,6 +197,7 @@ impl Translator {
             regimes: HashMap::default(),
             page_generation: vec![0; PAGE_GENERATIONS].into(),
             max_shift: 12,
+            tlb_shift: 12,
             jump_regime: [0; area::VIEWS as usize],
             ram: Vec::new(),
             registers: [0; 5],
@@ -243,23 +247,50 @@ impl Translator {
         self.forget_translations(items);
     }
 
-    /// What `TLBI`s of the guest's drop. The area's TLB empties whatever they name (it is not
-    /// tagged); lookups of blocks and the jump caches lose only the pages of an address's operation.
+    /// What `TLBI`s of the guest's drop. An operation by address drops the lookups of blocks and
+    /// the jump caches' entries of its page, and the area's TLB's slots of its block (the area holds
+    /// only what the current registers translate, so the ASID of the operation changes nothing);
+    /// the others empty all of it.
     fn forget_translations(&mut self, items: &[Tlbi]) {
-        let mut pages = Vec::new();
+        let mut addresses = Vec::new();
         for item in items {
             match *item {
-                Tlbi::Address { va, .. } | Tlbi::EveryAsid { va } => pages.push((va >> 12) & PAGE_BITS),
+                Tlbi::Address { va, .. } | Tlbi::EveryAsid { va } => addresses.push(va),
                 Tlbi::All | Tlbi::Asid(_) => return self.empty_tlb(),
             }
         }
-        self.empty_area_tables();
         // Each block once: a batch may name several pages of one.
-        let shift = self.max_shift - 12;
-        pages.sort_unstable();
-        pages.dedup_by_key(|page| *page >> shift);
-        for page in pages {
-            self.forget_page(page);
+        addresses.sort_unstable();
+        let shift = self.max_shift;
+        let mut last = None;
+        for &va in &addresses {
+            if last != Some(va >> shift) {
+                last = Some(va >> shift);
+                self.forget_page((va >> 12) & PAGE_BITS);
+            }
+        }
+        addresses.dedup_by_key(|va| *va >> self.tlb_shift);
+        for va in addresses {
+            self.forget_area_slots(va);
+        }
+    }
+
+    /// Empties the slots of the area's TLB whose page is in the block `va` is in, as large as any
+    /// page the TLB was filled from.
+    fn forget_area_slots(&mut self, va: u64) {
+        let shift = self.tlb_shift;
+        for view in 0..area::VIEWS {
+            for write in [false, true] {
+                let table = area::tlb(view, write);
+                // A page's own slot, for pages that are the largest; every slot for a block.
+                let slots = if shift == 12 { area::page_index(va)..area::page_index(va) + 1 } else { 0..area::PAGES };
+                for slot in slots {
+                    if area::dropped_by(self.area.get(table + 16 * slot), va, shift) {
+                        self.area.set(table + 16 * slot, area::empty_page(slot));
+                        self.counts.tlb_slots_dropped += 1;
+                    }
+                }
+            }
         }
     }
 
@@ -346,6 +377,7 @@ impl Translator {
     }
 
     fn empty_area_tables(&mut self) {
+        self.tlb_shift = 12;
         for view in 0..area::VIEWS {
             for write in [false, true] {
                 for slot in 0..area::PAGES {
@@ -775,10 +807,14 @@ impl Translator {
         let mut translation = cpu.translation();
         translation.privileged_access_never = view == 2;
         let access = Access { reach, unprivileged: view == 0 };
+        let shift;
         let physical = match cpu.sys.sctlr & sctlr::M {
             0 => return,
             _ => match emu_a64walk::walk(&mut Tables(&self.ram), &translation, va, access) {
-                Walked::Mapped(page) if normal(cpu, page) => emu_a64walk::physical(page, va),
+                Walked::Mapped(page) if normal(cpu, page) => {
+                    shift = page.shift;
+                    emu_a64walk::physical(page, va)
+                }
                 _ => {
                     self.counts.unfilled += 1;
                     return;
@@ -792,6 +828,12 @@ impl Translator {
         let host = ram.host.wrapping_add(offset);
         let page = va & !0xfff;
         let slot = area::tlb(view, write) + 16 * area::page_index(va);
+        self.tlb_shift = self.tlb_shift.max(shift);
+        if self.area.get(slot) == area::empty_page(area::page_index(va)) {
+            self.counts.tlb_filled_empty += 1;
+        } else {
+            self.counts.tlb_filled_over += 1;
+        }
         self.area.set(slot, page);
         self.area.set(slot + 8, host.wrapping_sub(page));
     }

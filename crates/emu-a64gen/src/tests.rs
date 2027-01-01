@@ -215,3 +215,29 @@ fn no_branch_matches_an_empty_jump() {
         assert_ne!(area::jump_index(area::empty_jump(entry)), entry);
     }
 }
+
+#[test]
+fn a_tlbi_drops_the_slots_of_its_block_and_no_others() {
+    let address = 0x0000_0040_0012_3000u64;
+    // A page: its own slot, not its neighbor's, with or without the top byte a tagged pointer has.
+    assert!(area::dropped_by(address, address | 0xfff, 12));
+    assert!(area::dropped_by(address | (0xab << 56), address, 12));
+    assert!(area::dropped_by(address, address | (0xff << 56), 12));
+    assert!(!area::dropped_by(address + 0x1000, address, 12));
+    // A 2 MiB block holds every page from its start to its last, and not the next block's.
+    let block = address & !((1 << 21) - 1);
+    for page in [block, address, block + (1 << 21) - 0x1000] {
+        assert!(area::dropped_by(page, address, 21), "{page:#x}");
+    }
+    for page in [block - 0x1000, block + (1 << 21)] {
+        assert!(!area::dropped_by(page, address, 21), "{page:#x}");
+    }
+    // The halves are told apart by address bit 55, whatever the blocks' size.
+    for shift in [12, 21, 30] {
+        assert!(!area::dropped_by(address | (1 << 55), address, shift));
+    }
+    // An empty slot's page is no page of a block that is not the first.
+    for slot in 0..area::PAGES {
+        assert!(!area::dropped_by(area::empty_page(slot), address, 21));
+    }
+}
