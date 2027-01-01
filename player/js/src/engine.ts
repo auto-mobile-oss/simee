@@ -4,13 +4,14 @@
 import { type Picture, type Shown, type Sought, Video } from "./decode.js";
 import { asPlayerError, CLOSED, PlayerError, visible } from "./errors.js";
 import { Events, Listeners } from "./events.js";
-import { Files, folderSource } from "./files.js";
+import { Files } from "./files.js";
 import { type LanePlace, Lanes } from "./lanes.js";
 import { type CoreModule, loadCore, stops } from "./modules.js";
 import { afterPaint, channels, readTheme, watchTheme } from "./page.js";
 import { Solid } from "./scene.js";
 import { Sound } from "./sound.js";
 import { Stage } from "./stage.js";
+import { sourceOf } from "./tar.js";
 import type {
   CameraMode, Display, ErrorCode, Hover, LaneInfo, Ns, Player, PlayerEvents, PlayerOptions, PlayerState, PlayerStats,
   SelectedRow, Theme, Tick, Track, VideoPart, ViewSetting,
@@ -21,6 +22,8 @@ const MANIFEST = "manifest.json";
 const LEAP_MS = 250;
 /** The time in the state changes this often while playing. */
 const COARSE_MS = 250;
+/** A selected row is looked for among this many at its time. */
+const SAME_TIME = 1000;
 /** Playing waits this long before the state says so. */
 const WAIT_MS = 250;
 /**
@@ -29,6 +32,8 @@ const WAIT_MS = 250;
  */
 const LIVE_MS = 10_000;
 const LIVE_SHARE = 20;
+/** A bundle that changes more than three times in this long, and says the same, is a host that says `changed` to all. */
+const AGAIN_MS = 60_000;
 
 interface Info {
   label: string | null;
@@ -56,6 +61,8 @@ export function createPlayer(o: PlayerOptions): Player {
 class Engine implements Player {
   readonly #events = new Events();
   readonly #files: Files;
+  /** A bundle made while the recording ran stays as it is. */
+  readonly #grows: boolean;
   readonly #stage: Stage;
   readonly #lanes: Lanes;
   readonly #solid: Solid;
@@ -89,6 +96,8 @@ class Engine implements Player {
   #videoError: PlayerState["error"] = null;
   /** The recording is read again: a file isn't there any more, or isn't what it was. */
   #reopening: Promise<boolean> | null = null;
+  /** When a changed bundle had the same manifest. */
+  #again: number[] = [];
   /** The tracks being read. One at a time: the core module takes a file's bytes in their order. */
   #reading: Promise<unknown> = Promise.resolve();
   #liveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -131,7 +140,8 @@ class Engine implements Player {
 
   constructor(o: PlayerOptions) {
     this.#theme = o.theme ?? null;
-    this.#files = new Files(typeof o.src === "string" ? folderSource(o.src, o.fetch) : o.src);
+    this.#files = new Files(sourceOf(o));
+    this.#grows = typeof o.src === "string" ? !o.bundle : "read" in o.src;
     this.#stage = new Stage({ click: () => this.#toggle(), shown: () => this.#colors() });
     this.#solid = this.#makeSolid(o);
     this.#state = {
@@ -238,7 +248,7 @@ class Engine implements Player {
       this.#rangeChanged();
     }
     this.#lanes.parts = video;
-    this.#set({ title: visible(info.label ?? info.device), live: info.live, durationNs: r.durationNs, displays, video });
+    this.#set({ title: visible(info.label ?? info.device), live: info.live && this.#grows, durationNs: r.durationNs, displays, video });
     this.#spanChanged();
     this.#lanesChanged();
   }
@@ -258,7 +268,8 @@ class Engine implements Player {
     };
     await Promise.all(files.map(async ({ path, have }, i) => {
       try {
-        const found = await this.#files.stream(path, have, (start, bytes) => attempt(() => r.feed(i, start, bytes)));
+        // A bundle that was exported again needn't begin with the rows that were there.
+        const found = await this.#files.stream(path, this.#grows ? have : 0, (start, bytes) => attempt(() => r.feed(i, start, bytes)));
         if (found) attempt(() => r.end(i));
       } catch (e) {
         if (stops(e)) throw e;
@@ -273,6 +284,7 @@ class Engine implements Player {
       failed.push(asPlayerError(e, "format"));
     }
     this.#learn();
+    if (!this.#grows) this.#findSelected(r);
     this.#wake();
     const changed = failed.find((e) => e.code === "changed");
     if (changed && !this.#reopening) void this.#reopen(changed);
@@ -398,7 +410,14 @@ class Engine implements Player {
       try {
         await this.#reading;
         this.#files.forget();
-        if (!(await this.#update())) throw cause;
+        if (!(await this.#update())) {
+          // The same recording exported again has its files elsewhere in the tar. A host that always says `changed` ends here.
+          const now = performance.now();
+          this.#again = this.#again.filter((t) => now - t < AGAIN_MS);
+          if (this.#disposed || this.#grows || cause.code !== "changed" || this.#again.length >= 3) throw cause;
+          this.#again.push(now);
+          this.#recording!.update(this.#manifest);
+        }
         await this.#readRows();
         if (this.#disposed) return true;
         this.#offerSound(true);
@@ -463,7 +482,7 @@ class Engine implements Player {
 
   /** A running recording's manifest is behind its video, which says itself how far it goes. */
   async #reach() {
-    if (!this.#state.live) return;
+    if (!this.#info?.live) return;
     const last = await this.#video?.last();
     if (this.#disposed || !last) return;
     this.#recording!.reach(last);
@@ -875,6 +894,27 @@ class Engine implements Player {
 
   select(row: { track: Track; row: number } | null) {
     this.#select(row, false);
+  }
+
+  /** The selected row after the rows were read anew: it may have another number now, or be gone. */
+  #findSelected(r: InstanceType<CoreModule["Recording"]>) {
+    const { selected } = this.#state;
+    if (!selected) return;
+    const { track, tNs } = selected;
+    const own = JSON.stringify(selected.json);
+    const last = this.rowAt(track, tNs) ?? -1;
+    for (let row = last; row >= 0 && row > last - SAME_TIME; row--) {
+      const json = r.row(track, row);
+      const found = json === undefined ? null : (JSON.parse(json) as { tNs: Ns; row: unknown });
+      if (found?.tNs !== tNs) break;
+      if (JSON.stringify(found.row) !== own) continue;
+      const count = r.count(track);
+      if (row === selected.row && count === selected.count) return;
+      this.#set({ selected: { ...selected, row, count } });
+      if (row !== selected.row) this.#events.emit("select", { track, row, tNs });
+      return;
+    }
+    this.select(null);
   }
 
   /** `stepped`: a key moved the playhead to the row, and the next step goes on from it. */

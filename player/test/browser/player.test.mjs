@@ -414,6 +414,50 @@ test("a host without ranges, a source of the page's own and a slow one work", as
   assert.equal(signed.state.status, "ready");
 });
 
+test("a bundle shows the frames that its recording's folder does: from its address, as a picked file and in the element", async () => {
+  const name = "fold-duo-segments";
+  const bundle = path.resolve(corpus, `../../bundles/${name}.tar`);
+  const times = [0, 2.5e9, 6e9];
+  const got = await inPage(async (page, folder, times) => {
+    const see = async (one) => {
+      const seen = [];
+      for (const t of times) {
+        const { frameTNs } = await one.p.seek(t);
+        // Every pixel of the screen that is on.
+        const canvas = [...one.p.stage.querySelectorAll("canvas")].find((c) => c.style.opacity === "1");
+        const { data } = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height);
+        seen.push({ frameTNs, number: page.numberIn(canvas), sum: data.reduce((h, b) => Math.imul(h ^ b, 0x01000193), 0), size: [canvas.width, canvas.height] });
+      }
+      return seen;
+    };
+    const all = {};
+    const file = new File([await (await fetch("/r/one.tar")).blob()], "one.tar");
+    for (const [how, options] of Object.entries({ folder: { src: folder }, address: { src: "/r/one.tar", bundle: true }, file: { src: file } })) {
+      const one = await page.mount(options);
+      all[how] = { seen: await see(one), events: one.events, error: one.p.getState().error };
+      one.p.dispose();
+    }
+    page.player.defineSimeePlayer();
+    const el = document.createElement("simee-player");
+    for (const [k, v] of [["view", "2d"], ["bundle", ""], ["src", "/r/one.tar"]]) el.setAttribute(k, v);
+    page.host.append(el);
+    for (let i = 0; i < 500 && el.player.getState().status === "loading"; i++) await page.sleep(10);
+    all.element = el.player.getState().status;
+    el.remove();
+    return all;
+  }, [`/r/${name}`, times], { answers: { "one.tar": { body: readFileSync(bundle) } } });
+  assert.equal(got.folder.error, null);
+  assert.equal(new Set(got.folder.seen.map((s) => s.sum)).size, 3, "three pictures");
+  assert.ok(got.folder.seen.every((s) => s.number !== null));
+  const [[, { rows }]] = got.folder.events;
+  for (const { seen, events, error } of [got.address, got.file]) {
+    assert.deepEqual([seen, error], [got.folder.seen, null]);
+    // The export leaves out the attachment, a trace, and with it the three signposts that are in it.
+    assert.deepEqual(events.map(([type, e]) => [type, e.rows]), [["ready", rows - 4]]);
+  }
+  assert.equal(got.element, "ready");
+});
+
 test("closing while everything is still on its way stops the requests and says nothing", async () => {
   const stopped = [];
   const hang = (request) => new Promise((done) => request.socket.once("close", () => (stopped.push(request.url), done({ status: 500 }))));
@@ -591,6 +635,32 @@ test("in React an option that changes while the player is being made isn't lost"
     return { muted, volume };
   });
   assert.deepEqual(got, { muted: true, volume: 0.5 });
+});
+
+test("in React `bundle` opens the tar, a `File` stays open from render to render, and `bundle` from undefined to false changes nothing", async () => {
+  const got = await inPage(async (page) => {
+    const { createElement: h, createRoot } = page.react;
+    const file = new File([await (await fetch("/r/one.tar")).blob()], "one.tar");
+    const players = [];
+    const root = createRoot(page.host);
+    const show = async (props) => {
+      const before = players.length;
+      root.render(h(page.hooks.SimeePlayer, { view: "2d", onPlayer: (p) => p && players.push(p), ...props }));
+      await page.sleep(200);
+      for (let i = 0; players.at(-1)?.getState().status !== "ready"; i++) {
+        if (i > 500) throw new Error(JSON.stringify(players.at(-1)?.getState()));
+        await page.sleep(10);
+      }
+      return players.length - before;
+    };
+    const opened = [
+      await show({ src: "/r/webm" }), await show({ src: "/r/webm", bundle: false }), await show({ src: "/r/one.tar", bundle: true }),
+      await show({ src: file }), await show({ src: file, muted: true }),
+    ];
+    root.unmount();
+    return opened;
+  }, [], { answers: { "one.tar": { body: readFileSync(path.resolve(corpus, "../../bundles/fold-duo-segments.tar")) } } });
+  assert.deepEqual(got, [1, 0, 1, 1, 0]);
 });
 
 test("after a click on the timeline, the keys of <simee-player> go on from the row", async () => {

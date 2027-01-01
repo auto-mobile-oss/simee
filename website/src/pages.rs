@@ -24,8 +24,20 @@ pub fn benchmarks(mc: &MdCx, bp: Bp) -> El {
             .max_w(MEASURE)
             .mt(12.0),
     );
+    let performance = content::readme_section("Performance");
+    let performance = performance.split_once('\n').map_or("", |(_, rest)| rest);
+    out = out
+        .child(
+            caption(
+                "t1-cap",
+                "Table 1",
+                "simee against the stock tools, a measure a row: Android against the SDK emulator (QEMU), iOS against Simulator.app.",
+            )
+            .mt(28.0),
+        )
+        .child(markdown("t1-md", performance, mc));
     for (i, (heading, body)) in compared.iter().enumerate() {
-        let n = i + 1;
+        let n = i + 2;
         out = out.child(caption(&format!("bt{n}-cap"), &format!("Table {n}"), &heading.replace('`', "")).mt(28.0)).child(markdown(
             &format!("bt{n}-md"),
             &content::until(body, "How each number"),

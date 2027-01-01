@@ -10,13 +10,13 @@ export interface SimeePlayerElement extends HTMLElement {
 
 /**
  * Defines `<simee-player src="…" view="2d" muted>` for a page without React: the picture, the timeline and plain controls.
- * Does nothing when the page has the tag already.
+ * With `bundle`, `src` is a bundle's address. Does nothing when the page has the tag already.
  */
 export function defineSimeePlayer(tag = "simee-player"): void {
   if (customElements.get(tag)) return;
   // Here, not at the top: a server that imports this has no `HTMLElement`.
   customElements.define(tag, class extends HTMLElement implements SimeePlayerElement {
-    static readonly observedAttributes = ["src", "view", "muted"];
+    static readonly observedAttributes = ["src", "bundle", "view", "muted"];
     #player: Player | null = null;
 
     get player(): Player | null {
@@ -37,7 +37,7 @@ export function defineSimeePlayer(tag = "simee-player"): void {
 
     attributeChangedCallback(name: string, before: string | null, now: string | null) {
       if (before === now) return;
-      if (name === "src") {
+      if (name === "src" || name === "bundle") {
         this.#close();
         // Out of the page it opens once it is back in.
         if (this.isConnected) this.#open();
@@ -48,7 +48,7 @@ export function defineSimeePlayer(tag = "simee-player"): void {
     #open() {
       const src = this.getAttribute("src");
       if (!src || this.#player) return;
-      this.#player = mountPlayer(this, { src, view: viewOf(this.getAttribute("view")), muted: this.hasAttribute("muted") });
+      this.#player = mountPlayer(this, { src, bundle: this.hasAttribute("bundle"), view: viewOf(this.getAttribute("view")), muted: this.hasAttribute("muted") });
     }
 
     #close() {
