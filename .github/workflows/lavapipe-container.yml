@@ -15,6 +15,8 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  # lavapipe-android runs in auto-mobile-oss/mesa, as NAME=RUN.
+  BUILDS: neon=53105947713
 
 jobs:
   draw:
@@ -24,8 +26,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
-        replica: [0, 1, 2]
+        os: [ubuntu-24.04-arm]
+        replica: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,26 +52,29 @@ jobs:
           } >>"$GITHUB_ENV"
       - name: Build
         run: cargo build --locked --release -p simee-emu
-      - name: The driver with its symbols
+      - name: The drivers, with their symbols
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           release=$(sed -n 's/^release=//p' crates/emu-sdk/guest-lavapipe-pin.txt)
           arch=x86_64
           [ "$(uname -m)" = x86_64 ] || arch=arm64
-          mkdir -p "$RUNNER_TEMP/symbols"
-          cd "$RUNNER_TEMP/symbols"
-          file=$release-android-$arch-symbols.tar.gz
-          curl -fsSLO "https://github.com/auto-mobile-oss/mesa/releases/download/$release/$file"
-          curl -fsSL "https://github.com/auto-mobile-oss/mesa/releases/download/$release/SHA256SUMS" | grep "$file" | sha256sum -c
-          tar -xzf "$file"
-          so=$(find . -name 'vulkan.lvp.so*' -type f | head -1)
-          dir=$ANDROID_HOME/simee/guest-lavapipe/$release/lib64/hw
-          mkdir -p "$dir"
-          cp "$so" "$dir/vulkan.lvp.so"
-          file "$dir/vulkan.lvp.so" || true
+          mkdir -p "$RUNNER_TEMP/base" "$ANDROID_HOME/simee/guest-lavapipe/$release/lib64/hw"
+          (cd "$RUNNER_TEMP/base" &&
+            gh release download "$release" -R auto-mobile-oss/mesa -p "$release-android-$arch-symbols.tar.gz" -p SHA256SUMS &&
+            sha256sum -c --ignore-missing SHA256SUMS && tar -xzf ./*.tar.gz)
+          arms="base=$(find "$RUNNER_TEMP/base" -name 'vulkan.lvp.so*' -type f | head -1)"
+          for b in $BUILDS; do
+            gh run download "${b#*=}" -R auto-mobile-oss/mesa -n "lavapipe-android-$arch" -D "$RUNNER_TEMP/${b%%=*}"
+            arms="$arms ${b%%=*}=$RUNNER_TEMP/${b%%=*}/symbols/vulkan.lvp.so"
+          done
+          echo "ARMS=$arms" >>"$GITHUB_ENV"
+          echo "PLACE=$ANDROID_HOME/simee/guest-lavapipe/$release/lib64/hw/vulkan.lvp.so" >>"$GITHUB_ENV"
       - name: Draw
         env:
           OFFSET: ${{ matrix.replica }}
-        run: scripts/bench/lavapipe-container.sh "$RUNNER_TEMP/out"
+        # shellcheck disable=SC2086
+        run: scripts/bench/lavapipe-pairs.sh "$RUNNER_TEMP/out" "$PLACE" $ARMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
