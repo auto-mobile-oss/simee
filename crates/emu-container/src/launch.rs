@@ -869,9 +869,10 @@ const NO_BLUETOOTH: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>
 /// Properties a user asked for with `-prop` that init's arguments can't carry.
 const PROPS_RC: &str = "vendor/etc/init/simee-props.rc";
 
-/// The init script that sets them as early as init runs anything.
+/// The init script that sets them after the image's own (`late-init` follows `init`, where its script sets some, and comes before
+/// SurfaceFlinger and the zygote start).
 fn props_rc(props: &[(String, String)]) -> String {
-    let mut rc = String::from("on early-init\n");
+    let mut rc = String::from("on late-init\n");
     for (name, value) in props {
         rc.push_str(&format!("    setprop {name} {}\n", quote(value)));
     }
@@ -1510,7 +1511,7 @@ mod tests {
         let mut s = spec();
         s.setprops = vec![("config.disable_bluetooth".into(), "true".into())];
         let p = plan_of(&s, &host());
-        let want = "on early-init\n    setprop config.disable_bluetooth 'true'\n";
+        let want = "on late-init\n    setprop config.disable_bluetooth 'true'\n";
         assert!(p.steps.contains(&Step::Write { path: p.root.join(PROPS_RC), content: want.into(), mode: 0o644 }));
         let none = plan_of(&spec(), &host());
         assert!(!none.steps.iter().any(|s| matches!(s, Step::Write { path, .. } if path.ends_with(PROPS_RC))));
