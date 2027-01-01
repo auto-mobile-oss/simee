@@ -37,7 +37,8 @@ for group in "${groups[@]}"; do
     trap - EXIT
   fi
   if [[ $rc -ne 0 ]] && grep -q '^shrunk:' "$log"; then
-    echo "$group: found and shrunk ($(grep -c '^round ' "$log") scenarios reported, see $log)"
+    echo "$group: found and shrunk ($(grep -c '^round ' "$log") scenarios reported, see $log); the first, shrunk:"
+    awk '/^shrunk:/ { f = 1 } f { print "    " $0 } /^round / && f { exit }' "$log" | cut -c1-240 | head -40
   else
     echo "$group: NOT FOUND (exit $rc, see $log)"
     status=1
