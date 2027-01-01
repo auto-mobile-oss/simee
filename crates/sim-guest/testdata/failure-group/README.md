@@ -1,6 +1,6 @@
 # failure-group fixtures
 
-`mock-failure-group-N.txt` are `dumpsys dropbox --print` outputs (what `sim_core::dropbox::parse`
+`mock-failure-group-N.txt` are `dumpsys dropbox --print` outputs (what `sim_guest::dropbox::parse`
 reads) transcribed from `MockFailureGroup1..4.kt` in
 <https://github.com/kaeawc/auto-mobile>, `android/desktop-core/src/main/kotlin/dev/jasonpearson/automobile/desktop/core/failures/`:
 

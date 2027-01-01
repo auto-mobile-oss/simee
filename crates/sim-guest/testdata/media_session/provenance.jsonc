@@ -1,6 +1,6 @@
 // Byte-for-byte copies of AutoMobile's test/fixtures/android-media-session/ at commit 70ee1eb20e
 // (README.md there, copied beside this file, has the capture table: eight AVDs, emulator 37.2.13.0),
-// kept here because sim-core is published and its tests can't include_str! across crates.
+// kept here because sim-guest is published and its tests can't include_str! across crates.
 {
   "provenance": "captured",
   "summary": "dumpsys media_session idle, playing and paused with the tv-fixture app",

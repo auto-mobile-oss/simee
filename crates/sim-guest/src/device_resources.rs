@@ -481,7 +481,7 @@ mod tests {
 
     #[test]
     fn a_job_is_on_when_loaded_and_off_when_disabled_and_unloaded() {
-        let path = format!("{}/testdata/foreground/launchctl-list-ios27.2.txt", env!("CARGO_MANIFEST_DIR"));
+        let path = format!("{}/../sim-core/testdata/foreground/launchctl-list-ios27.2.txt", env!("CARGO_MANIFEST_DIR"));
         let list = std::fs::read_to_string(path).unwrap();
         let l = Launchd::read(&list, "disabled services = {\n\t\"com.apple.chronod\" => disabled\n\t\"com.apple.newsd\" => true\n}\n");
         assert_eq!(l.state("com.apple.liveactivitiesd", true), State::On);

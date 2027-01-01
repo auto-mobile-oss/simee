@@ -104,7 +104,7 @@ mod tests {
 
     #[test]
     fn a_devices_store_is_read_whole_and_newest_first() {
-        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../sim-ios-guest/testdata/ios-notifications/data");
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-ios-guest/testdata/ios-notifications/data");
         let all = read(&data).expect("a recorded store");
         assert!(all.len() > 3 && all.is_sorted_by(|a, b| a.posted_ms >= b.posted_ms), "{all:?}");
         let e = read(&data.join("nowhere")).expect_err("no store");

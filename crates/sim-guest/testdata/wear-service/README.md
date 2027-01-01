@@ -1,6 +1,6 @@
 # wear-service
 
-`dumpsys wear_service` output read by `crates/sim-core/src/wear_service.rs`, copied from
+`dumpsys wear_service` output read by `crates/sim-guest/src/wear_service.rs`, copied from
 AutoMobile (Apache-2.0, `LICENSE`) at `dc532afcc5`. Provenance is in `provenance.jsonc`.
 
 - `ambient-after-sleep.txt`, `interactive-watch-face.txt`, `interactive-settings-front.txt`: whole

@@ -207,10 +207,10 @@ pub fn links(
 mod tests {
     use super::*;
 
-    /// The trimmed iOS 27.2 database sim-core's tests read, as the binary archive `swcd` writes.
+    /// The trimmed iOS 27.2 database sim-guest's tests read, as the binary archive `swcd` writes.
     fn fixture(name: &str) -> Vec<u8> {
-        let xml = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sim-guest/testdata/swc").join(name))
-            .expect("fixture");
+        let xml =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-guest/testdata/swc").join(name)).expect("fixture");
         xml_to_binary(&xml)
     }
 

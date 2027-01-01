@@ -24,4 +24,4 @@ issue #9143, filed 2026-10-03.
 The `getevent-lt-*-emulator-5600.txt` captures are described in `README-touch-node.md`. Every
 capture file here is copied byte for byte from auto-mobile-oss/auto-mobile at `9064fa8e98`
 (`test/fixtures/android-getevent/` and `test/fixtures/android-touch-node/`); they are the oracle of
-`sim_core::getevent`'s tests.
+`sim_ui::getevent`'s tests.

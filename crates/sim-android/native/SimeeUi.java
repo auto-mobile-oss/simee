@@ -2053,7 +2053,7 @@ public final class SimeeUi {
     /**
      * The name `tap`, `swipe` and `screenshot` take for an overlay display or one an app created
      * (#4101), which outlives its id: `overlay:<n>`, `virtual:<package>:<name>`. Null for a built-in
-     * display, and one a recording made as shell. `sim_guest::display_inventory` reads the same.
+     * display, and one a recording made as shell. `sim_core::display_inventory` reads the same.
      */
     static String displayKey(int id) {
         try {

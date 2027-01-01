@@ -44,7 +44,7 @@ import tempfile
 import time
 import zipfile
 
-# The entry of tests.jar that lists what D8 refused (`sim_apk::host_test::REJECTED_ENTRY`).
+# The entry of tests.jar that lists what D8 refused (`sim_core::host_test::REJECTED_ENTRY`).
 REJECTED = "META-INF/simee/rejected.json"
 # How many library dex sets a cache directory keeps.
 CACHE_KEPT = 8
@@ -570,7 +570,7 @@ def main():
                 with open(os.path.join(mod_dir, f), encoding="utf-8", errors="replace") as h:
                     build_file = h.read()
                 break
-        # The markers of `sim_apk::gradle_test::default_task`.
+        # The markers of `sim_core::gradle_test::default_task`.
         android = r"com\.android\.|automobile\.android-|android-library|android-application|androidApplication|androidLibrary|android \{"
         task = "testDebugUnitTest" if re.search(android, build_file) else "test"
     gradle = os.path.join(project, "gradlew")

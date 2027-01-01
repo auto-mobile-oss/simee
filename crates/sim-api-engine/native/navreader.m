@@ -9,7 +9,7 @@
 //
 //   $TMPDIR/simee-nav/<pid>.jsonl
 //
-// which `sim_ui::ios_screen` turns into screens with a key, a name and where each came from:
+// which `sim_core::ios_screen` turns into screens with a key, a name and where each came from:
 //
 //   {"kind":"hello","v":1,"executable":"…","modules":["…"]}             once, at load
 //   {"kind":"body","type":"Mod.View","body":"<View.Body's type>"}       once per root view type

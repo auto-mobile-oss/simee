@@ -1,5 +1,5 @@
 // Does a run's steps in the app and writes what each did. The run's folder is $HOME: `steps.jsonl` holds the steps (one JSON
-// object a line, sim_apk::host_app's), `results.jsonl` gets one object a line: `started`, a `step` for each, `done`; or
+// object a line, sim_core::host_app's), `results.jsonl` gets one object a line: `started`, a `step` for each, `done`; or
 // `unavailable` (a private name this iOS hasn't got) or `threw`. An element tree goes out as the simulator's accessibility
 // helper writes it (crates/sim-coresim/native/axserver.m), so the same reader takes both.
 #import "app.h"

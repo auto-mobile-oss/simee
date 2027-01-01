@@ -5,9 +5,9 @@
 //   SimeeRunner --results FILE ... --main simee.host.HostApp LIB RESOURCES APK ACTIVITY WORK STEPS NATIVES [REVIEWED [TOKEN]]
 //
 // LIB is native/hostapp.c built for this host, RESOURCES the image's framework-res.apk, ACTIVITY a class name or empty
-// for the launcher's, STEPS a file of JSON lines (`sim_apk::host_app::Step::to_json`), and REVIEWED, for a strict run,
+// for the launcher's, STEPS a file of JSON lines (`sim_core::host_app::Step::to_json`), and REVIEWED, for a strict run,
 // a file of the stand-ins that may be used, else empty. With TOKEN the run stays after its steps and takes changes from
-// the host until that is gone (Live.kt). RESULTS gets a JSON line for each thing done (`sim_apk::host_app::parse`).
+// the host until that is gone (Live.kt). RESULTS gets a JSON line for each thing done (`sim_core::host_app::parse`).
 package simee.host
 
 import android.app.ActivityThread

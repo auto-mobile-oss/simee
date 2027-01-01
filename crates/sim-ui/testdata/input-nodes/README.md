@@ -36,5 +36,5 @@ Taken 2026-10-06 on `am-api36-ga-arm64` emulators. The files are pinned to LF in
 ## Provenance
 
 Copied unchanged from `test/fixtures/android-touch-node/` of the AutoMobile repository at
-`9064fa8e98` (the `getevent -lt` captures are not needed here). `sim_core::input_nodes`'s tests
+`9064fa8e98` (the `getevent -lt` captures are not needed here). `sim_ui::input_nodes`'s tests
 read them.

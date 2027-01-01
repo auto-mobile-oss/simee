@@ -377,7 +377,7 @@ object Shaper {
   private var fail: String? = null
   private var until = 0L
 
-  /** Makes [shape] (sim-apk's `host_app::Shape`) the network from here on. [work] is the run's folder. */
+  /** Makes [shape] (sim-core's `host_app::Shape`) the network from here on. [work] is the run's folder. */
   fun apply(work: String, shape: JSONObject) {
     file = File(work, "netshape.conf")
     if (shape.isNull("fail")) {

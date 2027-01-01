@@ -21,7 +21,7 @@
 // `start` takes three more fields for an app whose Compose runtime R8 renamed:
 //   start,<file>,<composer class signature>,<startRestartGroup's name>,<skipToGroupEnd's name>
 // <file> is written through java.io.FileOutputStream as <file>.tmp and renamed, so a reader never
-// sees half a report. sim-guest's `compose_inspector.rs` documents and parses the format.
+// sees half a report. sim-core's `compose_inspector.rs` documents and parses the format.
 //
 // Freestanding on purpose: no libc, no NDK headers, no imports. It talks to the runtime only
 // through the JVMTI and JNI function tables, whose slot numbers are fixed by their

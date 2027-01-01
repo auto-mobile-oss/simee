@@ -314,8 +314,8 @@ mod tests {
     fn with_notifications(d: &Path) {
         let file = d.join(ios_notification_settings::STORE);
         std::fs::create_dir_all(file.parent().expect("folder")).expect("folder");
-        let recorded = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../sim-ios-guest/testdata/ios-notification-settings/VersionedSectionInfo.plist");
+        let recorded =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-ios-guest/testdata/ios-notification-settings/VersionedSectionInfo.plist");
         std::fs::copy(recorded, file).expect("store");
     }
 
