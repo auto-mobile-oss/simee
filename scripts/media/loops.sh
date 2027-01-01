@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# The three scripted 15 s loops, written as lossless-ish sources (H.264 CRF 8, 30 fps) that
+# The scripted 15 s loops, written as lossless-ish sources (H.264 CRF 8, 30 fps) that
 # scripts/media/encode.sh turns into the website formats.
 #
-#   scripts/media/loops.sh [switch|tour|boot|all] [OUT_DIR]     # default all, target/media/src
+#   scripts/media/loops.sh [switch|tour|fold|inspect|boot|all] [OUT_DIR]     # default all, target/media/src
 #
 # switch  phone, tablet, watch, phone: four 3.75 s bodies, each swept through its back and home.
 # tour    five 3 s bodies (iPhone, iPad, Apple Watch, open foldable, iPhone again), one sweep each.
+# fold    an iPhone Duo, then a Pixel Fold: closed, half open, open again. The website's Devices loop.
+# inspect the inspector's Network, Database, Preferences and Logs panes over their sample data,
+#         cross-faded. The website's See inside loop.
 # boot    a shut-down lane AVD booted from the device list, then the toolbar's Shutdown, in the real
 #         window (`--window-script`, frames by window id with `screencapture -l`). It needs a boot
 #         slot and the lane-owned AVD lane-media-1 (`SIMEE_MEDIA_AVD`, port 5740), and exits 75
@@ -32,6 +35,53 @@ trap 'rm -rf "$work"' EXIT
 stage_crop="1320:1560:480:120"
 lead=0.6 # the 3D view settles into its rest pose in the first frames: rendered, then trimmed
 fps=30
+
+# fold_segment SCENE OUT.mp4: one foldable for 7.5 s, closed, half open and open again.
+fold_segment() {
+  local scene=$1 dest=$2
+  cat >"$work/fold.json" <<'JSON'
+{"name": "fold", "steps": [{"wait_ms": 1200}, {"hinge": 0}, {"wait_ms": 2200}, {"hinge": 90}, {"wait_ms": 1600}, {"hinge": 180}, {"wait_ms": 3000}]}
+JSON
+  if ! SIMEE_MEDIA=1 SIMEE_VIEW=3d "$desktop_bin" --scene "$scene" --scene-script "$work/fold.json" --scale 2 --fps "$fps" \
+    --duration "$(python3 -c "print(7.5 + $lead)")" --video "$work/raw.mp4" >/dev/null 2>"$work/err"; then
+    cat "$work/err" >&2
+    exit 1
+  fi
+  ffmpeg -v error -y -ss "$lead" -i "$work/raw.mp4" -t 7.5 -vf "crop=$stage_crop,scale=660:780:flags=lanczos" \
+    -c:v libx264 -crf 8 -preset slow -pix_fmt yuv420p -r "$fps" "$dest"
+}
+
+record_fold() {
+  fold_segment duo "$work/fold-1.mp4"
+  fold_segment foldable "$work/fold-2.mp4"
+  join "$out/fold.mp4" "$work/fold-1.mp4" "$work/fold-2.mp4"
+  echo "media: fold $(ffprobe -v error -show_entries format=duration -of csv=p=0 "$out/fold.mp4") s (wanted 15), seam SSIM $(closes "$out/fold.mp4")"
+}
+
+# The panes, held in turn with 0.5 s cross-fades, ending on the first: each input runs 4.125 s,
+# the last only its fade.
+record_inspect() {
+  local pane i=0 inputs=() graph="" last="v0"
+  for pane in network pane-database pane-preferences pane-logs; do
+    SIMEE_MEDIA=1 "$desktop_bin" --scene "$pane" --scale 2 --snap "$work/$pane.png" >/dev/null 2>"$work/err" || {
+      cat "$work/err" >&2
+      return 1
+    }
+  done
+  for pane in network:4.125 pane-database:4.125 pane-preferences:4.125 pane-logs:4.125 network:0.5; do
+    inputs+=(-loop 1 -framerate "$fps" -t "${pane#*:}" -i "$work/${pane%:*}.png")
+    # The top of the inspector's sidebar, in the loops' shape.
+    graph+="[$i:v]crop=880:1040:1800:60,scale=660:780:flags=lanczos,format=yuv420p,setsar=1[v$i];"
+    i=$((i + 1))
+  done
+  for ((i = 1; i < 5; i++)); do
+    graph+="[$last][v$i]xfade=transition=fade:duration=0.5:offset=$(python3 -c "print($i * 3.625)")[x$i];"
+    last=x$i
+  done
+  ffmpeg -v error -y "${inputs[@]}" -filter_complex "${graph%;}" -map "[$last]" -frames:v 450 \
+    -c:v libx264 -crf 8 -preset slow -pix_fmt yuv420p -r "$fps" "$out/inspect.mp4"
+  echo "media: inspect written"
+}
 
 # segment SCENE SECONDS OUT.mp4: one body for SECONDS, turned over to its back and home.
 segment() {
@@ -155,9 +205,9 @@ PY
 
 build_desktop
 case $what in
-  switch | tour | boot | all) ;;
+  switch | tour | fold | inspect | boot | all) ;;
   *)
-    echo "usage: loops.sh [switch|tour|boot|all] [OUT_DIR]" >&2
+    echo "usage: loops.sh [switch|tour|fold|inspect|boot|all] [OUT_DIR]" >&2
     exit 2
     ;;
 esac
@@ -166,6 +216,12 @@ if [[ $what == switch || $what == all ]]; then
 fi
 if [[ $what == tour || $what == all ]]; then
   record_headless tour 15 demo:3 ipad:3 apple-watch:3 foldable:3 demo:3
+fi
+if [[ $what == fold || $what == all ]]; then
+  record_fold
+fi
+if [[ $what == inspect || $what == all ]]; then
+  record_inspect
 fi
 if [[ $what == boot || $what == all ]]; then
   record_boot || echo "media: boot loop not recorded (exit $?)" >&2

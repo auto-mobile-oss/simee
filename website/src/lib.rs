@@ -141,16 +141,19 @@ pub struct State {
     t: f64,
     /// Light, dark or the system's.
     theme: Theme,
+    /// When the home page's charts and its commands first came on screen ([`State::t`]).
+    charts_seen: Option<f64>,
+    terminal_seen: Option<f64>,
 }
 
 impl State {
     fn new() -> State {
-        State { route: current_route(), gallery: None, t: 0.0, theme: theme::load() }
+        State { route: current_route(), gallery: None, t: 0.0, theme: theme::load(), charts_seen: None, terminal_seen: None }
     }
 
     #[cfg(test)]
     fn at(route: Route) -> State {
-        State { route, gallery: None, t: 0.0, theme: Theme::System }
+        State { route, gallery: None, t: 0.0, theme: Theme::System, charts_seen: None, terminal_seen: None }
     }
 
     /// [`State::at`] with images read from the repository's `docs/`, as a page draws its
@@ -183,7 +186,7 @@ struct Gallery {
     /// The handles Markdown images draw from. A handle no element holds lets its image go, and
     /// an image that hasn't loaded yet shows its alt text, which holds nothing: without these,
     /// each frame asked for it again and it never loaded.
-    held: RefCell<Vec<(&'static str, Image)>>,
+    held: RefCell<Vec<(String, Image)>>,
 }
 
 impl Gallery {
@@ -227,9 +230,10 @@ impl Pictures {
     /// or a figure); none for any other source, which shows its alt text. The gallery keeps it
     /// from the first ask, so it loads while the page shows its alt text.
     pub(crate) fn src(&self, src: &str) -> Option<Image> {
-        let name = src.strip_prefix("/img/").and_then(|n| content::IMAGES.iter().chain(&content::FIGURES).copied().find(|i| *i == n))?;
+        let name = src.strip_prefix("/img/")?;
+        content::image_source(name)?;
         let g = self.gallery.as_ref()?;
-        if let Some((_, image)) = g.held.borrow().iter().find(|(n, _)| *n == name) {
+        if let Some((_, image)) = g.held.borrow().iter().find(|(n, _)| n == name) {
             return Some(image.clone());
         }
         // A PNG decodes at its own size whatever the size asked for: one handle serves every width.
@@ -238,7 +242,7 @@ impl Pictures {
         // picture: wait for it here (a file read and decode), so the static page carries it.
         #[cfg(not(target_arch = "wasm32"))]
         let _ = image.wait();
-        g.held.borrow_mut().push((name, image.clone()));
+        g.held.borrow_mut().push((name.to_owned(), image.clone()));
         Some(image)
     }
 }
@@ -253,7 +257,8 @@ pub(crate) fn angle(s: &State, cx: &Cx<State>) -> f32 {
     REST + (s.t / gem::TURN * std::f64::consts::TAU) as f32
 }
 
-/// On the home page the gem turns: about 30 frames a second of a canvas, the rest memoized.
+/// The home page moves (the gem, the charts, the commands and the figures): about 30 frames a
+/// second.
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if s.route != Route::Home {
         return false;

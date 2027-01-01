@@ -8,6 +8,7 @@ import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { item, registry } from "./registry/build.mjs";
 
 const here = import.meta.dirname;
 const js = path.join(here, "js");
@@ -25,7 +26,7 @@ export function manifestOf(source) {
   if (missing.length) throw new Error(`player/js/package.json has no ${missing.join(", ")}`);
   const out = Object.fromEntries(PUBLISHED.map((key) => [key, source[key]]));
   // A scoped package is private unless it says otherwise.
-  return { ...out, files: [...source.files, "THIRD_PARTY_LICENSES.txt"], publishConfig: { access: "public" } };
+  return { ...out, files: [...source.files, "shadcn", "THIRD_PARTY_LICENSES.txt"], publishConfig: { access: "public" } };
 }
 
 /** Packs into `out`, which is made anew, and returns the tarball's path. */
@@ -41,6 +42,9 @@ export function pack(out) {
   cpSync(path.join(js, "README.md"), path.join(stage, "README.md"));
   cpSync(path.join(root, "LICENSE"), path.join(stage, "LICENSE"));
   writeFileSync(path.join(stage, "package.json"), `${JSON.stringify(manifestOf(source), null, 2)}\n`);
+  // The parts for a shadcn dashboard, always those for this version: npx shadcn add ./node_modules/@simee/player/shadcn/recording-player.json
+  mkdirSync(path.join(stage, "shadcn"));
+  for (const { name } of registry().items) writeFileSync(path.join(stage, "shadcn", `${name}.json`), `${JSON.stringify(item(name), null, 2)}\n`);
   // The crates in the two wasm modules. The package has no npm dependency, so there is no other notice.
   execFileSync("python3", [
     path.join(root, "scripts/release/licenses.py"), path.join(stage, "THIRD_PARTY_LICENSES.txt"), "--manifest", path.join(here, "Cargo.toml"),

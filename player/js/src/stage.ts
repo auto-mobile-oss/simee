@@ -136,7 +136,7 @@ export class Stage {
   }
 
   dispose() {
-    this.#stop.abort();
+    this.#stop.abort("closed"); // Not the default reason: Chrome keeps that DOMException, and with it the closed player.
     this.#sizes.disconnect();
     this.open([]);
     this.root.remove();

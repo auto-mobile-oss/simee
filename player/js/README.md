@@ -24,6 +24,12 @@ Without React:
 <simee-player src="https://example.com/recordings/checkout" style="display: block; height: 640px"></simee-player>
 ```
 
+For a dashboard with shadcn, the player's parts as source that you own:
+
+```sh
+npx shadcn add ./node_modules/@simee/player/shadcn/recording-player.json
+```
+
 How to serve a recording, the API, theming, bundlers, Content-Security-Policy, browsers and limits:
 [docs/web-player.md](https://github.com/auto-mobile-oss/simee/blob/main/docs/web-player.md).
 

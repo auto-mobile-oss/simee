@@ -43,10 +43,10 @@ const filesIn = (folder) => readdirSync(folder, { recursive: true }).filter((f) 
 
 test("the package holds the built files, its licenses and a README, and nothing else", (t) => {
   const files = filesIn(installed);
-  for (const f of ["LICENSE", "README.md", "THIRD_PARTY_LICENSES.txt", "package.json", "dist/index.js", "dist/index.d.ts", "dist/react.js", "wasm/core/core_web_bg.wasm", "wasm/scene/scene_web_bg.wasm"]) {
+  for (const f of ["LICENSE", "README.md", "THIRD_PARTY_LICENSES.txt", "package.json", "dist/index.js", "dist/index.d.ts", "dist/react.js", "wasm/core/core_web_bg.wasm", "wasm/scene/scene_web_bg.wasm", "shadcn/recording-player.json", "shadcn/recording-player-radix.json"]) {
     assert.ok(files.includes(f), f);
   }
-  for (const f of files) assert.match(f, /^(LICENSE|README\.md|THIRD_PARTY_LICENSES\.txt|package\.json|(dist|wasm)\/.*(\.js|\.d\.ts|\.wasm))$/);
+  for (const f of files) assert.match(f, /^(LICENSE|README\.md|THIRD_PARTY_LICENSES\.txt|package\.json|(dist|wasm)\/.*(\.js|\.d\.ts|\.wasm)|shadcn\/recording-player(-radix)?\.json)$/);
   const manifest = JSON.parse(readFileSync(path.join(installed, "package.json"), "utf8"));
   assert.equal(manifest.version, version);
   assert.match(readFileSync(path.join(installed, "THIRD_PARTY_LICENSES.txt"), "utf8"), /wasm-bindgen \d/);
