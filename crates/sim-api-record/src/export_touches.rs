@@ -12,6 +12,7 @@
 
 use std::io::{self, Write};
 
+use sim_core::color;
 use sim_core::highlight::{self, Canvas, Color, Order};
 use sim_core::raw_mkv;
 use sim_recording::playback::picture_at;
@@ -47,6 +48,8 @@ pub(super) struct Over {
     pub(super) pictures: Vec<Picture>,
     pub(super) start_ns: u64,
     pub(super) duration_ns: u64,
+    /// The video's colors, which the marks are converted to.
+    pub(super) color: color::Color,
 }
 
 impl Touches {
@@ -169,12 +172,14 @@ impl Touches {
 /// The marks' input to ffmpeg, after the video's.
 pub(super) const INPUT: [&str; 4] = ["-f", "matroska", "-i", "pipe:0"];
 
-/// ffmpeg's filter from the video (input 0) and the marks (input `marks`) to `[v]`. `streamselect` hands on
-/// the video's frame at every time either has one, so it is never converted on the way; `overlay` draws on it.
-pub(super) fn filter(marks: usize) -> String {
+/// ffmpeg's filter from the video (input 0, of `color`) and the marks (input `marks`) to `[v]`. `streamselect`
+/// hands on the video's frame at every time either has one, and `overlay` draws on it. Both inputs say the same
+/// colors, or ffmpeg would convert one on the way.
+pub(super) fn filter(marks: usize, color: color::Color) -> String {
+    let (label, from_rgba) = (color.ffmpeg_label(), color.ffmpeg_from_rgba());
     format!(
-        "[{marks}:v:0]split[times][marks];[times]format=yuv420p[ticks];[0:v:0][ticks]streamselect=inputs=2:map=0[video];\
-         [video][marks]overlay=format=yuv420,format=yuv420p[v]"
+        "[{marks}:v:0]{from_rgba},{label},split[times][marks];[times]format=yuv420p[ticks];[0:v:0]{label}[told];\
+         [told][ticks]streamselect=inputs=2:map=0[video];[video][marks]overlay=format=yuv420,format=yuv420p[v]"
     )
 }
 

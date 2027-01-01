@@ -90,6 +90,7 @@ pub mod clock;
 pub mod clone_relocate;
 pub mod clone_slots;
 pub mod codesign;
+pub mod color;
 pub mod colorvision;
 pub mod compat;
 pub mod compose_inspector;
@@ -156,6 +157,7 @@ pub mod emu_help;
 pub mod failure_feed;
 pub mod failure_group;
 pub mod host_app;
+pub mod host_app_from;
 pub mod host_app_ios;
 pub mod host_art;
 pub mod host_class;
@@ -371,6 +373,7 @@ pub use sim_trace::swift_symbols;
 #[cfg(not(target_family = "wasm"))]
 pub mod private_file;
 pub mod speech;
+pub mod sps;
 pub mod tasks;
 pub mod tcc_photos;
 pub mod textedit;
@@ -410,3 +413,11 @@ pub use sim_trace::xctrace;
 pub mod xr;
 pub mod xvfb;
 pub mod yuv;
+
+/// Files of `testdata/` that other crates' test helpers compile in: a crate may not include a file
+/// outside its own folder in anything it publishes.
+#[cfg(any(test, feature = "testing"))]
+pub mod fixtures {
+    /// An `observe` answer of the Settings app on an API 36 device.
+    pub const OBSERVE_ANDROID_SETTINGS_API36: &str = include_str!("../testdata/observe/android-settings-api36.json");
+}

@@ -73,6 +73,7 @@ impl Feed {
 
 /// A feed of `device` (a name, UDID or `booted`), which must be booted, from the host's encoder.
 pub fn subscribe(session: &mut Session, device: &str) -> Result<Feed, String> {
+    crate::table::register_table();
     let target = crate::stream::lookup(session, &json!({"device": device}), false)?;
     subscribe_on(&Hubs::process(), Arc::new(HostMedia), target)
 }

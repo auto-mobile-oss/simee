@@ -1,4 +1,4 @@
-//! `signpost`: iOS's signpost stream (`sim_api::frames::signposts`, `crates/sim-api/src/frames.rs`)
+//! `signpost`: iOS's signpost stream (`sim_api::frames::signposts`, `crates/sim-api-engine/src/frames.rs`)
 //! fed by a fake `log stream`.
 //!
 //! Actions are what the stream's users and timers do: `Stats` (a `frame_stats` call, which starts

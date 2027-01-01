@@ -160,6 +160,7 @@ impl Source<'_> {
             pictures: segment_pictures(self.job.dir, self.job.manifest).unwrap_or_default(),
             start_ns: picked.start_ns,
             duration_ns: picked.end_ns - picked.start_ns,
+            color: picked.init.color,
         };
         let mut said = Vec::new();
         if let Some(touches) = self.drawn(&over, &mut said) {
@@ -297,15 +298,18 @@ impl Source<'_> {
         let mut args = ["-f", "concat", "-safe", "0", "-i"].map(String::from).to_vec();
         args.push(list.display().to_string());
         let layout = crate::transcode::Layout::of(self.job.dir, self.job.manifest);
-        let fit = layout.fit.map(|size| ["-vf".to_owned(), crate::transcode::fit_filter(size)]);
+        let color = crate::transcode::color_of(video);
+        let filters: Vec<String> = std::iter::once(color.ffmpeg_label()).chain(layout.fit.map(crate::transcode::fit_filter)).collect();
+        let fit = ["-vf".to_owned(), filters.join(",")].into_iter().chain(color.ffmpeg_output().map(String::from));
         let (sound, warnings) = self.pcm_input(start_ns, end_ns)?;
-        let over = Over { size: layout.fit.unwrap_or_default(), pictures: layout.placed(), start_ns, duration_ns: end_ns - start_ns };
+        let over =
+            Over { size: layout.fit.unwrap_or_default(), pictures: layout.placed(), start_ns, duration_ns: end_ns - start_ns, color };
         let mut said = warnings;
         if let Some(touches) = self.drawn(&over, &mut said) {
             // First into one size: ffmpeg starts a filter with two inputs over when a picture's size changes,
             // and the marks it has read would be gone.
             args.extend(["-map", "0:v:0"].map(String::from));
-            args.extend(fit.into_iter().flatten());
+            args.extend(fit);
             let one_size = self.work.join("one-size.mp4");
             self.encode(&ffmpeg, &args, over.duration_ns, &one_size, None)?;
             return self.encode_marked(&ffmpeg, &file_input(&one_size), sound, touches, &over, said);
@@ -314,7 +318,7 @@ impl Source<'_> {
         args.extend(sound.inputs);
         args.extend(["-map", "0:v:0"].map(String::from));
         args.extend(sound.map.into_iter().flat_map(|m| ["-map".to_owned(), m.to_owned()]));
-        args.extend(fit.into_iter().flatten());
+        args.extend(fit);
         self.encode(&ffmpeg, &args, over.duration_ns, self.out, None)?;
         Ok(Done { start_ns, duration_ns: self.written_ns()?, copied: false, audio, warnings: said })
     }
@@ -350,8 +354,9 @@ impl Source<'_> {
         let marks = if sound.inputs.is_empty() { 1 } else { 2 };
         let mut args = [input, &sound.inputs].concat();
         args.extend(export_touches::INPUT.map(String::from));
-        args.extend(["-filter_complex".to_owned(), export_touches::filter(marks), "-map".to_owned(), "[v]".to_owned()]);
+        args.extend(["-filter_complex".to_owned(), export_touches::filter(marks, over.color), "-map".to_owned(), "[v]".to_owned()]);
         args.extend(sound.map.into_iter().flat_map(|m| ["-map".to_owned(), m.to_owned()]));
+        args.extend(over.color.ffmpeg_output().map(String::from));
         args.extend(export_touches::end(over.duration_ns));
         self.encode(ffmpeg, &args, over.duration_ns, self.out, Some(&|out| touches.write(over, out)))?;
         let (start_ns, audio) = (over.start_ns, sound.map.is_some());
@@ -373,7 +378,9 @@ impl Source<'_> {
             let sound = With { inputs: Vec::new(), map: cut.audio.then_some("0:a:0") };
             return self.encode_marked(&ffmpeg, &args, sound, touches, &over, warnings);
         }
-        args.extend(["-map", "0:v:0", "-map", "0:a:0?"].map(String::from));
+        args.extend(["-map", "0:v:0", "-map", "0:a:0?", "-vf"].map(String::from));
+        args.push(cut.color.ffmpeg_label());
+        args.extend(cut.color.ffmpeg_output().map(String::from));
         self.encode(&ffmpeg, &args, cut.end_pts.saturating_sub(cut.start_pts), self.out, None)?;
         Ok(Done { start_ns: over.start_ns, duration_ns: self.written_ns()?, copied: false, audio: cut.audio, warnings })
     }

@@ -15,7 +15,7 @@ What exists today and what this builds on:
 | A device feeding another (`device:` camera source, #325) | `crates/sim-api-camera/src/device.rs` | The precedent for one device depending on another that can shut down |
 | Admission on lifecycle calls | `crates/sim-api/src/methods.rs` (`admitted`, `judge_now`, `boot_many_admitted`) | Judging several devices as one request |
 | Portable bundles (#169/#170) | `crates/emu-avd/src/bundle.rs` (`allowed_path`), `crates/sim-bundle/` | What an export carries and leaves out |
-| Method table, effects, toolsets | `crates/sim-api/src/methods.rs` (`METHODS`), `crates/sim-api/src/catalog.rs` (`effect`, `Group`) | Link methods are API methods; CLI and MCP get them for free |
+| Method table, effects, toolsets | `crates/sim-api/src/methods.rs` (`METHODS`), `crates/sim-api-engine/src/catalog.rs` (`effect`, `Group`) | Link methods are API methods; CLI and MCP get them for free |
 | MCP resources | `crates/sim-mcp/src/resources.rs` | A link-state resource read through `links` |
 | emu's Bluetooth controller | `crates/emu-vmm/src/bt/` and [research/bluetooth.md](../research/bluetooth.md) | A controller with no peers by default; bridged to a netsimd per group with `-bt-netsim` or a `bt-netsim` link (#435) |
 | emu's user-mode NAT | `crates/emu-vmm/src/net/mod.rs`, [android.md](../android.md) (Network row) | Each Android guest is alone at 10.0.2.15; the host's loopback is 10.0.2.2; no inbound `redir` yet |
@@ -131,7 +131,7 @@ Writing and reading:
 - A link that doesn't parse is skipped with a warning naming the file and the link, and the rest
   still load (as `saved_cameras_warnings` does for lines).
 - iOS `erase` wipes `<data>/`; simee's `erase` reads the device's `links.json` first and writes it
-  back after (`crates/sim-api/src/ios.rs`, the `"shutdown" | "erase"` arm), so erasing a watch
+  back after (`crates/sim-api-engine/src/ios.rs`, the `"shutdown" | "erase"` arm), so erasing a watch
   keeps it paired.
 
 Nothing about a link lives only in a simee process. The parts that run do so in the device
@@ -661,7 +661,7 @@ Built (#427):
 ## MCP
 
 - The four tools go in the `lifecycle` toolset (`Group::Lifecycle` in
-  `crates/sim-api/src/catalog.rs`; pairing is creating and booting devices together), with
+  `crates/sim-api-engine/src/catalog.rs`; pairing is creating and booting devices together), with
   effects as in the API table. `links` and `link_status` also go in `core`, since an agent driving
   a watch needs to see its phone without asking for a toolset. No new `Group`.
 - New parameter names get their types in `crates/sim-api/src/schema.rs` (`devices`, `kind`,
@@ -669,7 +669,7 @@ Built (#427):
 - `link` goes in `tools::LONG_RUNNING`: a Wear OS or Bluetooth pairing can take many seconds.
   It reports its steps (planned, establishing, waiting for the companion) through the progress
   hook as `boot` does.
-- None of them goes in `IN_CALLER` (`crates/sim-api/src/forward.rs`): no link state lives in the
+- None of them goes in `IN_CALLER` (`crates/sim-api-engine/src/forward.rs`): no link state lives in the
   calling process, so a matching server gives the same result.
 - Resources in `crates/sim-mcp/src/resources.rs` (built, #427): `simee://links` (read through
   `links`) and `simee://devices/{device}/links`, both subscribable through the existing watcher, so

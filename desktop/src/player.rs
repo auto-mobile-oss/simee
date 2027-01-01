@@ -307,7 +307,9 @@ impl sim_api::Codec for VtCodec {
         self.stop();
         let decoder = match stream.fourcc {
             Fourcc::H264 => sim_encode::Decoder::new(),
-            Fourcc::Vp9 if (self.vp9)() => sim_encode::Decoder::vp9(stream.width, stream.height).map_err(|e| e.to_string())?,
+            Fourcc::Vp9 if (self.vp9)() => {
+                sim_encode::Decoder::vp9(stream.width, stream.height, stream.color).map_err(|e| e.to_string())?
+            }
             Fourcc::Vp9 => return Err("unsupported: VideoToolbox has no VP9 decoder on this host".into()),
             other => return Err(format!("unsupported: VideoToolbox decoding {other:?}")),
         };
@@ -1843,7 +1845,7 @@ mod tests {
         let first = Box::new(Refusing { starts: starts.clone(), sends_ok: Some(2), sent: 0 });
         let fallback = Box::new(CounterCodec { fed: fed.clone(), shown: Default::default() });
         let mut codec = Preferred::new(first, fallback);
-        let stream = sim_api::VideoStream { fourcc: sim_core::ivf::Fourcc::H264, width: 96, height: 160 };
+        let stream = sim_api::VideoStream { fourcc: sim_core::ivf::Fourcc::H264, width: 96, height: 160, color: Default::default() };
         use sim_api::Codec as _;
         codec.start(stream).expect("starts on the first");
         assert!(!codec.on_fallback());
@@ -1870,7 +1872,7 @@ mod tests {
     #[test]
     fn a_fallback_that_cannot_start_gives_the_stream_back_to_the_first_codec() {
         use sim_api::Codec as _;
-        let stream = sim_api::VideoStream { fourcc: sim_core::ivf::Fourcc::H264, width: 96, height: 160 };
+        let stream = sim_api::VideoStream { fourcc: sim_core::ivf::Fourcc::H264, width: 96, height: 160, color: Default::default() };
         let first_starts = Arc::new(AtomicUsize::new(0));
         let fallback_starts = Arc::new(AtomicUsize::new(0));
         // The first codec takes the stream and fails one send (a transient error); the fallback never starts.
@@ -1897,7 +1899,7 @@ mod tests {
     #[test]
     fn a_working_fallback_is_still_used_after_a_first_codec_error() {
         use sim_api::Codec as _;
-        let stream = sim_api::VideoStream { fourcc: sim_core::ivf::Fourcc::H264, width: 96, height: 160 };
+        let stream = sim_api::VideoStream { fourcc: sim_core::ivf::Fourcc::H264, width: 96, height: 160, color: Default::default() };
         let first_starts = Arc::new(AtomicUsize::new(0));
         let fallback_starts = Arc::new(AtomicUsize::new(0));
         let first = Box::new(Flaky { starts: first_starts.clone(), fail_sends_in_run: Some(0), run: 0, sent: 0, never_starts: false });
@@ -1983,6 +1985,8 @@ mod tests {
                     "-i",
                     "pipe:0",
                 ])
+                // BT.709, as simee's recordings are (ffmpeg's own choice from RGB is BT.601).
+                .args(["-vf", "scale=out_color_matrix=bt709:out_range=tv"])
                 .args(args)
                 .arg(out)
                 .stdin(Stdio::piped())
@@ -2193,10 +2197,10 @@ mod tests {
         #[test]
         fn videotoolbox_refuses_vp9_when_the_host_has_no_decoder() {
             use sim_api::Codec as _;
-            let stream = sim_api::VideoStream { fourcc: sim_core::ivf::Fourcc::Vp9, width: W, height: H };
+            let stream = sim_api::VideoStream { fourcc: sim_core::ivf::Fourcc::Vp9, width: W, height: H, color: Default::default() };
             let err = VtCodec::with_vp9(|| false).start(stream).expect_err("refused");
             assert!(err.starts_with("unsupported:"), "{err}");
-            let h264 = sim_api::VideoStream { fourcc: sim_core::ivf::Fourcc::H264, width: W, height: H };
+            let h264 = sim_api::VideoStream { fourcc: sim_core::ivf::Fourcc::H264, width: W, height: H, color: Default::default() };
             assert!(VtCodec::with_vp9(|| false).start(h264).is_ok(), "H.264 still decodes");
         }
     }

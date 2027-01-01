@@ -37,6 +37,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
+use sim_core::color::Color;
 use sim_core::ffmpeg::{self, Report};
 use sim_recording::fmp4_read;
 use sim_recording::playback::{same_shape, segment_pictures};
@@ -219,6 +220,8 @@ pub(crate) struct Plan<'a> {
     pub hold: Option<Hold>,
     /// The size every picture is placed in, for a recording whose picture changed size ([`Layout::fit`]).
     pub fit: Option<(u32, u32)>,
+    /// The colors of the recording's pictures, said to ffmpeg and written into the WebM.
+    pub color: Color,
 }
 
 /// The recording's audio (#1057): its PCM segments laid out from the video's first frame
@@ -346,6 +349,12 @@ pub(crate) fn hold_for(times: Option<(u64, u64)>, end_ns: u64, frame_interval_ns
     (end_ns > last_ns.saturating_add(frame_interval_ns)).then_some(Hold { last_ns, end_ns })
 }
 
+/// The colors of a recording's segments, by the first one's init.
+pub(crate) fn color_of(video: &Path) -> Color {
+    let first = || index_runs(video).ok()?.into_iter().next().map(|(init, _)| init);
+    first().and_then(|init| fmp4_read::read_init(&fs::read(video.join(init)).ok()?).ok()).map_or(Color::SCREEN, |init| init.color)
+}
+
 /// The first and last samples' times, on the segments' own clock, from the first and last
 /// segments the index names.
 pub(crate) fn source_times(video: &Path) -> Option<(u64, u64)> {
@@ -402,10 +411,9 @@ pub(crate) fn args(plan: &Plan<'_>, pass: u32) -> Vec<String> {
     a.extend(["-map", "0:v:0"].map(String::from));
     a.extend(vp9(crf, cpu, plan.sync));
     // In every pass: a second pass reads the first's statistics frame by frame.
-    let filters: Vec<String> = plan.fit.map(fit_filter).into_iter().chain(plan.hold.map(Hold::filter)).collect();
-    if !filters.is_empty() {
-        a.extend(["-vf".into(), filters.join(",")]);
-    }
+    let filters = std::iter::once(plan.color.ffmpeg_label()).chain(plan.fit.map(fit_filter)).chain(plan.hold.map(Hold::filter));
+    a.extend(["-vf".into(), filters.collect::<Vec<String>>().join(",")]);
+    a.extend(plan.color.ffmpeg_output().map(String::from));
     if plan.preset.passes() > 1 {
         a.extend(["-pass".into(), pass.to_string(), "-passlogfile".into(), plan.pass_log.display().to_string()]);
     }
@@ -1156,7 +1164,7 @@ fn encode(env: &Env, dir: &Path, m: &Manifest, preset: Preset, id: &str, fit: Op
         fate = AudioFate::Kept("audio_kept:no Opus encoder".into());
     }
     let audio = audio_pcm.as_ref().filter(|_| !encoder.is_empty()).map(|(pcm, rate)| AudioIn { pcm, rate: *rate, encoder: &encoder });
-    let plan = Plan { preset, input, out: &out, pass_log: &log, audio, sync, hold, fit };
+    let plan = Plan { preset, input, out: &out, pass_log: &log, audio, sync, hold, fit, color: color_of(&video) };
     let span_ns = m.span.t1_ns.saturating_sub(m.span.t0_ns).max(1);
     for pass in 1..=preset.passes() {
         let argv = command_line(env, args(&plan, pass));
@@ -1356,4 +1364,4 @@ fn last_line(path: &Path) -> String {
 }
 
 #[cfg(all(test, unix))]
-mod tests;
+pub(crate) mod tests;

@@ -31,6 +31,8 @@ pub mod audio;
 mod client_tracks;
 #[cfg(test)]
 mod client_tracks_tests;
+#[cfg(all(test, unix))]
+mod color_tests;
 #[cfg(test)]
 mod corpus_tests;
 mod decoder;

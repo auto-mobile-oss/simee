@@ -7,6 +7,7 @@ use std::path::Path;
 use std::process::Command;
 
 use serde_json::{Value, json};
+use sim_core::color::{self, Color};
 use sim_core::ffmpeg;
 use sim_recording::playback::picture_at;
 use sim_recording::recording::Screen;
@@ -63,7 +64,7 @@ fn the_frames_sent_hold_the_marks_of_their_times() {
     let job = Job { manifest: &manifest, dir: &dir, out: &out, range: None, reveal: false, replace: true, touches: Some(style) };
     let touches = Touches::of(&job).unwrap().unwrap();
     // The video begins half a second into the recording, at a quarter of the screen's size.
-    let over = Over { size: (200, 400), pictures: Vec::new(), start_ns: 500 * MS, duration_ns: 5_000 * MS };
+    let over = Over { size: (200, 400), pictures: Vec::new(), start_ns: 500 * MS, duration_ns: 5_000 * MS, color: Color::SCREEN };
     let mut warnings = Vec::new();
     assert!(touches.drawn_in(&over, &mut warnings) && warnings.is_empty(), "{warnings:?}");
     let mut stream = Vec::new();
@@ -116,7 +117,7 @@ fn a_finger_that_never_lifts_ends_with_the_video() {
         .unwrap();
     let out = dir.join("out.mp4");
     let job = Job { manifest: &manifest, dir: &dir, out: &out, range: None, reveal: false, replace: true, touches: Some(Style::default()) };
-    let over = Over { size: (8, 8), pictures: Vec::new(), start_ns: 0, duration_ns: 60_000 * MS };
+    let over = Over { size: (8, 8), pictures: Vec::new(), start_ns: 0, duration_ns: 60_000 * MS, color: Color::SCREEN };
     let mut stream = Vec::new();
     Touches::of(&job).unwrap().unwrap().write(&over, &mut stream).unwrap();
     let times: Vec<u32> = frames(&stream, over.size).into_iter().map(|f| f.0).collect();
@@ -195,6 +196,29 @@ fn shown(ffmpeg: &Path, file: &Path, t_ms: u64) -> Vec<u8> {
     let out = c.args(["-f", "rawvideo", "pipe:1"]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     out.stdout
+}
+
+/// A mark has its own color in a video of any matrix and range, and the video under none keeps its own.
+#[test]
+fn a_mark_keeps_its_color_in_the_videos() {
+    let Some(ffmpeg) = ffmpeg_with("libx264") else { return };
+    let full = Color { range: color::Range::Full, ..Color::SCREEN };
+    let old = Color { matrix: color::Matrix::Bt601, ..Color::SCREEN };
+    for video in [Color::SCREEN, full, old] {
+        // The left half under a mark, the right half the video's own.
+        let filter = format!("{};[v]{}[o]", super::export_touches::filter(1, video), video.ffmpeg_to_rgba());
+        let under = format!("color=0xc83c28:s=64x64:r=10:d=0.5,format=rgba,{},format=yuv420p", video.ffmpeg_from_rgba());
+        let marks = "color=0x00c864:s=64x64:r=10:d=0.5,format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='255*lt(X,32)'";
+        let mut c = std::process::Command::new(&ffmpeg);
+        c.args(["-v", "error", "-f", "lavfi", "-i", &under, "-f", "lavfi", "-i", marks, "-filter_complex", &filter]);
+        let out = c.args(["-map", "[o]", "-frames:v", "1", "-f", "rawvideo", "pipe:1"]).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        for (at, color) in [([8.0, 32.0], [0, 200, 100]), ([56.0, 32.0], [200, 60, 40])] {
+            let shown = pixel(&out.stdout, 64, at);
+            let near = shown.iter().zip(color).all(|(a, b): (&u8, i32)| (i32::from(*a) - b).abs() <= 3);
+            assert!(near, "{video:?}: {shown:?} for {color:?}");
+        }
+    }
 }
 
 /// The corpus through ffmpeg, in each form a recording's video has: the tap's ring and the swipe's are in the
