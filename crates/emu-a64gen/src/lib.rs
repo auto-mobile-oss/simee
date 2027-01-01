@@ -6,6 +6,9 @@
 //! whatever is relative to the PC, loads and stores (through a software TLB in the vCPU's
 //! [`area`]), and a few system registers. Everything else ends the block, and the interpreter runs
 //! it. The guest controls every input, so nothing here may panic.
+//!
+//! Floating point and Advanced SIMD instructions are copied too: the guest's V0 to V31 are in the
+//! host's, loaded by the first block that needs them ([`Gate::load`]).
 #![no_std]
 
 extern crate alloc;
@@ -22,6 +25,7 @@ pub mod map;
 mod tests;
 
 pub use block::{Block, LIMIT, block};
+pub use emu_a64dec::Feature;
 pub use gate::{Gate, gate};
 
 /// What a block is made for, besides its address and its words.
@@ -33,9 +37,25 @@ pub struct Mode {
     pub memory: bool,
     /// The stack pointer's alignment is checked (`SCTLR_EL1.SA` or `SA0`, as the level says).
     pub check_sp: bool,
-    /// The host has LSE, and CRC32.
-    pub lse: bool,
-    pub crc32: bool,
+    /// The optional instructions the host's CPU runs.
+    pub host: Features,
+}
+
+/// A set of extensions of the architecture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Features(u64);
+
+impl Features {
+    pub const NONE: Features = Features(0);
+
+    #[must_use]
+    pub const fn with(self, feature: Feature) -> Features {
+        Features(self.0 | 1 << feature as u32)
+    }
+
+    pub const fn has(self, feature: Feature) -> bool {
+        self.0 & 1 << feature as u32 != 0
+    }
 }
 
 /// Why translated code came out. The guest's PC says where it goes on.

@@ -10,7 +10,25 @@ use emu_a64dec::{Args, Op, decode};
 use super::*;
 use crate::map::{T0, T1, T2};
 
-const MODE: Mode = Mode { view: 1, memory: true, check_sp: true, lse: true, crc32: true };
+const EVERY: [Feature; 24] = {
+    use Feature::*;
+    [Base, Simd, Fp16, Crc32, Aes, Pmull, Sha1, Sha256, Sha512, Sha3, Sm3, Sm4, Lse, Rdm, DotProd, Fhm, Fcma, Jscvt, Frintts, Lrcpc, Lrcpc2, I8mm, Bf16, Sb]
+};
+
+const fn every() -> Features {
+    let (mut features, mut i) = (Features::NONE, 0);
+    while i < EVERY.len() {
+        features = features.with(EVERY[i]);
+        i += 1;
+    }
+    features
+}
+
+const MODE: Mode = Mode { view: 1, memory: true, check_sp: true, host: every() };
+
+fn gate_at_the_start() -> Gate {
+    Gate { code: Vec::new(), exit: 80, load: 40 }
+}
 
 fn op(word: u32) -> Op {
     decode(word).unwrap_or_else(|| panic!("{word:#010x} isn't an instruction")).op
@@ -51,6 +69,20 @@ fn the_instructions_written_here_are_what_they_say() {
         (asm::msr_nzcv(1), Op::Msr),
         (asm::dmb(11), Op::Dmb),
         (asm::ISB, Op::Isb),
+        (asm::and(1, 2, 3), Op::And),
+        (asm::adr(17, 2), Op::Adr),
+        (asm::mrs_fpcr(1), Op::Mrs),
+        (asm::msr_fpcr(1), Op::Msr),
+        (asm::mrs_fpsr(1), Op::Mrs),
+        (asm::msr_fpsr(1), Op::Msr),
+        (asm::ldp_q(0, 1, 15, 32), Op::Ldp),
+        (asm::stp_q(30, 31, 15, 480), Op::Stp),
+        (asm::ldp_d(8, 9, 31, 400), Op::Ldp),
+        (asm::stp_d(14, 15, 31, 448), Op::Stp),
+        (asm::access_v(4, true, 1, 15), Op::Ldr),
+        (asm::access_v(0, false, 1, 15), Op::Str),
+        (asm::pair_v(4, true, 1, 2, 15), Op::Ldp),
+        (asm::pair_v(2, false, 1, 2, 15), Op::Stp),
         (asm::access(3, 1, 1, 2), Op::Ldr),
         (asm::access(2, 0, 1, 2), Op::Str),
         (asm::access(0, 2, 1, 2), Op::Ldrs),
@@ -89,13 +121,13 @@ fn reasons_have_codes_of_their_own() {
 #[test]
 fn a_block_ends_at_a_branch_or_before_what_it_cant_do() {
     // add x0, x0, #1; ret
-    let block = block(0x1000, &[0x9100_0400, asm::RET, 0x9100_0400], MODE, 100, 80).unwrap();
+    let block = block(0x1000, &[0x9100_0400, asm::RET, 0x9100_0400], MODE, 100, &gate_at_the_start()).unwrap();
     assert_eq!(block.instructions, 2);
     // add x0, x0, #1; svc #0
-    let block = super::block(0x1000, &[0x9100_0400, 0xd400_0001], MODE, 100, 80).unwrap();
+    let block = super::block(0x1000, &[0x9100_0400, 0xd400_0001], MODE, 100, &gate_at_the_start()).unwrap();
     assert_eq!(block.instructions, 1);
-    assert!(super::block(0x1000, &[0xd400_0001], MODE, 100, 80).is_none());
-    assert!(super::block(0x1000, &[], MODE, 100, 80).is_none());
+    assert!(super::block(0x1000, &[0xd400_0001], MODE, 100, &gate_at_the_start()).is_none());
+    assert!(super::block(0x1000, &[], MODE, 100, &gate_at_the_start()).is_none());
 }
 
 /// Words from a small generator: what is one instruction of a kind the generator takes.
@@ -114,8 +146,8 @@ fn words(count: usize) -> impl Iterator<Item = u32> {
 fn whatever_the_words_every_instruction_written_is_one() {
     let mut translated = 0;
     for word in words(2_000_000) {
-        for mode in [MODE, Mode { view: 0, memory: false, check_sp: false, lse: false, crc32: false }] {
-            let Some(made) = block(0xffff_ffc0_0801_2340, &[word, word], mode, 4096, 80) else { continue };
+        for mode in [MODE, Mode { view: 0, memory: false, check_sp: false, host: Features::NONE }] {
+            let Some(made) = block(0xffff_ffc0_0801_2340, &[word, word], mode, 4096, &gate_at_the_start()) else { continue };
             translated += 1;
             for &host in &made.code {
                 assert!(decode(host).is_some(), "guest {word:#010x} made {host:#010x}");
@@ -132,7 +164,7 @@ fn a_copy_is_the_same_operation_on_the_guests_registers_homes() {
         if !matches!(guest.args, Args::Imm2 { .. } | Args::Shifted { .. } | Args::Extended { .. } | Args::Regs { .. }) {
             continue;
         }
-        let Some(made) = block(0x1000, &[word], MODE, 4096, 80) else { continue };
+        let Some(made) = block(0x1000, &[word], MODE, 4096, &gate_at_the_start()) else { continue };
         assert!(made.code.iter().any(|&host| decode(host).is_some_and(|h| h.op == guest.op)), "{word:#010x}");
     }
 }

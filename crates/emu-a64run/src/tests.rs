@@ -101,7 +101,39 @@ fn cpu(random: &mut Random) -> CpuState {
     cpu.sp_el1 = MIDDLE + 16 * random.below(64);
     cpu.sp_el0 = random.value();
     cpu.pstate.nzcv = random.below(16) as u8;
+    // Floating point and SIMD don't trap.
+    cpu.sys.cpacr = 3 << 20;
+    for v in &mut cpu.fp.v {
+        *v = vector(random);
+    }
+    cpu.fp.fpcr = if random.below(2) == 0 { 0 } else { random.next() & area::FPCR_WRITABLE };
+    cpu.fp.fpsr = if random.below(4) == 0 { random.next() & area::FPSR_WRITABLE } else { 0 };
     cpu
+}
+
+/// A vector register of floating point numbers of one width, the edges of their formats often.
+fn vector(random: &mut Random) -> u128 {
+    let width: u32 = [16, 32, 64][random.below(3) as usize];
+    let (exponent, fraction) = match width {
+        16 => (5, 10),
+        32 => (8, 23),
+        _ => (11, 52),
+    };
+    let max = (1u64 << exponent) - 1;
+    (0..128 / width).fold(0, |all, lane| {
+        let e = match random.below(6) {
+            0 => 0,
+            1 => max,
+            2 => max >> 1,
+            _ => random.below(max + 1),
+        };
+        let mantissa = match random.below(3) {
+            0 => 0,
+            _ => random.next() & ((1 << fraction) - 1),
+        };
+        let element = (random.below(2) << (width - 1)) | (e << fraction) | mantissa;
+        all | u128::from(element) << (lane * width)
+    })
 }
 
 /// Runs both to the first step that isn't the next instruction, and compares them.
@@ -149,8 +181,8 @@ fn compare(program: &[u32], mut cpu: CpuState, translator: &mut Translator, what
 
 /// Whether the generator takes `word` alone.
 fn taken(word: u32) -> bool {
-    let mode = Mode { view: 1, memory: true, check_sp: true, lse: has_lse(), crc32: has_crc32() };
-    emu_a64gen::block(CODE, &[word], mode, 4096, 80).is_some()
+    let mode = Mode { view: 1, memory: true, check_sp: true, host: host_features() };
+    emu_a64gen::block(CODE, &[word], mode, 4096, &emu_a64gen::gate()).is_some()
 }
 
 /// A random instruction of general data processing that the generator takes.
@@ -455,6 +487,202 @@ fn an_address_nothing_has_matches_nothing() {
             cpu.x[2] = address;
             compare(&[0x9100_0400, last, HVC], cpu, &mut translator, &format!("{address:#x} {last:#x}"));
         }
+    }
+}
+
+/// A random floating point or Advanced SIMD instruction on registers alone that the generator
+/// takes.
+fn vector_operation(random: &mut Random) -> u32 {
+    loop {
+        // Bits 27:25 are 111.
+        let mut word = random.next() as u32 | 0x0e00_0000;
+        let Some(insn) = decode(word) else { continue };
+        match insn.args {
+            // Moves to and from general registers: with a home, without one, and ZR.
+            Args::FpInt { .. } | Args::Lane { .. } => {
+                let at = if random.below(2) == 0 { 0 } else { 5 };
+                let register = [0, 12, 13, 16, 18, 31][random.below(6) as usize];
+                word = (word & !(31 << at)) | (register << at);
+                // A general destination mustn't be one the memory accesses count on.
+                let again = decode(word);
+                if !matches!(again.map(|i| i.args), Some(Args::FpInt { .. } | Args::Lane { .. })) {
+                    continue;
+                }
+            }
+            Args::Fp { .. }
+            | Args::FpCompare { .. }
+            | Args::FpCondCompare { .. }
+            | Args::FpSelect { .. }
+            | Args::FpConvert { .. }
+            | Args::FpImm { .. }
+            | Args::Vec { .. }
+            | Args::VecImm { .. }
+            | Args::VecElem { .. } => {}
+            _ => continue,
+        }
+        if taken(word) {
+            return word;
+        }
+    }
+}
+
+/// A random load or store of V registers, structures among them.
+fn vector_access(random: &mut Random) -> u32 {
+    loop {
+        // Bits 27 and 26 are set and 25 clear.
+        let mut word = (random.next() as u32 | 0x0c00_0000) & !0x0200_0000;
+        word = (word & !(31 << 5)) | (BASES[random.below(5) as usize] << 5);
+        let Some(insn) = decode(word) else { continue };
+        match insn.args {
+            Args::Mem { vector: true, addr, .. } => match addr {
+                emu_a64dec::Addr::Index { .. } => word = (word & !(31 << 16)) | (INDEXES[random.below(2) as usize] << 16),
+                emu_a64dec::Addr::Literal { .. } => continue,
+                _ => {}
+            },
+            Args::Pair { vector: true, .. } => {}
+            Args::Structure { addr, .. } => {
+                if matches!(addr, emu_a64dec::Addr::PostReg { .. }) {
+                    word = (word & !(31 << 16)) | (INDEXES[random.below(2) as usize] << 16);
+                }
+            }
+            _ => continue,
+        }
+        if taken(word) {
+            return word;
+        }
+    }
+}
+
+/// `FPCR` and `FPSR` read and written, from registers with a home, without one, and ZR.
+fn status_access(random: &mut Random) -> u32 {
+    let register = [1, 2, 13, 17, 31][random.below(5) as usize];
+    // `mrs` and `msr` of `fpcr`, then of `fpsr`.
+    [0xd53b_4400, 0xd51b_4400, 0xd53b_4420, 0xd51b_4420][random.below(4) as usize] | register
+}
+
+/// Instructions of every kind that meets floating point: operations, moves, loads, stores, the
+/// two status registers, integer code around them, and now and then one the interpreter runs.
+fn fp_program(random: &mut Random) -> Vec<u32> {
+    let mut program: Vec<u32> = (0..28)
+        .map(|_| match random.below(16) {
+            0..=6 => vector_operation(random),
+            7..=10 => vector_access(random),
+            11 => status_access(random),
+            // `fjcvtzs w1, d2`, the interpreter's: it sees what translated code left.
+            12 if random.below(4) == 0 => 0x1e7e_0041,
+            _ => data_processing(random),
+        })
+        .collect();
+    program.push(HVC);
+    program
+}
+
+#[test]
+fn floating_point_and_simd_are_what_the_interpreter_does() {
+    let mut translator = Translator::new().unwrap();
+    let mut random = Random(0x6230);
+    for case in 0..20_000 {
+        let program = fp_program(&mut random);
+        let mut cpu = cpu(&mut random);
+        pointers(&mut cpu, &mut random);
+        compare(&program, cpu, &mut translator, &format!("case {case}"));
+    }
+    let stats = translator.stats();
+    // Loads and stores miss the TLB once for each page of each program.
+    assert!(stats.translated > 4 * stats.interpreted && stats.translated > 200_000, "{stats:?} {}", translator.report());
+}
+
+#[test]
+fn a_trap_of_floating_point_is_taken_where_cpacr_says() {
+    let mut translator = Translator::new().unwrap();
+    let mut random = Random(0x9);
+    for case in 0..600 {
+        let mut program = vec![0x9100_0400];
+        program.push(match case % 3 {
+            0 => vector_operation(&mut random),
+            1 => vector_access(&mut random),
+            _ => status_access(&mut random),
+        });
+        program.push(HVC);
+        let mut cpu = cpu(&mut random);
+        pointers(&mut cpu, &mut random);
+        cpu.sys.cpacr = (case / 3 % 4) << 20;
+        compare(&program, cpu, &mut translator, &format!("case {case}"));
+    }
+}
+
+#[test]
+fn a_change_of_cpacr_is_seen_by_code_already_linked() {
+    // Each round runs `fmov d0, x0`, then sets FPEN from x1 or x2, so its second round traps.
+    let program = [
+        0x9e67_0000, // at: fmov d0, x0
+        0xd518_1041, // msr cpacr_el1, x1
+        0xaa02_03e1, // mov x1, x2
+        0x17ff_fffd, // b at
+    ];
+    let mut translator = Translator::new().unwrap();
+    let mut random = Random(0xa);
+    let mut cpu = cpu(&mut random);
+    cpu.x[1] = 3 << 20;
+    cpu.x[2] = 0;
+    compare(&program, cpu, &mut translator, "cpacr");
+}
+
+/// The registers are handed over at every way out: to the interpreter, to the run loop and back.
+#[test]
+fn a_budget_keeps_the_vector_registers_exact() {
+    let mut translator = Translator::new().unwrap();
+    let mut random = Random(0xb);
+    for case in 0..50 {
+        let program = fp_program(&mut random);
+        let mut cpu = cpu(&mut random);
+        pointers(&mut cpu, &mut random);
+        let mut theirs = machine(&program);
+        let mut ours = machine(&program);
+        translator.ram.clear();
+        translator.code_changed(None);
+        translator.map(BASE, Arc::new(RamRange::new(ours.ram.clone(), BASE, SIZE as usize).unwrap()));
+        let (mut their_cpu, mut mmu, mut their_mmu) = (cpu.clone(), Box::new(Mmu::new()), Box::new(Mmu::new()));
+        // Twice over, so that the second time the TLB has the pages.
+        for round in 0..2 {
+            let mut at = cpu.clone();
+            let mut their_at = their_cpu.clone();
+            loop {
+                let ran = translator.run(&mut at, &mut mmu, &mut ours, None, 1 + random.below(9));
+                let mut came = Step::Next;
+                for _ in 0..ran.instructions {
+                    came = step(&mut their_at, &mut their_mmu, &mut theirs);
+                }
+                assert_eq!(ran.step, came, "case {case} round {round}");
+                (at.monitor, their_at.monitor) = (None, None);
+                assert_eq!(at, their_at, "case {case} round {round}");
+                if came != Step::Next {
+                    break;
+                }
+            }
+            (cpu.pc, their_cpu.pc) = (CODE, CODE);
+        }
+    }
+}
+
+/// Rust's own floating point must find its rounding and flush modes as it left them.
+#[test]
+fn the_hosts_fpcr_comes_back() {
+    let fpcr = || {
+        let value: u64;
+        // SAFETY: reads this thread's floating point control register.
+        unsafe { core::arch::asm!("mrs {}, fpcr", out(reg) value, options(nomem, nostack)) };
+        value
+    };
+    let before = fpcr();
+    let mut translator = Translator::new().unwrap();
+    let mut random = Random(0xc);
+    for case in 0..100 {
+        let program = [status_access(&mut random), vector_operation(&mut random), HVC];
+        let mut cpu = cpu(&mut random);
+        cpu.fp.fpcr = area::FPCR_WRITABLE;
+        compare(&program, cpu, &mut translator, &format!("case {case}"));
+        assert_eq!(fpcr(), before, "case {case}");
     }
 }
 

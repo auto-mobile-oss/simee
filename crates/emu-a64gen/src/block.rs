@@ -9,9 +9,10 @@
 use alloc::vec::Vec;
 
 use emu_a64dec::{Addr, Args, Feature, Insn, Op, Reg, Size, decode};
+use emu_a64cpu::reg;
 
 use crate::map::{self, SP, T0, T1, T2, ZR};
-use crate::{Mode, Reason, area, asm};
+use crate::{Gate, Mode, Reason, area, asm};
 
 /// The most instructions a block holds.
 pub const LIMIT: usize = 32;
@@ -45,6 +46,7 @@ struct Stub {
 enum Branch {
     Cbnz(u32),
     Tbnz(u32, u32),
+    Cbz(u32),
 }
 
 struct Generator {
@@ -55,6 +57,10 @@ struct Generator {
     /// The block's place in the cache and the way out's, in words.
     start: u32,
     exit: u32,
+    /// The place of the code that loads V0 to V31.
+    load: u32,
+    /// An instruction before this one in the block has seen to it that they are loaded.
+    loaded: bool,
 }
 
 /// What an instruction did to the block.
@@ -77,22 +83,27 @@ const fn reads(field: u32, reg: Reg) -> Operand {
     Operand { field, reg, read: true, write: false }
 }
 
+const fn writes(field: u32, reg: Reg) -> Operand {
+    Operand { field, reg, read: false, write: true }
+}
+
 const RD: u32 = 0;
 const RN: u32 = 5;
 const RA: u32 = 10;
 const RM: u32 = 16;
 
 /// Translates the block at `pc`, whose words are `words` (no further than the page's end). The
-/// block will be at word `start` of the code cache, whose way out is at word `exit`. `None`: the
-/// first instruction isn't translated.
-pub fn block(pc: u64, words: &[u32], mode: Mode, start: u32, exit: u32) -> Option<Block> {
-    let mut g = Generator { code: Vec::new(), stubs: Vec::new(), pc, mode, start, exit };
+/// block will be at word `start` of the code cache, which begins with `gate`. `None`: the first
+/// instruction isn't translated.
+pub fn block(pc: u64, words: &[u32], mode: Mode, start: u32, gate: &Gate) -> Option<Block> {
+    let (exit, load) = (gate.exit, gate.load);
+    let mut g = Generator { code: Vec::new(), stubs: Vec::new(), pc, mode, start, exit, load, loaded: false };
     g.code.resize(HEAD, 0);
     let mut count = 0;
     let mut ended = false;
     let mut refused = false;
     for &word in words.iter().take(LIMIT) {
-        let (code, stubs) = (g.code.len(), g.stubs.len());
+        let (code, stubs, loaded) = (g.code.len(), g.stubs.len(), g.loaded);
         match decode(word).and_then(|insn| g.instruction(&insn, word, count)) {
             Some(Emitted::Next) => count += 1,
             Some(Emitted::Ended) => {
@@ -103,6 +114,7 @@ pub fn block(pc: u64, words: &[u32], mode: Mode, start: u32, exit: u32) -> Optio
             None => {
                 g.code.truncate(code);
                 g.stubs.truncate(stubs);
+                g.loaded = loaded;
                 refused = true;
                 break;
             }
@@ -144,6 +156,7 @@ impl Generator {
             self.code[stub.at] = match stub.branch {
                 Branch::Cbnz(rt) => asm::compare_branch(true, true, rt, words),
                 Branch::Tbnz(rt, bit) => asm::test_branch(true, rt, bit, words),
+                Branch::Cbz(rt) => asm::compare_branch(true, false, rt, words),
             };
             if matches!(stub.reason, Reason::Miss { .. }) {
                 self.push(asm::str(T0, SP, area::DETAIL));
@@ -293,10 +306,10 @@ impl Generator {
     /// One instruction. `None`: it isn't translated.
     fn instruction(&mut self, insn: &Insn, word: u32, index: usize) -> Option<Emitted> {
         match insn.feature() {
-            Feature::Base => {}
-            Feature::Crc32 if self.mode.crc32 => {}
-            Feature::Lse if self.mode.lse => {}
-            Feature::Lrcpc | Feature::Lrcpc2 => {}
+            Feature::Base | Feature::Lrcpc | Feature::Lrcpc2 => {}
+            // Not offered to a guest, so undefined whatever the host has.
+            Feature::Lor | Feature::FlagM | Feature::FlagM2 | Feature::PAuth => return None,
+            feature if self.mode.host.has(feature) => {}
             _ => return None,
         }
         let pc = self.pc.wrapping_add(4 * index as u64);
@@ -377,6 +390,61 @@ impl Generator {
                 }
                 self.jump();
                 return Some(Emitted::Ended);
+            }
+            Args::Fp { size, .. }
+            | Args::FpCompare { size, .. }
+            | Args::FpCondCompare { size, .. }
+            | Args::FpSelect { size, .. }
+            | Args::FpImm { size, .. }
+            | Args::Vec { size, .. }
+            | Args::VecImm { size, .. }
+            | Args::VecElem { size, .. } => {
+                // FCMLA and FCADD of half precision are FEAT_FP16's as well.
+                (insn.feature() != Feature::Fcma || size != Size::H || self.mode.host.has(Feature::Fp16)).then_some(())?;
+                self.floating(index);
+                self.push(word);
+            }
+            Args::FpConvert { .. } => {
+                self.floating(index);
+                self.push(word);
+            }
+            Args::FpInt { rd, rn, .. } => {
+                // Its Z flag for a flushed denormal differs between CPUs, the interpreter's among
+                // them.
+                (insn.op != Op::Fjcvtzs).then_some(())?;
+                self.floating(index);
+                let operand = if matches!(insn.op, Op::Scvtf | Op::Ucvtf | Op::FmovFromGeneral) {
+                    reads(RN, Reg::zr(u32::from(rn)))
+                } else {
+                    writes(RD, Reg::zr(u32::from(rd)))
+                };
+                self.copy(word, &[operand]);
+            }
+            Args::Lane { rd, rn, .. } => {
+                self.floating(index);
+                match insn.op {
+                    Op::DupGeneral | Op::InsGeneral => self.copy(word, &[reads(RN, Reg::zr(u32::from(rn)))]),
+                    Op::Smov | Op::Umov => self.copy(word, &[writes(RD, Reg::zr(u32::from(rd)))]),
+                    Op::Dup | Op::DupScalar | Op::InsElement => self.push(word),
+                    _ => return None,
+                }
+            }
+            Args::Mem { size, vector: true, rt, addr, .. } => self.vector_load_or_store(insn.op, size, rt, addr, index)?,
+            Args::Pair { size, vector: true, rt, rt2, addr, .. } => self.vector_pair(insn.op, size, rt, rt2, addr, index)?,
+            Args::Structure { size, q, count, lane, addr, .. } => {
+                use Op::*;
+                let store = matches!(insn.op, St1 | St2 | St3 | St4);
+                (store || matches!(insn.op, Ld1 | Ld2 | Ld3 | Ld4 | Ld1r | Ld2r | Ld3r | Ld4r)).then_some(())?;
+                // One element of each register, or all of each.
+                let one = lane.is_some() || matches!(insn.op, Ld1r | Ld2r | Ld3r | Ld4r);
+                let each = if one {
+                    size.bytes()
+                } else if q {
+                    16
+                } else {
+                    8
+                };
+                self.structure(word, store, u32::from(count) * each, addr, index)?;
             }
             Args::Mem { size, sf, vector: false, rt, addr } => self.load_or_store(insn.op, size, sf, rt, addr, index)?,
             Args::Pair { size, vector: false, rt, rt2, addr, .. } => self.pair(insn.op, size, rt, rt2, addr, index)?,
@@ -685,10 +753,107 @@ impl Generator {
         self.check(Branch::Tbnz(T1, 0), index, Reason::Next);
     }
 
-    /// The system registers kept in the area.
+    /// Before an instruction that uses the V registers, `FPCR` or `FPSR`: leaves for the
+    /// interpreter when `CPACR_EL1.FPEN` traps it, and loads the guest's when the host's registers
+    /// don't hold them yet.
+    fn floating(&mut self, index: usize) {
+        if core::mem::replace(&mut self.loaded, true) {
+            return;
+        }
+        self.push(asm::ldr(T1, SP, area::FP));
+        // `FP_LOADED` is the one value with bit 1: over the three instructions after the check.
+        self.push(asm::test_branch(true, T1, 1, 4));
+        self.check(Branch::Cbz(T1), index, Reason::Interpret);
+        self.push(asm::adr(T2, 2));
+        let here = self.start + self.code.len() as u32;
+        self.push(asm::b(self.load.wrapping_sub(here) as i32));
+    }
+
+    /// `LDR` and `STR` of a SIMD&FP register.
+    fn vector_load_or_store(&mut self, op: Op, size: Size, rt: u8, addr: Addr, index: usize) -> Option<()> {
+        use Op::*;
+        self.mode.memory.then_some(())?;
+        let store = matches!(op, Str | Stur);
+        (store || matches!(op, Ldr | Ldur)).then_some(())?;
+        self.floating(index);
+        let writeback = self.address(addr, index)?;
+        self.translate(self.mode.view, store, size.bytes(), 1, index);
+        self.push(asm::access_v(size.log2(), !store, u32::from(rt), T0));
+        self.write_back(writeback);
+        Some(())
+    }
+
+    fn vector_pair(&mut self, op: Op, size: Size, rt: u8, rt2: u8, addr: Addr, index: usize) -> Option<()> {
+        use Op::*;
+        self.mode.memory.then_some(())?;
+        let load = matches!(op, Ldp | Ldnp);
+        (load || matches!(op, Stp | Stnp)).then_some(())?;
+        // CONSTRAINED UNPREDICTABLE.
+        if load && rt == rt2 {
+            return None;
+        }
+        self.floating(index);
+        let writeback = self.address(addr, index)?;
+        self.translate(self.mode.view, !load, 2 * size.bytes(), 1, index);
+        self.push(asm::pair_v(size.log2(), load, u32::from(rt), u32::from(rt2), T0));
+        self.write_back(writeback);
+        Some(())
+    }
+
+    /// `LD1` to `LD4` and `ST1` to `ST4`, of `bytes` in all: the instruction itself from the
+    /// address in `T0`, without its post-index, which is made after it.
+    fn structure(&mut self, word: u32, store: bool, bytes: u32, addr: Addr, index: usize) -> Option<()> {
+        self.mode.memory.then_some(())?;
+        let rn = match addr {
+            Addr::Offset { rn, .. } | Addr::Post { rn, .. } | Addr::PostReg { rn, .. } => rn,
+            _ => return None,
+        };
+        self.floating(index);
+        self.address(Addr::Offset { rn, imm: 0 }, index)?;
+        self.translate(self.mode.view, store, bytes, 1, index);
+        // Bit 23 says post-index and bits 20 to 16 by what; the base is bits 9 to 5.
+        self.push((word & !((1 << 23) | (31 << RM) | (31 << RN))) | (T0 << RN));
+        match addr {
+            Addr::Post { imm, .. } => self.write_back(Some((rn, imm))),
+            Addr::PostReg { rm, .. } => {
+                let base = self.value(rn, T1);
+                let by = self.value(rm, T2);
+                let host = Self::destination(rn, T1);
+                self.push(asm::add(host, base, by));
+                self.keep(rn, host);
+            }
+            _ => {}
+        }
+        Some(())
+    }
+
+    /// The system registers kept in the area, and `FPCR` and `FPSR`.
     fn system_register(&mut self, read: bool, number: u16, rt: Reg, index: usize) -> Option<()> {
-        use emu_a64cpu::reg;
         let kernel = self.mode.view != 0;
+        if number == reg::FPCR || number == reg::FPSR {
+            self.floating(index);
+            let control = number == reg::FPCR;
+            if read {
+                let host = Self::destination(rt, T0);
+                if host != ZR {
+                    // The host may lack a bit of `FPCR` the guest has, so the area's is read.
+                    self.push(if control { asm::ldr(host, SP, area::FPCR) } else { asm::mrs_fpsr(host) });
+                    self.keep(rt, host);
+                }
+            } else {
+                let value = self.value(rt, T0);
+                self.immediate(T1, if control { area::FPCR_WRITABLE } else { area::FPSR_WRITABLE });
+                // `and x15, value, x16`.
+                self.push(asm::and(T0, value, T1));
+                if control {
+                    self.push(asm::str(T0, SP, area::FPCR));
+                    self.push(asm::msr_fpcr(T0));
+                } else {
+                    self.push(asm::msr_fpsr(T0));
+                }
+            }
+            return Some(());
+        }
         if number == reg::NZCV {
             if read {
                 let host = Self::destination(rt, T0);

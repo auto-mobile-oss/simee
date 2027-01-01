@@ -7,16 +7,20 @@ use emu_a64dec::{Args, Insn, Op, Reg, Size};
 use crate::float::{BFLOAT, DOUBLE, Float, Format, HALF, Rounding, SINGLE};
 use crate::{Cx, Done, Env, Ran, integer, vector, vector_memory};
 
+/// Whether floating point and Advanced SIMD trap where the CPU is. For a translator.
+pub fn trapped(cpu: &CpuState) -> bool {
+    match (cpu.sys.cpacr >> 20) & 3 {
+        3 => false,
+        1 => cpu.pstate.el == 0,
+        _ => true,
+    }
+}
+
 /// Everything here traps when `CPACR_EL1.FPEN` says so, `FPCR` and `FPSR` included: 0b01 traps EL0,
 /// 0b11 nothing and the others EL0 and EL1 (Arm ARM D24.2, "CPACR_EL1"). The syndrome is that of a
 /// trap from AArch64, with `CV` set and `COND` always.
 pub(crate) fn check(cpu: &CpuState) -> Result<(), Exception> {
-    let trapped = match (cpu.sys.cpacr >> 20) & 3 {
-        3 => false,
-        1 => cpu.pstate.el == 0,
-        _ => true,
-    };
-    if trapped { Err(Exception::new(class::FP_ACCESS, (1 << 24) | (0xe << 20))) } else { Ok(()) }
+    if trapped(cpu) { Err(Exception::new(class::FP_ACCESS, (1 << 24) | (0xe << 20))) } else { Ok(()) }
 }
 
 pub(crate) fn execute<E: Env>(cx: &mut Cx<'_, E>, insn: &Insn) -> Ran {
