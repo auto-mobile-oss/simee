@@ -718,7 +718,7 @@ impl Cache {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_arch = "aarch64"))]
     pub(crate) fn listed(&self) -> usize {
         self.read().regions.iter().map(|r| r.keys.len()).sum()
     }
