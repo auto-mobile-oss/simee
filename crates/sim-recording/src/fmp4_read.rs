@@ -5,6 +5,8 @@
 
 use std::fmt;
 
+use sim_core::color::Color;
+
 use crate::fmp4::{self, ticks_to_ns};
 
 /// A box that doesn't fit its parent, a box that should be there and isn't.
@@ -24,9 +26,12 @@ type Result<T> = std::result::Result<T, Error>;
 /// What an init segment says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Init {
-    /// SPS and PPS NAL units, without start codes.
+    /// SPS and PPS NAL units, without start codes. An SPS that doesn't say its colors gets [`Init::color`] here,
+    /// so whatever decodes with it reads the samples as they were written.
     pub sps: Vec<u8>,
     pub pps: Vec<u8>,
+    /// The colors: the SPS's, else the `colr` box's, else [`Color::SCREEN`] (a Mac's recording from before #6476).
+    pub color: Color,
     /// The picture size the SPS says (0 when it can't be read).
     pub width: u32,
     pub height: u32,
@@ -171,7 +176,10 @@ pub fn read_init(init: &[u8]) -> Result<Init> {
     let pps_len = be16(avcc, at + 1)?;
     let pps = avcc.get(at + 3..at + 3 + pps_len).ok_or(Error("avcC's PPS is cut short"))?.to_vec();
     let (width, height) = fmp4::sps_size(&sps).unwrap_or((0, 0));
-    Ok(Init { sps, pps, width, height, timescale: timescale.max(1), length_size })
+    let said = fmp4::sps_color(&sps);
+    let color = said.or_else(|| Color::from_colr(child(avc1, b"colr").ok()?)).unwrap_or_default();
+    let sps = if said.is_none() { sim_core::sps::labeled_sps(&sps, color).unwrap_or(sps) } else { sps };
+    Ok(Init { sps, pps, color, width, height, timescale: timescale.max(1), length_size })
 }
 
 /// The samples of a media segment (`styp`, `moof`, `mdat`).

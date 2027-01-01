@@ -120,7 +120,7 @@ fn a_ring_save_decodes_the_screen_at_its_origin_from_the_idr_before_it() {
     let (out, fed) = o.decode(0, 6, true).unwrap();
     assert_eq!(fed, samples(0..=6));
     assert_eq!(out.last(), Some(&(6, 6)), "the frame handed out last is the one asked for, by its counter");
-    assert_eq!(o.seen.lock().unwrap().starts, [VideoStream { fourcc: Fourcc::H264, width: 96, height: 160 }]);
+    assert_eq!(o.seen.lock().unwrap().starts, [VideoStream { fourcc: Fourcc::H264, width: 96, height: 160, color: Default::default() }]);
 }
 
 #[test]
@@ -263,7 +263,10 @@ fn a_transcode_committed_mid_session_plays_on_from_the_webm() {
     let (out, fed) = o.decode(20, 25, true).unwrap();
     assert_eq!(fed, samples(120..=125), "decoded from the WebM's keyframe at that time");
     assert_eq!(out, (20..=25).map(|i| (i, 100 + i as u8)).collect::<Vec<_>>(), "each frame is the WebM's at its time");
-    assert_eq!(o.seen.lock().unwrap().starts.last(), Some(&VideoStream { fourcc: Fourcc::Vp9, width: 96, height: 160 }));
+    assert_eq!(
+        o.seen.lock().unwrap().starts.last(),
+        Some(&VideoStream { fourcc: Fourcc::Vp9, width: 96, height: 160, color: Default::default() })
+    );
     assert_eq!(o.decode(26, 26, false).unwrap(), (vec![(26, 126)], vec![126]), "a step forward carries on");
     // The first segment, read before the switch, comes from the WebM now too.
     assert_eq!(o.decode(0, 2, true).unwrap(), ((0..=2).map(|i| (i, 100 + i as u8)).collect(), samples(100..=102)));
@@ -271,21 +274,21 @@ fn a_transcode_committed_mid_session_plays_on_from_the_webm() {
 
 #[test]
 fn ffmpeg_reads_ivf_without_probing_frames_and_writes_every_picture() {
-    let args = pipe_args("6.1.1").join(" ");
+    let args = pipe_args("6.1.1", Default::default()).join(" ");
     assert!(args.contains("-probesize 32 -analyzeduration 0 -fpsprobesize 0 -flags low_delay"), "{args}");
     assert!(
-        args.contains("-copyts -f ivf -i pipe:0 -an -vf select='mod(pts,2)'"),
+        args.contains("-copyts -f ivf -i pipe:0 -an -vf select='mod(pts,2)',scale=in_color_matrix=bt709:in_range=tv:"),
         "a unit's time says whether its picture is kept: {args}"
     );
     assert!(args.contains("-fps_mode passthrough") && args.ends_with("-threads 1 -f rawvideo -pix_fmt rgba pipe:1"), "{args}");
-    assert!(pipe_args("4.4.2").join(" ").contains("-vsync 0"));
+    assert!(pipe_args("4.4.2", Default::default()).join(" ").contains("-vsync 0"));
 }
 
 #[test]
 fn a_missing_ffmpeg_says_what_to_install() {
     let missing = || sim_core::ffmpeg::Status::Missing { why: "ffmpeg isn't installed".into() };
     let mut pipe = FfmpegPipe::with(missing, Duration::from_secs(1), Duration::from_secs(1));
-    let err = pipe.start(VideoStream { fourcc: Fourcc::Vp9, width: 8, height: 8 }).unwrap_err();
+    let err = pipe.start(VideoStream { fourcc: Fourcc::Vp9, width: 8, height: 8, color: Default::default() }).unwrap_err();
     assert!(err.starts_with("unsupported: playback needs ffmpeg and ffmpeg isn't installed") && err.contains("install ffmpeg"), "{err}");
 }
 
