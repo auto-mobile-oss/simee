@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use super::*;
-use crate::a11y::Bounds;
+use sim_core::a11y::Bounds;
 
 fn n(id: &str, label: &str, at: [i32; 4], actions: &[&str], children: Vec<Value>) -> Value {
     json!({"key": format!("{id}/{label}"), "role": "group", "label": label, "identifier": id, "actions": actions,

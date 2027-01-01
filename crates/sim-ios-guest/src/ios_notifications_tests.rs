@@ -1,5 +1,5 @@
 use super::*;
-use crate::a11y::Bounds;
+use sim_core::a11y::Bounds;
 
 fn row(app: &str, title: &str, text: &str, stacked: bool) -> TrayRow {
     let given = |s: &str| (!s.is_empty()).then(|| s.to_owned());

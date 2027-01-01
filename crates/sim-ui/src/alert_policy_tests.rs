@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use serde_json::json;
 
 use super::*;
-use crate::a11y::Bounds;
+use sim_core::a11y::Bounds;
 
 fn button(key: &str, label: &str, kind: ButtonKind, x: i32) -> Button {
     Button {

@@ -9,9 +9,9 @@ use std::path::Path;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::a11y::{A11yNode, FlatNode, Role, ios_ax};
 use crate::host_app::{Step, StoodIn};
 use crate::host_test::Ending;
+use sim_core::a11y::{A11yNode, FlatNode, Role, ios_ax};
 use sim_core::apple_runtime::Runtime;
 use sim_core::platform::AppleOs;
 
@@ -451,8 +451,8 @@ pub fn elements(tree: &Value, pid: u32, bundle_id: &str) -> Result<Vec<FlatNode>
     };
     let mut root = A11yNode::new(Role::Application);
     root.children = seen.windows.into_iter().map(|w| w.root).collect();
-    crate::a11y::finish(&mut root, false);
-    Ok(crate::a11y::flatten(&root))
+    sim_core::a11y::finish(&mut root, false);
+    Ok(sim_core::a11y::flatten(&root))
 }
 
 #[cfg(test)]

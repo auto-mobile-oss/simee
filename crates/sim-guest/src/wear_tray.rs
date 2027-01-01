@@ -15,7 +15,7 @@
 
 use std::collections::HashSet;
 
-use crate::a11y::{A11yNode, Bounds, Role};
+use sim_core::a11y::{A11yNode, Bounds, Role};
 
 /// The package that draws the notification stream, the alerts and the app list.
 pub const WEAR_SYSTEM_UI: &str = "com.google.android.clockwork.sysui";

@@ -12,8 +12,8 @@
 
 use serde_json::{Value, json};
 
-use crate::a11y::wire::{Node, ObserveFrame, Window};
-use crate::a11y::{Bounds, Role};
+use sim_core::a11y::wire::{Node, ObserveFrame, Window};
+use sim_core::a11y::{Bounds, Role};
 
 const SYSTEM_UI: &str = "com.android.systemui";
 const ROW: &str = "expandableNotificationRow";

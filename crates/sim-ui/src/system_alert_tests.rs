@@ -1,8 +1,8 @@
 use serde_json::{Value, json};
 
 use super::*;
-use crate::a11y::ios_ax::{Reply, Screen, parse};
-use crate::a11y::ios_wire::{self, Read};
+use sim_core::a11y::ios_ax::{Reply, Screen, parse};
+use sim_core::a11y::ios_wire::{self, Read};
 
 const ANDROID: &str = include_str!("../../sim-a11y/testdata/a11y-observe-android-api36.jsonl");
 const IOS_ALERT: &str = include_str!("../../sim-a11y/testdata/a11y-axserver-alert-ios26.5.json");
@@ -359,8 +359,8 @@ fn the_contacts_prompts_second_page_is_an_alert_whose_last_button_grants() {
         assert!(detect(&f).is_none(), "an app's own page");
         f.windows[0].app = Some("com.apple.ContactsUI.LimitedAccessPromptView".into());
         let kids = &mut f.windows[0].root.as_mut().expect("root").children;
-        kids[1].bounds = Some(crate::a11y::Bounds { x: 105, y: 2135, width: 996, height: 153 });
-        kids[2].bounds = Some(crate::a11y::Bounds { x: 105, y: 2336, width: 996, height: 153 });
+        kids[1].bounds = Some(sim_core::a11y::Bounds { x: 105, y: 2135, width: 996, height: 153 });
+        kids[2].bounds = Some(sim_core::a11y::Bounds { x: 105, y: 2336, width: 996, height: 153 });
         let a = detect(&f).expect("alert");
         assert_eq!((a.kind, a.title.as_deref()), (Kind::Permission, Some("How do you want to share contacts?")));
         assert_eq!(pick(&a, &Press::Accept).expect("accept").label.as_deref(), Some(labels[1]));

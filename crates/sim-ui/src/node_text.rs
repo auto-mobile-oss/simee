@@ -115,7 +115,7 @@ impl Field {
         }
         let center = (i32::try_from(x + w / 2).unwrap_or(i32::MAX), i32::try_from(y + h / 2).unwrap_or(i32::MAX));
         let native = &node["native"];
-        let secure = crate::a11y::ios_ax::is_secure(
+        let secure = sim_core::a11y::ios_ax::is_secure(
             native["automation_type"].as_i64(),
             native["traits"].as_u64().unwrap_or(0),
             native["class"].as_str(),

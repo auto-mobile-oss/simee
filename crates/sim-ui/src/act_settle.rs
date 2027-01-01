@@ -24,8 +24,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
-use crate::a11y::act::Quiet;
-use crate::a11y::wire::{Node, ObserveFrame, Window};
+use sim_core::a11y::act::Quiet;
+use sim_core::a11y::wire::{Node, ObserveFrame, Window};
 
 /// AutoMobile's `DEFAULT_SETTLE_TIMEOUT_MS`.
 pub const DEFAULT_TIMEOUT_MS: u64 = 2500;

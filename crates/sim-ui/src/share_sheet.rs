@@ -17,8 +17,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::a11y::Bounds;
-use crate::a11y::wire::{Node, ObserveFrame, Window};
+use sim_core::a11y::Bounds;
+use sim_core::a11y::wire::{Node, ObserveFrame, Window};
 
 const INTENT_RESOLVER: &str = "com.android.intentresolver";
 const SUGGESTED_APPS: &str = "com.android.intentresolver:id/suggested_apps_container";

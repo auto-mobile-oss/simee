@@ -23,8 +23,8 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
-use crate::a11y::wire::{Node, ObserveFrame, Window};
-use crate::a11y::{Bounds, Role};
+use sim_core::a11y::wire::{Node, ObserveFrame, Window};
+use sim_core::a11y::{Bounds, Role};
 
 /// AutoMobile's UIKitCore paste labels: `locale<TAB>allow<TAB>generic deny<TAB>runtimes`.
 const PASTE_TABLE: &str = include_str!("../testdata/uikitcore-paste-strings.tsv");
@@ -324,7 +324,7 @@ fn button_kind_by_id(package: &str, name: &str) -> Option<ButtonKind> {
 
 /// The alert view in front of any other under `n` (a later sibling is drawn over an earlier one).
 fn front_alert_view(n: &Node) -> Option<&Node> {
-    if crate::a11y::ios_ax::is_alert_node(&n.native) { Some(n) } else { n.children.iter().rev().find_map(front_alert_view) }
+    if sim_core::a11y::ios_ax::is_alert_node(&n.native) { Some(n) } else { n.children.iter().rev().find_map(front_alert_view) }
 }
 
 /// The app iOS 18 and later ask the second half of the contacts question with ("Select Contacts" or

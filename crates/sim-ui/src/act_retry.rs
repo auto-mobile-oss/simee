@@ -27,8 +27,8 @@ use std::cell::RefCell;
 
 use serde_json::{Value, json};
 
-use crate::a11y::wire::ObserveFrame;
 use crate::act_settle::{self, Judgment, Options, Outcome, PRE_RETRY_DELAY_MS, RETRY_AFTER_MS, Snapshot};
+use sim_core::a11y::wire::ObserveFrame;
 
 /// The pause between the two taps of a double tap, from the end of the first to the start of the second.
 /// Android's `GestureDetector` takes a second down less than 40 ms after the first up for another

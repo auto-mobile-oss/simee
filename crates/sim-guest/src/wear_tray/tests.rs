@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use serde_json::Value;
 
 use super::*;
-use crate::a11y::{finish, uiautomator};
+use sim_core::a11y::{finish, uiautomator};
 
 const ALERT_FULL: &str = include_str!("../../testdata/wear-tray/ctrlproxy-alert-full.json");
 const ALERT_SHY: &str = include_str!("../../testdata/wear-tray/ctrlproxy-alert-shy-over-launcher.json");
