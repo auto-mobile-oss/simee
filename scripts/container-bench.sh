@@ -75,6 +75,9 @@ boot() {
     fi
     sleep 0.25
   done
+  # Where the boot's time went, by the guest's own clock (ms since the kernel's, here the container's init's start).
+  timeout 30 adb -s "$serial" logcat -d -b events 2>/dev/null | tr -d '\r' | sed -n 's/.*\(boot_progress_[a-z_]*\): \([0-9]*\).*/PHASE '"$name"' \1 \2/p' >>"$result"
+  timeout 30 adb -s "$serial" shell getprop 2>/dev/null | tr -d '\r' | sed -n 's/^\[ro.boottime.\(.*\)\]: \[\(.*\)\]/BOOTTIME '"$name"' \1 \2/p' >>"$result"
   say "BOOT $name launched_ms $launched boot_completed_ms $booted home_ms ${shown:-never}"
 }
 
