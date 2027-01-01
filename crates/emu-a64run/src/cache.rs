@@ -123,15 +123,39 @@ pub(crate) struct Found {
 /// What the index has of a key. `at` is 0 where the first instruction isn't translated.
 #[derive(Clone, Copy)]
 struct Entry {
-    at: u32,
-    region: u16,
+    /// The word the block is at (below `REGION_SHIFT`), 0 for none, and the region it is counted in.
+    place: u32,
+    /// Which of `Books::infos` is its page's.
+    page: u32,
     seq: u64,
 }
 
+/// The word of a block is below this: a branch reaches 128 MiB, 2^25 words.
+const REGION_SHIFT: u32 = 25;
+
 impl Entry {
-    fn found(self) -> Option<Found> {
-        (self.at != 0).then_some(Found { at: self.at as usize, seq: self.seq })
+    fn new(at: Option<usize>, region: usize, page: u32, seq: u64) -> Entry {
+        Entry { place: at.unwrap_or(0) as u32 | (region as u32) << REGION_SHIFT, page, seq }
     }
+
+    fn region(self) -> usize {
+        (self.place >> REGION_SHIFT) as usize
+    }
+
+    fn found(self) -> Option<Found> {
+        let at = self.place & ((1 << REGION_SHIFT) - 1);
+        (at != 0).then_some(Found { at: at as usize, seq: self.seq })
+    }
+}
+
+/// What the index knows of a page of guest memory that it has blocks of.
+struct PageInfo {
+    page: u64,
+    keys: Vec<Packed>,
+    /// What the page held when its first block was made, and the `IC IALLU` count when it was last
+    /// known to hold it still.
+    hash: u128,
+    checked: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -157,8 +181,11 @@ struct Region {
 
 struct Books {
     index: HashMap<Packed, Entry, Quickly>,
-    /// The physical pages `index` has something of, and the keys of each.
-    pages: HashMap<u64, Vec<Packed>, Quickly>,
+    /// The physical pages `index` has something of, and the number of each's `infos`.
+    pages: HashMap<u64, u32, Quickly>,
+    infos: Vec<PageInfo>,
+    /// Numbers of `infos` that are free.
+    spare: Vec<u32>,
     regions: Vec<Region>,
     filling: usize,
     /// The branches that lead into another region: where, and the word they had.
@@ -202,6 +229,23 @@ pub(crate) enum Published {
     Had(Option<Found>),
 }
 
+/// What [`Cache::lookup`] found.
+pub(crate) enum Lookup {
+    Miss,
+    /// The block, or the first instruction's not being translated.
+    Hit(Option<Found>),
+    /// A block, but `IC IALLU` has been run since its page was last known to be as it was: see
+    /// [`Cache::verify`]. The number is what to say there.
+    Stale(u64),
+}
+
+/// What [`Cache::verify`] found.
+pub(crate) enum Verified {
+    Yes(Option<Found>),
+    /// The page is not what it was: its blocks are gone.
+    Changed,
+}
+
 /// What [`Cache::link`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Linked {
@@ -221,6 +265,8 @@ pub(crate) struct Cache {
     epoch: AtomicU64,
     /// Counts what makes a block made from bytes read earlier wrong.
     drops: AtomicU64,
+    /// Counts `IC IALLU`s.
+    all: AtomicU64,
     /// The number of the last block added.
     published: AtomicU64,
     evictions: AtomicU64,
@@ -258,6 +304,8 @@ impl Cache {
         let books = Books {
             index: HashMap::default(),
             pages: HashMap::default(),
+            infos: Vec::new(),
+            spare: Vec::new(),
             regions,
             filling: 0,
             linked: HashMap::default(),
@@ -270,6 +318,7 @@ impl Cache {
             books: RwLock::new(books),
             epoch: AtomicU64::new(1),
             drops: AtomicU64::new(1),
+            all: AtomicU64::new(1),
             published: AtomicU64::new(0),
             evictions: AtomicU64::new(0),
         }))
@@ -344,9 +393,40 @@ impl Cache {
         cpu.running.store(u64::MAX, SeqCst);
     }
 
-    /// What the index has for `key`: `None` if nothing.
-    pub(crate) fn lookup(&self, key: &Key) -> Option<Option<Found>> {
-        self.read().index.get(&key.packed()).map(|e| e.found())
+    /// What the index has for `key`.
+    pub(crate) fn lookup(&self, key: &Key) -> Lookup {
+        let all = self.all.load(SeqCst);
+        let b = self.read();
+        match b.index.get(&key.packed()) {
+            None => Lookup::Miss,
+            Some(e) if b.infos[e.page as usize].checked == all => Lookup::Hit(e.found()),
+            Some(_) => Lookup::Stale(all),
+        }
+    }
+
+    /// The page of a stale block holds what it held when its blocks were made, if `hash` is its
+    /// hash: its blocks are good. `all` is what [`Lookup::Stale`] said, before the hash was made.
+    pub(crate) fn verify(&self, key: &Key, hash: u128, all: u64) -> Verified {
+        let mut b = self.write();
+        let Some(e) = b.index.get(&key.packed()).copied() else { return Verified::Changed };
+        let info = &mut b.infos[e.page as usize];
+        if info.hash == hash {
+            info.checked = info.checked.max(all);
+            return Verified::Yes(e.found());
+        }
+        self.remove_page(&mut b, e.page);
+        Verified::Changed
+    }
+
+    /// Takes a page's blocks out of the index.
+    fn remove_page(&self, b: &mut Books, id: u32) {
+        let info = &mut b.infos[id as usize];
+        let (page, keys) = (info.page, std::mem::take(&mut info.keys));
+        for key in keys {
+            b.index.remove(&key);
+        }
+        b.pages.remove(&page);
+        b.spare.push(id);
     }
 
     /// A chunk to put blocks in, or `None` if there is none yet: the oldest region is waiting
@@ -404,20 +484,23 @@ impl Cache {
         let keys = std::mem::take(&mut b.regions[r].keys);
         let mut pages = Vec::new();
         for key in keys {
-            if b.index.get(&key).is_some_and(|e| usize::from(e.region) == r) {
+            if let Some(e) = b.index.get(&key).copied()
+                && e.region() == r
+            {
                 b.index.remove(&key);
-                pages.push(key.place & !0xfff);
+                pages.push(e.page);
             }
         }
         pages.sort_unstable();
         pages.dedup();
-        for page in pages {
-            if let Some(keys) = b.pages.get_mut(&page) {
-                let index = &b.index;
-                keys.retain(|k| index.contains_key(k));
-                if keys.is_empty() {
-                    b.pages.remove(&page);
-                }
+        for id in pages {
+            let index = &b.index;
+            let info = &mut b.infos[id as usize];
+            info.keys.retain(|k| index.contains_key(k));
+            if info.keys.is_empty() {
+                let page = info.page;
+                b.pages.remove(&page);
+                b.spare.push(id);
             }
         }
         // The branches in this region go with it; those into it are put back as they were made.
@@ -439,8 +522,9 @@ impl Cache {
     }
 
     /// Adds the block made at `at` (a chunk's), or the first instruction's not being translated
-    /// (`None`), for `key`. `drops` is what [`Cache::drops`] said before its bytes were read.
-    pub(crate) fn publish(&self, key: Key, at: Option<usize>, drops: u64) -> Result<Published, Refused> {
+    /// (`None`), for `key`. `drops` is what [`Cache::drops`] said before its bytes were read, and
+    /// `hash` says what the page holds, for the first block of a page.
+    pub(crate) fn publish(&self, key: Key, at: Option<usize>, drops: u64, hash: &dyn Fn() -> Option<u128>) -> Result<Published, Refused> {
         let mut b = self.write();
         let packed = key.packed();
         if self.drops.load(SeqCst) != drops {
@@ -453,10 +537,29 @@ impl Cache {
         if matches!(b.regions[region].state, State::Draining(_)) {
             return Err(Refused::Evicted);
         }
+        let id = match b.pages.get(&key.page) {
+            Some(&id) => id,
+            None => {
+                let Some(hash) = hash() else { return Err(Refused::Dropped) };
+                let info = PageInfo { page: key.page, keys: Vec::new(), hash, checked: self.all.load(SeqCst) };
+                let id = match b.spare.pop() {
+                    Some(id) => {
+                        b.infos[id as usize] = info;
+                        id
+                    }
+                    None => {
+                        b.infos.push(info);
+                        b.infos.len() as u32 - 1
+                    }
+                };
+                b.pages.insert(key.page, id);
+                id
+            }
+        };
         let seq = self.published.load(SeqCst) + 1;
-        b.index.insert(packed, Entry { at: at.unwrap_or(0) as u32, region: region as u16, seq });
+        b.index.insert(packed, Entry::new(at, region, id, seq));
         b.regions[region].keys.push(packed);
-        b.pages.entry(key.page).or_default().push(packed);
+        b.infos[id as usize].keys.push(packed);
         self.published.store(seq, SeqCst);
         Ok(Published::Added(at.map(|at| Found { at, seq })))
     }
@@ -489,21 +592,28 @@ impl Cache {
             return false;
         }
         let mut b = self.write();
-        let Some(keys) = b.pages.remove(&page) else { return false };
-        for key in keys {
-            b.index.remove(&key);
-        }
+        let Some(&id) = b.pages.get(&page) else { return false };
+        self.remove_page(&mut b, id);
         true
     }
 
-    /// Any code may have changed.
+    /// Any code may have changed. What is in the index stays until a lookup finds that its page is
+    /// not what it was.
     pub(crate) fn drop_all(&self) {
         self.drops.fetch_add(1, SeqCst);
-        let mut b = self.write();
-        b.index.clear();
-        b.pages.clear();
-        for region in &mut b.regions {
-            region.keys.clear();
-        }
+        self.all.fetch_add(1, SeqCst);
     }
+}
+
+/// What a page holds, as two 64-bit hashes of its words.
+pub(crate) fn hash_page(bytes: &[u8]) -> u128 {
+    let (mut a, mut b) = (0x243f_6a88_85a3_08d3u64, 0x1319_8a2e_0370_7344u64);
+    for chunk in bytes.chunks(8) {
+        let mut word = [0; 8];
+        word[..chunk.len()].copy_from_slice(chunk);
+        let w = u64::from_le_bytes(word);
+        a = (a ^ w).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(27);
+        b = (b.rotate_left(13) ^ w).wrapping_mul(0xc2b2_ae3d_27d4_eb4f) ^ a;
+    }
+    u128::from(a) << 64 | u128::from(b)
 }

@@ -36,7 +36,7 @@ mod counts;
 #[cfg(all(test, target_arch = "aarch64", any(target_os = "linux", target_os = "macos")))]
 mod tests;
 
-use cache::{Cache, Chunk, Cpu, Found, Key, Linked, Published, Quickly, Refused};
+use cache::{Cache, Chunk, Cpu, Found, Key, Linked, Lookup, Published, Quickly, Refused, Verified};
 use code::Area;
 use counts::{Class, Counts};
 
@@ -463,11 +463,24 @@ impl Translator {
         let physical = self.fetch(cpu, pc)?;
         let key = Key { pc, page: physical & !0xfff, mode };
         let found = match self.cache.lookup(&key) {
-            Some(found) => {
+            Lookup::Hit(found) => {
                 self.counts.found += 1;
                 found
             }
-            None => self.make(key, physical)?,
+            Lookup::Stale(all) => {
+                let hash = page_hash(&self.ram, key.page)?;
+                match self.cache.verify(&key, hash, all) {
+                    Verified::Yes(found) => {
+                        self.counts.verified += 1;
+                        found
+                    }
+                    Verified::Changed => {
+                        self.counts.changed += 1;
+                        self.make(key, physical)?
+                    }
+                }
+            }
+            Lookup::Miss => self.make(key, physical)?,
         };
         // The tag is made again: making the block may have emptied what it counts.
         let tag = ((self.generation as u32 & ((1 << GENERATION_BITS) - 1)) << 13) | (self.regime << 4) | cache::mode_bits(&mode) as u32;
@@ -480,7 +493,7 @@ impl Translator {
     fn link(&mut self, cpu: &CpuState, view: u32, site: usize, at: usize) {
         let Some(physical) = self.fetch(cpu, cpu.pc) else { return };
         let key = Key { pc: cpu.pc, page: physical & !0xfff, mode: self.mode(cpu, view) };
-        let Some(Some(found)) = self.cache.lookup(&key) else { return };
+        let Lookup::Hit(Some(found)) = self.cache.lookup(&key) else { return };
         if found.at != at {
             return;
         }
@@ -527,7 +540,8 @@ impl Translator {
                 at
             });
             self.counts.making_ns += began.elapsed().as_nanos() as u64;
-            match self.cache.publish(key, at, drops) {
+            let ram = &self.ram;
+            match self.cache.publish(key, at, drops, &|| page_hash(ram, key.page)) {
                 Ok(Published::Added(found)) => {
                     self.stats.blocks += u64::from(found.is_some());
                     return Some(found);
@@ -710,6 +724,13 @@ fn view(cpu: &CpuState) -> Option<u32> {
 /// Whether the page is not Device memory.
 fn normal(cpu: &CpuState, page: Page) -> bool {
     (cpu.sys.mair >> (8 * u32::from(page.attribute & 7))) & 0xf0 != 0
+}
+
+/// What the page at `physical` holds, if it is RAM.
+fn page_hash(ram: &[Ram], physical: u64) -> Option<u128> {
+    let (ram, offset) = ram_at(ram, physical, 0x1000)?;
+    let mut bytes = [0; 0x1000];
+    ram.view.read(offset, &mut bytes).then(|| cache::hash_page(&bytes))
 }
 
 fn ram_at(ram: &[Ram], physical: u64, len: u64) -> Option<(&Ram, u64)> {

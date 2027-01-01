@@ -735,6 +735,15 @@ fn key(pc: u64) -> Key {
     Key { pc, page: pc & !0xfff, mode: Mode { view: 0, memory: true, check_sp: false, host: Features::NONE } }
 }
 
+/// What the index has for the key at `pc`, when it is not stale.
+fn hit(cache: &Cache, pc: u64) -> Option<Option<Found>> {
+    match cache.lookup(&key(pc)) {
+        Lookup::Miss => None,
+        Lookup::Hit(found) => Some(found),
+        Lookup::Stale(_) => panic!("stale"),
+    }
+}
+
 /// Puts a block of `len` words in the next room of `chunk`, and the index.
 fn add(cache: &Cache, chunk: &mut Chunk, pc: u64, len: usize) -> Found {
     let at = chunk.next;
@@ -742,7 +751,7 @@ fn add(cache: &Cache, chunk: &mut Chunk, pc: u64, len: usize) -> Found {
     // SAFETY: the chunk is this test's.
     unsafe { cache.code.put(at, &vec![emu_a64gen::asm::b(1); len]) };
     chunk.next += len;
-    match cache.publish(key(pc), Some(at), cache.drops()) {
+    match cache.publish(key(pc), Some(at), cache.drops(), &|| Some(0)) {
         Ok(Published::Added(Some(found))) => found,
         _ => panic!("not added"),
     }
@@ -776,7 +785,7 @@ fn the_oldest_region_is_evicted_whole_and_written_again_only_when_no_one_holds_i
     // The first region's blocks are gone, the later ones are not.
     let region = |f: &Found| f.at / SMALL.region;
     for (pc, found) in &made {
-        let known = cache.lookup(&key(*pc)).map(|f| f.unwrap());
+        let known = hit(&cache, *pc);
         assert_eq!(known.is_none(), region(found) == 0, "{pc:#x} in region {}", region(found));
     }
     // A vCPU that holds the cache at the count before keeps the region from being written.
@@ -811,7 +820,7 @@ fn a_link_into_a_region_is_put_back_when_it_is_evicted() {
     assert_eq!(cache.link(site, &key(0x1000), target), Linked::Not);
     fill_until(&cache, 1);
     assert_eq!(cache.code.word(site), original);
-    assert!(cache.lookup(&key(0x1000)).is_none());
+    assert!(hit(&cache, 0x1000).is_none());
 }
 
 #[test]
@@ -834,16 +843,39 @@ fn a_link_waits_for_a_vcpu_that_has_not_synchronized_for_the_block() {
 }
 
 #[test]
+fn after_ic_iallu_a_block_is_found_again_if_its_page_is_as_it_was_and_gone_if_not() {
+    let cache = Cache::of(4, SMALL).unwrap();
+    let chunk = cache.chunk().unwrap();
+    let hash = |n: u8| cache::hash_page(&[n; 4096]);
+    let at = chunk.next;
+    // SAFETY: the words are this test's.
+    unsafe { cache.code.put(at, &[emu_a64gen::asm::b(1); 8]) };
+    assert!(matches!(cache.publish(key(0x1000), Some(at), cache.drops(), &|| Some(hash(1))), Ok(Published::Added(Some(_)))));
+    let kept = cache.drops();
+    assert!(matches!(cache.lookup(&key(0x1000)), Lookup::Hit(Some(_))));
+    cache.drop_all();
+    assert_ne!(cache.drops(), kept);
+    let Lookup::Stale(all) = cache.lookup(&key(0x1000)) else { panic!("not stale") };
+    // Its page is as it was: good, and not stale again until the next.
+    assert!(matches!(cache.verify(&key(0x1000), hash(1), all), Verified::Yes(Some(_))));
+    assert!(matches!(cache.lookup(&key(0x1000)), Lookup::Hit(Some(_))));
+    cache.drop_all();
+    let Lookup::Stale(all) = cache.lookup(&key(0x1000)) else { panic!("not stale") };
+    assert!(matches!(cache.verify(&key(0x1000), hash(2), all), Verified::Changed));
+    assert!(matches!(cache.lookup(&key(0x1000)), Lookup::Miss));
+}
+
+#[test]
 fn a_block_made_from_bytes_read_before_a_drop_is_not_added() {
     let cache = Cache::of(4, SMALL).unwrap();
     let mut chunk = cache.chunk().unwrap();
     let before = cache.drops();
     assert!(!cache.drop_page(0x1000));
-    assert!(matches!(cache.publish(key(0x1000), Some(chunk.next), before), Err(Refused::Dropped)));
+    assert!(matches!(cache.publish(key(0x1000), Some(chunk.next), before, &|| Some(0)), Err(Refused::Dropped)));
     let found = add(&cache, &mut chunk, 0x1000, 16);
-    assert_eq!(cache.lookup(&key(0x1000)), Some(Some(found)));
+    assert_eq!(hit(&cache, 0x1000), Some(Some(found)));
     assert!(cache.drop_page(0x1000));
-    assert_eq!(cache.lookup(&key(0x1000)), None);
+    assert_eq!(hit(&cache, 0x1000), None);
 }
 
 /// `x0` counts up to `rounds * adds`: a straight line of `adds` instructions, repeated.
