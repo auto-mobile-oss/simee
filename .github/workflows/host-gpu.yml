@@ -50,7 +50,7 @@ jobs:
           - name: arm64
             runs-on: ubuntu-24.04-arm
             abi: arm64-v8a
-            env: '{"EMU_ARM_CPU":"interpreter","EMU_ARM_TRANSLATE":"1"}'
+            env: '{"EMU_ARM_CPU":"interpreter","EMU_ARM_TRANSLATE":"1","HOST_GPU_SHOT_SECONDS":"1800"}'
             boot: 20000
     name: lavapipe as the host's driver, ${{ matrix.name }}
     runs-on: ${{ matrix.runs-on }}

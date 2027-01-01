@@ -4,7 +4,7 @@
 # driver is the loader's own llvmpipe, which the probe accepts only with EMU_HOST_GPU_ALLOW_SOFTWARE=1. Everything else
 # is the path a GPU takes: no driver of the renderer's is named, the loader finds it, the renderer asks it for opaque
 # file descriptors alone (no shared memory of the renderer's), and emu maps each blob through the descriptor the driver
-# exports. The boot has to reach the launcher, drawn, and a swipe has to change it.
+# exports. The boot has to reach the launcher, drawn, and a swipe has to change it (where there is an adb).
 #
 #   scripts/ci/host-gpu-standin.sh <emu> <adb> <avd> <output dir> [boot seconds]
 #
@@ -44,7 +44,8 @@ log=$out/boot.log
 start=$SECONDS
 "$emu" -avd "$avd" -gpu host -port "$port" -profile full -no-audio -no-snapshot -verbose -logcat-output "$log.logcat" >"$log" 2>&1 &
 pid=$!
-"$adb_bin" start-server >/dev/null
+# Google ships no arm64 Linux adb: without one the console takes the screenshot and the swipe is left out.
+if [ -x "$adb_bin" ]; then "$adb_bin" start-server >/dev/null; else adb_bin=; fi
 while ! grep -aq '^emu: boot completed in' "$log"; do
   kill -0 "$pid" 2>/dev/null || fail "emu exited before the boot completed: $(tail -5 "$log")"
   [ $((SECONDS - start)) -lt "$limit" ] || fail "no boot completed in $limit s"
@@ -59,22 +60,36 @@ grep -aq 'memory shared as OpaqueFd' "$log" || fail "the memory wasn't shared as
 if grep -aE "^emu: gpu: .*can't map|^emu: -gpu host: .*running" "$log"; then fail "a blob couldn't be mapped, or the GPU was given up"; fi
 
 # The launcher is drawn (the boot animation is under 30 KB, the wallpaper alone over 600), and a swipe changes it.
+# console <command>: one command on emu's console, with its token.
+console() {
+  local token
+  token=$(cat "$HOME/.emulator_console_auth_token")
+  exec 3<>"/dev/tcp/127.0.0.1/$port"
+  printf 'auth %s\r\n%s\r\nquit\r\n' "$token" "$1" >&3
+  timeout 30 cat <&3 || true
+  exec 3>&-
+}
+screen() {
+  if [ -n "$adb_bin" ]; then adb exec-out screencap -p >"$1" 2>/dev/null; else console "screenshot $(realpath "$1")" >/dev/null; fi
+}
 shot() {
-  local until=$((SECONDS + 120))
+  local until=$((SECONDS + ${HOST_GPU_SHOT_SECONDS:-120}))
   while [ "$SECONDS" -lt "$until" ]; do
-    if adb exec-out screencap -p >"$1" 2>/dev/null && python3 -I "$here/png-drawn.py" "$@"; then return; fi
+    if screen "$1" && python3 -I "$here/png-drawn.py" "$@"; then return; fi
     sleep 2
   done
   fail "the screen never showed what $1 should"
 }
 sleep 20
 shot "$out/launcher.png" 200000
-adb shell 'input swipe 360 1100 360 300 300; sleep 2'
-shot "$out/drawer.png" 50000
-if cmp -s "$out/launcher.png" "$out/drawer.png"; then fail "a swipe up changed nothing on the screen"; fi
+if [ -n "$adb_bin" ]; then
+  adb shell 'input swipe 360 1100 360 300 300; sleep 2'
+  shot "$out/drawer.png" 50000
+  if cmp -s "$out/launcher.png" "$out/drawer.png"; then fail "a swipe up changed nothing on the screen"; fi
+fi
 
 kill -INT "$pid"
 wait "$pid" || true
 pid=
-if grep -aE 'F DEBUG.*(surfaceflinger|composer|allocator|system_server|systemui)' "$log.logcat"; then fail "a service that draws crashed"; fi
+if [ -f "$log.logcat" ] && grep -aE 'F DEBUG.*(surfaceflinger|composer|allocator|system_server|systemui)' "$log.logcat"; then fail "a service that draws crashed"; fi
 echo "-gpu host drew the launcher on the loader's llvmpipe, memory as opaque descriptors, in $((SECONDS - start)) s" | tee -a "$out/summary.txt"
