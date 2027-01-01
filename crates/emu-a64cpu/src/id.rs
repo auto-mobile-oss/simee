@@ -20,8 +20,12 @@ pub const DCZID: u64 = 4;
 pub const ZVA_BYTES: u64 = 64;
 
 /// EL0 and EL1 in AArch64 only, the GIC's system registers, and floating point and Advanced SIMD
-/// with half precision (both fields 1), and `CSV3` 1: a CPU that runs one instruction at a time
-/// speculates nothing, so EL0 has no data to get from a kernel address it can't read.
+/// with half precision (both fields 1), and `CSV3` 1. The reason is this CPU's, not a claim that
+/// nothing here speculates (translated code runs speculatively on the host): EL0 reads memory only
+/// through a view of the TLB (the interpreter's and the translator's) that holds the pages the
+/// tables give EL0, each filled after the permission check, so a kernel address misses and faults
+/// before any data is read, whatever the guest maps. KPTI adds no protection on this CPU. It is no
+/// claim against speculation attacks on the host (docs/design/arm64-translator.md).
 pub const PFR0: u64 = 0x1 | (0x1 << 4) | (0x1 << 16) | (0x1 << 20) | (1 << 24) | (1 << 60);
 
 /// Armv8 debug with two breakpoints and two watchpoints, the least there is; no PMU. The registers

@@ -22,142 +22,142 @@ set_option maxRecDepth 2048
 namespace simee.a64walk
 
 /-- [simee_emu_a64walk::VALID]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 47:0-47:30
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 49:0-49:30
     Visibility: public -/
 @[global_simps, irreducible] def VALID : Result Std.U64 := 1#u64 <<< 0#i32
 
 /-- [simee_emu_a64walk::TABLE_OR_PAGE]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 49:0-49:38
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 51:0-51:38
     Visibility: public -/
 @[global_simps, irreducible]
 def TABLE_OR_PAGE : Result Std.U64 := 1#u64 <<< 1#i32
 
 /-- [simee_emu_a64walk::AP_EL0]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 51:0-51:31
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 53:0-53:31
     Visibility: public -/
 @[global_simps, irreducible] def AP_EL0 : Result Std.U64 := 1#u64 <<< 6#i32
 
 /-- [simee_emu_a64walk::AP_READ_ONLY]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 53:0-53:37
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 55:0-55:37
     Visibility: public -/
 @[global_simps, irreducible]
 def AP_READ_ONLY : Result Std.U64 := 1#u64 <<< 7#i32
 
 /-- [simee_emu_a64walk::AF]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 55:0-55:28
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 57:0-57:28
     Visibility: public -/
 @[global_simps, irreducible] def AF : Result Std.U64 := 1#u64 <<< 10#i32
 
 /-- [simee_emu_a64walk::NOT_GLOBAL]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 57:0-57:36
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 59:0-59:36
     Visibility: public -/
 @[global_simps, irreducible]
 def NOT_GLOBAL : Result Std.U64 := 1#u64 <<< 11#i32
 
 /-- [simee_emu_a64walk::PXN]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 58:0-58:29
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 60:0-60:29
     Visibility: public -/
 @[global_simps, irreducible] def PXN : Result Std.U64 := 1#u64 <<< 53#i32
 
 /-- [simee_emu_a64walk::UXN]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 59:0-59:29
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 61:0-61:29
     Visibility: public -/
 @[global_simps, irreducible] def UXN : Result Std.U64 := 1#u64 <<< 54#i32
 
 /-- [simee_emu_a64walk::PXN_TABLE]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 61:0-61:35
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 63:0-63:35
     Visibility: public -/
 @[global_simps, irreducible] def PXN_TABLE : Result Std.U64 := 1#u64 <<< 59#i32
 
 /-- [simee_emu_a64walk::UXN_TABLE]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 62:0-62:35
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 64:0-64:35
     Visibility: public -/
 @[global_simps, irreducible] def UXN_TABLE : Result Std.U64 := 1#u64 <<< 60#i32
 
 /-- [simee_emu_a64walk::AP_TABLE_NO_EL0]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 64:0-64:41
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 66:0-66:41
     Visibility: public -/
 @[global_simps, irreducible]
 def AP_TABLE_NO_EL0 : Result Std.U64 := 1#u64 <<< 61#i32
 
 /-- [simee_emu_a64walk::AP_TABLE_READ_ONLY]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 66:0-66:44
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 68:0-68:44
     Visibility: public -/
 @[global_simps, irreducible]
 def AP_TABLE_READ_ONLY : Result Std.U64 := 1#u64 <<< 62#i32
 
 /-- [simee_emu_a64walk::ADDRESS]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 68:0-68:47
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 70:0-70:47
     Visibility: public -/
 @[global_simps, irreducible] def ADDRESS : Std.U64 := 281474976710655#u64
 
 /-- [simee_emu_a64walk::TCR_EPD0]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 71:0-71:33
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 73:0-73:33
     Visibility: public -/
 @[global_simps, irreducible] def TCR_EPD0 : Result Std.U64 := 1#u64 <<< 7#i32
 
 /-- [simee_emu_a64walk::TCR_A1]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 72:0-72:32
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 74:0-74:32
     Visibility: public -/
 @[global_simps, irreducible] def TCR_A1 : Result Std.U64 := 1#u64 <<< 22#i32
 
 /-- [simee_emu_a64walk::TCR_EPD1]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 73:0-73:34
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 75:0-75:34
     Visibility: public -/
 @[global_simps, irreducible] def TCR_EPD1 : Result Std.U64 := 1#u64 <<< 23#i32
 
 /-- [simee_emu_a64walk::TCR_AS]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 74:0-74:32
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 76:0-76:32
     Visibility: public -/
 @[global_simps, irreducible] def TCR_AS : Result Std.U64 := 1#u64 <<< 36#i32
 
 /-- [simee_emu_a64walk::TCR_TBI0]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 75:0-75:34
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 77:0-77:34
     Visibility: public -/
 @[global_simps, irreducible] def TCR_TBI0 : Result Std.U64 := 1#u64 <<< 37#i32
 
 /-- [simee_emu_a64walk::TCR_TBI1]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 76:0-76:34
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 78:0-78:34
     Visibility: public -/
 @[global_simps, irreducible] def TCR_TBI1 : Result Std.U64 := 1#u64 <<< 38#i32
 
 /-- [simee_emu_a64walk::TCR_E0PD0]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 78:0-78:35
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 80:0-80:35
     Visibility: public -/
 @[global_simps, irreducible] def TCR_E0PD0 : Result Std.U64 := 1#u64 <<< 55#i32
 
 /-- [simee_emu_a64walk::TCR_E0PD1]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 79:0-79:35
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 81:0-81:35
     Visibility: public -/
 @[global_simps, irreducible] def TCR_E0PD1 : Result Std.U64 := 1#u64 <<< 56#i32
 
 /-- [simee_emu_a64walk::SCTLR_WXN]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 81:0-81:35
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 83:0-83:35
     Visibility: public -/
 @[global_simps, irreducible] def SCTLR_WXN : Result Std.U64 := 1#u64 <<< 19#i32
 
 /-- [simee_emu_a64walk::{impl core::clone::Clone for simee_emu_a64walk::Granule}::clone]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 93:9-93:14
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 95:9-95:14
     Visibility: public -/
 def Granule.Insts.CoreCloneClone.clone (self : Granule) : Result Granule := do
   ok self
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::clone::Clone for simee_emu_a64walk::Granule}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 93:9-93:14 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 95:9-95:14 -/
 @[reducible]
 def Granule.Insts.CoreCloneClone : core.clone.Clone Granule := {
   clone := Granule.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::marker::Copy for simee_emu_a64walk::Granule}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 93:16-93:20 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 95:16-95:20 -/
 @[reducible]
 def Granule.Insts.CoreMarkerCopy : core.marker.Copy Granule := {
   cloneInst := Granule.Insts.CoreCloneClone
 }
 
 /-- [simee_emu_a64walk::{impl core::fmt::Debug for simee_emu_a64walk::Granule}::fmt]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 93:22-93:27
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 95:22-95:27
     Visibility: public -/
 def Granule.Insts.CoreFmtDebug.fmt
   (self : Granule) (f : core.fmt.Formatter) :
@@ -168,14 +168,14 @@ def Granule.Insts.CoreFmtDebug.fmt
   | Granule.Medium => core.fmt.Formatter.write_str f (toStr "Medium")
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::fmt::Debug for simee_emu_a64walk::Granule}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 93:22-93:27 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 95:22-95:27 -/
 @[reducible]
 def Granule.Insts.CoreFmtDebug : core.fmt.Debug Granule := {
   fmt := Granule.Insts.CoreFmtDebug.fmt
 }
 
 /-- [simee_emu_a64walk::{impl core::cmp::PartialEq<simee_emu_a64walk::Granule> for simee_emu_a64walk::Granule}::eq]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 93:29-93:38
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 95:29-95:38
     Visibility: public -/
 def Granule.Insts.CoreCmpPartialEqGranule.eq
   (self : Granule) (other : Granule) : Result Bool := do
@@ -184,7 +184,7 @@ def Granule.Insts.CoreCmpPartialEqGranule.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::cmp::PartialEq<simee_emu_a64walk::Granule> for simee_emu_a64walk::Granule}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 93:29-93:38 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 95:29-95:38 -/
 @[reducible]
 def Granule.Insts.CoreCmpPartialEqGranule : core.cmp.PartialEq Granule Granule
   := {
@@ -192,14 +192,14 @@ def Granule.Insts.CoreCmpPartialEqGranule : core.cmp.PartialEq Granule Granule
 }
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::marker::StructuralPartialEq for simee_emu_a64walk::Granule}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 93:29-93:38 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 95:29-95:38 -/
 @[reducible]
 def Granule.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq Granule := {
 }
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::cmp::Eq for simee_emu_a64walk::Granule}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 93:40-93:42 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 95:40-95:42 -/
 @[reducible]
 impl_def Granule.Insts.CoreCmpEq : core.cmp.Eq Granule := {
   partialEqInst := Granule.Insts.CoreCmpPartialEqGranule
@@ -208,7 +208,7 @@ impl_def Granule.Insts.CoreCmpEq : core.cmp.Eq Granule := {
 }
 
 /-- [simee_emu_a64walk::granule_shift]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 102:0-107:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 104:0-109:1
     Visibility: public -/
 def granule_shift (granule : Granule) : Result Std.U32 := do
   match granule with
@@ -216,7 +216,7 @@ def granule_shift (granule : Granule) : Result Std.U32 := do
   | Granule.Medium => ok 14#u32
 
 /-- [simee_emu_a64walk::level_shift]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 112:0-125:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 114:0-127:1
     Visibility: public -/
 def level_shift (granule : Granule) (level : Std.U8) : Result Std.U32 := do
   let page ← granule_shift granule
@@ -234,27 +234,27 @@ def level_shift (granule : Granule) (level : Std.U8) : Result Std.U32 := do
   page + i
 
 /-- [simee_emu_a64walk::{impl core::clone::Clone for simee_emu_a64walk::Half}::clone]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 128:9-128:14
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 130:9-130:14
     Visibility: public -/
 def Half.Insts.CoreCloneClone.clone (self : Half) : Result Half := do
   ok self
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::clone::Clone for simee_emu_a64walk::Half}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 128:9-128:14 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 130:9-130:14 -/
 @[reducible]
 def Half.Insts.CoreCloneClone : core.clone.Clone Half := {
   clone := Half.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::marker::Copy for simee_emu_a64walk::Half}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 128:16-128:20 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 130:16-130:20 -/
 @[reducible]
 def Half.Insts.CoreMarkerCopy : core.marker.Copy Half := {
   cloneInst := Half.Insts.CoreCloneClone
 }
 
 /-- [simee_emu_a64walk::{impl core::fmt::Debug for simee_emu_a64walk::Half}::fmt]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 128:22-128:27
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 130:22-130:27
     Visibility: public -/
 def Half.Insts.CoreFmtDebug.fmt
   (self : Half) (f : core.fmt.Formatter) :
@@ -273,14 +273,14 @@ def Half.Insts.CoreFmtDebug.fmt
     "Half ttbr granule size disabled top_byte_ignored unprivileged_faults") s
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::fmt::Debug for simee_emu_a64walk::Half}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 128:22-128:27 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 130:22-130:27 -/
 @[reducible]
 def Half.Insts.CoreFmtDebug : core.fmt.Debug Half := {
   fmt := Half.Insts.CoreFmtDebug.fmt
 }
 
 /-- [simee_emu_a64walk::{impl core::cmp::PartialEq<simee_emu_a64walk::Half> for simee_emu_a64walk::Half}::eq]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 128:29-128:38
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 130:29-130:38
     Visibility: public -/
 def Half.Insts.CoreCmpPartialEqHalf.eq
   (self : Half) (other : Half) : Result Bool := do
@@ -302,27 +302,27 @@ def Half.Insts.CoreCmpPartialEqHalf.eq
   else ok false
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::cmp::PartialEq<simee_emu_a64walk::Half> for simee_emu_a64walk::Half}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 128:29-128:38 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 130:29-130:38 -/
 @[reducible]
 def Half.Insts.CoreCmpPartialEqHalf : core.cmp.PartialEq Half Half := {
   eq := Half.Insts.CoreCmpPartialEqHalf.eq
 }
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::marker::StructuralPartialEq for simee_emu_a64walk::Half}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 128:29-128:38 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 130:29-130:38 -/
 @[reducible]
 def Half.Insts.CoreMarkerStructuralPartialEq : core.marker.StructuralPartialEq
   Half := {
 }
 
 /-- [simee_emu_a64walk::{impl core::cmp::Eq for simee_emu_a64walk::Half}::assert_fields_are_eq]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 128:40-128:42
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 130:40-130:42
     Visibility: public -/
 def Half.Insts.CoreCmpEq.assert_fields_are_eq (self : Half) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::cmp::Eq for simee_emu_a64walk::Half}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 128:40-128:42 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 130:40-130:42 -/
 @[reducible]
 def Half.Insts.CoreCmpEq : core.cmp.Eq Half := {
   partialEqInst := Half.Insts.CoreCmpPartialEqHalf
@@ -330,28 +330,28 @@ def Half.Insts.CoreCmpEq : core.cmp.Eq Half := {
 }
 
 /-- [simee_emu_a64walk::{impl core::clone::Clone for simee_emu_a64walk::Translation}::clone]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 143:9-143:14
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 145:9-145:14
     Visibility: public -/
 def Translation.Insts.CoreCloneClone.clone
   (self : Translation) : Result Translation := do
   ok self
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::clone::Clone for simee_emu_a64walk::Translation}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 143:9-143:14 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 145:9-145:14 -/
 @[reducible]
 def Translation.Insts.CoreCloneClone : core.clone.Clone Translation := {
   clone := Translation.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::marker::Copy for simee_emu_a64walk::Translation}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 143:16-143:20 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 145:16-145:20 -/
 @[reducible]
 def Translation.Insts.CoreMarkerCopy : core.marker.Copy Translation := {
   cloneInst := Translation.Insts.CoreCloneClone
 }
 
 /-- [simee_emu_a64walk::{impl core::fmt::Debug for simee_emu_a64walk::Translation}::fmt]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 143:22-143:27
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 145:22-145:27
     Visibility: public -/
 def Translation.Insts.CoreFmtDebug.fmt
   (self : Translation) (f : core.fmt.Formatter) :
@@ -370,14 +370,14 @@ def Translation.Insts.CoreFmtDebug.fmt
     s
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::fmt::Debug for simee_emu_a64walk::Translation}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 143:22-143:27 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 145:22-145:27 -/
 @[reducible]
 def Translation.Insts.CoreFmtDebug : core.fmt.Debug Translation := {
   fmt := Translation.Insts.CoreFmtDebug.fmt
 }
 
 /-- [simee_emu_a64walk::{impl core::cmp::PartialEq<simee_emu_a64walk::Translation> for simee_emu_a64walk::Translation}::eq]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 143:29-143:38
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 145:29-145:38
     Visibility: public -/
 def Translation.Insts.CoreCmpPartialEqTranslation.eq
   (self : Translation) (other : Translation) : Result Bool := do
@@ -399,7 +399,7 @@ def Translation.Insts.CoreCmpPartialEqTranslation.eq
   else ok false
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::cmp::PartialEq<simee_emu_a64walk::Translation> for simee_emu_a64walk::Translation}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 143:29-143:38 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 145:29-145:38 -/
 @[reducible]
 def Translation.Insts.CoreCmpPartialEqTranslation : core.cmp.PartialEq
   Translation Translation := {
@@ -407,21 +407,21 @@ def Translation.Insts.CoreCmpPartialEqTranslation : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::marker::StructuralPartialEq for simee_emu_a64walk::Translation}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 143:29-143:38 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 145:29-145:38 -/
 @[reducible]
 def Translation.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq Translation := {
 }
 
 /-- [simee_emu_a64walk::{impl core::cmp::Eq for simee_emu_a64walk::Translation}::assert_fields_are_eq]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 143:40-143:42
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 145:40-145:42
     Visibility: public -/
 def Translation.Insts.CoreCmpEq.assert_fields_are_eq
   (self : Translation) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::cmp::Eq for simee_emu_a64walk::Translation}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 143:40-143:42 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 145:40-145:42 -/
 @[reducible]
 def Translation.Insts.CoreCmpEq : core.cmp.Eq Translation := {
   partialEqInst := Translation.Insts.CoreCmpPartialEqTranslation
@@ -429,7 +429,7 @@ def Translation.Insts.CoreCmpEq : core.cmp.Eq Translation := {
 }
 
 /-- [simee_emu_a64walk::region_size]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 162:0-171:1 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 164:0-173:1 -/
 def region_size (field : Std.U64) : Result Std.U8 := do
   let i ← lift (field &&& 63#u64)
   let size ← lift (UScalar.cast .U8 i)
@@ -440,7 +440,7 @@ def region_size (field : Std.U64) : Result Std.U8 := do
        else ok size
 
 /-- [simee_emu_a64walk::output_size]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 174:0-189:1 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 176:0-191:1 -/
 def output_size (field : Std.U64) : Result Std.U8 := do
   let ips ← lift (field &&& 7#u64)
   if ips = 0#u64
@@ -459,7 +459,7 @@ def output_size (field : Std.U64) : Result Std.U8 := do
              else ok 48#u8
 
 /-- [simee_emu_a64walk::asid_of]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 192:0-195:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 194:0-197:1
     Visibility: public -/
 def asid_of (register : Std.U64) (sixteen : Bool) : Result Std.U16 := do
   let i ← register >>> 48#i32
@@ -469,7 +469,7 @@ def asid_of (register : Std.U64) (sixteen : Bool) : Result Std.U16 := do
   else ok (asid &&& 255#u16)
 
 /-- [simee_emu_a64walk::{simee_emu_a64walk::Translation}::new]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 199:4-227:5
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 201:4-229:5
     Visibility: public -/
 def Translation.new
   (physical_bits : Std.U8) (tcr : Std.U64) (ttbr0 : Std.U64) (ttbr1 : Std.U64)
@@ -543,27 +543,27 @@ def Translation.new
     }
 
 /-- [simee_emu_a64walk::{impl core::clone::Clone for simee_emu_a64walk::Reach}::clone]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 231:9-231:14
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 233:9-233:14
     Visibility: public -/
 def Reach.Insts.CoreCloneClone.clone (self : Reach) : Result Reach := do
   ok self
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::clone::Clone for simee_emu_a64walk::Reach}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 231:9-231:14 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 233:9-233:14 -/
 @[reducible]
 def Reach.Insts.CoreCloneClone : core.clone.Clone Reach := {
   clone := Reach.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::marker::Copy for simee_emu_a64walk::Reach}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 231:16-231:20 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 233:16-233:20 -/
 @[reducible]
 def Reach.Insts.CoreMarkerCopy : core.marker.Copy Reach := {
   cloneInst := Reach.Insts.CoreCloneClone
 }
 
 /-- [simee_emu_a64walk::{impl core::fmt::Debug for simee_emu_a64walk::Reach}::fmt]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 231:22-231:27
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 233:22-233:27
     Visibility: public -/
 def Reach.Insts.CoreFmtDebug.fmt
   (self : Reach) (f : core.fmt.Formatter) :
@@ -576,14 +576,14 @@ def Reach.Insts.CoreFmtDebug.fmt
   | Reach.Fetch => core.fmt.Formatter.write_str f (toStr "Fetch")
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::fmt::Debug for simee_emu_a64walk::Reach}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 231:22-231:27 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 233:22-233:27 -/
 @[reducible]
 def Reach.Insts.CoreFmtDebug : core.fmt.Debug Reach := {
   fmt := Reach.Insts.CoreFmtDebug.fmt
 }
 
 /-- [simee_emu_a64walk::{impl core::cmp::PartialEq<simee_emu_a64walk::Reach> for simee_emu_a64walk::Reach}::eq]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 231:29-231:38
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 233:29-233:38
     Visibility: public -/
 def Reach.Insts.CoreCmpPartialEqReach.eq
   (self : Reach) (other : Reach) : Result Bool := do
@@ -592,21 +592,21 @@ def Reach.Insts.CoreCmpPartialEqReach.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::cmp::PartialEq<simee_emu_a64walk::Reach> for simee_emu_a64walk::Reach}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 231:29-231:38 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 233:29-233:38 -/
 @[reducible]
 def Reach.Insts.CoreCmpPartialEqReach : core.cmp.PartialEq Reach Reach := {
   eq := Reach.Insts.CoreCmpPartialEqReach.eq
 }
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::marker::StructuralPartialEq for simee_emu_a64walk::Reach}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 231:29-231:38 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 233:29-233:38 -/
 @[reducible]
 def Reach.Insts.CoreMarkerStructuralPartialEq : core.marker.StructuralPartialEq
   Reach := {
 }
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::cmp::Eq for simee_emu_a64walk::Reach}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 231:40-231:42 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 233:40-233:42 -/
 @[reducible]
 impl_def Reach.Insts.CoreCmpEq : core.cmp.Eq Reach := {
   partialEqInst := Reach.Insts.CoreCmpPartialEqReach
@@ -615,27 +615,27 @@ impl_def Reach.Insts.CoreCmpEq : core.cmp.Eq Reach := {
 }
 
 /-- [simee_emu_a64walk::{impl core::clone::Clone for simee_emu_a64walk::Access}::clone]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 240:9-240:14
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 242:9-242:14
     Visibility: public -/
 def Access.Insts.CoreCloneClone.clone (self : Access) : Result Access := do
   ok self
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::clone::Clone for simee_emu_a64walk::Access}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 240:9-240:14 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 242:9-242:14 -/
 @[reducible]
 def Access.Insts.CoreCloneClone : core.clone.Clone Access := {
   clone := Access.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::marker::Copy for simee_emu_a64walk::Access}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 240:16-240:20 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 242:16-242:20 -/
 @[reducible]
 def Access.Insts.CoreMarkerCopy : core.marker.Copy Access := {
   cloneInst := Access.Insts.CoreCloneClone
 }
 
 /-- [simee_emu_a64walk::{impl core::fmt::Debug for simee_emu_a64walk::Access}::fmt]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 240:22-240:27
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 242:22-242:27
     Visibility: public -/
 def Access.Insts.CoreFmtDebug.fmt
   (self : Access) (f : core.fmt.Formatter) :
@@ -648,14 +648,14 @@ def Access.Insts.CoreFmtDebug.fmt
     "Access reach unprivileged") dyn dyn1
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::fmt::Debug for simee_emu_a64walk::Access}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 240:22-240:27 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 242:22-242:27 -/
 @[reducible]
 def Access.Insts.CoreFmtDebug : core.fmt.Debug Access := {
   fmt := Access.Insts.CoreFmtDebug.fmt
 }
 
 /-- [simee_emu_a64walk::{impl core::cmp::PartialEq<simee_emu_a64walk::Access> for simee_emu_a64walk::Access}::eq]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 240:29-240:38
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 242:29-242:38
     Visibility: public -/
 def Access.Insts.CoreCmpPartialEqAccess.eq
   (self : Access) (other : Access) : Result Bool := do
@@ -664,28 +664,28 @@ def Access.Insts.CoreCmpPartialEqAccess.eq
   else ok false
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::cmp::PartialEq<simee_emu_a64walk::Access> for simee_emu_a64walk::Access}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 240:29-240:38 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 242:29-242:38 -/
 @[reducible]
 def Access.Insts.CoreCmpPartialEqAccess : core.cmp.PartialEq Access Access := {
   eq := Access.Insts.CoreCmpPartialEqAccess.eq
 }
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::marker::StructuralPartialEq for simee_emu_a64walk::Access}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 240:29-240:38 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 242:29-242:38 -/
 @[reducible]
 def Access.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq Access := {
 }
 
 /-- [simee_emu_a64walk::{impl core::cmp::Eq for simee_emu_a64walk::Access}::assert_fields_are_eq]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 240:40-240:42
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 242:40-242:42
     Visibility: public -/
 def Access.Insts.CoreCmpEq.assert_fields_are_eq
   (self : Access) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::cmp::Eq for simee_emu_a64walk::Access}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 240:40-240:42 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 242:40-242:42 -/
 @[reducible]
 def Access.Insts.CoreCmpEq : core.cmp.Eq Access := {
   partialEqInst := Access.Insts.CoreCmpPartialEqAccess
@@ -693,27 +693,27 @@ def Access.Insts.CoreCmpEq : core.cmp.Eq Access := {
 }
 
 /-- [simee_emu_a64walk::{impl core::clone::Clone for simee_emu_a64walk::Cause}::clone]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 248:9-248:14
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 250:9-250:14
     Visibility: public -/
 def Cause.Insts.CoreCloneClone.clone (self : Cause) : Result Cause := do
   ok self
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::clone::Clone for simee_emu_a64walk::Cause}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 248:9-248:14 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 250:9-250:14 -/
 @[reducible]
 def Cause.Insts.CoreCloneClone : core.clone.Clone Cause := {
   clone := Cause.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::marker::Copy for simee_emu_a64walk::Cause}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 248:16-248:20 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 250:16-250:20 -/
 @[reducible]
 def Cause.Insts.CoreMarkerCopy : core.marker.Copy Cause := {
   cloneInst := Cause.Insts.CoreCloneClone
 }
 
 /-- [simee_emu_a64walk::{impl core::fmt::Debug for simee_emu_a64walk::Cause}::fmt]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 248:22-248:27
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 250:22-250:27
     Visibility: public -/
 def Cause.Insts.CoreFmtDebug.fmt
   (self : Cause) (f : core.fmt.Formatter) :
@@ -726,14 +726,14 @@ def Cause.Insts.CoreFmtDebug.fmt
   | Cause.Permission => core.fmt.Formatter.write_str f (toStr "Permission")
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::fmt::Debug for simee_emu_a64walk::Cause}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 248:22-248:27 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 250:22-250:27 -/
 @[reducible]
 def Cause.Insts.CoreFmtDebug : core.fmt.Debug Cause := {
   fmt := Cause.Insts.CoreFmtDebug.fmt
 }
 
 /-- [simee_emu_a64walk::{impl core::cmp::PartialEq<simee_emu_a64walk::Cause> for simee_emu_a64walk::Cause}::eq]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 248:29-248:38
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 250:29-250:38
     Visibility: public -/
 def Cause.Insts.CoreCmpPartialEqCause.eq
   (self : Cause) (other : Cause) : Result Bool := do
@@ -742,21 +742,21 @@ def Cause.Insts.CoreCmpPartialEqCause.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::cmp::PartialEq<simee_emu_a64walk::Cause> for simee_emu_a64walk::Cause}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 248:29-248:38 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 250:29-250:38 -/
 @[reducible]
 def Cause.Insts.CoreCmpPartialEqCause : core.cmp.PartialEq Cause Cause := {
   eq := Cause.Insts.CoreCmpPartialEqCause.eq
 }
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::marker::StructuralPartialEq for simee_emu_a64walk::Cause}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 248:29-248:38 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 250:29-250:38 -/
 @[reducible]
 def Cause.Insts.CoreMarkerStructuralPartialEq : core.marker.StructuralPartialEq
   Cause := {
 }
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::cmp::Eq for simee_emu_a64walk::Cause}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 248:40-248:42 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 250:40-250:42 -/
 @[reducible]
 impl_def Cause.Insts.CoreCmpEq : core.cmp.Eq Cause := {
   partialEqInst := Cause.Insts.CoreCmpPartialEqCause
@@ -765,27 +765,27 @@ impl_def Cause.Insts.CoreCmpEq : core.cmp.Eq Cause := {
 }
 
 /-- [simee_emu_a64walk::{impl core::clone::Clone for simee_emu_a64walk::Abort}::clone]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 256:9-256:14
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 258:9-258:14
     Visibility: public -/
 def Abort.Insts.CoreCloneClone.clone (self : Abort) : Result Abort := do
   ok self
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::clone::Clone for simee_emu_a64walk::Abort}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 256:9-256:14 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 258:9-258:14 -/
 @[reducible]
 def Abort.Insts.CoreCloneClone : core.clone.Clone Abort := {
   clone := Abort.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::marker::Copy for simee_emu_a64walk::Abort}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 256:16-256:20 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 258:16-258:20 -/
 @[reducible]
 def Abort.Insts.CoreMarkerCopy : core.marker.Copy Abort := {
   cloneInst := Abort.Insts.CoreCloneClone
 }
 
 /-- [simee_emu_a64walk::{impl core::fmt::Debug for simee_emu_a64walk::Abort}::fmt]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 256:22-256:27
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 258:22-258:27
     Visibility: public -/
 def Abort.Insts.CoreFmtDebug.fmt
   (self : Abort) (f : core.fmt.Formatter) :
@@ -798,14 +798,14 @@ def Abort.Insts.CoreFmtDebug.fmt
     "Abort cause level write") dyn dyn1 dyn2
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::fmt::Debug for simee_emu_a64walk::Abort}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 256:22-256:27 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 258:22-258:27 -/
 @[reducible]
 def Abort.Insts.CoreFmtDebug : core.fmt.Debug Abort := {
   fmt := Abort.Insts.CoreFmtDebug.fmt
 }
 
 /-- [simee_emu_a64walk::{impl core::cmp::PartialEq<simee_emu_a64walk::Abort> for simee_emu_a64walk::Abort}::eq]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 256:29-256:38
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 258:29-258:38
     Visibility: public -/
 def Abort.Insts.CoreCmpPartialEqAbort.eq
   (self : Abort) (other : Abort) : Result Bool := do
@@ -817,28 +817,28 @@ def Abort.Insts.CoreCmpPartialEqAbort.eq
   else ok false
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::cmp::PartialEq<simee_emu_a64walk::Abort> for simee_emu_a64walk::Abort}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 256:29-256:38 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 258:29-258:38 -/
 @[reducible]
 def Abort.Insts.CoreCmpPartialEqAbort : core.cmp.PartialEq Abort Abort := {
   eq := Abort.Insts.CoreCmpPartialEqAbort.eq
 }
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::marker::StructuralPartialEq for simee_emu_a64walk::Abort}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 256:29-256:38 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 258:29-258:38 -/
 @[reducible]
 def Abort.Insts.CoreMarkerStructuralPartialEq : core.marker.StructuralPartialEq
   Abort := {
 }
 
 /-- [simee_emu_a64walk::{impl core::cmp::Eq for simee_emu_a64walk::Abort}::assert_fields_are_eq]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 256:40-256:42
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 258:40-258:42
     Visibility: public -/
 def Abort.Insts.CoreCmpEq.assert_fields_are_eq
   (self : Abort) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::cmp::Eq for simee_emu_a64walk::Abort}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 256:40-256:42 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 258:40-258:42 -/
 @[reducible]
 def Abort.Insts.CoreCmpEq : core.cmp.Eq Abort := {
   partialEqInst := Abort.Insts.CoreCmpPartialEqAbort
@@ -846,7 +846,7 @@ def Abort.Insts.CoreCmpEq : core.cmp.Eq Abort := {
 }
 
 /-- [simee_emu_a64walk::status]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 266:0-274:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 268:0-276:1
     Visibility: public -/
 def status (cause : Cause) (level : Std.U8) : Result Std.U8 := do
   let base ←
@@ -859,14 +859,14 @@ def status (cause : Cause) (level : Std.U8) : Result Std.U8 := do
   ok (base ||| i)
 
 /-- [simee_emu_a64walk::external_status]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 277:0-279:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 279:0-281:1
     Visibility: public -/
 def external_status (level : Std.U8) : Result Std.U8 := do
   let i ← lift (level &&& 3#u8)
   ok (20#u8 ||| i)
 
 /-- [simee_emu_a64walk::syndrome]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 284:0-300:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 286:0-302:1
     Visibility: public -/
 def syndrome
   (status1 : Std.U8) (access : Access) (write : Bool) (from_el0 : Bool) :
@@ -898,27 +898,27 @@ def syndrome
   ok (i3 ||| i5)
 
 /-- [simee_emu_a64walk::{impl core::clone::Clone for simee_emu_a64walk::Page}::clone]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 304:9-304:14
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 306:9-306:14
     Visibility: public -/
 def Page.Insts.CoreCloneClone.clone (self : Page) : Result Page := do
   ok self
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::clone::Clone for simee_emu_a64walk::Page}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 304:9-304:14 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 306:9-306:14 -/
 @[reducible]
 def Page.Insts.CoreCloneClone : core.clone.Clone Page := {
   clone := Page.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::marker::Copy for simee_emu_a64walk::Page}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 304:16-304:20 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 306:16-306:20 -/
 @[reducible]
 def Page.Insts.CoreMarkerCopy : core.marker.Copy Page := {
   cloneInst := Page.Insts.CoreCloneClone
 }
 
 /-- [simee_emu_a64walk::{impl core::fmt::Debug for simee_emu_a64walk::Page}::fmt]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 304:22-304:27
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 306:22-306:27
     Visibility: public -/
 def Page.Insts.CoreFmtDebug.fmt
   (self : Page) (f : core.fmt.Formatter) :
@@ -945,14 +945,14 @@ def Page.Insts.CoreFmtDebug.fmt
     s
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::fmt::Debug for simee_emu_a64walk::Page}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 304:22-304:27 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 306:22-306:27 -/
 @[reducible]
 def Page.Insts.CoreFmtDebug : core.fmt.Debug Page := {
   fmt := Page.Insts.CoreFmtDebug.fmt
 }
 
 /-- [simee_emu_a64walk::{impl core::cmp::PartialEq<simee_emu_a64walk::Page> for simee_emu_a64walk::Page}::eq]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 304:29-304:38
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 306:29-306:38
     Visibility: public -/
 def Page.Insts.CoreCmpPartialEqPage.eq
   (self : Page) (other : Page) : Result Bool := do
@@ -985,27 +985,27 @@ def Page.Insts.CoreCmpPartialEqPage.eq
   else ok false
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::cmp::PartialEq<simee_emu_a64walk::Page> for simee_emu_a64walk::Page}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 304:29-304:38 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 306:29-306:38 -/
 @[reducible]
 def Page.Insts.CoreCmpPartialEqPage : core.cmp.PartialEq Page Page := {
   eq := Page.Insts.CoreCmpPartialEqPage.eq
 }
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::marker::StructuralPartialEq for simee_emu_a64walk::Page}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 304:29-304:38 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 306:29-306:38 -/
 @[reducible]
 def Page.Insts.CoreMarkerStructuralPartialEq : core.marker.StructuralPartialEq
   Page := {
 }
 
 /-- [simee_emu_a64walk::{impl core::cmp::Eq for simee_emu_a64walk::Page}::assert_fields_are_eq]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 304:40-304:42
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 306:40-306:42
     Visibility: public -/
 def Page.Insts.CoreCmpEq.assert_fields_are_eq (self : Page) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::cmp::Eq for simee_emu_a64walk::Page}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 304:40-304:42 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 306:40-306:42 -/
 @[reducible]
 def Page.Insts.CoreCmpEq : core.cmp.Eq Page := {
   partialEqInst := Page.Insts.CoreCmpPartialEqPage
@@ -1013,7 +1013,7 @@ def Page.Insts.CoreCmpEq : core.cmp.Eq Page := {
 }
 
 /-- [simee_emu_a64walk::offset_mask]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 334:0-336:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 336:0-338:1
     Visibility: public -/
 def offset_mask (shift : Std.U32) : Result Std.U64 := do
   if shift >= 64#u32
@@ -1022,7 +1022,7 @@ def offset_mask (shift : Std.U32) : Result Std.U64 := do
        i - 1#u64
 
 /-- [simee_emu_a64walk::physical]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 329:0-331:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 331:0-333:1
     Visibility: public -/
 def physical (page : Page) (va : Std.U64) : Result Std.U64 := do
   let i ← offset_mask page.shift
@@ -1030,7 +1030,7 @@ def physical (page : Page) (va : Std.U64) : Result Std.U64 := do
   ok (page.frame ||| i1)
 
 /-- [simee_emu_a64walk::address_beyond]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 339:0-341:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 341:0-343:1
     Visibility: public -/
 def address_beyond (physical_bits : Std.U8) : Result Std.U64 := do
   if physical_bits >= 48#u8
@@ -1042,7 +1042,7 @@ def address_beyond (physical_bits : Std.U8) : Result Std.U64 := do
     ok (ADDRESS &&& i2)
 
 /-- [simee_emu_a64walk::half]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 344:0-346:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 346:0-348:1
     Visibility: public -/
 def half (translation : Translation) (va : Std.U64) : Result Half := do
   let i ← 1#u64 <<< 55#i32
@@ -1052,7 +1052,7 @@ def half (translation : Translation) (va : Std.U64) : Result Half := do
   else ok translation.lower
 
 /-- [simee_emu_a64walk::in_range]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 351:0-358:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 353:0-360:1
     Visibility: public -/
 def in_range (translation : Translation) (va : Std.U64) : Result Bool := do
   let side ← half translation va
@@ -1076,7 +1076,7 @@ def in_range (translation : Translation) (va : Std.U64) : Result Bool := do
   ok (i5 = want1)
 
 /-- [simee_emu_a64walk::el0_blocked]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 364:0-366:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 366:0-368:1
     Visibility: public -/
 def el0_blocked
   (translation : Translation) (va : Std.U64) (access : Access) :
@@ -1088,27 +1088,27 @@ def el0_blocked
   else ok false
 
 /-- [simee_emu_a64walk::{impl core::clone::Clone for simee_emu_a64walk::Cursor}::clone]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 369:9-369:14
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 371:9-371:14
     Visibility: public -/
 def Cursor.Insts.CoreCloneClone.clone (self : Cursor) : Result Cursor := do
   ok self
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::clone::Clone for simee_emu_a64walk::Cursor}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 369:9-369:14 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 371:9-371:14 -/
 @[reducible]
 def Cursor.Insts.CoreCloneClone : core.clone.Clone Cursor := {
   clone := Cursor.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::marker::Copy for simee_emu_a64walk::Cursor}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 369:16-369:20 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 371:16-371:20 -/
 @[reducible]
 def Cursor.Insts.CoreMarkerCopy : core.marker.Copy Cursor := {
   cloneInst := Cursor.Insts.CoreCloneClone
 }
 
 /-- [simee_emu_a64walk::{impl core::fmt::Debug for simee_emu_a64walk::Cursor}::fmt]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 369:22-369:27
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 371:22-371:27
     Visibility: public -/
 def Cursor.Insts.CoreFmtDebug.fmt
   (self : Cursor) (f : core.fmt.Formatter) :
@@ -1129,14 +1129,14 @@ def Cursor.Insts.CoreFmtDebug.fmt
     "Cursor table level width granule el0 read_only uxn pxn") s
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::fmt::Debug for simee_emu_a64walk::Cursor}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 369:22-369:27 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 371:22-371:27 -/
 @[reducible]
 def Cursor.Insts.CoreFmtDebug : core.fmt.Debug Cursor := {
   fmt := Cursor.Insts.CoreFmtDebug.fmt
 }
 
 /-- [simee_emu_a64walk::{impl core::cmp::PartialEq<simee_emu_a64walk::Cursor> for simee_emu_a64walk::Cursor}::eq]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 369:29-369:38
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 371:29-371:38
     Visibility: public -/
 def Cursor.Insts.CoreCmpPartialEqCursor.eq
   (self : Cursor) (other : Cursor) : Result Bool := do
@@ -1165,28 +1165,28 @@ def Cursor.Insts.CoreCmpPartialEqCursor.eq
   else ok false
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::cmp::PartialEq<simee_emu_a64walk::Cursor> for simee_emu_a64walk::Cursor}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 369:29-369:38 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 371:29-371:38 -/
 @[reducible]
 def Cursor.Insts.CoreCmpPartialEqCursor : core.cmp.PartialEq Cursor Cursor := {
   eq := Cursor.Insts.CoreCmpPartialEqCursor.eq
 }
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::marker::StructuralPartialEq for simee_emu_a64walk::Cursor}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 369:29-369:38 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 371:29-371:38 -/
 @[reducible]
 def Cursor.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq Cursor := {
 }
 
 /-- [simee_emu_a64walk::{impl core::cmp::Eq for simee_emu_a64walk::Cursor}::assert_fields_are_eq]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 369:40-369:42
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 371:40-371:42
     Visibility: public -/
 def Cursor.Insts.CoreCmpEq.assert_fields_are_eq
   (self : Cursor) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::cmp::Eq for simee_emu_a64walk::Cursor}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 369:40-369:42 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 371:40-371:42 -/
 @[reducible]
 def Cursor.Insts.CoreCmpEq : core.cmp.Eq Cursor := {
   partialEqInst := Cursor.Insts.CoreCmpPartialEqCursor
@@ -1194,7 +1194,7 @@ def Cursor.Insts.CoreCmpEq : core.cmp.Eq Cursor := {
 }
 
 /-- [simee_emu_a64walk::start]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 387:0-408:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 389:0-410:1
     Visibility: public -/
 def start
   (translation : Translation) (va : Std.U64) :
@@ -1251,7 +1251,7 @@ def start
   else ok (core.result.Result.Err Cause.Translation)
 
 /-- [simee_emu_a64walk::entry_address]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 411:0-415:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 413:0-417:1
     Visibility: public -/
 def entry_address («at» : Cursor) (va : Std.U64) : Result Std.U64 := do
   let i ← level_shift «at».granule «at».level
@@ -1262,28 +1262,28 @@ def entry_address («at» : Cursor) (va : Std.U64) : Result Std.U64 := do
   ok («at».table ||| i3)
 
 /-- [simee_emu_a64walk::{impl core::clone::Clone for simee_emu_a64walk::Descriptor}::clone]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 418:9-418:14
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 420:9-420:14
     Visibility: public -/
 def Descriptor.Insts.CoreCloneClone.clone
   (self : Descriptor) : Result Descriptor := do
   ok self
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::clone::Clone for simee_emu_a64walk::Descriptor}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 418:9-418:14 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 420:9-420:14 -/
 @[reducible]
 def Descriptor.Insts.CoreCloneClone : core.clone.Clone Descriptor := {
   clone := Descriptor.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::marker::Copy for simee_emu_a64walk::Descriptor}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 418:16-418:20 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 420:16-420:20 -/
 @[reducible]
 def Descriptor.Insts.CoreMarkerCopy : core.marker.Copy Descriptor := {
   cloneInst := Descriptor.Insts.CoreCloneClone
 }
 
 /-- [simee_emu_a64walk::{impl core::fmt::Debug for simee_emu_a64walk::Descriptor}::fmt]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 418:22-418:27
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 420:22-420:27
     Visibility: public -/
 def Descriptor.Insts.CoreFmtDebug.fmt
   (self : Descriptor) (f : core.fmt.Formatter) :
@@ -1304,14 +1304,14 @@ def Descriptor.Insts.CoreFmtDebug.fmt
     core.fmt.Formatter.debug_struct_field1_finish f (toStr "Page") __self_01
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::fmt::Debug for simee_emu_a64walk::Descriptor}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 418:22-418:27 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 420:22-420:27 -/
 @[reducible]
 def Descriptor.Insts.CoreFmtDebug : core.fmt.Debug Descriptor := {
   fmt := Descriptor.Insts.CoreFmtDebug.fmt
 }
 
 /-- [simee_emu_a64walk::{impl core::cmp::PartialEq<simee_emu_a64walk::Descriptor> for simee_emu_a64walk::Descriptor}::eq]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 418:29-418:38
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 420:29-420:38
     Visibility: public -/
 def Descriptor.Insts.CoreCmpPartialEqDescriptor.eq
   (self : Descriptor) (other : Descriptor) : Result Bool := do
@@ -1341,7 +1341,7 @@ def Descriptor.Insts.CoreCmpPartialEqDescriptor.eq
   else ok false
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::cmp::PartialEq<simee_emu_a64walk::Descriptor> for simee_emu_a64walk::Descriptor}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 418:29-418:38 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 420:29-420:38 -/
 @[reducible]
 def Descriptor.Insts.CoreCmpPartialEqDescriptor : core.cmp.PartialEq Descriptor
   Descriptor := {
@@ -1349,21 +1349,21 @@ def Descriptor.Insts.CoreCmpPartialEqDescriptor : core.cmp.PartialEq Descriptor
 }
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::marker::StructuralPartialEq for simee_emu_a64walk::Descriptor}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 418:29-418:38 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 420:29-420:38 -/
 @[reducible]
 def Descriptor.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq Descriptor := {
 }
 
 /-- [simee_emu_a64walk::{impl core::cmp::Eq for simee_emu_a64walk::Descriptor}::assert_fields_are_eq]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 418:40-418:42
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 420:40-420:42
     Visibility: public -/
 def Descriptor.Insts.CoreCmpEq.assert_fields_are_eq
   (self : Descriptor) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::cmp::Eq for simee_emu_a64walk::Descriptor}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 418:40-418:42 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 420:40-420:42 -/
 @[reducible]
 def Descriptor.Insts.CoreCmpEq : core.cmp.Eq Descriptor := {
   partialEqInst := Descriptor.Insts.CoreCmpPartialEqDescriptor
@@ -1371,7 +1371,7 @@ def Descriptor.Insts.CoreCmpEq : core.cmp.Eq Descriptor := {
 }
 
 /-- [simee_emu_a64walk::has_blocks]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 427:0-432:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 429:0-434:1
     Visibility: public -/
 def has_blocks (granule : Granule) (level : Std.U8) : Result Bool := do
   match granule with
@@ -1381,7 +1381,7 @@ def has_blocks (granule : Granule) (level : Std.U8) : Result Bool := do
   | Granule.Medium => ok (level = 2#u8)
 
 /-- [simee_emu_a64walk::valid]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 437:0-439:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 439:0-441:1
     Visibility: public -/
 def valid («at» : Cursor) (entry : Std.U64) : Result Bool := do
   let i ← VALID
@@ -1399,7 +1399,7 @@ def valid («at» : Cursor) (entry : Std.U64) : Result Bool := do
   else ok false
 
 /-- [simee_emu_a64walk::next_table]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 443:0-455:1 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 445:0-457:1 -/
 def next_table («at» : Cursor) (entry : Std.U64) : Result Cursor := do
   let shift ← granule_shift «at».granule
   let i ← lift (entry &&& ADDRESS)
@@ -1462,7 +1462,7 @@ def next_table («at» : Cursor) (entry : Std.U64) : Result Cursor := do
       }
 
 /-- [simee_emu_a64walk::leaf]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 458:0-472:1 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 460:0-474:1 -/
 def leaf («at» : Cursor) (entry : Std.U64) : Result Page := do
   let shift ← level_shift «at».granule «at».level
   let i ← lift (entry &&& ADDRESS)
@@ -1521,7 +1521,7 @@ def leaf («at» : Cursor) (entry : Std.U64) : Result Page := do
     }
 
 /-- [simee_emu_a64walk::step]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 476:0-488:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 478:0-490:1
     Visibility: public -/
 def step
   (translation : Translation) («at» : Cursor) (entry : Std.U64) :
@@ -1559,7 +1559,7 @@ def step
   else ok (Descriptor.Fault Cause.Translation)
 
 /-- [simee_emu_a64walk::allows]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 493:0-520:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 495:0-522:1
     Visibility: public -/
 def allows
   (translation : Translation) (page : Page) (access : Access) :
@@ -1613,7 +1613,7 @@ def allows
           ok (¬ writable)
 
 /-- [simee_emu_a64walk::missing]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 524:0-532:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 526:0-534:1
     Visibility: public -/
 def missing
   (cause : Cause) (level : Std.U8) (access : Access) : Result Abort := do
@@ -1624,7 +1624,7 @@ def missing
   | Reach.Fetch => ok { cause, level, write := false }
 
 /-- [simee_emu_a64walk::refused]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 536:0-544:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 538:0-546:1
     Visibility: public -/
 def refused
   (translation : Translation) (page : Page) (access : Access) :
@@ -1642,27 +1642,27 @@ def refused
     ok { cause := Cause.Permission, level := page.level, write := false }
 
 /-- [simee_emu_a64walk::{impl core::clone::Clone for simee_emu_a64walk::Walked}::clone]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 547:9-547:14
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 549:9-549:14
     Visibility: public -/
 def Walked.Insts.CoreCloneClone.clone (self : Walked) : Result Walked := do
   ok self
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::clone::Clone for simee_emu_a64walk::Walked}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 547:9-547:14 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 549:9-549:14 -/
 @[reducible]
 def Walked.Insts.CoreCloneClone : core.clone.Clone Walked := {
   clone := Walked.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::marker::Copy for simee_emu_a64walk::Walked}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 547:16-547:20 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 549:16-549:20 -/
 @[reducible]
 def Walked.Insts.CoreMarkerCopy : core.marker.Copy Walked := {
   cloneInst := Walked.Insts.CoreCloneClone
 }
 
 /-- [simee_emu_a64walk::{impl core::fmt::Debug for simee_emu_a64walk::Walked}::fmt]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 547:22-547:27
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 549:22-549:27
     Visibility: public -/
 def Walked.Insts.CoreFmtDebug.fmt
   (self : Walked) (f : core.fmt.Formatter) :
@@ -1684,14 +1684,14 @@ def Walked.Insts.CoreFmtDebug.fmt
       "NoMemory address level") __self_01 __self_11
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::fmt::Debug for simee_emu_a64walk::Walked}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 547:22-547:27 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 549:22-549:27 -/
 @[reducible]
 def Walked.Insts.CoreFmtDebug : core.fmt.Debug Walked := {
   fmt := Walked.Insts.CoreFmtDebug.fmt
 }
 
 /-- [simee_emu_a64walk::{impl core::cmp::PartialEq<simee_emu_a64walk::Walked> for simee_emu_a64walk::Walked}::eq]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 547:29-547:38
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 549:29-549:38
     Visibility: public -/
 def Walked.Insts.CoreCmpPartialEqWalked.eq
   (self : Walked) (other : Walked) : Result Bool := do
@@ -1724,28 +1724,28 @@ def Walked.Insts.CoreCmpPartialEqWalked.eq
   else ok false
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::cmp::PartialEq<simee_emu_a64walk::Walked> for simee_emu_a64walk::Walked}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 547:29-547:38 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 549:29-549:38 -/
 @[reducible]
 def Walked.Insts.CoreCmpPartialEqWalked : core.cmp.PartialEq Walked Walked := {
   eq := Walked.Insts.CoreCmpPartialEqWalked.eq
 }
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::marker::StructuralPartialEq for simee_emu_a64walk::Walked}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 547:29-547:38 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 549:29-549:38 -/
 @[reducible]
 def Walked.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq Walked := {
 }
 
 /-- [simee_emu_a64walk::{impl core::cmp::Eq for simee_emu_a64walk::Walked}::assert_fields_are_eq]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 547:40-547:42
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 549:40-549:42
     Visibility: public -/
 def Walked.Insts.CoreCmpEq.assert_fields_are_eq
   (self : Walked) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [simee_emu_a64walk::{impl core::cmp::Eq for simee_emu_a64walk::Walked}]
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 547:40-547:42 -/
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 549:40-549:42 -/
 @[reducible]
 def Walked.Insts.CoreCmpEq : core.cmp.Eq Walked := {
   partialEqInst := Walked.Insts.CoreCmpPartialEqWalked
@@ -1753,7 +1753,7 @@ def Walked.Insts.CoreCmpEq : core.cmp.Eq Walked := {
 }
 
 /-- [simee_emu_a64walk::walk]: loop body 0:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 1:0-583:5
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 1:0-585:5
     Visibility: public -/
 @[rust_loop_body]
 def walk_loop.body
@@ -1781,7 +1781,7 @@ def walk_loop.body
         ok (done (Walked.Fault a, memory1))
 
 /-- [simee_emu_a64walk::walk]: loop 0:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 1:0-583:5
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 1:0-585:5
     Visibility: public -/
 @[rust_loop]
 def walk_loop
@@ -1795,7 +1795,7 @@ def walk_loop
     (memory, «at»)
 
 /-- [simee_emu_a64walk::walk]:
-    Source: 'crates/emu-a64walk/src/lib.rs', lines 559:0-584:1
+    Source: 'crates/emu-a64walk/src/lib.rs', lines 561:0-586:1
     Visibility: public -/
 def walk
   {M : Type _} (MemoryInst : Memory M) (memory : M) (translation : Translation)

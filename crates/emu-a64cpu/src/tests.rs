@@ -87,7 +87,7 @@ fn only_what_is_built_is_offered() {
     assert_eq!(field(reg::ID_AA64ISAR0_EL1, 4), Some(2));
     assert_eq!(field(reg::ID_AA64ISAR0_EL1, 52), Some(0));
     assert_eq!(id::read(reg::ID_AA64ISAR1_EL1).map(|v| v & 0xfff), Some(0));
-    // No speculation (CSV3) and E0PD, which the walker has; nothing else of MMFR2.
+    // CSV3 (EL0's views hold no kernel page) and E0PD, which the walker has; nothing else of MMFR2.
     assert_eq!(field(reg::ID_AA64PFR0_EL1, 60), Some(1));
     assert_eq!(id::read(reg::ID_AA64MMFR2_EL1), Some(1 << 60));
     assert_eq!(id::read(reg::number(3, 0, 0, 7, 3)), Some(0));

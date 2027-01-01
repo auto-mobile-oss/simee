@@ -106,6 +106,60 @@ fn e0pd_stops_an_unprivileged_access_the_tlb_holds() {
 }
 
 #[test]
+fn e0pd_stops_an_unprivileged_access_a_4_kib_entry_holds() {
+    let mut m = Machine::new(&[
+        0xf8400841, // ldtr x1, [x2]
+        0xf8400843, // ldtr x3, [x2]
+        0xf9400044, // ldr x4, [x2]
+        0xf8400845, // ldtr x5, [x2]
+    ]);
+    // Level 3 pages: the code onto itself, and 0x30000 onto itself with EL0 access. A page is in
+    // the TLB's slots, not its blocks.
+    m.ram.poke(0x20000, 0x21003);
+    m.ram.poke(0x21000, 0x22003);
+    m.ram.poke(0x22008, 0x1403);
+    m.ram.poke(0x22000 + 8 * 0x30, 0x30443);
+    m.cpu.sys.tcr = 25 | (1 << 23) | (2 << 32);
+    m.cpu.sys.ttbr0 = 0x20000;
+    m.cpu.sys.mair = 0xff;
+    m.cpu.sys.sctlr |= 1;
+    m.cpu.x[2] = 0x30000;
+    assert_eq!([m.step(), m.step(), m.step()], [Step::Next; 3]);
+    // The entry is in the TLB for both; E0PD0 stops the unprivileged access alone.
+    m.cpu.sys.tcr |= emu_a64walk::TCR_E0PD0;
+    m.step();
+    assert_eq!(m.syndrome(), Some((0x25, 0x04)));
+    assert_eq!(m.cpu.x[5], 0);
+}
+
+#[test]
+fn e0pd1_faults_a_load_at_el0_in_the_upper_half() {
+    let mut m = Machine::new(&[
+        0xf9400041, // ldr x1, [x2]
+    ]);
+    // Both halves are the first GiB's memory with EL0 access: the lower half's for the code, the upper
+    // half's for the data.
+    m.ram.poke(0x20000, 0x441);
+    m.ram.poke(0x21000, 0x441);
+    m.ram.poke(CODE + 0x1000, 0x1122_3344_5566_7788);
+    m.cpu.sys.tcr = 25 | (25 << 16) | (2 << 30) | (2 << 32);
+    m.cpu.sys.ttbr0 = 0x20000;
+    m.cpu.sys.ttbr1 = 0x21000;
+    m.cpu.sys.mair = 0xff;
+    m.cpu.sys.sctlr |= 1;
+    m.el0();
+    m.cpu.x[2] = 0xffff_ff80_0000_0000 + CODE + 0x1000;
+    assert_eq!(m.step(), Step::Next);
+    assert_eq!(m.cpu.x[1], 0x1122_3344_5566_7788);
+    // E0PD1 faults the same load, level 0, from EL0; the code in the lower half still runs.
+    m.cpu.sys.tcr |= emu_a64walk::TCR_E0PD1;
+    (m.cpu.pc, m.cpu.x[1]) = (CODE, 0);
+    m.step();
+    assert_eq!(m.syndrome(), Some((0x24, 0x04)));
+    assert_eq!(m.cpu.x[1], 0);
+}
+
+#[test]
 fn pan_keeps_the_kernel_off_user_pages() {
     let mut m = Machine::new(&[
         0xd2a80002, // mov x2, #0x40000000 ; =1073741824

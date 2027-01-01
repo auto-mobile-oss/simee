@@ -12,8 +12,10 @@
 //! - [`walk`] ends after at most one read per level, whatever another vCPU does meanwhile, and reads
 //!   only descriptors for the address in tables a TTBR or a table descriptor it read names;
 //! - [`allows`] is the manual's permission table;
-//! - [`el0_blocked`] holds exactly for an unprivileged access to a half with its E0PD bit set, and
-//!   [`walk`] then reads nothing;
+//! - [`Translation::new`] sets a half's `unprivileged_faults` from TCR_EL1 bit 55 (E0PD0) and 56
+//!   (E0PD1) and no other bit (`new_e0pd`); [`el0_blocked`] holds exactly for an unprivileged access
+//!   to a half with it set (`el0_blocked_eq`); and when it holds, [`walk`] answers a level 0
+//!   translation fault and reads nothing, in any memory (`walk_blocked`);
 //! - after [`tlb::flush`], [`tlb::lookup`] finds no entry the operation drops, and every other entry
 //!   is as it was.
 //!
