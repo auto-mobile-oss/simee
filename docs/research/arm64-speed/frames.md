@@ -143,8 +143,9 @@ one call each, and every one of the four boots of the last run had the three sca
 1. **Less guest CPU in the RenderThread**: 24 ms of the frame's 27 are the guest running HWUI, Skia and the driver: the CPU
    lanes' translator (native user code halves the median latency of a frame already, 85 to 93 ms against 150). The host's
    `Translator::find` is 14 % of all of its CPU.
-2. **The animations trim by default**, a third off the interval and 38 % off the latency, once its adb command
-   is shown to finish in every boot (the settings could be in the ramdisk's properties or a boot script instead of adb).
+2. **The animations trim by default** (20 to 30 % off the interval, 28 to 40 % off the latency): the owner's call, since an app
+   that waits for an animation never sees it. The settings could be set before `boot completed` (a boot script or the
+   ramdisk's properties) and need no adb.
 3. A 30 Hz display (`-vsync-rate 30`, or `software-lite`'s) for 40 to 55 % less latency at the same 30 frames a second.
 4. The guest driver's waits as sleeps (`EMU_GUEST_WAITS=sleep`, x86 only): 19 % of the RenderThread is the wait and the time
    check, but the host has half its CPU idle and a sleep adds a timer interrupt to each wait, so no gain is expected here;
