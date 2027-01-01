@@ -12,7 +12,8 @@ use crate::errno::{Errno, Result};
 use crate::filter::{CLOCK_REALTIME_ALARM, HEAP_ALLOC, HOST, SO_RCVBUFFORCE};
 use crate::loops::{self, Loops};
 use crate::table::{Object, Table};
-use crate::{mounts, sys};
+use crate::traffic::Traffic;
+use crate::{mounts, sys, usage};
 
 /// What the supervisor needs of the host, taken before the container's `pivot_root`, which moves this
 /// process to the container's root as well.
@@ -33,6 +34,7 @@ struct Supervisor {
     listener: OwnedFd,
     loops: Loops,
     table: Table,
+    traffic: Traffic,
     /// The file each object's descriptors open, by id from 1. Its name carries the id.
     files: Vec<OwnedFd>,
 }
@@ -40,7 +42,7 @@ struct Supervisor {
 /// Answers `listener`'s calls until the last process under its filter has ended.
 pub fn serve(host: Host, listener: OwnedFd) -> std::result::Result<(), String> {
     let table = Table::new(host.cpus);
-    let mut s = Supervisor { host, listener, loops: Loops::default(), table, files: Vec::new() };
+    let mut s = Supervisor { host, listener, loops: Loops::default(), table, traffic: Traffic::new(), files: Vec::new() };
     loop {
         let mut fds = [PollFd::new(&s.listener, PollFlags::IN)];
         match poll(&mut fds, None) {
@@ -232,14 +234,24 @@ impl Supervisor {
         if !first {
             caller.read(key_at, &mut key)?;
         }
+        if matches!(command, attr::MAP_LOOKUP | attr::MAP_NEXT_KEY) && usage::is_usage(&self.table, map) {
+            self.traffic.count(&mut self.table, first);
+        }
         match command {
             attr::MAP_LOOKUP => caller.write(value_at, &self.table.lookup(map, &key)?)?,
             attr::MAP_UPDATE => {
                 let mut value = vec![0; value_len];
                 caller.read(value_at, &mut value)?;
+                if usage::switches(&self.table, map, &key) {
+                    self.traffic.count(&mut self.table, true);
+                }
                 self.table.update(map, &key, &value, flags)?;
+                self.traffic.apply(&mut self.table);
             }
-            attr::MAP_DELETE => self.table.delete(map, &key)?,
+            attr::MAP_DELETE => {
+                self.table.delete(map, &key)?;
+                self.traffic.apply(&mut self.table);
+            }
             _ => caller.write(value_at, &self.table.next_key(map, (!first).then_some(&key[..]))?)?,
         }
         Ok(0)
