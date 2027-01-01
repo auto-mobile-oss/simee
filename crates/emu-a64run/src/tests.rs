@@ -308,6 +308,28 @@ fn a_loop_with_calls_runs_translated() {
     assert!(stats.interpreted < 100 && stats.translated > 50_000, "{stats:?}");
 }
 
+/// One load from each of 700 pages, more than the TLB holds: every load misses once, and the
+/// interpreter runs none of them.
+#[test]
+fn a_miss_is_filled_and_run_again_without_the_interpreter() {
+    let program = vec![
+        0xd280_0001 | (700 << 5), // mov x1, #700
+        0xd2a8_0203,              // mov x3, #0x4010, lsl #16
+        0xf940_0062,              // loop: ldr x2, [x3]
+        0x8b02_0000,              // add x0, x0, x2
+        0x9140_0463,              // add x3, x3, #1, lsl #12
+        0xd100_0421,              // sub x1, x1, #1
+        0xb5ff_ff81,              // cbnz x1, loop
+        HVC,
+    ];
+    let mut translator = Translator::new().unwrap();
+    let mut random = Random(7);
+    let cpu = cpu(&mut random);
+    compare(&program, cpu, &mut translator, "the misses");
+    let stats = translator.stats();
+    assert!(stats.misses >= 700 && stats.interpreted < 20, "{stats:?}");
+}
+
 #[test]
 fn a_budget_is_kept_to_the_instruction() {
     let mut translator = Translator::new().unwrap();

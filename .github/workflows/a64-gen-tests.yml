@@ -1,0 +1,41 @@
+name: arm64 translator tests
+
+# The translator's tests against the interpreter (crates/emu-a64gen, crates/emu-a64run, #6235), on a Linux arm64
+# runner: they need an arm64 host to run the code they make, and the other CI jobs have none. A push to a work
+# branch that touches them runs them, so a change to the code generator is compared before any boot is started.
+# Never a required check.
+on:
+  push:
+    branches: [work/a64-*]
+    paths:
+      - crates/emu-a64*/**
+      - .github/workflows/a64-gen-tests.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: a64-gen-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+  RUST_BACKTRACE: short
+
+jobs:
+  translator:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - name: The CPU
+        run: lscpu
+      - name: Tests
+        run: cargo test --locked --release -p simee-emu-a64gen -p simee-emu-a64run -- --include-ignored --nocapture --test-threads=1
+      - name: Translator against the interpreter and the host's CPU
+        run: cargo test --locked --release -p simee-emu-a64diff --test translator -- --nocapture --test-threads=1

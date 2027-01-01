@@ -441,6 +441,10 @@ impl Translator {
         self.load(cpu, pending, budget);
         let view = view(cpu).unwrap_or(0);
         let mut entry = entry;
+        // The instruction and budget of the last miss that was filled and tried again: the same
+        // miss with nothing run in between is one a filled entry doesn't cure (an access across
+        // two pages), and the interpreter runs it.
+        let mut retried = None;
         let reason = loop {
             // Taken anew each time: what ran in between may have borrowed `cpu`.
             self.area.set(area::V, cpu.fp.v.as_mut_ptr().addr() as u64);
@@ -455,6 +459,21 @@ impl Translator {
             let Some(reason) = Reason::from_code(self.area.get(area::REASON)) else { break Reason::Interpret };
             if let Some(profile) = &mut self.profile {
                 profile.came_out(Exit::of(reason), self.area.get(area::PC), u8::from(view != 0));
+            }
+            if let Reason::Miss { view: missed, write } = reason {
+                // Fill the entry and run the instruction again, from the area's registers: no trip
+                // through the interpreter.
+                let (pc, left) = (self.area.get(area::PC), self.area.get(area::BUDGET));
+                if retried != Some((pc, left)) && self.fill(cpu, self.area.get(area::DETAIL), missed, write) {
+                    retried = Some((pc, left));
+                    self.stats.misses += 1;
+                    cpu.pc = pc;
+                    if let Some(found) = self.find(cpu, view) {
+                        entry = found;
+                        continue;
+                    }
+                }
+                break reason;
             }
             if !matches!(reason, Reason::Next | Reason::Link) {
                 break reason;
@@ -492,41 +511,41 @@ impl Translator {
                 self.stats.left += 1;
                 Outcome::Interpret
             }
-            Reason::Miss { view, write } => {
+            // A miss that came out: one that isn't RAM, or that an entry doesn't cure.
+            Reason::Miss { .. } => {
                 self.stats.misses += 1;
-                let address = self.area.get(area::DETAIL);
-                self.fill(cpu, address, view, write);
                 Outcome::Interpret
             }
         }
     }
 
     /// Puts the page of `va` in a view's table, when an access like the one that missed may use
-    /// it.
-    fn fill(&mut self, cpu: &CpuState, va: u64, view: u32, write: bool) {
+    /// it. Whether it did.
+    fn fill(&mut self, cpu: &CpuState, va: u64, view: u32, write: bool) -> bool {
         let reach = if write { Reach::Write } else { Reach::Read };
         let mut translation = cpu.translation();
         translation.privileged_access_never = view == 2;
         let access = Access { reach, unprivileged: view == 0 };
         let physical = match cpu.sys.sctlr & sctlr::M {
-            0 => return,
+            0 => return false,
             _ => match emu_a64walk::walk(&mut Tables(&self.ram), &translation, va, access) {
                 Walked::Mapped(page) if normal(cpu, page) => emu_a64walk::physical(page, va),
                 _ => {
                     self.counts.unfilled += 1;
-                    return;
+                    return false;
                 }
             },
         };
         let Some((ram, offset)) = ram_at(&self.ram, physical & !0xfff, 0x1000) else {
             self.counts.unfilled += 1;
-            return;
+            return false;
         };
         let host = ram.host.wrapping_add(offset);
         let page = va & !0xfff;
         let slot = area::tlb(view, write) + 16 * area::page_index(va);
         self.area.set(slot, page);
         self.area.set(slot + 8, host.wrapping_sub(page));
+        true
     }
 
     fn load(&mut self, cpu: &CpuState, pending: bool, budget: u64) {
