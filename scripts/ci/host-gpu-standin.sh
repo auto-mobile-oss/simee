@@ -14,6 +14,8 @@
 set -euo pipefail
 emu=${1:?emu} adb_bin=${2:?adb} avd=${3:?avd} out=${4:?output dir}
 limit=${5:-600}
+# HOST_GPU_MODE=lavapipe boots the same AVD on the default driver instead, for the time to compare: nothing of the host path is checked.
+mode=${HOST_GPU_MODE:-host}
 here=$(dirname "$0")
 mkdir -p "$out"
 port=5554
@@ -29,20 +31,22 @@ trap '[ -z "$pid" ] || kill -KILL "$pid" 2>/dev/null || true' EXIT
 vulkaninfo --summary 2>/dev/null | grep -E 'deviceName|deviceType' | tee "$out/loader.txt" || true
 grep -q 'llvmpipe' "$out/loader.txt" || fail "the loader has no llvmpipe to stand in (apt-get install mesa-vulkan-drivers)"
 
-# Without the opt-in the probe refuses a software device, and the boot runs the default driver with the reason.
-log=$out/refused.log
-EMU_HOST_GPU_ALLOW_SOFTWARE=0 "$emu" -avd "$avd" -gpu host -dry-run >"$log" 2>&1 || fail "-dry-run failed: $(tail -3 "$log")"
-grep '^vulkan ' "$log" | tee -a "$out/summary.txt"
-grep -qiE 'vulkan.*(lavapipe|swiftshader) \(-gpu host: .*draws on the CPU' "$log" || fail "-gpu host took a software driver for a GPU: $(grep -i vulkan "$log")"
-
 export EMU_HOST_GPU_ALLOW_SOFTWARE=1
-# The boot the plan announces, asked of the probe alone: a minute, for a host whose boot takes hours.
-"$emu" -avd "$avd" -gpu host -dry-run 2>&1 | tee "$out/accepted.log" | grep '^vulkan ' | tee -a "$out/summary.txt"
-grep -qiE 'vulkan +host \(rendering on llvmpipe.*memory shared as OpaqueFd\)' "$out/accepted.log" || fail "the probe didn't draw on llvmpipe with opaque descriptors"
-[ -z "${HOST_GPU_PROBE_ONLY:-}" ] || exit 0
-log=$out/boot.log
+if [ "$mode" = host ]; then
+  # Without the opt-in the probe refuses a software device, and the boot runs the default driver with the reason.
+  log=$out/refused.log
+  EMU_HOST_GPU_ALLOW_SOFTWARE=0 "$emu" -avd "$avd" -gpu host -dry-run >"$log" 2>&1 || fail "-dry-run failed: $(tail -3 "$log")"
+  grep '^vulkan ' "$log" | tee -a "$out/summary.txt"
+  grep -qiE 'vulkan.*(lavapipe|swiftshader) \(-gpu host: .*draws on the CPU' "$log" || fail "-gpu host took a software driver for a GPU: $(grep -i vulkan "$log")"
+
+  # The boot the plan announces, asked of the probe alone: a minute, for a host whose boot takes hours.
+  "$emu" -avd "$avd" -gpu host -dry-run 2>&1 | tee "$out/accepted.log" | grep '^vulkan ' | tee -a "$out/summary.txt"
+  grep -qiE 'vulkan +host \(rendering on llvmpipe.*memory shared as OpaqueFd\)' "$out/accepted.log" || fail "the probe didn't draw on llvmpipe with opaque descriptors"
+  [ -z "${HOST_GPU_PROBE_ONLY:-}" ] || exit 0
+fi
+log=$out/boot-$mode.log
 start=$SECONDS
-"$emu" -avd "$avd" -gpu host -port "$port" -profile full -no-audio -no-snapshot -verbose -logcat-output "$log.logcat" >"$log" 2>&1 &
+"$emu" -avd "$avd" -gpu "$mode" -port "$port" -profile full -no-audio -no-snapshot -verbose -logcat-output "$log.logcat" >"$log" 2>&1 &
 pid=$!
 # Google ships no arm64 Linux adb: without one the console takes the screenshot and the swipe is left out.
 if [ -x "$adb_bin" ]; then "$adb_bin" start-server >/dev/null; else adb_bin=; fi
@@ -54,10 +58,13 @@ done
 echo "boot completed after $((SECONDS - start)) s"
 
 # The driver the boot drew on, and how its memory reached the guest.
+echo "$mode: boot completed after $((SECONDS - start)) s" >>"$out/summary.txt"
 grep -aE '^emu: (-gpu host|rendering on|gpu:)' "$log" | tee -a "$out/summary.txt"
-grep -aq '^emu: -gpu host: rendering on llvmpipe' "$log" || fail "the probe didn't draw on the loader's llvmpipe"
-grep -aq 'memory shared as OpaqueFd' "$log" || fail "the memory wasn't shared as opaque descriptors"
-if grep -aE "^emu: gpu: .*can't map|^emu: -gpu host: .*running" "$log"; then fail "a blob couldn't be mapped, or the GPU was given up"; fi
+if [ "$mode" = host ]; then
+  grep -aq '^emu: -gpu host: rendering on llvmpipe' "$log" || fail "the probe didn't draw on the loader's llvmpipe"
+  grep -aq 'memory shared as OpaqueFd' "$log" || fail "the memory wasn't shared as opaque descriptors"
+  if grep -aE "^emu: gpu: .*can't map|^emu: -gpu host: .*running" "$log"; then fail "a blob couldn't be mapped, or the GPU was given up"; fi
+fi
 
 # The launcher is drawn (the boot animation is under 30 KB, the wallpaper alone over 600), and a swipe changes it.
 # console <command>: one command on emu's console, with its token.
@@ -81,15 +88,15 @@ shot() {
   fail "the screen never showed what $1 should"
 }
 sleep 20
-shot "$out/launcher.png" 200000
+shot "$out/launcher-$mode.png" 200000
 if [ -n "$adb_bin" ]; then
   adb shell 'input swipe 360 1100 360 300 300; sleep 2'
-  shot "$out/drawer.png" 50000
-  if cmp -s "$out/launcher.png" "$out/drawer.png"; then fail "a swipe up changed nothing on the screen"; fi
+  shot "$out/drawer-$mode.png" 50000
+  if cmp -s "$out/launcher-$mode.png" "$out/drawer-$mode.png"; then fail "a swipe up changed nothing on the screen"; fi
 fi
 
 kill -INT "$pid"
 wait "$pid" || true
 pid=
 if [ -f "$log.logcat" ] && grep -aE 'F DEBUG.*(surfaceflinger|composer|allocator|system_server|systemui)' "$log.logcat"; then fail "a service that draws crashed"; fi
-echo "-gpu host drew the launcher on the loader's llvmpipe, memory as opaque descriptors, in $((SECONDS - start)) s" | tee -a "$out/summary.txt"
+echo "-gpu $mode drew the launcher in $((SECONDS - start)) s (the driver is the loader's llvmpipe for host)" | tee -a "$out/summary.txt"

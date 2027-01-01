@@ -88,6 +88,12 @@ jobs:
         run: |
           eval "$(echo '${{ matrix.env }}' | jq -r 'to_entries[] | "export \(.key)=\(.value)"')"
           scripts/ci/host-gpu-standin.sh target/release/emu "$ANDROID_HOME/platform-tools/adb" host host-gpu ${{ matrix.boot }}
+      # The same AVD on the default driver, on this runner and now, for the time to compare (a shared runner's: not publishable).
+      - name: Boot on lavapipe for comparison
+        if: matrix.name == 'x86_64' || inputs.arm_boot
+        run: |
+          eval "$(echo '${{ matrix.env }}' | jq -r 'to_entries[] | "export \(.key)=\(.value)"')"
+          HOST_GPU_MODE=lavapipe scripts/ci/host-gpu-standin.sh target/release/emu "$ANDROID_HOME/platform-tools/adb" host host-gpu ${{ matrix.boot }}
       - name: Summary
         if: always()
         run: |
