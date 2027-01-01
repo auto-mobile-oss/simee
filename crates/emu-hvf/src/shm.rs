@@ -50,6 +50,42 @@ pub fn reserve(file: &File, len: u64) -> io::Result<()> {
     Ok(())
 }
 
+/// A new object without a name: only who is given the handle has it. Closed in programs this one starts, unless they are
+/// given it.
+#[cfg(target_os = "linux")]
+pub(crate) fn unnamed() -> io::Result<File> {
+    use rustix::fs::{MemfdFlags, memfd_create};
+    Ok(File::from(memfd_create("simee", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?))
+}
+
+/// As on Linux, by a name that is removed at once.
+#[cfg(all(unix, not(target_os = "linux")))]
+pub(crate) fn unnamed() -> io::Result<File> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    loop {
+        let name = format!("/simee-{:x}-{:x}", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
+        match create(&name) {
+            Ok(file) => {
+                unlink(&name)?;
+                rustix::io::fcntl_setfd(&file, rustix::io::FdFlags::CLOEXEC)?;
+                return Ok(file);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Takes the pages of an [`unnamed`] object now, and lets nobody change its length after this.
+#[cfg(unix)]
+pub(crate) fn fix_length(file: &File, len: u64) -> io::Result<()> {
+    reserve(file, len)?;
+    #[cfg(target_os = "linux")]
+    rustix::fs::fcntl_add_seals(file, rustix::fs::SealFlags::SHRINK | rustix::fs::SealFlags::GROW | rustix::fs::SealFlags::SEAL)?;
+    Ok(())
+}
+
 #[cfg(unix)]
 fn check(name: &str) -> io::Result<()> {
     if name.len() > NAME_MAX || !name.starts_with('/') || name[1..].contains('/') || name.len() < 2 {
@@ -112,6 +148,19 @@ mod tests {
         assert_eq!(open_read(&name).expect_err("gone").kind(), io::ErrorKind::NotFound);
         // Mapped memory outlives its name.
         assert_eq!(map.load_u64(8), 42);
+    }
+
+    /// Whoever has the handle can write, and can't pull the memory away from under a reader.
+    #[test]
+    fn unnamed_memory_is_shared_by_its_handle_and_keeps_its_length() {
+        let (map, file) = SharedMap::unnamed(65536).expect("memory");
+        let mut theirs = SharedMap::of(&file, 65536).expect("the other side");
+        theirs.as_mut_slice()[40_000] = 9;
+        assert_eq!(map.as_slice()[40_000], 9);
+        for len in [0, 16384, 1 << 20] {
+            assert!(file.set_len(len).is_err(), "its length became {len}");
+        }
+        assert_eq!(map.as_slice()[65535], 0);
     }
 
     #[cfg(target_os = "linux")]

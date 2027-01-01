@@ -13,6 +13,7 @@ simee_library(
     ],
     ffmpeg = True,
     deps = [
+        "//crates/emu-hvf:simee-emu-hvf",
         "//crates/sim-android:simee-android",
         "//crates/sim-core:simee-core",
     ],

@@ -73,6 +73,17 @@ impl Picture {
     }
 }
 
+/// A picture a software encoder can read, wherever its pixels are.
+pub trait Pixels {
+    fn raster(&self) -> Raster<'_>;
+}
+
+impl Pixels for Picture {
+    fn raster(&self) -> Raster<'_> {
+        Picture::raster(self)
+    }
+}
+
 /// Planar 4:2:0 at an even size, tightly packed: `width * height` luma, then two
 /// `width / 2 * height / 2` chroma planes.
 #[derive(Clone, Debug, Default)]

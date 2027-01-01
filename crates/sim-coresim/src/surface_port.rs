@@ -395,6 +395,7 @@ unsafe extern "C" {
     fn CFDictionaryCreateMutable(alloc: *const c_void, capacity: isize, keys: *const u8, values: *const u8) -> *mut c_void;
     fn CFDictionarySetValue(dict: *mut c_void, key: *const c_void, value: *const c_void);
     fn CFNumberCreate(alloc: *const c_void, kind: isize, value: *const c_void) -> *const c_void;
+    fn CFStringCreateWithCString(alloc: *const c_void, c: *const c_char, encoding: u32) -> *const c_void;
     fn CFRelease(cf: *const c_void);
 }
 
@@ -414,10 +415,99 @@ unsafe extern "C" {
     fn IOSurfaceGetBytesPerRow(surface: *const AnyObject) -> usize;
 }
 
+/// What IOSurface asks of a BGRA surface.
+fn bgra_keys(width: u32, height: u32, stride: i64) -> [(*const c_void, i64); 5] {
+    // SAFETY: IOSurface's constant strings, set when the framework loads.
+    unsafe {
+        [
+            (kIOSurfaceWidth, i64::from(width)),
+            (kIOSurfaceHeight, i64::from(height)),
+            (kIOSurfaceBytesPerElement, 4),
+            (kIOSurfaceBytesPerRow, stride),
+            (kIOSurfacePixelFormat, i64::from(u32::from_be_bytes(*b"BGRA"))),
+        ]
+    }
+}
+
+/// A BGRA surface whose pixels are memory the caller has, which another process may write: nothing is copied. What
+/// reads the surface (VideoToolbox, the GPU) reads that memory.
+pub struct MemorySurface<M> {
+    surface: Surface,
+    /// The pixels, kept mapped while the surface lives.
+    _memory: std::sync::Arc<M>,
+}
+
+impl<M: AsRef<[u8]>> MemorySurface<M> {
+    /// The `height` rows of `stride` bytes at `offset` in `memory`, which has to be mapped for reading and writing:
+    /// IOSurface refuses it otherwise. `offset` is a multiple of the page size, and whole pages are there.
+    pub fn new(memory: std::sync::Arc<M>, offset: usize, (width, height): (u32, u32), stride: usize) -> Result<MemorySurface<M>> {
+        // SAFETY: a question about the system, with no memory of ours.
+        let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(16384);
+        let bytes: &[u8] = (*memory).as_ref();
+        let size = stride.checked_mul(height as usize).and_then(|n| n.checked_next_multiple_of(page));
+        let there = size.filter(|&n| n > 0 && stride / 4 >= width as usize).and_then(|n| bytes.get(offset..)?.get(..n));
+        let Some(rows) = there.filter(|r| r.as_ptr().addr().is_multiple_of(page)) else {
+            return Err(Error::Invalid(format!("a {width}x{height} picture at {offset} isn't in {} bytes, in whole pages", bytes.len())));
+        };
+        // Private names, which IOSurface has had since the first iOS simulators; without them it makes memory of its own.
+        let (address, length) = (Name::new("IOSurfaceAddress")?, Name::new("IOSurfaceAllocSize")?);
+        let mut keys = bgra_keys(width, height, stride as i64).to_vec();
+        keys.extend([(address.0, rows.as_ptr().expose_provenance() as i64), (length.0, rows.len() as i64)]);
+        let surface = Surface::create(&keys)?;
+        // SAFETY: a live surface; its base address is only compared.
+        let base = unsafe { IOSurfaceGetBaseAddress(surface.as_raw().cast()) };
+        if !std::ptr::eq(base.cast::<u8>(), rows.as_ptr()) {
+            return Err(Error::Unavailable("IOSurface made memory of its own instead of taking the picture's".into()));
+        }
+        Ok(MemorySurface { surface, _memory: memory })
+    }
+
+    pub fn surface(&self) -> &Surface {
+        &self.surface
+    }
+
+    /// Says the pixels have changed: IOSurface can't see another process write them, and what reads a surface may keep
+    /// what it made of one whose count of changes stands still.
+    pub fn changed(&self) {
+        let raw: *const AnyObject = self.surface.as_raw().cast();
+        // SAFETY: a live surface. Locked for writing and unlocked, with nothing written: that is what counts a change.
+        unsafe {
+            if IOSurfaceLock(raw, 0, std::ptr::null_mut()) == 0 {
+                IOSurfaceUnlock(raw, 0, std::ptr::null_mut());
+            }
+        }
+    }
+}
+
+/// A CoreFoundation string, released when dropped.
+struct Name(*const c_void);
+
+impl Name {
+    fn new(s: &str) -> Result<Name> {
+        const UTF8: u32 = 0x0800_0100;
+        let c = CString::new(s).map_err(|_| Error::Invalid(s.into()))?;
+        // SAFETY: a live C string, copied.
+        let p = unsafe { CFStringCreateWithCString(std::ptr::null(), c.as_ptr(), UTF8) };
+        if p.is_null() { Err(Error::Invalid(s.into())) } else { Ok(Name(p)) }
+    }
+}
+
+impl Drop for Name {
+    fn drop(&mut self) {
+        // SAFETY: our own reference, released once.
+        unsafe { CFRelease(self.0) };
+    }
+}
+
 impl Surface {
     /// A new BGRA surface of `width` x `height` (rows 64-byte aligned), for senders and tests.
     pub fn new_bgra(width: u32, height: u32) -> Result<Surface> {
         let stride = (i64::from(width) * 4 + 63) & !63;
+        Surface::create(&bgra_keys(width, height, stride))
+    }
+
+    /// A surface of the properties given.
+    fn create(properties: &[(*const c_void, i64)]) -> Result<Surface> {
         let number = |v: i64| {
             // SAFETY: kCFNumberSInt64Type (4) reads an i64 from a live pointer.
             unsafe { CFNumberCreate(std::ptr::null(), 4, (&raw const v).cast()) }
@@ -431,13 +521,7 @@ impl Surface {
                 &raw const kCFTypeDictionaryKeyCallBacks,
                 &raw const kCFTypeDictionaryValueCallBacks,
             );
-            for (k, v) in [
-                (kIOSurfaceWidth, i64::from(width)),
-                (kIOSurfaceHeight, i64::from(height)),
-                (kIOSurfaceBytesPerElement, 4),
-                (kIOSurfaceBytesPerRow, stride),
-                (kIOSurfacePixelFormat, i64::from(u32::from_be_bytes(*b"BGRA"))),
-            ] {
+            for &(k, v) in properties {
                 let n = number(v);
                 CFDictionarySetValue(dict, k, n);
                 CFRelease(n);

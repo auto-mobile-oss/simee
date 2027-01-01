@@ -26,6 +26,8 @@
 //!   [`seed_watch`]: when an iOS framebuffer has a new frame: its frame callback, with a re-check of the seed
 //!   after one, or polling the seed where callbacks don't fire.
 //!
+//!   [`run_frames`] (macOS, Linux): the frames of an app that runs on the host itself, read where the app drew them.
+//!
 //! Elsewhere, and on Linux and Windows without the `openh264` feature, there is no encoder
 //! ([`Error::Unsupported`]); the pure parts build and test everywhere. Design and measurements:
 //! `docs/streaming.md`.
@@ -45,6 +47,8 @@ pub mod offline;
 mod openh264;
 pub mod pacing;
 pub mod prores;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod run_frames;
 pub mod seed_watch;
 #[cfg(target_os = "macos")]
 mod source;
@@ -55,7 +59,7 @@ mod vt;
 #[cfg(target_os = "macos")]
 pub use android_frames::{HeldSurface, SurfaceLink};
 pub use config::{EncoderConfig, Hardware, MAX_CRF, Profile, output_size};
-pub use i420::{Converter, I420, Picture, PixelOrder, Raster};
+pub use i420::{Converter, I420, Picture, PixelOrder, Pixels, Raster};
 #[cfg(target_os = "linux")]
 pub use linux_source::AndroidSource;
 #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "openh264"))]

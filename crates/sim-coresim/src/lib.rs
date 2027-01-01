@@ -53,7 +53,7 @@ pub use service::{
 pub use sim_core::frame::Frame;
 pub use sim_core::hid::{Direction, Orientation, WatchGesture};
 pub use sim_core::ios_status_bar::StatusBar;
-pub use surface_port::{SurfaceInbox, SurfaceOutbox, SurfaceRing};
+pub use surface_port::{MemorySurface, SurfaceInbox, SurfaceOutbox, SurfaceRing};
 pub use watch::FileWatch;
 
 /// Runs `f` in an autorelease pool. Long-lived threads that call the service (API input workers,

@@ -26,12 +26,14 @@ sim-core.workspace = true
 
 # The encoder is VideoToolbox's; the frame sources hand it IOSurface-backed pixel buffers.
 [target.'cfg(target_os = "macos")'.dependencies]
+emu-hvf.workspace = true
 sim-android.workspace = true
 sim-coresim = { workspace = true, features = ["videotoolbox"] }
 
 # The Linux frame source (emu's display socket); `openh264.rs` builds with `--features openh264`
 # on Linux and Windows (below).
 [target.'cfg(target_os = "linux")'.dependencies]
+emu-hvf.workspace = true
 sim-android.workspace = true
 
 # OpenH264 on Windows too (MSVC; its C++ is built by the `cc` crate): the encoder and the decoder
