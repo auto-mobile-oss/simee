@@ -157,9 +157,14 @@ sh_ 300 "am force-stop com.android.settings; am start -W -a android.settings.SET
 sleep 20
 sh_ 120 "dumpsys gfxinfo com.android.settings reset" >/dev/null
 from=$(now_ms)
+# Swipes are placed by the display's size (on 1080x2400: x 500, y 1500 and 500), so that a smaller screen is swiped too.
+size=$(sh_ 60 "wm size" | sed -n 's/^Physical size: //p' | tail -1)
+width=${size%x*} height=${size#*x}
+case $width$height in *[!0-9]* | '') width=1080 height=2400 ;; esac
+x=$((width * 46 / 100)) low=$((height * 625 / 1000)) high=$((height * 208 / 1000))
 for _ in 1 2 3 4 5 6 7 8 9 10; do
-  sh_ 120 "input swipe 500 1500 500 500 300"
-  sh_ 120 "input swipe 500 500 500 1500 300"
+  sh_ 120 "input swipe $x $low $x $high 300"
+  sh_ 120 "input swipe $x $high $x $low 300"
 done
 say "MS swipes-20 $(($(now_ms) - from))"
 sleep 10
