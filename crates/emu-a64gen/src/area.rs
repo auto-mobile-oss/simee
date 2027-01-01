@@ -104,6 +104,14 @@ pub const fn empty_page(slot: u32) -> u64 {
     (other as u64) << 12
 }
 
+/// Whether a `TLBI` of `address` drops the slot holding `tag`: the slot's page lies in the same
+/// `1 << shift` bytes (an entry cut from a block of that size or smaller), comparing address bits 55
+/// to `shift` as the architecture does, so the top byte a tagged pointer carries and the slot's own
+/// are not compared.
+pub const fn dropped_by(tag: u64, address: u64, shift: u32) -> bool {
+    ((tag ^ address) & ((1 << 56) - 1)) >> shift == 0
+}
+
 /// The comparison generated code makes of the page `tag` in `address`'s slot with an access of
 /// `size` bytes.
 pub const fn passes(tag: u64, address: u64, size: u32) -> bool {

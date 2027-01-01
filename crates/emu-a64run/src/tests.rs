@@ -489,6 +489,129 @@ fn a_tlbi_of_one_address_drops_the_lookups_of_its_page_and_keeps_the_rest() {
     assert_eq!(translator.stats().blocks, 2);
 }
 
+/// Three loads, from the addresses in x2, x4 and x6, into x1, x3 and x5, and the tables of
+/// [`small_pages`]: level 1 at `BASE + 0x2000`, its level 2 at `BASE + 0x3000`, the
+/// first 2 MiB's level 3 at `BASE + 0x4000` and the second's at `BASE + 0x5000`.
+const LOADS: [u32; 4] = [0xf940_0041, 0xf940_0083, 0xf940_00c5, HVC];
+const TABLES: u64 = BASE + 0x2000;
+/// Three data pages, each in a slot of its own: two in the first 2 MiB and one in the second.
+const DATA: [u64; 3] = [BASE + 0x10_0000, BASE + 0x10_1000, BASE + 0x30_2000];
+
+fn descriptor(at: u64, value: u64, ram: &GuestRam) {
+    ram.write(at, &value.to_le_bytes()).unwrap();
+}
+
+/// Every page of the code and `pages` onto itself, 4 KiB at a time, in the first 2 MiB, and the
+/// second 2 MiB's level 3 table (`second`) at `BASE + 0x5000`.
+fn small_pages(ram: &GuestRam, pages: &[u64]) {
+    descriptor(TABLES + 8, (BASE + 0x3000) | 3, ram);
+    descriptor(BASE + 0x3000, (BASE + 0x4000) | 3, ram);
+    descriptor(BASE + 0x3008, (BASE + 0x5000) | 3, ram);
+    for &page in [CODE].iter().chain(pages) {
+        let first = page & !0x1f_ffff;
+        let table = if first == BASE { BASE + 0x4000 } else { BASE + 0x5000 };
+        descriptor(table + ((page - first) >> 12) * 8, page | (1 << 10) | (3 << 8) | 3, ram);
+    }
+}
+
+/// Runs [`LOADS`] on `addresses` from a fresh CPU, and what it loaded and the translator's misses.
+fn load_all(translator: &mut Translator, ours: &mut Machine, addresses: [u64; 3]) -> ([u64; 3], u64) {
+    let before = translator.stats().misses;
+    let mut cpu = cpu(&mut Random(12));
+    cpu.sys.ttbr0 = TABLES;
+    (cpu.x[2], cpu.x[4], cpu.x[6]) = (addresses[0], addresses[1], addresses[2]);
+    let mut mmu = Box::new(Mmu::new());
+    let step = loop {
+        let came = translator.run(&mut cpu, &mut mmu, ours, None, 100).step;
+        if came != Step::Next {
+            break came;
+        }
+    };
+    assert!(matches!(step, Step::Hypercall(_)), "{step:?}");
+    ([cpu.x[1], cpu.x[3], cpu.x[5]], translator.stats().misses - before)
+}
+
+fn paged_machine(pages: &[u64]) -> (Machine, Translator) {
+    let ours = machine(&LOADS);
+    small_pages(&ours.ram, pages);
+    for (i, page) in pages.iter().enumerate() {
+        ours.ram.write(*page, &(0x1000 * (i as u64 + 1) + 0x11).to_le_bytes()).unwrap();
+    }
+    let mut translator = Translator::new().unwrap();
+    translator.map(BASE, Arc::new(RamRange::new(ours.ram.clone(), BASE, SIZE as usize).unwrap()));
+    (ours, translator)
+}
+
+const VALUES: [u64; 3] = [0x1011, 0x2011, 0x3011];
+
+#[test]
+fn a_tlbi_of_one_address_keeps_the_tlb_entries_of_other_pages() {
+    let (mut ours, mut translator) = paged_machine(&DATA);
+    // Three pages: each misses once, and then none does.
+    assert_eq!(load_all(&mut translator, &mut ours, DATA), (VALUES, 3), "{}", translator.report());
+    assert_eq!(load_all(&mut translator, &mut ours, DATA), (VALUES, 0), "{}", translator.report());
+    // The first page's, by any of the operations by address, and only it.
+    for what in [Tlbi::Address { va: DATA[0] | 0x123, asid: 0 }, Tlbi::EveryAsid { va: DATA[0] }] {
+        translator.flush_tlbi(&[what]);
+        assert_eq!(load_all(&mut translator, &mut ours, DATA), (VALUES, 1), "{what:?}\n{}", translator.report());
+    }
+    // Two operations in one call, and an address that no page of the TLB has.
+    translator.flush_tlbi(&[
+        Tlbi::Address { va: DATA[1], asid: 0 },
+        Tlbi::Address { va: DATA[2], asid: 0 },
+        Tlbi::Address { va: BASE + 0x20_0000, asid: 0 },
+    ]);
+    assert_eq!(load_all(&mut translator, &mut ours, DATA), (VALUES, 2), "{}", translator.report());
+    // The top byte of an address is not compared.
+    translator.flush_tlbi(&[Tlbi::Address { va: DATA[2] | (0x5a << 56), asid: 0 }]);
+    assert_eq!(load_all(&mut translator, &mut ours, DATA), (VALUES, 1), "{}", translator.report());
+    // Everything else still empties it all.
+    for what in [Tlbi::All, Tlbi::Asid(0)] {
+        translator.flush_tlbi(&[what]);
+        assert_eq!(load_all(&mut translator, &mut ours, DATA), (VALUES, 3), "{what:?}\n{}", translator.report());
+    }
+}
+
+#[test]
+fn a_tlbi_of_one_address_in_a_block_drops_every_entry_cut_from_the_block() {
+    let (mut ours, mut translator) = paged_machine(&DATA[..2]);
+    // The second 2 MiB is one block instead of a table of pages, with two pages to load in it.
+    descriptor(BASE + 0x3008, (BASE + 0x20_0000) | (1 << 10) | (3 << 8) | 1, &ours.ram);
+    let inside = [BASE + 0x30_1000, BASE + 0x30_2000];
+    for (i, address) in inside.iter().enumerate() {
+        ours.ram.write(*address, &(0x1000 * (i as u64 + 1) + 0x11).to_le_bytes()).unwrap();
+    }
+    let first = [DATA[0], inside[0], inside[1]];
+    assert_eq!(load_all(&mut translator, &mut ours, first), ([0x1011, 0x1011, 0x2011], 3), "{}", translator.report());
+    assert_eq!(load_all(&mut translator, &mut ours, first), ([0x1011, 0x1011, 0x2011], 0), "{}", translator.report());
+    // An address of the block that no entry has: both entries of the block go, the first 2 MiB's stays.
+    translator.flush_tlbi(&[Tlbi::Address { va: BASE + 0x3f_f000, asid: 0 }]);
+    assert_eq!(load_all(&mut translator, &mut ours, first), ([0x1011, 0x1011, 0x2011], 2), "{}", translator.report());
+    // And an address of a page's own: the block goes, whichever page it names.
+    translator.flush_tlbi(&[Tlbi::Address { va: BASE + 0x30_1000, asid: 0 }]);
+    assert_eq!(load_all(&mut translator, &mut ours, first), ([0x1011, 0x1011, 0x2011], 2), "{}", translator.report());
+    // The next block's address drops none of them.
+    translator.flush_tlbi(&[Tlbi::Address { va: BASE + 0x40_0000, asid: 0 }]);
+    assert_eq!(load_all(&mut translator, &mut ours, first), ([0x1011, 0x1011, 0x2011], 0), "{}", translator.report());
+}
+
+#[test]
+fn a_tlbi_after_a_change_above_the_leaf_shows_the_new_page() {
+    // DATA[2] is in the second 2 MiB, whose level 3 table a level 2 entry names: the guest points
+    // the entry at another table whose page for the address is another page, and a TLBI of the address.
+    let (mut ours, mut translator) = paged_machine(&DATA);
+    let other = BASE + 0x31_0000;
+    ours.ram.write(other, &0x7777u64.to_le_bytes()).unwrap();
+    descriptor(BASE + 0x6000 + ((DATA[2] - (BASE + 0x20_0000)) >> 12) * 8, other | (1 << 10) | (3 << 8) | 3, &ours.ram);
+    assert_eq!(load_all(&mut translator, &mut ours, DATA), (VALUES, 3), "{}", translator.report());
+    descriptor(BASE + 0x3008, (BASE + 0x6000) | 3, &ours.ram);
+    translator.flush_tlbi(&[Tlbi::Address { va: DATA[2], asid: 0 }]);
+    // The pages of the first table are still its own, and the dropped page is the new table's.
+    assert_eq!(load_all(&mut translator, &mut ours, DATA), ([0x1011, 0x2011, 0x7777], 1), "{}", translator.report());
+    // The page nothing dropped is the second table's page again, with nothing left of the first.
+    assert_eq!(load_all(&mut translator, &mut ours, DATA), ([0x1011, 0x2011, 0x7777], 0), "{}", translator.report());
+}
+
 #[test]
 fn system_registers_in_the_area_and_dc_zva_agree() {
     let program = [

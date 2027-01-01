@@ -131,6 +131,11 @@ pub struct Counts {
     pub flushed_asked: u64,
     /// Pages whose lookups an address's `TLBI` dropped.
     pub flushed_pages: u64,
+    /// Slots of the TLB a `TLBI` of an address emptied (the rest stayed), and the TLB's fills: into
+    /// an empty slot, and over another page's.
+    pub tlb_slots_dropped: u64,
+    pub tlb_filled_empty: u64,
+    pub tlb_filled_over: u64,
     /// Times the code cache was emptied: full, `IC IVAU` of a page with blocks, `IC IALLU`.
     pub code_full: u64,
     pub code_page: u64,
@@ -189,7 +194,7 @@ impl Counts {
         }
         let _ = write!(
             out,
-            "; untranslated-state={}; tlb flushes: registers={} tlbi={} asked={} of an address={}; code flushes: full={} page={} all={}; \
+            "; untranslated-state={}; tlb flushes: registers={} tlbi={} asked={} of an address={} (slots dropped {}); tlb fills: empty={} over={}; code flushes: full={} page={} all={}; \
              making blocks {:.1} s; unfilled misses={}; \
              lookups: recent={} table={} regimes={}; \
              no chunk={} made twice={} refused dropped={} evicted={} full={}; links made={} later={}; after IC IALLU: verified={} changed={}; exits next={} link={} budget={} interpret={} read miss={} write miss={}",
@@ -198,6 +203,9 @@ impl Counts {
             self.flushed_tlbi,
             self.flushed_asked,
             self.flushed_pages,
+            self.tlb_slots_dropped,
+            self.tlb_filled_empty,
+            self.tlb_filled_over,
             self.code_full,
             self.code_page,
             self.code_all,
