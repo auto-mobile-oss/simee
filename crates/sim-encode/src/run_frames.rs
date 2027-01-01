@@ -16,7 +16,7 @@
 //!   copied this picture on its way into the slot.
 //!
 //! An app draws nothing while nobody watches, one frame when somebody begins to, and then only what changes: a still
-//! screen costs nothing. What the app says isn't trusted: [`Table::arrive`] holds every line against what is out, and one
+//! screen costs nothing. What the app says isn't trusted: `Table::arrive` holds every line against what is out, and one
 //! that doesn't fit ends the run's frames. A slot written while simee reads it is a wrong picture and nothing else.
 
 use std::fs::File;
