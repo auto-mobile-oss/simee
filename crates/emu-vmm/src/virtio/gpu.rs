@@ -757,11 +757,27 @@ struct Timing {
     /// The first fence made: its id and when.
     first_fence: Option<(u64, Instant)>,
     fence_reported: bool,
+    /// Command submissions and the pings among them since the last report, and when that was (`-verbose` says them every 30 s).
+    submits: u64,
+    pings: u64,
+    reported: Instant,
 }
 
 impl Timing {
     fn new() -> Timing {
-        Timing { activated: Instant::now(), first_command: false, first_fence: None, fence_reported: false }
+        let now = Instant::now();
+        Timing { activated: now, first_command: false, first_fence: None, fence_reported: false, submits: 0, pings: 0, reported: now }
+    }
+
+    /// Counts one submission, and says the counts when `verbose` and 30 s have passed since they were last said.
+    fn submitted(&mut self, ping: bool, verbose: bool) {
+        self.submits += 1;
+        self.pings += u64::from(ping);
+        let since = self.reported.elapsed();
+        if verbose && since >= Duration::from_secs(30) {
+            eprintln!("emu: gpu: {} submissions, {} of them pings, in {:.1} s", self.submits, self.pings, since.as_secs_f64());
+            (self.submits, self.pings, self.reported) = (0, 0, Instant::now());
+        }
     }
 
     fn ms(&self, t: Instant) -> u128 {
@@ -1227,7 +1243,12 @@ impl Worker {
                 let resources = &self.resources;
                 let ctx_blob = |id: u32| resources.get(&id).is_some_and(|res| res.blob_of == Some(h.ctx_id));
                 match self.legacy_asg.submit(h.ctx_id, buf, ctx_blob) {
-                    legacy_asg::Submit::Pass => or(r.submit(h.ctx_id, buf), cmd::ERR_UNSPEC),
+                    legacy_asg::Submit::Pass => {
+                        // The guest's own ring ping, or any other command (`GFXSTREAM_CONTEXT_PING` is 0x1002).
+                        let ping = buf.get(..4).is_some_and(|w| le32(w, 0) == 0x1002);
+                        self.timing.submitted(ping, self.cfg.verbose);
+                        or(r.submit(h.ctx_id, buf), cmd::ERR_UNSPEC)
+                    }
                     legacy_asg::Submit::Create { resource } => self.create_ring(h.ctx_id, resource, buf),
                     legacy_asg::Submit::Done => ok,
                     legacy_asg::Submit::Respond { resource, words } => {
@@ -1235,6 +1256,7 @@ impl Worker {
                         if page.is_some_and(|b| write_words(&self.mem, b, &words)) { ok } else { cmd::ERR_INVALID_RESOURCE_ID }
                     }
                     legacy_asg::Submit::Ping { resource } => {
+                        self.timing.submitted(true, self.cfg.verbose);
                         let mut ping = asg_command(legacy_asg::OP_PING, resource);
                         or(r.submit(h.ctx_id, &mut ping), cmd::ERR_UNSPEC)
                     }
@@ -1784,6 +1806,19 @@ mod tests {
         assert_eq!((fake::render_threads(), w.rings.len()), (1, 1));
         assert_eq!(w.ask(cmd::CTX_CREATE, 2, &[0, 0]), cmd::OK_NODATA);
         assert_eq!(fake::stray_render_threads(), 0);
+    }
+
+    #[test]
+    fn submissions_and_pings_are_counted_and_said_once_in_30_s_when_verbose() {
+        let mut t = Timing::new();
+        t.submitted(true, true);
+        t.submitted(false, true);
+        assert_eq!((t.submits, t.pings), (2, 1), "nothing is said before 30 s");
+        t.reported -= Duration::from_secs(31);
+        t.submitted(true, false);
+        assert_eq!((t.submits, t.pings), (3, 2), "a quiet run keeps counting");
+        t.submitted(false, true);
+        assert_eq!((t.submits, t.pings), (0, 0), "said, so counted afresh");
     }
 
     #[test]
