@@ -103,6 +103,25 @@ stop() {
   wait "$pid" || true
   pid=''
 }
+if [ -n "${PROBE:-}" ]; then # a driver that logs what it draws: no measures
+  boot "${arms[1]}" 1
+  timeout 20 adb -s "$s" logcat -G 32M
+  for app in "$settings" "$launcher"; do
+    ash am force-stop "$app"
+    sleep 2
+    timeout 20 adb -s "$s" logcat -c || true
+    [ "$app" = "$launcher" ] && ash input keyevent HOME || ash am start -W -n "$settings/.Settings" >/dev/null
+    sleep 6
+    swipes 12
+    timeout 60 adb -s "$s" logcat -d -v threadtime >"$out/probe-$app.txt"
+    ash dumpsys gfxinfo "$app" | grep -iE "pipeline|renderer" || true
+    ash pidof "$app" | tee "$out/pid-$app.txt"
+    grep -E "PROBE +[0-9t]" "$out/probe-$app.txt" | tail -30
+  done
+  ash pidof surfaceflinger >"$out/pid-sf.txt"
+  stop probe
+  exit 0
+fi
 n=${#arms[@]}
 for round in $(seq "${ROUNDS:-4}"); do
   for i in $(seq 0 $((n - 1))); do
