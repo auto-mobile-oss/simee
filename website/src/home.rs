@@ -177,7 +177,7 @@ fn part(id: &str, number: &str, title: &str, line: &str, bp: Bp) -> El {
 }
 
 /// One chart: simee's bar and the stock tool's, drawn to the same scale.
-fn chart(i: usize, stat: &Stat, grown: f32) -> Option<El> {
+fn chart(i: usize, stat: &Stat, grown: f32, bp: Bp) -> Option<El> {
     let (ours, stock) = stat_values(stat)?;
     let (a, b) = (ours.parse::<f32>().ok()?, stock.parse::<f32>().ok()?);
     let max = a.max(b);
@@ -206,7 +206,8 @@ fn chart(i: usize, stat: &Stat, grown: f32) -> Option<El> {
             .label(format!("{}: simee {ours} {}, {} {stock} {}", stat.label, stat.unit, stat.stock, stat.unit))
             .w(0.0)
             .grow(1.0)
-            .min_w(300.0)
+            // Two to a row where the page is wide.
+            .min_w(if bp.phone() { 280.0 } else { 400.0 })
             .gap(4.0)
             .child(text(stat.label).key(format!("stat-{i}-l")).font(BOLD).color(fg()).wrap())
             .child(bar(format!("stat-{i}-ours"), "simee", &ours, a / max, link()))
@@ -224,7 +225,7 @@ fn speed(s: &State, cx: &Cx<State>, bp: Bp) -> El {
     // A grid too tall to be half on a phone's screen at once still counts: `on_visible` asks
     // half of what could fit.
     for (i, stat) in STATS.iter().enumerate() {
-        grid = grid.children(chart(i, stat, grown));
+        grid = grid.children(chart(i, stat, grown, bp));
     }
     part("speed", "1", "Speed", "The steps a test repeats all day are cheap.", bp)
         .child(el().key("charts-top").w_full().h(1.0).fill(rule()).a11y_hidden())
