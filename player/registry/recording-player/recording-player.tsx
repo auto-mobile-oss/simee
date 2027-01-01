@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import type { Player, PlayerOptions, PlayerState } from "@simee/player"
+import type { Player, PlayerOptions } from "@simee/player"
 import { usePlayer } from "@simee/player/react"
 import { TriangleAlertIcon } from "lucide-react"
 
@@ -26,15 +26,19 @@ export interface RecordingPlayerProps extends PlayerOptions {
 /** A recording: its picture, its controls, its timeline and the selected row. As wide as its place; its height is its own. */
 export function RecordingPlayer(props: RecordingPlayerProps) {
   const [attempt, setAttempt] = React.useState(0)
-  return <Attempt key={attempt} {...props} onRetry={() => setAttempt((n) => n + 1)} />
+  return <Attempt key={attempt} {...props} again={attempt > 0} onRetry={() => setAttempt((n) => n + 1)} />
 }
 
-function Attempt({ className, sound, onPlayer, onRetry, ...options }: RecordingPlayerProps & { onRetry: () => void }) {
+function Attempt({ className, sound, onPlayer, again, onRetry, ...options }: RecordingPlayerProps & { again: boolean; onRetry: () => void }) {
   const player = usePlayer(options)
   const title = usePlayerValue(player, (s) => s.title)
   const failed = usePlayerValue(player, (s) => s.status) === "failed"
   const root = React.useRef<HTMLDivElement>(null)
   useKeys(root, player)
+  // The button that asked for another try is gone, and the focus was on it.
+  React.useEffect(() => {
+    if (again) root.current?.focus({ preventScroll: true })
+  }, [again])
 
   const tell = React.useRef(onPlayer)
   React.useEffect(() => {
@@ -47,10 +51,10 @@ function Attempt({ className, sound, onPlayer, onRetry, ...options }: RecordingP
   }, [player])
 
   return (
-    <TooltipProvider delayDuration={400}>
+    <TooltipProvider>
       <div
         ref={root}
-        // A click on the timeline, or anywhere between the controls, leaves the keys with the player.
+        // A click between the controls leaves the arrows and the letters with the player.
         tabIndex={-1}
         role="region"
         aria-label={title ? `Recording: ${title}` : "Recording"}
@@ -85,8 +89,16 @@ function useKeys(root: React.RefObject<HTMLElement | null>, player: Player | nul
     const el = root.current
     if (!el || !player) return
     const down = (e: KeyboardEvent) => {
-      const scrolls = e.target instanceof Element && e.target.closest("[data-scrolls]")
-      if (scrolls && scrolls.scrollHeight > scrolls.clientHeight && /^(Arrow(Up|Down)|Page.*|Home|End| )$/.test(e.key)) return
+      const at = e.target instanceof Element ? e.target : null
+      // These scroll the page: they are the player's only where the picture or the timeline itself has the focus.
+      if (/^(Home|End|Page(Up|Down)| )$/.test(e.key) && !player.stage.contains(at) && !player.timeline.contains(at)) return
+      if (/^Arrow(Up|Down)$/.test(e.key)) {
+        // They open a menu from its button, and scroll a long row.
+        const scrolls = at?.closest("[data-scrolls]")
+        if (at?.closest("[aria-haspopup=menu]") || (scrolls && scrolls.scrollHeight > scrolls.clientHeight)) return
+      }
+      // The row that it closes is where the focus is.
+      if (e.key === "Escape" && at?.closest("[data-slot=recording-details]")) player.stage.focus({ preventScroll: true })
       player.key(e)
     }
     el.addEventListener("keydown", down)
@@ -108,18 +120,23 @@ function PartlyFailed({ player }: { player: Player | null }) {
   )
 }
 
-function said(s: PlayerState): string {
-  if (s.status === "loading") return "Loading the recording"
-  if (s.buffering) return "Waiting for the video"
-  return s.flat ? `Flat view. ${s.flat.message}` : ""
-}
-
 /** What a screen reader hears of what the picture shows. The running time isn't part of it. */
 function Said({ player }: { player: Player | null }) {
-  const words = usePlayerValue(player, said)
+  const status = usePlayerValue(player, (s) => s.status)
+  const buffering = usePlayerValue(player, (s) => s.buffering)
+  const flat = usePlayerValue(player, (s) => s.flat?.message)
   return (
-    <p role="status" className="sr-only">
-      {words}
-    </p>
+    <>
+      <p role="status" className="sr-only">
+        {status === "loading" ? "Loading the recording" : buffering ? "Waiting for the video" : ""}
+      </p>
+      {/* A place of its own: beside the words above it would be read again whenever they change. */}
+      <p role="status" className="sr-only">
+        {flat && `Flat view. ${flat}`}
+      </p>
+    </>
   )
 }
+
+// SPDX-License-Identifier: Apache-2.0
+// From simee, https://github.com/auto-mobile-oss/simee (player/registry), under the Apache License 2.0.

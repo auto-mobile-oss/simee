@@ -1,12 +1,13 @@
-// The shadcn parts in the example dashboard, in the pinned headless Chrome under a strict Content-Security-Policy, driven
+// The shadcn parts in the example dashboard, on Base UI and on Radix, in the pinned headless Chrome under a strict Content-Security-Policy, driven
 // with real clicks and keys. After player/build.sh:
 //   CHROME_BIN=$(scripts/chrome-fetch.sh) node --test player/test/browser/parts.test.mjs
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import test, { after, before } from "node:test";
+import { after, before, test as single } from "node:test";
 import { build } from "../../example/build.mjs";
+import { FLAVORS } from "../../example/packages.mjs";
 import { launch } from "../chrome.mjs";
 import { serve } from "../server.mjs";
 
@@ -22,23 +23,42 @@ const WATCH = `
     console[kind] = (...a) => { bad.push(a.join(" ")); say(...a); };
   }`;
 
-let [dir, server, chrome] = [];
+const RECORDINGS = path.resolve(import.meta.dirname, "../../../crates/sim-recording/testdata/recordings/v1");
+const recorded = (file) => readFileSync(path.join(RECORDINGS, file), "utf8");
+
+let [dir, chrome] = [];
+/** The example with each flavor's components, and the one that the test under way is about. */
+const servers = {};
+let server;
 /** Answers in place of the committed recordings, by path. */
 let special = {};
 
 before(async () => {
   dir = mkdtempSync(path.join(tmpdir(), "player-parts-"));
-  await build(dir);
-  server = await serve(dir, { headers: { "Content-Security-Policy": CSP }, answer: (name) => special[name]?.() });
-  chrome = await launch();
-}, { timeout: 120_000 });
+  for (const flavor of FLAVORS) {
+    await build(path.join(dir, flavor), flavor);
+    servers[flavor] = await serve(path.join(dir, flavor), { headers: { "Content-Security-Policy": CSP }, answer: (name) => special[name]?.() });
+  }
+  chrome = await launch(process.env.CHROME_FLAGS?.split(" "));
+}, { timeout: 240_000 });
 after(async () => {
   await chrome?.close();
-  await server?.close();
+  for (const one of Object.values(servers)) await one.close();
   if (dir) rmSync(dir, { recursive: true, force: true });
 });
 
-const KEYS = { " ": ["Space", 32], Enter: ["Enter", 13], Escape: ["Escape", 27], Tab: ["Tab", 9], Home: ["Home", 36], End: ["End", 35], ArrowLeft: ["ArrowLeft", 37], ArrowUp: ["ArrowUp", 38], ArrowRight: ["ArrowRight", 39], ArrowDown: ["ArrowDown", 40] };
+/** The same test with each flavor's components: what the parts do doesn't depend on them. */
+function test(name, ...rest) {
+  const f = rest.pop();
+  for (const flavor of FLAVORS) {
+    single(`${flavor}: ${name}`, ...rest, async () => {
+      [server, special] = [servers[flavor], {}];
+      await f();
+    });
+  }
+}
+
+const KEYS = { " ": ["Space", 32], Enter: ["Enter", 13], Escape: ["Escape", 27], Tab: ["Tab", 9], PageUp: ["PageUp", 33], Home: ["Home", 36], End: ["End", 35], ArrowLeft: ["ArrowLeft", 37], ArrowUp: ["ArrowUp", 38], ArrowRight: ["ArrowRight", 39], ArrowDown: ["ArrowDown", 40] };
 
 /** The example at `query`, once its player is there; what `f` left open is closed, and the page must have had no complaint. */
 async function inPage(query, f, { width = 1280, height = 1200, media = [], ready = true } = {}) {
@@ -85,7 +105,8 @@ async function inPage(query, f, { width = 1280, height = 1200, media = [], ready
 }
 
 const label = (name) => `[aria-label="${name}"]`;
-const THUMB = '[data-slot=recording-scrubber] [role=slider]';
+const SCRUBBER = "[data-slot=recording-scrubber] [role=slider]";
+const TRACK = "[data-slot=recording-scrubber] [data-slot=recording-slider-track]";
 const DETAILS = "[data-slot=recording-details]";
 const near = (a, b, by, what) => assert.ok(Math.abs(a - b) <= by, `${what}: ${a}, not about ${b}`);
 
@@ -97,21 +118,21 @@ test("the play button plays to the end, and the time and the slider go along", {
     await page.until("!recording.getState().playing", 20_000);
     await page.until(`document.querySelector('${label("Play")}')`);
     assert.equal(await page.text("[data-slot=recording-time]"), "0:06.50");
-    assert.deepEqual(await page.read(`(({ ariaValueNow, ariaValueText, ariaLabel }) => [ariaLabel, ariaValueNow, ariaValueText])(document.querySelector('${THUMB}'))`), ["Time", "6500", "0:06.50 of 0:06.50"]);
-    const [thumb, track] = [await page.box(THUMB), await page.box("[data-slot=slider-track]")];
+    assert.deepEqual(await page.read(`(({ ariaValueNow, ariaValueText, ariaLabel }) => [ariaLabel, ariaValueNow, ariaValueText])(document.querySelector('${SCRUBBER}'))`), ["Time", "6500", "0:06.50 of 0:06.50"]);
+    const [thumb, track] = [await page.box("[data-slot=recording-scrubber] [data-slot=recording-slider-thumb]"), await page.box(TRACK)];
     near(thumb.x + thumb.width, track.x + track.width, 1, "the thumb's right edge at the end");
   });
 });
 
 test("the slider seeks by drag, and by the player's own steps from the keyboard", async () => {
   await inPage("?run=fold-duo", async (page) => {
-    const { x, y, width, height } = await page.box("[data-slot=slider-track]");
+    const { x, y, width, height } = await page.box(TRACK);
     const middle = y + height / 2;
     await page.mouse([[x + width * 0.1, middle], [x + width * 0.3, middle], [x + width * 0.5, middle]]);
     await page.until("recording.getState().tNs > 2.9e9");
     near((await page.state()).tNs, 3.25e9, 5e7, "half way");
 
-    await page.focus(THUMB);
+    await page.focus(SCRUBBER);
     // The frame shown when the drag ended; asked once, because a seek would take a step's place.
     const before = await page.read("recording.seek(recording.getState().tNs).then((s) => s.frameTNs)");
     const time = "recording.getState().tNs";
@@ -120,10 +141,9 @@ test("the slider seeks by drag, and by the player's own steps from the keyboard"
     await page.until(`${time} !== ${at}`);
     const next = await page.read(time);
     near(next, before + 1e9 / 30, 2e6, "the frame after");
-    // A step back goes to the last moment of the frame before.
     await page.press("ArrowDown");
     await page.until(`${time} < ${next}`);
-    assert.equal(await page.read("recording.seek(recording.getState().tNs).then((s) => s.frameTNs)"), before);
+    near(await page.read(time), before, 1, "the start of the frame before");
     await page.press("Home");
     await page.until("recording.getState().tNs === 0");
     await page.press("ArrowRight", 8);
@@ -135,6 +155,8 @@ test("the slider seeks by drag, and by the player's own steps from the keyboard"
 
 test("a click on the timeline selects the row under it, and its details can be read, stepped and closed", async () => {
   await inPage("?run=fold-duo", async (page) => {
+    // How the device was held stands over the row, and comes a moment after the rest.
+    await page.until(`!document.querySelector("${DETAILS} dl").hidden`);
     const lane = await page.read("recording.getState().lanes.find((l) => l.name === 'network').place");
     const box = await page.read("(({ x, y, width }) => ({ x, y, width }))(recording.timeline.getBoundingClientRect())");
     // The first request goes from 0.258 to 0.669 s, in the upper half of its lane.
@@ -159,17 +181,19 @@ test("a click on the timeline selects the row under it, and its details can be r
 
 test("without a pointer: a lane's name opens its rows, the keys go through them, and a menu keeps its own", async () => {
   await inPage("?run=fold-duo", async (page) => {
+    await page.read("recording.seek(0).then(() => true)");
     await page.focus('[aria-label^="Logs, 60 rows"]');
     await page.press("Enter");
     await page.until("recording.getState().selected?.track === 'logs'");
     await page.press("ArrowDown");
     await page.press("ArrowDown");
-    await page.until("recording.getState().selected?.row === 2");
+    await page.until("recording.getState().selected?.row === 2 && recording.getState().tNs === recording.getState().selected.tNs");
     assert.match(await page.text(DETAILS), /Log line 3 of 60.*Error.*answered 500/);
     await page.press("Escape");
     await page.until("!recording.getState().selected");
-    await page.press(" ", 0);
-    await page.until("recording.getState().selected?.row === 0 && recording.getState().tNs === recording.getState().selected.tNs");
+    // The playhead is on the third line now, so that is the one its lane's name opens.
+    await page.press(" ");
+    await page.until("recording.getState().selected?.row === 2 && recording.getState().tNs === recording.getState().selected.tNs");
 
     const t = (await page.state()).tNs;
     await page.focus(label("Speed, 1×"));
@@ -185,12 +209,57 @@ test("without a pointer: a lane's name opens its rows, the keys go through them,
   });
 });
 
-test("the video's lane, which the player doesn't name yet, isn't an empty band", async () => {
+test("every lane that the player draws has its name beside it, the video's its screens and the perf lane its lines", async () => {
   await inPage("?run=fold-duo", async (page) => {
-    // The first lane stands right under the ruler, and every lane that is drawn has its name.
-    await page.until("Math.min(...recording.getState().lanes.filter((l) => l.place).map((l) => l.place.y)) < 28");
-    const places = await page.read("recording.getState().lanes.filter((l) => l.place).length");
-    assert.equal(await page.read("document.querySelectorAll('[data-slot=recording-timeline] [aria-label$=\"read the first\"]').length"), places);
+    await page.until("document.querySelector('[data-slot=recording-metrics]')");
+    const { lanes, ruler, video, metrics } = await page.state();
+    assert.equal(lanes[0].name, "video");
+    const top = (await page.box("[data-slot=recording-timeline] canvas")).y;
+    const names = await page.read(`(() => {
+      const { left } = document.querySelector("[data-slot=recording-timeline] canvas").getBoundingClientRect();
+      return [...document.querySelectorAll("[data-slot=recording-timeline] .border-t")].map((e) => {
+        const { y, height, right } = e.getBoundingClientRect();
+        return { text: e.textContent, y, height, beside: right <= left };
+      });
+    })()`);
+    const drawn = lanes.filter((l) => l.place);
+    assert.equal(names.length, drawn.length);
+    drawn.forEach(({ name, label: text, place }, i) => {
+      assert.ok(names[i].beside);
+      if (name !== "perf") assert.ok(names[i].text.startsWith(text), `${names[i].text}, not ${text}`);
+      assert.ok(names[i].y <= top + place.y + 1 && names[i].y + names[i].height >= top + place.y + place.height - 1, `${name} is beside its lane`);
+    });
+    assert.ok(names[0].y >= top + ruler - 1, "the first is under the ruler");
+    assert.ok(video.length > 1);
+    assert.match(names[0].text, /outer screen from 0:00\.\d\d, inner screen from/);
+    assert.equal(metrics.length, 4);
+    const lines = await page.read("[...document.querySelectorAll('[data-slot=recording-metrics] > *')].map((e) => [e.textContent, getComputedStyle(e.firstElementChild).backgroundColor])");
+    assert.deepEqual(lines.map(([text]) => text), ["fps", "long frames", "cpu %", "memory"]);
+    assert.equal(new Set(lines.map(([, color]) => color)).size, 4);
+    assert.ok(lines.every(([, color]) => color !== "rgba(0, 0, 0, 0)"));
+  });
+});
+
+test("the focused timeline takes the arrows, the loop button plays all of it over and over", async () => {
+  await inPage("?run=fold-duo", async (page) => {
+    // Away from the start, where the nearest row is the one attachment.
+    await page.read("recording.seek(1.5e9).then(() => (recording.timeline.focus(), true))");
+    await page.press("ArrowDown");
+    await page.until("recording.getState().selected");
+    const { track, row } = (await page.state()).selected;
+    await page.press("ArrowDown");
+    await page.until(`recording.getState().selected.row === ${row + 1}`);
+    assert.equal((await page.state()).selected.track, track, "one key is one row");
+    await page.press("Escape");
+    await page.until("!recording.getState().selected");
+
+    await page.click(label("Loop"));
+    await page.until(`recording.getState().range?.loop && document.querySelector('${label("Loop")}').ariaPressed === "true"`);
+    assert.equal(await page.read(`document.querySelector('${label("Range")}') !== null`), true, "all of it isn't a part");
+    await page.read("recording.seek(6.3e9).then(() => (recording.play(), true))");
+    await page.until("recording.getState().playing && recording.getState().tNs < 3e9");
+    await page.click(label("Loop"));
+    await page.until("!recording.getState().range?.loop");
   });
 });
 
@@ -200,8 +269,7 @@ test("the timeline's tools: zoom, fit, lanes and the range", async () => {
     await page.click(label("Zoom in"));
     await page.until("!recording.getState().span.whole");
     const { span } = await page.state();
-    // `zoomTimeline` leaves a twentieth of room on each side.
-    near(span.t1 - span.t0, 1.1 * 3.25e9, 2e7, "about half of the recording");
+    near(span.t1 - span.t0, 3.25e9, 2e7, "half of the recording");
     near((3.1e9 - span.t0) / (span.t1 - span.t0), 3.1 / 6.5, 0.02, "the playhead stays in its place");
     await page.click(label("Zoom out"));
     await page.until("recording.getState().span.whole");
@@ -211,31 +279,37 @@ test("the timeline's tools: zoom, fit, lanes and the range", async () => {
     await page.until("recording.getState().span.whole");
 
     await page.click(label("Lanes"));
-    const item = (name) => `[...document.querySelectorAll("[role=menuitemcheckbox]")].find((i) => i.textContent.startsWith("${name}"))`;
-    await page.until(item("Perf"));
+    // Found and clicked at once: a menu that is just closing may still be there.
+    const pick = (role, name) => page.read(`(() => {
+      const one = [...document.querySelectorAll("[role^=${role}]")].find((i) => i.textContent.startsWith("${name}"));
+      return one && !one.closest("[data-closed],[data-state=closed]") ? (one.click(), true) : null;
+    })()`);
+    // Closed is when its button has the focus again: Radix gives it back a moment later, which would close one opened meanwhile.
+    const closed = () => page.until("!document.querySelector('[role=menu]') && document.activeElement?.ariaHasPopup === 'menu'");
     const high = (await page.box("[data-slot=recording-timeline]")).height;
-    await page.read(`(${item("Perf")}.click(), true)`);
+    await pick("menuitemcheckbox", "Perf");
     await page.until("!recording.getState().lanes.find((l) => l.name === 'perf').place");
     assert.ok((await page.box("[data-slot=recording-timeline]")).height < high);
     await page.press("Escape");
+    await closed();
     await page.click(label("Lanes, 1 hidden"));
-    await page.until(item("Perf"));
-    await page.read(`(${item("Perf")}.click(), true)`);
+    await pick("menuitemcheckbox", "Perf");
     await page.until("recording.getState().lanes.find((l) => l.name === 'perf').place");
     await page.press("Escape");
+    await closed();
 
     const choose = async (name) => {
       await page.click('[aria-label^="Range"]');
-      const one = `[...document.querySelectorAll("[role^=menuitem]")].find((i) => i.textContent.startsWith("${name}"))`;
-      await page.until(one);
-      await page.read(`(${one}.click(), true)`);
-      await page.until(`!${one}`);
+      await pick("menuitem", name);
+      await closed();
     };
     await choose("Start at");
     await page.until("recording.getState().range?.t0 === 3100000000");
     await choose("Loop");
     await page.until("recording.getState().range.loop");
     await page.until(`document.querySelector('${label("Range, 0:03.10 – 0:06.50")}')`);
+    await choose("Zoom to it");
+    await page.until("recording.getState().span.t0 === 3100000000 && recording.getState().span.t1 === 6500000000");
     await choose("Clear");
     await page.until("!recording.getState().range");
   });
@@ -264,8 +338,9 @@ test("3D and the camera are off while the picture is flat, and the menu says why
 test("at phone width nothing is cut off, and the row that is chosen stands under the timeline", async () => {
   for (const width of [320, 375]) {
     await inPage("?run=fold-duo", async (page) => {
-      await page.read("(recording.select({ track: 'network', row: 0 }), true)");
-      await page.until("recording.getState().selected");
+      await page.read("(recording.select({ track: 'network', row: 0 }), recording.selectRange({ t0: 1e9, t1: 2e9 }), recording.hideLanes(['perf']), true)");
+      await page.until("recording.getState().selected && recording.getState().range");
+      await page.until(`document.querySelector('${label("Range, 0:01.00 – 0:02.00")}')`);
       assert.equal(await page.read("document.documentElement.scrollWidth"), width);
       const [slider, play, speed] = [await page.box("[data-slot=recording-scrubber]"), await page.box(label("Play")), await page.box('[aria-label^="Speed"]')];
       assert.ok(slider.y + slider.height <= play.y, "the slider has a row of its own");
@@ -274,7 +349,8 @@ test("at phone width nothing is cut off, and the row that is chosen stands under
       assert.ok(details.y >= timeline.y + timeline.height);
       const cut = await page.read(`[...document.querySelectorAll("[data-slot=recording-player] button")].filter((b) => {
         const { left, right } = b.getBoundingClientRect();
-        return left < 0 || right > innerWidth;
+        const box = b.closest("section,aside,[data-slot=recording-player]").getBoundingClientRect();
+        return right > left && (left < box.left || right > box.right);
       }).map((b) => b.ariaLabel ?? b.textContent)`);
       assert.deepEqual(cut, []);
     }, { width, height: 1600 });
@@ -346,7 +422,7 @@ test("while it loads it says so without moving for who wants less motion; a fail
       assert.match(await page.text("[data-slot=recording-player] > [role=status]"), /Loading/);
       const moving = "[...document.querySelectorAll('[data-slot=recording-player] *')].filter((e) => getComputedStyle(e).animationName !== 'none').length";
       assert.equal(await page.read(moving), 0);
-      assert.equal(await page.read(`document.querySelector('${label("Play")}').disabled`), true);
+      assert.equal(await page.read(`document.querySelector('${label("Play")}').ariaDisabled`), "true");
       special = { "/v1/webm/manifest.json": () => ({ status: 404 }) };
       for (const answer of waiting) answer({ status: 404 });
       await page.until("document.querySelector('[role=alert]')");
@@ -359,4 +435,167 @@ test("while it loads it says so without moving for who wants less motion; a fail
   } finally {
     special = {};
   }
+});
+
+test("a button that turns itself off keeps the focus, and what closes gives it to the picture", async () => {
+  await inPage("?run=fold-duo", async (page) => {
+    const focused = (name) => page.until(`document.activeElement?.ariaLabel === "${name}"`);
+    const onPicture = "recording.stage.contains(document.activeElement)";
+    await page.read("(recording.select({ track: 'network', row: 6 }), true)");
+    await page.until(`document.querySelector('${label("Row after")}')`);
+    await page.focus(label("Row after"));
+    await page.press("Enter");
+    await page.until(`document.querySelector('${label("Row after")}').ariaDisabled === "true"`);
+    await focused("Row after");
+    await page.press("Enter");
+    assert.equal((await page.state()).selected.row, 7);
+
+    // The row's own box stays the same one from row to row.
+    await page.focus(label("The row"));
+    await page.press("ArrowUp");
+    await page.until("recording.getState().selected.row === 6");
+    await focused("The row");
+    await page.press("Escape");
+    await page.until("!recording.getState().selected");
+    await page.until(onPicture);
+
+    await page.focus(label("Zoom in"));
+    await page.press("Enter");
+    await page.until("!recording.getState().span.whole");
+    await page.focus(label("Fit the whole recording"));
+    await page.press("Enter");
+    await page.until(`document.querySelector('${label("Fit the whole recording")}').ariaDisabled === "true"`);
+    await focused("Fit the whole recording");
+  });
+});
+
+test("the keys that scroll a page are the player's only on the picture and the timeline, and down opens a menu", async () => {
+  await inPage("?run=fold-duo", async (page) => {
+    await page.read("recording.seek(3e9).then(() => (recording.select({ track: 'network', row: 3 }), true))");
+    await page.until("recording.getState().selected && recording.getState().tNs === recording.getState().selected.tNs");
+    await page.click(label("Zoom in"));
+    const { tNs } = await page.state();
+    for (const key of ["Home", "End", "PageUp"]) await page.press(key);
+    await page.click("[data-slot=recording-timeline] h3");
+    await page.press(" ");
+    await page.focus(label("Speed, 1×"));
+    await page.press("ArrowDown");
+    await page.until("document.activeElement?.role === 'menuitemradio'");
+    const now = await page.state();
+    assert.deepEqual([now.tNs, now.playing, now.selected.row], [tNs, false, 3]);
+    await page.press("Escape");
+    await page.until("!document.querySelector('[role=menu]')");
+
+    await page.read("(recording.timeline.focus(), true)");
+    await page.press("Home");
+    await page.until("recording.getState().tNs === 0");
+  });
+});
+
+test("while it plays, a screen reader gets the time once a second, and the words about the flat picture once", async () => {
+  await inPage("?run=fold-duo", async (page) => {
+    await page.until("recording.getState().flat");
+    const seen = await page.read(`(async () => {
+      const [times, words] = [[], []];
+      const slider = document.querySelector("${SCRUBBER}");
+      const flat = [...document.querySelectorAll("[data-slot=recording-player] > [role=status]")].find((p) => p.textContent.startsWith("Flat view"));
+      new MutationObserver(() => times.push(slider.ariaValueText)).observe(slider, { attributeFilter: ["aria-valuetext"] });
+      new MutationObserver(() => words.push(flat.textContent)).observe(flat, { childList: true, characterData: true, subtree: true });
+      recording.play();
+      await new Promise((done) => setTimeout(done, 2500));
+      recording.pause();
+      await new Promise((done) => setTimeout(done, 200));
+      return { times, words, at: document.querySelector("[data-slot=recording-time]").textContent, last: slider.ariaValueText };
+    })()`);
+    assert.ok(seen.times.length >= 2 && seen.times.length <= 5, seen.times.join("; "));
+    assert.ok(seen.last.startsWith(`${seen.at} of`), `${seen.last} when it stopped at ${seen.at}`);
+    assert.deepEqual(seen.words, []);
+  });
+});
+
+test("rows with hostile or odd values are shown as text", async () => {
+  const lines = recorded("webm/logs/unified-log.jsonl").trim().split("\n").map((l) => JSON.parse(l));
+  Object.assign(lines[0], { lvl: "__proto__", tag: null, msg: "x".repeat(5000) });
+  Object.assign(lines[1], { lvl: "constructor", tag: "toString", msg: { a: null } });
+  const samples = recorded("webm/perf/samples.jsonl").trim().split("\n").map((l) => JSON.parse(l));
+  samples[0].m = "__proto__";
+  const answer = (all) => () => ({ body: Buffer.from(all.map((l) => `${JSON.stringify(l)}\n`).join("")) });
+  special = {
+    "/v1/webm/logs/unified-log.jsonl": answer(lines),
+    "/v1/webm/logs/unified-log.idx": () => ({ status: 404 }),
+    "/v1/webm/perf/samples.jsonl": answer(samples),
+    "/v1/webm/perf/samples.idx": () => ({ status: 404 }),
+  };
+  await inPage("?run=webm", async (page) => {
+    const open = async (track, row) => {
+      await page.read(`(recording.select({ track: "${track}", row: ${row} }), true)`);
+      await page.until(`recording.getState().selected?.track === "${track}" && recording.getState().selected.row === ${row}`);
+      await page.until(`document.querySelector("${DETAILS} h3")`);
+      return page.text(DETAILS);
+    };
+    assert.match(await open("logs", 0), /Log line.*__proto__/);
+    assert.ok((await page.text(`${DETAILS} > [role=status]`)).length < 200, "a long line isn't read out whole");
+    assert.match(await open("logs", 1), /toString.*constructor.*\{"a":null\}/);
+    assert.match(await open("perf", 0), /__proto__/);
+  });
+});
+
+test("a row that can't be put in words says so, and the player around it stays", async () => {
+  await inPage("?run=fold-duo", async (page) => {
+    // How long a request took is written with it.
+    await page.read("(Number.prototype.toFixed = () => { throw new Error('odd row') }, recording.select({ track: 'network', row: 0 }), true)");
+    await page.until(`document.querySelector("${DETAILS}").textContent.includes("This row can’t be shown")`);
+    await page.click(label("Row after"));
+    await page.until("recording.getState().selected.row === 1");
+    await page.read("(recording.select({ track: 'logs', row: 2 }), true)");
+    await page.until(`document.querySelector("${DETAILS}").textContent.includes("answered 500")`);
+    // React says what it caught.
+    assert.ok(await page.read("bad.length > 0 && bad.splice(0).every((b) => b.includes('odd row'))"));
+  });
+});
+
+test("a recording without video says so", async () => {
+  const { video, ...manifest } = JSON.parse(recorded("webm/manifest.json"));
+  assert.ok(video);
+  special = { "/v1/webm/manifest.json": () => ({ body: Buffer.from(JSON.stringify(manifest)) }) };
+  await inPage("?run=webm", async (page) => {
+    await page.until("document.querySelector('[data-slot=recording-stage]').textContent.includes('This recording has no video')");
+  });
+});
+
+test("another recording begins at its start while it loads, and trying again keeps the focus in the player", async () => {
+  const waiting = [];
+  await inPage("?run=fold-duo", async (page) => {
+    await page.read("recording.seek(3e9).then(() => true)");
+    await page.until("document.querySelector('[data-slot=recording-time]').textContent !== '0:00.00' && !document.querySelector('[data-slot=recording-details] dl').hidden");
+    special = { "/v1/webm/manifest.json": () => new Promise((done) => waiting.push(done)) };
+    await page.read("([...document.querySelectorAll('nav button')].find((b) => b.textContent === 'webm').click(), true)");
+    await page.until("document.querySelector('[data-slot=recording-stage] .animate-spin')");
+    assert.deepEqual(await page.read(`(() => {
+      const slider = document.querySelector("${SCRUBBER}");
+      return [document.querySelector("[data-slot=recording-time]").textContent, slider.ariaValueNow, slider.style.getPropertyValue("--share"), document.querySelector("${DETAILS} dl").hidden];
+    })()`), ["0:00.00", "0", "0", true]);
+    special = { "/v1/webm/manifest.json": () => ({ status: 404 }) };
+    for (const answer of waiting) answer({ status: 404 });
+    await page.until("document.querySelector('[role=alert] button')");
+    special = {};
+    await page.focus("[role=alert] button");
+    await page.press("Enter");
+    await page.until("recording?.getState().status === 'ready'");
+    assert.equal(await page.read("document.querySelector('[data-slot=recording-player]').contains(document.activeElement)"), true);
+  });
+});
+
+test("a lane's name has for a screen reader the words that one sees", async () => {
+  await inPage("?run=fold-duo", async (page) => {
+    await page.until("document.querySelector('[data-slot=recording-metrics]')");
+    const names = await page.read(`[...document.querySelectorAll("[data-slot=recording-timeline] button.border-t")].map((b) => {
+      const words = [...b.querySelectorAll("span")].filter((s) => s.children.length === 0 && s.textContent).map((s) => s.textContent);
+      return { label: b.ariaLabel, words };
+    })`);
+    assert.ok(names.length > 5);
+    for (const { label: name, words } of names) {
+      assert.ok(words.length > 0 && words.every((w) => name.includes(w)), `${words} in ${name}`);
+    }
+  });
 });

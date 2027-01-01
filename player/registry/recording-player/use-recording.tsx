@@ -30,13 +30,19 @@ export function clock(ns: number): string {
   return `${Math.floor(cs / 6000)}:${two(Math.floor(cs / 100) % 60)}.${two(cs % 100)}`
 }
 
+/** Before the browser paints; on a server, where there is nothing to do and React would warn, an effect that never runs. */
+const useBeforePaint = typeof window === "undefined" ? React.useEffect : React.useLayoutEffect
+
 /** Puts one of the player's own elements, its picture or its timeline, into the page. */
 export function PlayerElement({ element, ...props }: React.ComponentProps<"div"> & { element: HTMLElement | undefined }) {
   const host = React.useRef<HTMLDivElement>(null)
-  React.useLayoutEffect(() => {
+  useBeforePaint(() => {
     if (!element) return
     host.current?.append(element)
     return () => element.remove()
   }, [element])
   return <div ref={host} {...props} />
 }
+
+// SPDX-License-Identifier: Apache-2.0
+// From simee, https://github.com/auto-mobile-oss/simee (player/registry), under the Apache License 2.0.

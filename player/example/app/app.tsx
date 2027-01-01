@@ -51,7 +51,7 @@ function ThemeButton() {
   return (
     <Button
       variant="ghost"
-      size="icon-sm"
+      size="icon"
       aria-label="Dark theme"
       aria-pressed={dark}
       onClick={() => setDark(document.documentElement.classList.toggle("dark"))}

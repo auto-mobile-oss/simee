@@ -17,6 +17,8 @@ export function RecordingStage({ player, onRetry, className }: { player: Player 
   const error = usePlayerValue(player, (s) => s.error)
   const buffering = usePlayerValue(player, (s) => s.buffering)
   const live = usePlayerValue(player, (s) => s.live)
+  const blank = usePlayerValue(player, (s) => s.status === "ready" && s.video.length === 0) ?? false
+  const solid = usePlayerValue(player, (s) => s.view) === "3d"
   return (
     <div
       data-slot="recording-stage"
@@ -29,6 +31,17 @@ export function RecordingStage({ player, onRetry, className }: { player: Player 
       <PlayerElement element={player?.stage} className={cn("absolute inset-0 *:outline-none", status === "failed" && "invisible")} />
       {status === "loading" && (
         <Waiting className="absolute inset-0 justify-center text-sm">Loading the recording</Waiting>
+      )}
+      {blank && (
+        // The 3D device can be seen without a picture on its screen; flat, there is only a black box.
+        <p
+          className={cn(
+            "pointer-events-none absolute flex text-sm text-muted-foreground",
+            solid ? "inset-x-0 bottom-0 justify-center p-3" : "inset-px items-center justify-center rounded-lg bg-muted"
+          )}
+        >
+          {live ? "This recording has no video yet" : "This recording has no video"}
+        </p>
       )}
       {buffering && (
         <Waiting className="absolute right-3 bottom-3 rounded-md border bg-background px-2 py-1 text-xs">Waiting for the video</Waiting>
@@ -69,3 +82,6 @@ function Waiting({ className, children }: { className?: string; children: React.
     </div>
   )
 }
+
+// SPDX-License-Identifier: Apache-2.0
+// From simee, https://github.com/auto-mobile-oss/simee (player/registry), under the Apache License 2.0.

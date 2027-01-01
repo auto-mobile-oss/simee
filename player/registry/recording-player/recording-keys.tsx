@@ -3,9 +3,10 @@
 import * as React from "react"
 import { KeyboardIcon } from "lucide-react"
 
-import { Button } from "@/components/ui/button"
+import { buttonVariants } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { cn } from "@/lib/utils"
 
 const KEYS: [keys: string[], what: string][] = [
   [["Space"], "Play or pause"],
@@ -27,12 +28,10 @@ const KEYS: [keys: string[], what: string][] = [
 export function RecordingKeys({ className }: { className?: string }) {
   return (
     <Popover>
-      <PopoverTrigger asChild>
-        <Button variant="ghost" size="icon-sm" aria-label="Keyboard shortcuts" className={className}>
-          <KeyboardIcon />
-        </Button>
+      <PopoverTrigger aria-label="Keyboard shortcuts" className={cn(buttonVariants({ variant: "ghost", size: "icon" }), "size-8", className)}>
+        <KeyboardIcon />
       </PopoverTrigger>
-      <PopoverContent align="end" aria-label="Keyboard shortcuts" className="w-80">
+      <PopoverContent align="end" aria-label="Keyboard shortcuts" className="w-80 p-4">
         <dl className="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-1.5 text-xs">
           {KEYS.map(([keys, what]) => (
             <React.Fragment key={what}>
@@ -45,7 +44,11 @@ export function RecordingKeys({ className }: { className?: string }) {
             </React.Fragment>
           ))}
         </dl>
+        <p className="mt-3 text-xs text-muted-foreground">Space, Home, End and the Page keys are for when the picture or the timeline has the focus.</p>
       </PopoverContent>
     </Popover>
   )
 }
+
+// SPDX-License-Identifier: Apache-2.0
+// From simee, https://github.com/auto-mobile-oss/simee (player/registry), under the Apache License 2.0.

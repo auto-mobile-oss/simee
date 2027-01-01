@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @source "../../registry";
+@source "../ui";
 
 /* shadcn's default theme (neutral), without what the page has no use for. */
 @custom-variant dark (&:is(.dark *));

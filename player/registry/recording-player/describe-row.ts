@@ -12,19 +12,20 @@ export interface RowText {
 
 type Row = Record<string, unknown>
 
-const LEVELS: Record<string, string> = { V: "Verbose", D: "Debug", I: "Info", W: "Warning", E: "Error", F: "Fatal" }
-const METRICS: Record<string, string> = {
-  "frames.fps": "Frames a second",
-  "frames.long": "Long frames",
-  "cpu.pct": "CPU",
-  "mem.footprint": "Memory",
-}
+// Maps, not plain objects: a recorded `__proto__` would find something in one of those.
+const LEVELS = new Map([["V", "Verbose"], ["D", "Debug"], ["I", "Info"], ["W", "Warning"], ["E", "Error"], ["F", "Fatal"]])
+const METRICS = new Map([
+  ["frames.fps", "Frames a second"],
+  ["frames.long", "Long frames"],
+  ["cpu.pct", "CPU"],
+  ["mem.footprint", "Memory"],
+])
 
 /** Every text of a recording goes through `visible`: the recorded app wrote it. */
 function text(v: unknown): string {
   if (typeof v === "string") return visible(v)
   if (typeof v === "number") return v.toLocaleString("en-US")
-  return v === undefined ? "" : visible(JSON.stringify(v))
+  return v === undefined || v === null ? "" : visible(JSON.stringify(v))
 }
 
 function words(s: string): string {
@@ -44,11 +45,12 @@ function size(bytes: number): string {
 
 const number = (v: unknown) => (typeof v === "number" ? v : undefined)
 
+/** What an object holds, under the names that it was recorded with. */
 function entries(v: unknown, leave: string[] = []): RowText["fields"] {
   if (v === null || typeof v !== "object") return []
   return Object.entries(v)
     .filter(([k]) => !leave.includes(k))
-    .map(([k, one]) => [words(k), text(one)])
+    .map(([k, one]) => [visible(k), one === null ? "null" : text(one)])
 }
 
 function field(name: string, v: unknown, write: (v: never) => string = text): RowText["fields"] {
@@ -78,7 +80,7 @@ function sample(row: Row): RowText {
   const metric = text(row.m)
   const v = number(row.v)
   const value = v === undefined ? text(row.v) : metric === "mem.footprint" ? size(v) : metric === "cpu.pct" ? `${text(v)}%` : text(v)
-  return { title: METRICS[metric] ?? metric, fields: [["Value", value]] }
+  return { title: METRICS.get(metric) ?? metric, fields: [["Value", value]] }
 }
 
 /** An input, a change of the device, something an app did, a marker, or a row that a client wrote. */
@@ -108,7 +110,7 @@ export function describeRow({ track, json: row, tNs, endNs, summary }: SelectedR
     case "logs":
       return {
         title: text(row.tag) || "Log line",
-        badge: LEVELS[text(row.lvl)] ?? text(row.lvl),
+        badge: LEVELS.get(text(row.lvl)) ?? text(row.lvl),
         bad: row.lvl === "E" || row.lvl === "F",
         body: text(row.msg),
         fields: field("Process", row.pid, String),
@@ -131,3 +133,6 @@ export function describeRow({ track, json: row, tNs, endNs, summary }: SelectedR
       return event(row, summary)
   }
 }
+
+// SPDX-License-Identifier: Apache-2.0
+// From simee, https://github.com/auto-mobile-oss/simee (player/registry), under the Apache License 2.0.
