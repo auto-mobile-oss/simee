@@ -814,15 +814,22 @@ fn a_rebuilt_manifest_keeps_sealed_segments_from_a_transcode() {
 fn a_segment_cut_short_is_never_sealed_and_a_lost_index_costs_no_whole_one() {
     let line = |seq: u32, init: &str| format!("{{\"seq\":{seq}{init}}}\n");
     let good = line(0, "") + &line(1, ",\"init\":\"init-000001.mp4\"");
-    let (whole, cut) = (["init-000001.mp4", "init.mp4", "seg-000000.m4s", "seg-000001.m4s"], ["init-000002.mp4", "seg-000002.m4s"]);
-    // What a segment without a line is: none of the recording's while the index can be read, else what its boxes say.
+    let (whole, cut) = (
+        ["init-000001.mp4", "init.mp4", "seg-000000.m4s", "seg-000001.m4s", "seg-000003.m4s"],
+        ["init-000002.mp4", "seg-000002.m4s", "seg-000004.m4s"],
+    );
+    // Once the recording has ended the segments' own boxes say which are whole, whatever is left of the index.
     let cases = [
-        ("whole", Some(good.clone()), false),
-        ("torn at the end", Some(good.clone() + "{\"seq\":2,\"t"), false),
-        ("damaged", Some(line(0, "") + "{\"seq\":1,{\"seq\":2}\n"), true),
-        ("missing", None, true),
+        ("good", Some(good.clone())),
+        ("torn at the end", Some(good.clone() + "{\"seq\":2,\"t")),
+        ("naming a cut one", Some(good.clone() + &line(2, ",\"init\":\"init-000002.mp4\""))),
+        ("damaged", Some(line(0, "") + "{\"seq\":1,{\"seq\":2}\n")),
+        ("only the first line", Some(line(0, ""))),
+        ("empty", Some(String::new())),
+        ("NULs", Some("\0".repeat(good.len()))),
+        ("missing", None),
     ];
-    for (what, index, by_boxes) in cases {
+    for (what, index) in cases {
         let root = Scratch::new("files-cut");
         let mut take = Take::new(root.path());
         take.step();
@@ -834,20 +841,23 @@ fn a_segment_cut_short_is_never_sealed_and_a_lost_index_costs_no_whole_one() {
         put("seg-000003.m4s", &a_box(b"mdat", 50));
         put(cut[0], &a_box(b"moov", 12)[..7]);
         put(cut[1], &[a_box(b"moof", 20), a_box(b"mdat", 50)[..30].to_vec()].concat());
+        put(cut[2], &[0; 50]);
         if let Some(index) = index {
             put("index.jsonl", index.as_bytes());
         }
-        take.store.update(DEV, &take.id, |m| (m.state, m.transcode_off) = (State::Partial, true)).unwrap();
+        take.store.update(DEV, &take.id, |m| m.transcode_off = true).unwrap();
+        let live = take.store.files(DEV, &take.id).unwrap();
+        let sealed = live.files.iter().any(|f| f.path.starts_with("video/") && matches!(f.promise, Promise::Sealed { .. }));
+        assert!(!sealed && live.skipped.is_empty(), "{what}: while it records only a seal lists one: {live:?}");
+        take.store.update(DEV, &take.id, |m| m.state = State::Partial).unwrap();
         for settled in [false, true] {
             if settled {
                 assert_eq!(take.store.settle(DEV, &take.id).unwrap(), Settled::Done);
             }
             let listing = take.store.files(DEV, &take.id).unwrap();
-            let mut skipped = cut.map(|n| format!("video/{n}")).to_vec();
-            skipped.extend((!by_boxes).then(|| "video/seg-000003.m4s".to_owned()));
+            let skipped = cut.map(|n| format!("video/{n}")).to_vec();
             assert_eq!((listing.complete, &listing.skipped), (settled, &skipped), "{what}");
-            let mut want: Vec<_> = whole.iter().map(|n| format!("video/{n}")).collect();
-            want.extend(by_boxes.then(|| "video/seg-000003.m4s".to_owned()));
+            let want = whole.map(|n| format!("video/{n}")).to_vec();
             let listed: Vec<_> = paths(&listing).into_iter().filter(|p| p.starts_with("video/") && !p.ends_with(".jsonl")).collect();
             assert_eq!(listed, if settled { want } else { Vec::new() }, "{what}");
         }

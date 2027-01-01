@@ -811,6 +811,39 @@ fn pictures_stay_when_the_segments_cannot_be_read_and_the_next_segment_completes
     rig.rec.stop_all();
 }
 
+/// A power loss can take the index, or a part of it, and not the segments.
+#[test]
+fn whatever_is_left_of_the_index_every_whole_segment_is_listed() {
+    let (rig, units, id, dir) = fold_take("off");
+    let listed = sealed_video(&close_three(&rig, &units, &id));
+    for what in ["good", "missing", "empty", "NULs", "only the first line"] {
+        for journal in [true, false] {
+            let after = Rig::new();
+            let left = after.rec.store.root().join("pixel").join(&id);
+            as_it_is(&dir, &left);
+            if !journal {
+                fs::remove_file(left.join("files.jsonl")).unwrap();
+            }
+            let index = left.join("video/index.jsonl");
+            let text = fs::read(&index).unwrap();
+            match what {
+                "missing" => fs::remove_file(&index).unwrap(),
+                "empty" => fs::write(&index, b"").unwrap(),
+                "NULs" => fs::write(&index, vec![0; text.len()]).unwrap(),
+                "only the first line" => fs::write(&index, text.split_inclusive(|&b| b == b'\n').next().unwrap()).unwrap(),
+                _ => {}
+            }
+            let answer = after.files(&id, 0);
+            assert_eq!((&answer["final"], &answer["skipped"]), (&json!(true), &json!([])), "{what}, journal {journal}: {answer}");
+            let now = sealed_video(&answer);
+            for (path, (sha, _)) in &listed {
+                assert_eq!(now.get(path).map(|f| &f.0), Some(sha), "{what}, journal {journal}: {path}");
+            }
+        }
+    }
+    rig.rec.stop_all();
+}
+
 /// The quota takes whole recordings, and none that runs.
 #[test]
 fn making_room_takes_no_segment_of_a_running_take() {

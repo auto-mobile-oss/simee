@@ -24,10 +24,9 @@
 //! whose sound couldn't be read (`audio_kept:`) is final as it is; a retry that gets the sound in puts
 //! another version in its place.
 //!
-//! A segment that a full disk or a crash cut short is no part of the recording: after the end a segment
-//! without a line in `video/index.jsonl`, which gets one once the segment is written, is never sealed and is
-//! in [`Listing::skipped`]. Where that index is missing or damaged it says nothing of a segment that it
-//! doesn't name: then one whose own boxes are whole is listed, as all that is left to go by.
+//! A segment that a full disk or a crash cut short is no part of the recording: after the end one whose own
+//! boxes aren't whole is never sealed and is in [`Listing::skipped`]. One that is whole is listed whatever
+//! `video/index.jsonl` says, which may have lost its line. While it records a segment seals once it has one.
 //!
 //! The manifest seals last. An edit after that (a label, an attachment) seals it again with a new
 //! `seq`; a later line for a path replaces the earlier one.
@@ -840,50 +839,19 @@ fn open_part(dir: &Path, path: &str, kind: Kind) -> io::Result<Option<(u64, Prom
 }
 
 /// The segments in `video/` that a full disk or a crash cut short, of a recording that has ended: those without
-/// a seal that the index doesn't name or, where it can't say, whose own boxes aren't whole.
+/// a seal whose own boxes aren't whole. The index isn't asked: a power loss can have taken more of it.
 fn cut_segments(dir: &Path, m: &Manifest, walk: &Walk, journal: &Journal) -> io::Result<Vec<String>> {
     let segment = |p: &str| {
         let name = p.strip_prefix("video/").unwrap_or("");
         (name.starts_with("seg-") && name.ends_with(".m4s")) || (name.starts_with("init") && name.ends_with(".mp4"))
     };
-    let open: Vec<&String> = walk.files.keys().filter(|p| segment(p) && belongs(m, p) && !journal.sealed.contains_key(*p)).collect();
-    if open.is_empty() {
-        return Ok(Vec::new());
-    }
-    let (named, says_all) = indexed_segments(dir)?;
     let mut cut = Vec::new();
-    for path in open.into_iter().filter(|p| !named.contains(*p)) {
-        if says_all || !is_whole(dir, path)? {
+    for path in walk.files.keys().filter(|p| segment(p) && belongs(m, p) && !journal.sealed.contains_key(*p)) {
+        if !is_whole(dir, path)? {
             cut.push(path.clone());
         }
     }
     Ok(cut)
-}
-
-/// The files that `video/index.jsonl` names, and whether it names all that were written: not when it is
-/// missing or has a whole line that can't be read. A torn last line is how a crash leaves it.
-fn indexed_segments(dir: &Path) -> io::Result<(BTreeSet<String>, bool)> {
-    let mut text = Vec::new();
-    match open_own(dir, "video/index.jsonl").and_then(|mut f| f.read_to_end(&mut text)) {
-        Ok(_) => {}
-        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidInput) || is_unreadable(&e) => {
-            return Ok((BTreeSet::new(), false));
-        }
-        Err(e) => return Err(e),
-    }
-    // It is made after this one.
-    let (mut named, mut says_all) = (BTreeSet::from(["video/init.mp4".to_owned()]), true);
-    for line in text.split_inclusive(|&b| b == b'\n') {
-        let v: Value = serde_json::from_slice(line).unwrap_or_default();
-        match v["seq"].as_u64() {
-            Some(seq) => {
-                named.insert(format!("video/seg-{seq:06}.m4s"));
-                named.extend(v["init"].as_str().map(|init| format!("video/{init}")));
-            }
-            None => says_all &= !line.ends_with(b"\n"),
-        }
-    }
-    Ok((named, says_all))
 }
 
 /// Whether the boxes of the segment at `path` end where the file does, the last with what the file is for.

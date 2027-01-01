@@ -1,6 +1,7 @@
 //! `/recording/<ticket>/<path>`: a recording's files for a player in a page, over real loopback sockets,
 //! from a recording on disk.
 
+use sim_recording::recording::files::Sealed;
 use sim_recording::recording::{Clock as RecordingClock, Device, Origin, RecordingStore, State, Video, VideoState};
 
 use super::*;
@@ -41,7 +42,8 @@ fn recorded(store: &RecordingStore, device: &str) -> (String, PathBuf) {
     std::fs::create_dir_all(dir.join("video")).expect("video");
     std::fs::create_dir_all(dir.join("attachments")).expect("attachments");
     std::fs::write(dir.join(VIDEO), b"0123456789").expect("segment");
-    std::fs::write(dir.join("video/index.jsonl"), b"{\"seq\":0}\n").expect("index");
+    // As a take seals it: this is no whole segment by its boxes.
+    store.seal(&made.manifest.device.id, &id, vec![Sealed::of_bytes(VIDEO, b"0123456789")]).expect("seal");
     std::fs::write(dir.join("events.jsonl"), b"{\"t\":1,\"text\":\"hunter2\"}\n").expect("events");
     std::fs::write(dir.join("attachments/a b.html"), b"<script>1</script>").expect("attachment");
     settle(store, &made.manifest.device.id, &id);

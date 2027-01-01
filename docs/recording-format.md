@@ -157,9 +157,11 @@ replaces one: not at the stop, not after a crash, and there is no way to ask for
   segment is sealed after the manifest has its picture. When simee couldn't read the segments then, a picture comes with
   a later segment or at the stop, or `video.pictures` is absent: take the final manifest at the end, and the sizes from
   the init segments until then.
-- **A segment that a full disk or a crash cut short** has no line in the index and isn't listed. After the recording ends
-  `skipped` names it. The segments after it go on, and the first of them has an `init` line when the cut one changed the
-  init segment. Without a readable index, simee lists each segment whose own boxes are whole.
+- **A segment that a full disk or a crash cut short** isn't listed. After the recording ends `skipped` names it. The
+  segments after it go on, and the first of them has an `init` line when the cut one changed the init segment.
+- **After the recording ends each segment whose own boxes are whole is listed**, also one without a line in the index: a
+  crash or a power loss can take the line, or the whole index. The names and each segment's `tfdt` then say what the
+  index would have.
 - A take of the stock path (`backend: "stock"`) has no segments before it stops: all of them are sealed after it.
 - The sealed segments alone are served over HTTP while it records, without the index and the manifest. Their names give
   the order, `init-<seq>.mp4` holds from segment `<seq>` on, and a segment's `tfdt` is its start.
@@ -378,7 +380,7 @@ goes:
 
 - The last line of any `.jsonl` file may be cut short. Skip a last line that isn't JSON.
 - The counts in the manifest may be 0. Count the lines.
-- A segment without a line in `index.jsonl` may be cut short. Leave it out.
+- A segment without a line in `index.jsonl` may be cut short. Leave it out unless its boxes end where the file does.
 - An `.idx` may be missing, short or have a cut last entry.
 
 ### A rebuilt manifest
