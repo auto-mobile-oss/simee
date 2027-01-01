@@ -1,0 +1,138 @@
+name: Container backend on arm64 and x86-64, measured
+
+# What Android costs in simee's container on a hosted runner that has binder and no KVM (#210): boots (the first, empty
+# data, kept data), memory, settled CPU, app starts and frame times (scripts/container-bench.sh, which runs
+# scripts/soft-arm-apps.sh, the script the software CPU is measured with). Shared runners: numbers go to
+# docs/research/arm64-speed/, never to docs/benchmarks.md. Run by hand; never a required check.
+on:
+  workflow_dispatch:
+    inputs:
+      runners:
+        description: >-
+          The runners, as JSON: name, os (a runner label), order ("new" alone, or "new base" / "base new" to boot both
+          builds one after another on that runner)
+        default: '[{"name":"arm-a","os":"ubuntu-24.04-arm","order":"new"},{"name":"arm-b","os":"ubuntu-24.04-arm","order":"new"}]'
+      base:
+        description: A commit to build too, for before and after on one runner (an order value "base")
+        default: ""
+      new_args:
+        description: More arguments to emu for the new build (for example "-gpu lavapipe")
+        default: ""
+      base_args:
+        description: More arguments to emu for the base build
+        default: ""
+      boots:
+        description: Pairs of boots (empty data, kept data) per build
+        default: "3"
+      apps:
+        description: '"1": run the app starts, checked work and frame times after the boots'
+        default: "1"
+  pull_request:
+    paths:
+      - .github/workflows/container-bench.yml
+      - scripts/container-bench.sh
+
+concurrency:
+  group: container-bench-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  bench:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.runners || '[{"name":"arm-a","os":"ubuntu-24.04-arm","order":"new"}]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - name: Binder, user namespaces and pasta
+        run: |
+          {
+            echo "kernel $(uname -r) $(uname -m)"
+            echo "binder_linux before: $(modinfo -n binder_linux 2>&1 | head -1)"
+            echo "binder in /proc/filesystems before: $(grep -c binder /proc/filesystems)"
+            grep -E 'ANDROID_BINDER|CONFIG_MODULES=' "/boot/config-$(uname -r)" 2>/dev/null
+            lscpu | sed -n 's/^Model name: *//p'
+          } | tee host-steps.txt
+          sudo apt-get update -q
+          scripts/ci/apt-install.sh adb passt skopeo uidmap
+          if ! modinfo binder_linux >/dev/null 2>&1; then
+            echo "needed linux-modules-extra-$(uname -r)" | tee -a host-steps.txt
+            scripts/ci/apt-install.sh "linux-modules-extra-$(uname -r)"
+          fi
+          modinfo binder_linux | head -3 | tee -a host-steps.txt
+          sudo modprobe binder_linux devices=binder,hwbinder,vndbinder
+          grep binder /proc/filesystems | tee -a host-steps.txt
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo loginctl enable-linger "$USER"
+          for _ in $(seq 50); do [ -S "/run/user/$UID/systemd/private" ] && break; sleep 0.2; done
+      - name: Build
+        run: cargo build --locked --release -p simee-emu
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: inputs.base != ''
+        with:
+          ref: ${{ inputs.base }}
+          path: base
+          persist-credentials: false
+      - name: Build the base
+        if: inputs.base != ''
+        run: cargo build --locked --release -p simee-emu --manifest-path base/Cargo.toml --target-dir target/base
+      - name: The guest's work
+        run: |
+          gcc -O2 -static -pthread -Wall -o "$RUNNER_TEMP/app-work" docs/research/arm64-translator/app-work.c -lm
+          for w in int fp simd mem atomics smc faults syscalls; do "$RUNNER_TEMP/app-work" "$w"; done
+      - name: Measure
+        env:
+          ORDER: ${{ matrix.order }}
+          BOOTS: ${{ inputs.boots || '3' }}
+          NEW_ARGS: ${{ inputs.new_args }}
+          BASE_ARGS: ${{ inputs.base_args }}
+          APPS: ${{ inputs.apps || '1' }}
+        run: |
+          adb start-server
+          work=''
+          [ "$APPS" != 1 ] || work=$RUNNER_TEMP/app-work
+          status=0
+          for v in $ORDER; do
+            emu=target/release/emu args=$NEW_ARGS
+            if [ "$v" = base ]; then emu=target/base/release/emu args=$BASE_ARGS; fi
+            TAG=$v EMU_ARGS=$args scripts/container-bench.sh "$emu" "$PWD/results/$v" $work || status=1
+          done
+          {
+            echo '```'
+            cat host-steps.txt
+            for v in $ORDER; do
+              echo "== $v"
+              grep -E '^(HOST|BOOT|MEM|CPU|FAIL|MS |START|CHECK|GFX|SEEN-COUNT|SKIP)' "results/$v/bench.txt" "results/$v/apps/apps.txt" 2>/dev/null | sed 's/^[^:]*://'
+            done
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: container-bench-${{ matrix.name }}
+          retention-days: 14
+          path: |
+            host-steps.txt
+            results/**/bench.txt
+            results/**/apps/apps.txt
+            results/**/apps/gfxinfo.txt
+            results/**/apps/proc.txt
+            results/**/apps/dropbox.txt
+            results/**/apps/tombstones.txt
+            results/**/launcher-*.txt
+            results/**/container.log
+          if-no-files-found: ignore
